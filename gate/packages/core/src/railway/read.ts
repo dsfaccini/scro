@@ -19,9 +19,13 @@
  * Every refusal names the rule and the member, never a value.
  */
 import { Result } from "effect"
-import type { AuthorizeRequest } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import { parseCallUrl, parseQuery, pathSegments } from "../aws/read/url"
-import { authorizeRequestBody } from "../authorize-request"
 import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { checkedId, refuse } from "./classified"
 import type { RailwayGraphqlPayload } from "./graphql"
@@ -33,7 +37,10 @@ export const railwayHost = "backboard.railway.com"
 export const railwayGraphqlPath = "/graphql/v2"
 
 /** What the classifier reads of an authorize call. */
-export type RailwayCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated">
+export type RailwayCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_preview_limit"
+>
 
 export type RailwayRoute =
   | { readonly _tag: "Graphql"; readonly payload: RailwayGraphqlPayload }
@@ -58,7 +65,12 @@ const graphqlPayload = (call: RailwayCall, query: string | undefined): RailwayGr
   if (type === undefined || type.type !== "application/json" || !type.params.every((p) => p === "charset=utf-8")) {
     refuse("content-type", "a GraphQL body must be application/json")
   }
-  if (call.body_truncated) refuse("body-truncated", "the GraphQL body runs past the 64 KiB scro reads; its document and variables are read whole")
+  if (call.body_truncated) {
+    refuse(
+      "body-truncated",
+      `the GraphQL body runs past the ${formatBodyPreviewLimit(call.body_preview_limit ?? bodyPreviewLimitOf("railway"))} scro reads; its document and variables are read whole`,
+    )
+  }
   const parsed = parseStrictJson(authorizeRequestBody(call))
   if (Result.isFailure(parsed)) return refuse("bad-json", `the body is not strict JSON: ${parsed.failure.reason}`)
   const body = parsed.success

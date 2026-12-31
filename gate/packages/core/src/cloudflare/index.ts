@@ -4,6 +4,7 @@
  */
 export {
   aiInvokeWidthCaps,
+  cloudflareAnyResourceWidthCaps,
   type CloudflareActionMeta,
   type CloudflareActionName,
   cloudflareActionNames,
@@ -33,6 +34,8 @@ export {
   type CloudflareWorkerCode,
 } from "./classify"
 export {
+  anyResourceExcludedOperations,
+  anyResourceTargetOf,
   checkedCloudflareGrant,
   CloudflareGrant,
   cloudflareGrantContains,
@@ -44,14 +47,25 @@ export {
   CloudflareGrantWidth,
   cloudflareGrantWidths,
   cloudflareGrantWidthsFor,
+  cloudflareScopeResources,
+  cloudflareTakesSeveral,
   CloudflareTargetsSchema,
+  cloudflareTeardownCreate,
+  cloudflareTeardownMode,
+  cloudflareTeardownTarget,
+  cloudflareWidthCapFor,
   coveringCloudflareGrants,
+  isCloudflareAnyResourceAction,
   isCloudflareModelAction,
 } from "./grant"
 export { type HandRow, handRows } from "./hand-rows"
 export {
   buildCloudflareIntent,
   cloudflareActionWhere,
+  cloudflareBindingTypeLabel,
+  cloudflareBindingTypeLabels,
+  cloudflareD1NameFactKey,
+  cloudflareD1NameOf,
   cloudflareFacts,
   CloudflareIntent,
   CloudflareIntentAction,
@@ -71,6 +85,7 @@ export {
 } from "./intent"
 export {
   type CloudflareCallAction,
+  type CloudflareD1NameCache,
   cloudflareFetchPaths,
   type CloudflareLookupAnswer,
   CloudflareLookupFailed,
@@ -78,8 +93,10 @@ export {
   type CloudflareZone,
   type CloudflareZoneCache,
   classifyCloudflareWithLookups,
+  makeCloudflareD1NameCache,
   makeCloudflareZoneCache,
   qualifiedName,
+  resolveCloudflareD1Name,
   severalCredentialsMessage,
   unavailableCloudflareResolver,
 } from "./lookup"
@@ -96,6 +113,7 @@ export {
   cloudflareCredentialChoice,
   type CloudflareDecision,
   cloudflareDefaultPolicy,
+  type CloudflareFactKey,
   type CloudflareFactsAction,
   cloudflareFactsRules,
   CloudflareGrantCapOverride,
@@ -126,6 +144,7 @@ export {
   maxCloudflareDiffWork,
 } from "./policy-diff"
 export {
+  anyResourceLabel,
   cloudflareApprovalContext,
   cloudflareAskedAction,
   type CloudflareGateTypes,
@@ -134,7 +153,17 @@ export {
   cloudflarePreselectedWidth,
   cloudflarePresenter,
 } from "./present"
-export { applyCloudflareEdits, cloudflareEditsWithoutEffect, cloudflareEditGuide, cloudflareEditText, CloudflarePolicyEdit, CloudflareProposalChange, cloudflareRuleText } from "./proposal"
+export {
+  applyCloudflareEdits,
+  cloudflareEditGuide,
+  cloudflareEditsWithoutEffect,
+  cloudflareEditText,
+  CloudflarePolicyEdit,
+  CloudflareProposalChange,
+  cloudflareRuleText,
+  cloudflareShadowedAddedRules,
+  cloudflareShadowWarnings,
+} from "./proposal"
 export { cloudflareDeclaredHeaders, cloudflareHost } from "./read"
 export {
   cloudflareAiModelScopeAxes,
@@ -148,6 +177,8 @@ export {
 } from "./scope-axes"
 export {
   cloudflareLetsThrough,
+  cloudflareSelectable,
+  cloudflareStopAskingFor,
   cloudflarePolicyEnds,
   cloudflareRuleReach,
   type CloudflareStopAskingDraft,
@@ -159,6 +190,7 @@ export {
   cloudflareAccountId,
   cloudflareAccountsPath,
   cloudflareStoreChoiceActions,
+  cloudflareStoreChoiceAllowed,
   cloudflareStoreChoiceDenied,
   cloudflareStoreChoiceRules,
   readCloudflareAccounts,
@@ -173,5 +205,17 @@ export {
   type CloudflareSignedKey,
   cloudflareSignedKeys,
   cloudflareStandingDenyKey,
+  unknownText as cloudflareUnknownText,
 } from "./recheck"
-export { cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export {
+  cloudflareSeveralWorkersActions,
+  cloudflareWorkerDimension,
+  cloudflareWorkerPattern,
+  cloudflareWorkerPrefixSamples,
+  isCloudflareWorker,
+  isCloudflareWorkerPrefix,
+  takesSeveralWorkers,
+  withCloudflareWorkerRules,
+} from "./workers"
+export { isR2S3Url, r2S3Actions } from "./r2-s3"

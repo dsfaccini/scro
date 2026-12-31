@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { Page } from "../components/Page"
+import { Loading } from "../components/Loader"
 import { Card, ErrorBanner } from "../components/ui"
 import { errorMessage, startBoundSignIn, vaultHref } from "../lib/client"
 import { parseUiBindFragment } from "../lib/device-proof"
@@ -42,7 +43,7 @@ function SignInBind() {
       <Card className="auth">
         <div className="stack">
           <h1>Connecting this browser</h1>
-          {error === null ? <p className="muted">One moment…</p> : <ErrorBanner>{error}</ErrorBanner>}
+          {error === null ? <Loading>One moment…</Loading> : <ErrorBanner>{error}</ErrorBanner>}
           {error !== null && (
             <p>
               <a className="btn btn-primary" href="/login">

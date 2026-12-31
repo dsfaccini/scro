@@ -14,7 +14,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/scro-image-boot.XXXXXX")
 NAME=scro-image-boot-$$
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
-docker build -q -t "$RUNNER" -f "$HERE/Dockerfile.qemu" "$HERE" >/dev/null
+docker build -q --platform linux/amd64 -t "$RUNNER" -f "$HERE/Dockerfile.qemu" "$HERE" >/dev/null
 
 # A provider's disk is larger than the image: the guest must grow into it on first boot.
 cp "$OUT/scro-vm.raw" "$WORK/disk.raw"

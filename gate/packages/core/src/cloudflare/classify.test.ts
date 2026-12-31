@@ -8,7 +8,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import headersFile from "../../../../../proxy/docs/testdata/cloudflare_headers.json"
 import { Result } from "effect"
-import { type CloudflareActionName, cloudflareActionNames } from "./actions"
+import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
 import {
   type CloudflareAction,
   type CloudflareClassification,
@@ -143,8 +143,90 @@ describe("targets", () => {
       [{ method: "POST", url: `${A}/containers/registries/registry.cloudflare.com/credentials`, body: { expiration_minutes: 15, permissions: ["push", "pull"] } }, "registry/registry.cloudflare.com"],
       [{ method: "POST", url: `${A}/containers/applications`, body: { name: "app", configuration: {} } }, ""],
       [{ method: "GET", url: `${A}/tokens` }, ""],
+      [{ method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: {} }, "ruleset-phase/http_request_firewall_custom"],
+      [{ method: "PATCH", url: `${Z}/rulesets/rs_waf_block/rules/r_1`, body: {} }, "ruleset-rule/rs_waf_block/r_1"],
+      [{ method: "PUT", url: `${Z}/rulesets/rs_waf_block`, body: {} }, "ruleset/rs_waf_block"],
+      [{ method: "PUT", url: `${Z}/snippets/header_fix`, body: form([{ name: "metadata", content: JSON.stringify({ main_module: "fix.js" }) }]), headers: formHeaders }, "snippet/header_fix"],
+      [{ method: "DELETE", url: `${Z}/workers/routes/rt_dev` }, "route/rt_dev"],
+      [{ method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*" } }, "route/rt_dev"],
+      [{ method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*", script: "" } }, "route/rt_dev"],
+      [{ method: "POST", url: `${Z}/workers/routes`, body: { pattern: "dev.example.com/*", script: "" } }, ""],
+      [{ method: "DELETE", url: `${A}/workers/domains/dom_1` }, "domain/dom_1"],
+      [{ method: "PUT", url: `${Z}/logpush/jobs/42`, body: { enabled: true } }, "logpush/42"],
+      [{ method: "PATCH", url: `${Z}/custom_hostnames/ch_1`, body: {} }, "custom-hostname/ch_1"],
+      [{ method: "PUT", url: `${A}/gateway/rules/gw_1`, body: {} }, "gateway-rule/gw_1"],
+      [{ method: "PATCH", url: `${Z}/firewall/access_rules/rules/fw_1`, body: {} }, "firewall-rule/fw_1"],
+      [{ method: "PUT", url: `${Z}/pagerules/pr_1`, body: {} }, "pagerule/pr_1"],
+      [{ method: "PUT", url: `${Z}/email/routing/rules/er_1`, body: {} }, "email-rule/er_1"],
+      [{ method: "PUT", url: `${A}/access/policies/pol_1`, body: {} }, "access-policy/pol_1"],
+      [{ method: "DELETE", url: `${A}/tokens/tok_1` }, "token/tok_1"],
+      [{ method: "PUT", url: `${A}/cws/policies/cws_1`, body: {} }, "cws-policies/cws_1"],
+      [{ method: "POST", url: `${A}/browser-rendering/script/sess_1`, body: {} }, "browser-rendering-script/sess_1"],
+      [{ method: "DELETE", url: `${A}/access/users/u1/mfa_authenticators/a1` }, "access-users/u1/mfa_authenticators/a1"],
+      [{ method: "DELETE", url: `${A}/access/users/u1/passkeys/a1` }, "access-users/u1/passkeys/a1"],
     ]
     for (const [sent, resource] of cases) assert.strictEqual(only(sent).resource, resource, sent.url)
+    for (const emptyBody of [
+      { method: "POST", url: `${A}/r2/buckets`, body: { name: "" } },
+      { method: "PUT", url: `${A}/workflows/nightly`, body: { class_name: "Nightly", script_name: "" } },
+    ]) {
+      const a = only(emptyBody)
+      assert.deepStrictEqual([a.resource, a.unknown], [undefined, ["resource"]], emptyBody.url)
+    }
+  })
+
+  it("#223: pins every extra path parameter across all askable and ai.invoke operations without leaking model/", () => {
+    const legacyPrefixes = /^(worker|bucket|kv|d1|project|queue|tunnel|app|store|model|container|registry)\//
+    const paramsOf = (template: string): ReadonlyArray<string> =>
+      [...template.matchAll(/\{([A-Za-z0-9_-]+)\+?\}/g)].map((m) => m[1] ?? "")
+    const buildUrl = (template: string, mutateIdx: number): string => {
+      let idx = 0
+      return `${api}${template.replaceAll(/\{[^}]+\}/g, (p) => {
+        if (p.endsWith("+}")) {
+          const cur = idx++
+          return cur === mutateIdx ? "@cf/meta/llama-3.1-bbb" : "@cf/meta/llama-3.1-aaa"
+        }
+        const name = p.slice(1, -1)
+        if (name === "account_id") return account
+        if (name === "zone_id") return zone
+        const cur = idx++
+        return cur === mutateIdx ? `v${cur}-bbb` : `v${cur}-aaa`
+      })}`
+    }
+    const failures: Array<string> = []
+    for (const op of [...cloudflareModel.operations, ...handRows]) {
+      const { action } = operationAction(op)
+      const meta = cloudflareActions[action]
+      if (meta.locked || (meta.defaultMode !== "ask" && action !== "ai.invoke")) continue
+      const pass = ("pass" in op && op.pass === true) || (op.security ?? []).some((s) => s === "assets_jwt" || s === "pages_upload_token")
+      if (pass) continue
+      const extra = paramsOf(op.template).filter((p) => p !== "account_id" && p !== "zone_id")
+      if (extra.length === 0) continue
+      const out = classify({ method: op.method, url: buildUrl(op.template, -1) })
+      if (Result.isFailure(out)) {
+        failures.push(`classify failed: ${action} ${op.method} ${op.template} (${op.id}): ${out.failure.code}`)
+        continue
+      }
+      const [first] = out.success.actions
+      if (first === undefined) continue
+      if (first.resource === "") failures.push(`empty resource: ${action} ${op.method} ${op.template} (${op.id})`)
+      if (first.resource?.startsWith("model/") === true && !op.template.includes("/ai/run/")) {
+        failures.push(`unexpected model/ prefix: ${action} ${op.template} -> ${first.resource}`)
+      }
+      if (first.resource === undefined || first.resource === "" || legacyPrefixes.test(first.resource)) continue
+      for (let i = 0; i < extra.length; i++) {
+        const mutated = classify({ method: op.method, url: buildUrl(op.template, i) })
+        if (Result.isFailure(mutated)) {
+          failures.push(`mutated classify failed: ${action} ${op.method} ${op.template} (${op.id}): ${mutated.failure.code}`)
+          continue
+        }
+        const [other] = mutated.success.actions
+        if (other?.resource === first.resource) {
+          failures.push(`unpinned param ${extra[i] ?? ""}: ${action} ${op.method} ${op.template} -> ${first.resource}`)
+        }
+      }
+    }
+    assert.deepStrictEqual(failures, [])
   })
 
   it("keeps an R2 object's key and a KV key beside the resource", () => {
@@ -175,13 +257,13 @@ describe("targets", () => {
       method: "PUT",
       url: `${A}/workers/scripts/api/routes`,
       body: [
-        { pattern: "api.example.com/*", zone_id: zone, zone_name: "evil.com" },
+        { pattern: "api.example.com/*", zone_id: zone, zone_name: "Example.COM." },
         { pattern: "www.example.com/*", zone_id: zone },
       ],
     })
     assert.deepStrictEqual(
-      [routesWithZoneId.action, routesWithZoneId.zoneId, routesWithZoneId.zone, routesWithZoneId.unresolved, routesWithZoneId.unknown, routesWithZoneId.lookups],
-      ["worker.route_write", zone, undefined, ["zone"], [], [{ kind: "zone", zoneId: zone }]],
+      [routesWithZoneId.action, routesWithZoneId.zoneId, routesWithZoneId.zone, routesWithZoneId.unresolved, routesWithZoneId.unknown, routesWithZoneId.lookups, routesWithZoneId.routeZoneNames, routesWithZoneId.routeHosts],
+      ["worker.route_write", zone, undefined, ["zone"], [], [{ kind: "zone", zoneId: zone }], ["example.com"], ["api.example.com", "www.example.com"]],
     )
     const changeset = only({
       method: "POST",
@@ -202,18 +284,43 @@ describe("targets", () => {
     })
     assert.deepStrictEqual([domainUpdate.zoneId, domainUpdate.unresolved, domainUpdate.lookups], [zone, ["zone"], [{ kind: "zone", zoneId: zone }]])
 
-    // Conflicting or partial zone_ids fail closed with no lookup.
+    // Conflicting, partial, or invalid zone_ids fail closed with bad-value so they cannot downgrade to unknown: ["zone"].
     const otherZone = "1".repeat(32)
     for (const body of [
       [{ pattern: "a.example.com/*", zone_id: zone }, { pattern: "b.other.com/*", zone_id: otherZone }],
       [{ pattern: "a.example.com/*", zone_id: zone }, { pattern: "b.other.com/*" }],
       [{ pattern: "a.example.com/*", zone_id: "../bad" }],
+      [{ pattern: "a.example.com/*", zone_id: "" }],
       [{ pattern: "a.example.com/*", zone_id: "a".repeat(256) }],
-      [],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "" }],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "bad/zone" }],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "example.com" }, { pattern: "b.other.com/*", zone_id: zone, zone_name: "other.com" }],
+      [{ pattern: "victim.com/*", zone_id: zone, zone_name: "example.com" }],
+      [{ pattern: "victim.com/*", zone_name: "example.com" }],
+      [{ pattern: "*example.com/*", zone_name: "example.com" }],
+      [{ pattern: "example.com@victim.com/*", zone_name: "example.com" }],
+      [{ pattern: `${"a".repeat(260)}.example.com/*`, zone_name: "example.com" }],
+      [{ pattern: "api.example.com/*", zone_name: "a".repeat(254) }],
+      [{ pattern: "", zone_id: zone }],
     ]) {
-      const a = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body })
-      assert.deepStrictEqual([a.zoneId, a.zone, a.unknown, a.lookups], [undefined, undefined, ["zone"], []], JSON.stringify(body))
+      assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body }), "bad-value", JSON.stringify(body))
     }
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "" } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "bad/zone" } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "victim.com", zone_name: "example.com" }] } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: ["scro.dev"] } }),
+      "bad-value",
+    )
 
     // Consistent zone_name (without zone_id) is display text only and stays unknown.
     const byName = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: "Example.COM." }] })
@@ -221,16 +328,11 @@ describe("targets", () => {
     const wildcardByName = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "*.example.com/*", zone_name: "example.com" }] })
     assert.deepStrictEqual([wildcardByName.zone, wildcardByName.unknown], ["example.com", ["zone"]])
 
-    // Spoofed/mismatched zone_name, hostname-only, missing, oversized, or non-object bodies fail closed.
+    // Valid entries without zone_id/zone_name or without host/entries keep zone unknown with no lookup.
     for (const sent of [
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "victim.com/*", zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "*example.com/*", zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "example.com@victim.com/*", zone_name: "example.com" }] },
+      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [] },
       { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: ["api.example.com/*"] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: `${"a".repeat(260)}.example.com/*`, zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: "a".repeat(254) }] },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "scro.dev" }] } },
-      { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "victim.com", zone_name: "example.com" }] } },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [] } },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: {} },
       { method: "PUT", url: `${A}/workers/domains`, body: { id: "dom-1", zone_name: "example.com" } },
@@ -250,8 +352,295 @@ describe("targets", () => {
     assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: 123 }] }), "bad-value")
   })
 
-  it("leaves a GraphQL query's account and zone unknown", () => {
-    assert.deepStrictEqual(only({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { zones { zoneTag } } }" } }).unknown, ["account", "zone"])
+  it("#330: names a new Access app by the body's name, and leaves a name it cannot use unknown", () => {
+    const create = (body: object, base = A, method = "POST", path = "") => {
+      const a = only({ method, url: `${base}/access/apps${path}`, body: { type: "self_hosted", domain: "admin.example.com", ...body } })
+      return [a.action, a.resource, a.unknown]
+    }
+    for (const name of ["app-admin", "Admin (staging)", "Büro", "a".repeat(255)]) {
+      assert.deepStrictEqual(create({ name }), ["access.app_write", `access/${name}`, []], name)
+    }
+    for (const name of ["a/b", "a\\b", "app-*", "*", " app", "app ", " ", "a\nb", "a\u202eb", "a".repeat(256)]) {
+      assert.deepStrictEqual(create({ name }), ["access.app_write", undefined, ["resource"]], JSON.stringify(name))
+    }
+    for (const body of [{}, { name: "" }]) assert.deepStrictEqual(create(body), ["access.app_write", "", []], JSON.stringify(body))
+    assert.strictEqual(refused({ method: "POST", url: `${A}/access/apps`, body: { name: 7 } }), "bad-value")
+    // An update names the app by its id, whatever name the body gives it.
+    assert.deepStrictEqual(create({ name: "app-admin" }, A, "PUT", "/a1"), ["access.app_write", "app/a1", []])
+  })
+
+  it("#330: names the Worker a custom domain attaches to by the body's service", () => {
+    const attach = (body: object) => {
+      const a = only({ method: "PUT", url: `${A}/workers/domains`, body: { hostname: "admin.example.com", ...body } })
+      return [a.action, a.resource, a.zoneId, a.unknown, a.unresolved]
+    }
+    assert.deepStrictEqual(attach({ zone_id: zone, service: "app-admin" }), ["worker.route_write", "worker/app-admin", zone, [], ["zone"]])
+    assert.deepStrictEqual(attach({ zone_name: "example.com", service: "app-admin" }), ["worker.route_write", "worker/app-admin", undefined, ["zone"], []])
+    for (const service of ["ns/app-admin", "app-*", "../app", "App", " app", "a".repeat(129)]) {
+      assert.deepStrictEqual(attach({ zone_id: zone, service }), ["worker.route_write", undefined, zone, ["resource"], ["zone"]], service)
+      assert.deepStrictEqual(attach({ service }), ["worker.route_write", undefined, undefined, ["zone", "resource"], []], service)
+    }
+    for (const body of [{}, { service: "" }]) assert.deepStrictEqual(attach({ zone_id: zone, ...body }), ["worker.route_write", "", zone, [], ["zone"]], JSON.stringify(body))
+    assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: 7, zone_id: zone } }), "bad-value")
+    const cut = only({ method: "PUT", url: `${A}/workers/domains`, body: '{"service":"app-admin","hostname":"', headers: { "content-type": "application/json" }, truncated: true })
+    assert.deepStrictEqual([cut.resource, cut.unknown], [undefined, ["zone", "resource"]])
+  })
+
+  it("extracts a single accountTag or zoneTag from a GraphQL query and fails closed otherwise", () => {
+    const gql = (body: object) => only({ method: "POST", url: `${api}/graphql`, body })
+    const otherAccount = "9a7806061c88ada191ed06f989cc3dac"
+    const otherZone = "1a2b3c4d5e6f708192a3b4c5d6e7f809"
+
+    // Inline literals (viewer and top-level)
+    const acctInline = gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } } }` })
+    assert.deepInclude(acctInline, { action: "analytics.query", account, zoneId: undefined, zone: undefined, resource: "", unknown: [], unresolved: [], lookups: [] })
+
+    // All 5 allowlisted non-zone account fields (direct and via inline/named fragments) stay unknown: []
+    const allPure = gql({
+      query: `query { viewer { accounts(filter: { accountTag: "${account}" }) { accountTag __typename d1QueriesAdaptiveGroups { count } ... on Account { d1AnalyticsAdaptiveGroups { count } } ...PureFrag } } } fragment PureFrag on Account { d1StorageAdaptiveGroups { max { databaseSizeBytes } } }`,
+    })
+    assert.deepInclude(allPure, { account, unknown: [], unresolved: [], lookups: [] })
+
+    // Unlisted or zone-crossing fields under accounts (direct, mixed, multiple accounts selections, or via fragment) keep unknown: ["zone"]
+    for (const query of [
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { workersInvocationsAdaptive { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ... on Account { firewallEventsAdaptive { action } } } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ...Cross } } } fragment Cross on Account { httpRequests1mGroups { sum { requests } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ... @include(if: false) { workersInvocationsAdaptive { sum { requests } } } } } }`,
+      `{ viewer { a1: accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } a2: accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { a1: accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } a2: accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } } }`,
+    ]) {
+      const a = gql({ query })
+      assert.deepInclude(a, { account, zoneId: undefined, zone: undefined, unknown: ["zone"], unresolved: [], lookups: [] }, query)
+    }
+
+    // Nested zones/accounts under accounts or zones (direct, aliased, or via inline/named fragments/@skip) fail closed to unknown: ["account", "zone"]
+    for (const query of [
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { zones(filter: { zoneTag: "${zone}" }) { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { z: zones { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { accounts(filter: { accountTag: "${account}" }) { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { ... on Account { zones(filter: { zoneTag: "${zone}" }) { __typename } } } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { ...NestedZ } } } fragment NestedZ on Account { zones(filter: { zoneTag: "${zone}" }) { __typename } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { ... @skip(if: true) { zones { __typename } } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { accounts(filter: { accountTag: "${account}" }) { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { a: accounts { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { zones(filter: { zoneTag: "${zone}" }) { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { ... on Zone { accounts { accountTag } } } } }`,
+      `query { viewer { zones(filter: { zoneTag: "${zone}" }) { ...NestedA } } } fragment NestedA on Zone { accounts { accountTag } }`,
+    ]) {
+      const a = gql({ query })
+      assert.deepInclude(a, { account: undefined, zoneId: undefined, unknown: ["account", "zone"] }, query)
+    }
+
+    const zoneInline = gql({ query: `{ viewer { zones(filter: { zoneTag: "${zone}" }) { httpRequests1dGroups(limit: 7) { sum { requests } } } } }` })
+    assert.deepInclude(zoneInline, { action: "analytics.query", account: undefined, zoneId: zone, zone: undefined, resource: "", unknown: [], unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: zone }] })
+
+    const topLevelAcct = gql({ query: `{ accounts(filter: { accountTag: "${account}" }) { __typename } }` })
+    assert.deepInclude(topLevelAcct, { account, unknown: [], unresolved: [] })
+
+    const topLevelZone = gql({ query: `{ zones(filter: { zoneTag: "${zone}" }) { __typename } }` })
+    assert.deepInclude(topLevelZone, { zoneId: zone, unknown: [], unresolved: ["zone"] })
+
+    // Variables, variable defaults, runtime override, and explicit null
+    assert.strictEqual(
+      gql({ query: "query ($a: string) { viewer { accounts(filter: { accountTag: $a }) { __typename } } }", variables: { a: account } }).account,
+      account,
+    )
+    assert.strictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }` }).account,
+      account,
+    )
+    assert.strictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }`, variables: { a: otherAccount } }).account,
+      otherAccount,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }`, variables: { a: null } }).unknown,
+      ["account", "zone"],
+    )
+    assert.strictEqual(
+      gql({ query: "query ($f: AccountFilter) { viewer { accounts(filter: $f) { __typename } } }", variables: { f: { accountTag: account } } }).account,
+      account,
+    )
+
+    // Single-element *_in vs repeated same tag vs multi-element *_in
+    assert.strictEqual(gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}"] }) { __typename } } }` }).account, account)
+    assert.strictEqual(gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}", "${account}"] }) { __typename } } }` }).account, account)
+    assert.strictEqual(gql({ query: `{ viewer { zones(filter: { zoneTag_in: ["${zone}"] }) { __typename } } }` }).zoneId, zone)
+    assert.strictEqual(
+      gql({ query: "query ($z: [string]) { viewer { zones(filter: { zoneTag_in: $z }) { __typename } } }", variables: { z: [zone] } }).zoneId,
+      zone,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}", "${otherAccount}"] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag_in: [] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_in: ["${otherAccount}"] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.strictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_in: ["${account}"] }) { __typename } } }` }).account,
+      account,
+    )
+
+    // Aliased fields: single alias extracts, conflicting aliases fail closed
+    assert.strictEqual(gql({ query: `{ viewer { z: zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).zoneId, zone)
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { z1: zones(filter: { zoneTag: "${zone}" }) { __typename } z2: zones(filter: { zoneTag: "${otherZone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ v1: viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } v2: viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+
+    // Fragments: same target ok, hidden second target (named or inline or @include(if: false)) fails closed, cycles fail closed without throwing
+    assert.strictEqual(
+      gql({ query: `query { viewer { ...F } } fragment F on viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } }` }).zoneId,
+      zone,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ...F } } fragment F on viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ... on viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ... @include(if: false) { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { ...A } } fragment A on viewer { ...B } fragment B on viewer { ...A }" }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { ...Missing } }" }).unknown,
+      ["account", "zone"],
+    )
+    // Diamond DAG fragment succeeds without exponential work
+    const diamond = gql({
+      query: `query { viewer { ...A ...B } } fragment A on viewer { ...C } fragment B on viewer { ...C } fragment C on viewer { accounts(filter: { accountTag: "${account}" }) { __typename } }`,
+    })
+    assert.strictEqual(diamond.account, account)
+
+    // Multi-operation document with operationName: extracts executed op only; missing/unknown/ambiguous fails closed
+    const multi = `query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query B { viewer { accounts(filter: { accountTag: "${otherAccount}" }) { __typename } } }`
+    assert.strictEqual(gql({ query: multi, operationName: "A" }).account, account)
+    assert.strictEqual(gql({ query: multi, operationName: "B" }).account, otherAccount)
+    assert.deepStrictEqual(gql({ query: multi }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(gql({ query: multi, operationName: "Missing" }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(gql({ query: multi, operationName: "" }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(
+      gql({ query: `query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query A { viewer { accounts(filter: { accountTag: "${otherAccount}" }) { __typename } } }`, operationName: "A" }).unknown,
+      ["account", "zone"],
+    )
+
+    // Mixed accounts + zones fails closed
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { __typename } zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+
+    // Missing filter, OR, AND, neq, duplicate filter key/arg, non-canonical/invalid tag, enum literal, unknown root/viewer fields, __schema all fail closed
+    for (const query of [
+      "{ viewer { zones { zoneTag } } }",
+      "{ viewer { accounts { accountTag } } }",
+      "{ viewer { __typename } }",
+      `{ viewer { zones(filter: { OR: [{ zoneTag: "${zone}" }, { zoneTag: "${otherZone}" }] }) { __typename } } }`,
+      `{ viewer { zones(filter: { AND: [{ zoneTag: "${zone}" }] }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag_neq: "${zone}" }) { __typename } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_neq: "${otherAccount}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}", zoneTag: "${otherZone}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }, filter: { zoneTag: "${otherZone}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }, extra: 1) { __typename } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account.toUpperCase()}" }) { __typename } } }`,
+      `{ viewer { accounts(filter: { accountTag_in: ["${account.toUpperCase()}"] }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone.toUpperCase()}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag_in: ["${zone.toUpperCase()}"] }) { __typename } } }`,
+      '{ viewer { accounts(filter: { accountTag: "acct1" }) { __typename } } }',
+      '{ viewer { accounts(filter: { accountTag: "0000000000000000000000000000000" }) { __typename } } }',
+      '{ viewer { accounts(filter: { accountTag: "000000000000000000000000000000000" }) { __typename } } }',
+      '{ viewer { zones(filter: { zoneTag: "*" }) { __typename } } }',
+      '{ viewer { zones(filter: { zoneTag: "../evil" }) { __typename } } }',
+      '{ viewer { zones(filter: { zoneTag: "" }) { __typename } } }',
+      "{ viewer { zones(filter: { zoneTag: 123 }) { __typename } } }",
+      "{ viewer { zones(filter: { zoneTag: SOME_ENUM }) { __typename } } }",
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } otherField } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } otherRoot }`,
+      `{ viewer(arg: 1) { zones(filter: { zoneTag: "${zone}" }) { __typename } } }`,
+      "{ viewer }",
+      "{ __schema { types { name } } }",
+    ]) {
+      assert.deepStrictEqual(gql({ query }).unknown, ["account", "zone"], query)
+    }
+
+    // Null operationName/variables accepted as omitted; unrelated unresolvable default does not block extraction
+    assert.strictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } }`, operationName: null, variables: null }).account,
+      account,
+    )
+    assert.strictEqual(
+      gql({ query: "query ($a: string, $orderBy: OrderBy = COUNT_DESC) { viewer { accounts(filter: { accountTag: $a }) { __typename } } }", variables: { a: account } }).account,
+      account,
+    )
+
+    // Anonymous + named operation mixing, duplicate fragment/variable defs, SDL definition, and fragment level isolation fail closed
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } }`, operationName: "A" }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { ...F } } fragment F on viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } fragment F on viewer { accounts(filter: { accountTag: "${account}" }) { __typename } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query ($a: string, $a: string) { viewer { accounts(filter: { accountTag: $a }) { __typename } } }", variables: { a: account } }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } type Foo { id: ID }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.strictEqual(
+      gql({ query: `query { ...RootF } fragment RootF on Query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).zoneId,
+      zone,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { ...RootF } } fragment RootF on Query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+
+    // Non-string variable fails closed
+    assert.deepStrictEqual(
+      gql({ query: "query ($z: string) { viewer { zones(filter: { zoneTag: $z }) { __typename } } }", variables: { z: 123 } }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query ($z: [string]) { viewer { zones(filter: { zoneTag_in: $z }) { __typename } } }", variables: { z: [zone, 123] } }).unknown,
+      ["account", "zone"],
+    )
+    // Undeclared variable fails closed
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { zones(filter: { zoneTag: $z }) { __typename } } }", variables: { z: zone } }).unknown,
+      ["account", "zone"],
+    )
+    // Invalid envelope member types and JSON batch arrays are refused
+    assert.strictEqual(refused({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { __typename } }", operationName: 123 } }), "bad-value")
+    assert.strictEqual(refused({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { __typename } }", variables: "not-an-object" } }), "bad-value")
+    assert.strictEqual(refused({ method: "POST", url: `${api}/graphql`, body: [{ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } }` }] }), "bad-value")
   })
 })
 
@@ -305,7 +694,7 @@ describe("splits", () => {
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings/speed_brain`, body: { value: "on" } }), ["zone.settings_write"])
     // A setting scro does not know takes the stricter row.
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings/brand_new_protection`, body: { value: "off" } }), ["security.write"])
-    const bulk = classified({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "brotli", value: "on" }, { id: "min_tls_version", value: "1.0" }, { id: "waf", value: "off" }] })
+    const bulk = classified({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "brotli", value: "on" }, { id: "min_tls_version", value: "1.0" }, { id: "waf", value: "off" }] } })
     assert.deepStrictEqual(
       bulk.actions.map((a) => [a.action, a.resource]),
       [
@@ -314,9 +703,13 @@ describe("splits", () => {
         ["security.write", "setting/waf"],
       ],
     )
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off" }] } }), "bad-value")
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off", editable: true, Editable: false }] }), "bad-json")
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off", enabled_at: 1 }] }), "unknown-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off" }] }), "bad-value")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off" }], extra: 1 } }), "unknown-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [] } }), "missing-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: {} }), "missing-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: "ssl" } }), "bad-value")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off", editable: true, Editable: false }] } }), "bad-json")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off", enabled_at: 1 }] } }), "unknown-member")
   })
 
   it("dns-batch: one action per item, each by-id item looked up", () => {
@@ -631,7 +1024,7 @@ describe("truncation", () => {
         ["dns.record_delete", ["record"]],
       ],
     )
-    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings`, body: '[{"id":"brotli","value":"on"},', headers: { "content-type": "application/json" }, truncated: true }), ["security.write"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings`, body: '{"items":[{"id":"brotli","value":"on"},', headers: { "content-type": "application/json" }, truncated: true }), ["security.write"])
   })
 
   it("does not read a cut body no row reads", () => {
@@ -877,5 +1270,30 @@ describe("smart_shield spend split", () => {
 
     assert.deepStrictEqual(actionsOf({ method: "GET", url: `${Z}/smart_shield` }), ["read"])
     assert.deepStrictEqual(actionsOf({ method: "POST", url: `${Z}/smart_shield/cache_reserve_clear` }), ["security.write"])
+  })
+})
+
+describe("api-schemas 194ec6f3 routes", () => {
+  it("classifies DELETE purge_cache with the purge split", () => {
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${Z}/purge_cache`, body: { files: ["https://example.com/a.js"] } }), ["cache.purge"])
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${Z}/purge_cache`, body: { purge_everything: true } }), ["cache.purge_broad"])
+  })
+
+  it("extracts body.model on /ai/v1/messages and /ai/v1/responses and classifies browser-run", () => {
+    const msg = only({ method: "POST", url: `${A}/ai/v1/messages`, body: { model: "@cf/meta/llama-3.1-8b-instruct", messages: [] } })
+    assert.deepStrictEqual([msg.action, msg.operationId, msg.resource], ["ai.invoke", "workers-ai-post-anthropic-messages", "model/@cf/meta/llama-3.1-8b-instruct"])
+    const resp = only({ method: "POST", url: `${A}/ai/v1/responses`, body: { model: "@cf/meta/llama-3.1-8b-instruct", input: "hi" } })
+    assert.deepStrictEqual([resp.action, resp.operationId, resp.resource], ["ai.invoke", "workers-ai-post-openai-response", "model/@cf/meta/llama-3.1-8b-instruct"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/browser-run/content`, body: { url: "https://example.com" } }), ["ai.invoke"])
+  })
+
+  it("classifies media aliases, realtime secret rotation, warp hostnames, and session_identifier", () => {
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/media/keys` }), ["credential.mint"])
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${A}/media/keys/k1` }), ["credential.revoke"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/calls/apps/a1/secrets/rotate` }), ["app.secret_mint"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/realtime/sfu_apps`, body: { name: "sfu" } }), ["app.secret_mint"])
+    const warp = only({ method: "POST", url: `${A}/warp/t1/hostnames`, body: { hostname: "app.internal" } })
+    assert.deepStrictEqual([warp.action, warp.resource], ["tunnel.write", "tunnel/t1"])
+    assert.deepStrictEqual(actionsOf({ method: "PUT", url: `${Z}/session_identifier`, body: {} }), ["security.write"])
   })
 })

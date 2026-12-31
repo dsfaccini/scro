@@ -21,6 +21,7 @@ import type { ReadableCall } from "../../../packages/core/src/aws/read"
 import { captured } from "../../../packages/core/src/aws/read/test-call"
 import type { ServedGate } from "../src/server/authorize/served-gate"
 import { awsCheckDraft } from "../src/server/aws/account-checks"
+import { awsProposalEvidence } from "../src/server/aws/credential-mapping"
 import { awsGate } from "../src/server/aws/gate"
 import { awsGateId } from "../src/server/aws/pages"
 import { anyGate, Gates, type GateServices } from "../src/server/gate-registry"
@@ -76,6 +77,7 @@ export const testAwsGate: ServedGate<AwsGateTypes, GateServices> = {
   policyPages: {
     ...awsGate.policyPages,
     checkDraft: (inForce, next, regions) => Effect.provideService(awsCheckDraft(inForce, next, regions), AwsResolver, testAwsResolver),
+    proposalEvidence: (input) => Effect.provideService(awsProposalEvidence(input), AwsResolver, testAwsResolver),
   },
 }
 

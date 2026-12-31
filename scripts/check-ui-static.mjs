@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Static UI/CSS guard shared by gate (`bun run check`), proxy (`make check`),
-// and site (`bun run build:docs`).
+// Static UI/CSS guard shared by gate (`bun run check`) and proxy (`make check`).
 // Zero external dependencies; exits non-zero with exact file:line diagnostics.
 
 import fs from "node:fs"
@@ -8,28 +7,165 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const args = process.argv.slice(2)
-const surfaceIdx = args.indexOf("--surface")
-const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : "all"
 
-const failures = []
-const fail = (file, line, rule, detail) => {
-  failures.push(`${path.relative(repoRoot, file)}:${line} [${rule}] ${detail}`)
+/** The loader's CSS is one block, the same in both stylesheets (C-brand-loaders). */
+export function loaderBlock(text) {
+  return text.match(/\/\* Loader: begin\b[\s\S]*?\/\* Loader: end \*\//)?.[0] ?? null
 }
 
-const read = (rel) => {
-  const full = path.join(repoRoot, rel)
-  return { full, text: fs.readFileSync(full, "utf8") }
-}
-
-// 1. Validate docs/design/tokens.json exists and parses cleanly.
-const tokensFile = read("docs/design/tokens.json")
-const tokens = JSON.parse(tokensFile.text)
-for (const group of ["light", "dark", "z"]) {
-  if (!tokens[group] || typeof tokens[group] !== "object") {
-    fail(tokensFile.full, 1, "tokens-schema", `missing "${group}" object in docs/design/tokens.json`)
+/**
+ * Check a single browser test source file for flake-prone Playwright patterns:
+ * - `no-raw-playwright-route`: raw `.route(`, `.unroute(`, or `.unrouteAll(`
+ *   outside the dedicated draining route helper file.
+ * - `no-raf-sync-delay`: `requestAnimationFrame` synchronization waits outside
+ *   explicitly waived paint/layout-flush sites.
+ * - `no-unawaited-hold-authorize`: fire-and-forget `holdAuthorize(` calls that
+ *   race ahead of pending-approval persistence.
+ *
+ * Returns an array of `{ line, rule, detail }` objects.
+ */
+export function checkBrowserSource(rel, text, { allowRawRoutes = false, checkHoldAuthorize = false, rafWaiver = undefined } = {}) {
+  const found = []
+  const lines = text.split("\n")
+  let rafLines = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*)/.test(line)) continue
+    // Strip trailing // line comments (without disturbing URLs like https://).
+    const code = line.replace(/(^|[^:])\/\/.*$/, "$1")
+    if (!allowRawRoutes && /\.(?:route|unroute|unrouteAll)\s*\(/.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-raw-playwright-route",
+        detail: "use the shared draining route helper (`setRoute`/`clearRoute`/`withRoute` or `setTargetRoute`/`clearTargetRoute`) instead of raw Playwright `.route()` / `.unroute()`",
+      })
+    }
+    if (/\brequestAnimationFrame\b/.test(code)) {
+      rafLines.push(i + 1)
+    }
+    if (checkHoldAuthorize && /\bholdAuthorize\s*\(/.test(code) && !/\b(?:await|return)\s+holdAuthorize\s*\(/.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-unawaited-hold-authorize",
+        detail: "`holdAuthorize(...)` must be awaited so pending approval persistence finishes before navigation",
+      })
+    }
   }
+  const allowedRaf = rafWaiver?.count ?? 0
+  if (rafLines.length > allowedRaf) {
+    for (const line of rafLines.slice(allowedRaf)) {
+      found.push({
+        line,
+        rule: "no-raf-sync-delay",
+        detail: "do not use `requestAnimationFrame` as a test synchronization delay; await an observable DOM or flow-commit attribute instead",
+      })
+    }
+  } else if (rafWaiver !== undefined && rafLines.length < allowedRaf) {
+    found.push({
+      line: 1,
+      rule: "no-raf-sync-delay",
+      detail: `\`${rel}\` has ${rafLines.length} requestAnimationFrame site(s), below its waiver of ${allowedRaf}; tighten or remove its waiver in scripts/check-ui-static.mjs`,
+    })
+  }
+  return found
 }
+
+const browserRafWaivers = {
+  "gate/apps/web/browser/axe.browser.ts": { count: 1, reason: "paint flush in audit() before axe contrast checks" },
+  "gate/apps/web/browser/phone.browser.ts": { count: 1, reason: "CSS popover geometry frame helper (`frames`) in C130 hint test" },
+  "proxy/e2e/browser/browser.mjs": { count: 1, reason: "shared `nextPaint` helper for media-emulation screenshots and resize layout" },
+  "proxy/e2e/browser/r21-browser-acceptance.mjs": { count: 49, reason: "legacy R21 negative-assertion settle waits; no new sites permitted" },
+}
+
+const browserRouteHelpers = new Set([
+  "gate/apps/web/browser/route.ts",
+  "proxy/e2e/browser/route.mjs",
+])
+
+const retiredCopy = [
+  {
+    pattern: /\bText scro did not check\b/i,
+    rule: "retired-copy",
+    instead: "use `Request payload` with its `(i)` hint for API payload fields, or `From the agent` for `/agentText/` messages",
+  },
+  {
+    pattern: /\bscro did not check their contents\b/i,
+    rule: "retired-copy",
+    instead: "use `Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.`",
+  },
+  {
+    pattern: /\bnot checked by scro\b/i,
+    rule: "retired-copy",
+    instead: "use `Request payload` with its `(i)` hint for API payload fields, never `not checked by scro`",
+  },
+  {
+    pattern: /\btemporary grant\b/i,
+    rule: "retired-copy",
+    instead: "say `grant` (per GLOSSARY.md), never `temporary grant`",
+  },
+]
+
+export function checkRetiredCopy(rel, text) {
+  const found = []
+  const lines = text.split("\n")
+  let writtenByAgentHits = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*|\*\/)/.test(line)) continue
+    for (const { pattern, rule, instead } of retiredCopy) {
+      const m = line.match(pattern)
+      if (m) found.push({ line: i + 1, rule, detail: `retired copy \`${m[0]}\`: ${instead}` })
+    }
+    if (rel === "proxy/internal/admin/assets/app.js") {
+      // Only the single AGENT_TEXT_EXPLANATION constant (gated on isAgentTextRef) may carry this phrase.
+      if (/Written by the agent/i.test(line) && !/^\s*const AGENT_TEXT_EXPLANATION\s*=/.test(line)) {
+        found.push({
+          line: i + 1,
+          rule: "retired-copy",
+          detail: "`Written by the agent` is reserved strictly for `/agentText/` agent-authored messages (`AGENT_TEXT_EXPLANATION` gated on `isAgentTextRef`)",
+        })
+      }
+    } else if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
+      // Allow only explicit `section.written ? "Written by the agent"` gates or the hoisted `AGENT_TEXT_EXPLANATION` constant in GateApprovalView.tsx.
+      const allowedConst = rel === "gate/apps/web/src/components/GateApprovalView.tsx" && /^\s*(?:export\s+)?const AGENT_TEXT_EXPLANATION\s*=/.test(line)
+      if (/Written by the agent/i.test(line) && !/section\.written\s*\?/.test(line) && !allowedConst) {
+        writtenByAgentHits++
+      }
+    }
+  }
+  if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx" && writtenByAgentHits > 0) {
+    found.push({
+      line: 1,
+      rule: "retired-copy",
+      detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above cap 0; reserve it strictly for \`/agentText/\` messages`,
+    })
+  }
+  return found
+}
+
+export function runCheck(surface = "all") {
+  if (!["all", "gate", "proxy"].includes(surface)) {
+    throw new Error(`check-ui-static: unknown --surface ${JSON.stringify(surface)} (expected all, gate, or proxy)`)
+  }
+
+  const failures = []
+  const fail = (file, line, rule, detail) => {
+    failures.push(`${path.relative(repoRoot, file)}:${line} [${rule}] ${detail}`)
+  }
+
+  const read = (rel) => {
+    const full = path.join(repoRoot, rel)
+    return { full, text: fs.readFileSync(full, "utf8") }
+  }
+
+  // 1. Validate docs/design/tokens.json exists and parses cleanly.
+  const tokensFile = read("docs/design/tokens.json")
+  const tokens = JSON.parse(tokensFile.text)
+  for (const group of ["light", "dark", "z"]) {
+    if (!tokens[group] || typeof tokens[group] !== "object") {
+      fail(tokensFile.full, 1, "tokens-schema", `missing "${group}" object in docs/design/tokens.json`)
+    }
+  }
 
 /**
  * Strip CSS block comments while preserving line numbers (newlines inside
@@ -278,6 +414,16 @@ function checkTextScale(rel, waivers) {
   }
 }
 
+function checkLoaderParity() {
+  const gate = read("gate/apps/web/src/styles.css")
+  const vault = read("proxy/internal/admin/assets/style.css")
+  const [a, b] = [loaderBlock(gate.text), loaderBlock(vault.text)]
+  if (a === null || a !== b) {
+    const line = b === null ? 1 : vault.text.slice(0, vault.text.indexOf(b)).split("\n").length
+    fail(vault.full, line, "loader-parity", `the block from "Loader: begin" to "Loader: end" differs from the one in ${path.relative(repoRoot, gate.full)}; copy one over the other`)
+  }
+}
+
 /** A `var(--name)` without a fallback names a property the stylesheet defines, or `setByScript` lists. */
 function checkKnownVars(rel, setByScript = []) {
   const { full, text } = read(rel)
@@ -305,6 +451,21 @@ const retired = [
     decision: "C-sentence-approval-form",
     instead: "the vault page's signing sentence says what a grant covers and holds its time picker (`grantControl` in app.js), and a warning has no box",
   },
+  {
+    names: /(?<![\w-])minted-variant(?![\w-])/,
+    decision: "C-one-setup-line",
+    instead: "a new machine has one setup line, and the commands beside the default fold under it (`MINTED_WAYS` in app.js)",
+  },
+  {
+    names: /(?<![\w-])ceremony-notes-pingpong-(?:sm|md|lg)(?![\w-])/,
+    decision: "approval-findings",
+    instead: "notes summaries wrap cleanly without marquee animations",
+  },
+  {
+    names: /\bderiveFindingChip\b/,
+    decision: "approval-findings",
+    instead: "derive finding display generically from the structured RenderModel (`buildFindingItem` in app.js) without a hardcoded label allowlist",
+  },
 ]
 
 function checkRetired(rel) {
@@ -318,6 +479,32 @@ function checkRetired(rel) {
       if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (${decision}): ${instead}`)
     }
   }
+  if (!rel.endsWith(".css")) {
+    const normalized = rel.split(path.sep).join("/")
+    for (const issue of checkRetiredCopy(normalized, text)) {
+      fail(full, issue.line, issue.rule, issue.detail)
+    }
+  }
+}
+
+function walkBrowserTests(relDir, { checkHoldAuthorize = false } = {}) {
+  const root = path.join(repoRoot, relDir)
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "out") continue
+    const rel = path.join(relDir, entry.name)
+    if (entry.isDirectory()) {
+      walkBrowserTests(rel, { checkHoldAuthorize })
+    } else if (/\.(?:[cm]?[jt]s)$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) {
+      const normalized = rel.split(path.sep).join("/")
+      const { full, text } = read(rel)
+      const issues = checkBrowserSource(normalized, text, {
+        allowRawRoutes: browserRouteHelpers.has(normalized),
+        checkHoldAuthorize: checkHoldAuthorize && normalized !== "gate/apps/web/browser/app.ts",
+        rafWaiver: Object.hasOwn(browserRafWaivers, normalized) ? browserRafWaivers[normalized] : undefined,
+      })
+      for (const issue of issues) fail(full, issue.line, issue.rule, issue.detail)
+    }
+  }
 }
 
 const sharedZ = {
@@ -328,6 +515,8 @@ const sharedZ = {
   view: "--z-view",
   skip: "--z-skip",
 }
+
+checkLoaderParity()
 
 if (surface === "all" || surface === "gate") {
   checkCss("gate/apps/web/src/styles.css", { checkRawColorsAfterBase: true })
@@ -345,6 +534,9 @@ if (surface === "all" || surface === "gate") {
       denyBorder: "--deny-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     dark: {
       accent: "--accent",
@@ -359,6 +551,9 @@ if (surface === "all" || surface === "gate") {
       denyBorder: "--deny-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     z: sharedZ,
   })
@@ -375,6 +570,7 @@ if (surface === "all" || surface === "gate") {
   checkKnownVars("gate/apps/web/src/styles.css")
   checkRetired("gate/apps/web/src/styles.css")
   walkScripts("gate/apps/web/src")
+  walkBrowserTests("gate/apps/web/browser", { checkHoldAuthorize: true })
 }
 
 if (surface === "all" || surface === "proxy") {
@@ -393,6 +589,9 @@ if (surface === "all" || surface === "proxy") {
       denyBorder: "--danger-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     dark: {
       accent: "--accent",
@@ -407,6 +606,9 @@ if (surface === "all" || surface === "proxy") {
       denyBorder: "--danger-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     z: sharedZ,
   })
@@ -423,28 +625,32 @@ if (surface === "all" || surface === "proxy") {
     "#token-list .item-title": "until the redesign of Credentials",
     ".bundle-member-head": "a signed line with a 14px floor",
     ".gate-lines": "a warning with a 14px floor",
+    ".gate-line-label, .gate-line-text": "a warning with a 14px floor",
     ".gate-lines .facts-dl dt, .gate-lines .facts-dl dd": "a warning with a 14px floor",
     ".match-code": "a code the person compares",
     ".code-input": "a code the person types",
   })
   checkKnownVars("proxy/internal/admin/assets/style.css", ["--left", "--slot"])
   for (const file of ["style.css", "app.js", "index.html"]) checkRetired(`proxy/internal/admin/assets/${file}`)
+  walkBrowserTests("proxy/e2e/browser")
 }
 
-if (surface === "all" || surface === "site") {
-  checkCss("site/src/styles/custom.css")
-  const siteCss = read("site/src/styles/custom.css")
-  const siteClean = stripCssComments(siteCss.text)
-  const siteVars = parseVars(siteClean)
-  if (siteVars.get("--sl-color-accent") !== tokens.light.accent) {
-    fail(siteCss.full, 1, "token-parity", `--sl-color-accent must match tokens.json light.accent (${tokens.light.accent})`)
-  }
-  if (!siteClean.includes(tokens.dark.accent)) {
-    fail(siteCss.full, 1, "token-parity", `site custom.css must reference tokens.json dark.accent (${tokens.dark.accent})`)
-  }
+  return failures
 }
 
-if (failures.length > 0) {
-  console.error(`check-ui-static (${surface}) failed with ${failures.length} issue(s):\n` + failures.join("\n"))
-  process.exit(1)
+const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isDirectRun) {
+  const args = process.argv.slice(2)
+  const surfaceIdx = args.indexOf("--surface")
+  const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : "all"
+  try {
+    const failures = runCheck(surface)
+    if (failures.length > 0) {
+      console.error(`check-ui-static (${surface}) failed with ${failures.length} issue(s):\n` + failures.join("\n"))
+      process.exit(1)
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
 }

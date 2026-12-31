@@ -4,21 +4,24 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
+import { awsRuleLoopholes } from "../lib/aws-policy-view"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { awsRuleLoopholes, capText, filterMatches, gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CopyPolicyButton } from "./CopyPolicyButton"
 import { CredentialIdLink } from "./CredentialLink"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 /** Strips the duplicate leading mode verb when rendering beside `<ModeBadge>`. */
 const stripLeadingMode = (text: string, mode: Mode): string =>
@@ -45,6 +48,43 @@ const pretty = (policy: AwsPolicy) => JSON.stringify(policy, null, 2)
 /** The credential map entries of `next` the policy in force does not hold: scro checks each one's account before it stores the draft. */
 const newEntries = (inForce: AwsPolicy, next: AwsPolicy) =>
   (next.credentials ?? []).filter((c) => !(inForce.credentials ?? []).some((o) => o.credential === c.credential && o.account === c.account))
+
+/** Initial STS check regions for each new credential map entry, pre-filled from the credential's first allowed STS host when known (#188). */
+export const initialCheckRegions = (
+  inForce: AwsPolicy,
+  next: AwsPolicy,
+  credentialRegions?: Readonly<Record<string, ReadonlyArray<string>>>,
+): Readonly<Record<string, string>> => {
+  const initial: Record<string, string> = {}
+  for (const entry of newEntries(inForce, next)) {
+    const first = credentialRegions?.[entry.credential]?.[0]
+    if (first !== undefined) initial[entry.credential] = first
+  }
+  return initial
+}
+
+/**
+ * Resolves the effective STS check regions sent on Sign so that if `credentialRegions`
+ * arrives after Review opens (e.g. vault unlocked while reviewing), each empty entry
+ * submits the same fallback region the UI displays.
+ */
+export const effectiveCheckRegions = (
+  inForce: AwsPolicy,
+  next: AwsPolicy,
+  regions: Readonly<Record<string, string>>,
+  credentialRegions?: Readonly<Record<string, ReadonlyArray<string>>>,
+): Readonly<Record<string, string>> => {
+  const fallback = initialCheckRegions(inForce, next, credentialRegions)
+  const resolved: Record<string, string> = {}
+  for (const entry of newEntries(inForce, next)) {
+    const allowed = credentialRegions?.[entry.credential] ?? []
+    const chosen = regions[entry.credential]?.trim() ?? ""
+    const validForSelect = allowed.length <= 1 || allowed.includes(chosen)
+    const value = chosen !== "" && validForSelect ? chosen : (fallback[entry.credential] ?? "")
+    if (value !== "") resolved[entry.credential] = value
+  }
+  return resolved
+}
 
 /** The draft's text as an AWS policy, or what is wrong with it. */
 const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
@@ -144,13 +184,15 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
     }
     return run(async () => {
       const result = await postJson("/api/policy/review", { gate: "aws", base: inForce.version, policy: policy.success }, GateReview)
-      send({ _tag: "Review", review: { text, policy: policy.success, review: result, regions: {}, base: inForce.version } })
+      const regions = initialCheckRegions(inForce.policy, policy.success, inForce.credentialRegions)
+      send({ _tag: "Review", review: { text, policy: policy.success, review: result, regions, base: inForce.version } })
     })
   }
 
   const sign = (review: Review) =>
     handOff(async () => {
-      await signOnVault("/api/policy/drafts", { gate: "aws", base: review.base, policy: review.policy, regions: review.regions })
+      const regions = effectiveCheckRegions(inForce.policy, review.policy, review.regions, inForce.credentialRegions)
+      await signOnVault("/api/policy/drafts", { gate: "aws", base: review.base, policy: review.policy, regions })
       return true
     })
 
@@ -196,6 +238,7 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
         <Hint label="About AWS policy">
           What every agent may do with your AWS credentials. {signed}
         </Hint>
+        <CopyPolicyButton inForce={inForce} />
       </div>
       {step._tag === "Signed" && (
         <OutcomeBanner>
@@ -255,7 +298,8 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
             </Card>
           )}
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (
@@ -345,37 +389,59 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
           }.`}
         >
           <div className="stack">
-            {newEntries(policy, reviewing.review.policy).map((entry) => (
-              <Field
-                key={entry.credential}
-                label={`Region to check ${revealInvisible(entry.credential)} in`}
-                hint={`scro asks AWS STS in this region which account the key pair is in, and refuses the draft unless it is ${entry.account}. Use a region the credential names.`}
-              >
-                {(control) => (
-                  <input
-                    {...control}
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    autoComplete="off"
-                    spellCheck={false}
-                    enterKeyHint="done"
-                    placeholder="us-east-1"
-                    value={reviewing.review.regions[entry.credential] ?? ""}
-                    onChange={(event) =>
-                      send({
-                        _tag: "Review",
-                        review: { ...reviewing.review, regions: { ...reviewing.review.regions, [entry.credential]: event.target.value.trim() } },
-                      })
-                    }
-                  />
-                )}
-              </Field>
-            ))}
+            {newEntries(policy, reviewing.review.policy).map((entry) => {
+              const allowed = inForce.credentialRegions?.[entry.credential] ?? []
+              const chosen = reviewing.review.regions[entry.credential] ?? allowed[0] ?? ""
+              const setRegion = (region: string) =>
+                send({
+                  _tag: "Review",
+                  review: { ...reviewing.review, regions: { ...reviewing.review.regions, [entry.credential]: region } },
+                })
+              return (
+                <Field
+                  key={entry.credential}
+                  label={`Region to check ${revealInvisible(entry.credential)} in`}
+                  hint={`scro asks AWS STS in this region which account the key pair is in, and refuses the draft unless it is ${entry.account}. Use a region the credential names.`}
+                >
+                  {(control) =>
+                    allowed.length > 1 ? (
+                      <select
+                        {...control}
+                        value={chosen}
+                        onChange={(event) => setRegion(event.target.value)}
+                      >
+                        {allowed.map((region) => (
+                          <option key={region} value={region}>
+                            {region}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        {...control}
+                        type="text"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        autoComplete="off"
+                        spellCheck={false}
+                        enterKeyHint="done"
+                        placeholder={allowed[0] ?? "AWS region"}
+                        value={chosen}
+                        onChange={(event) => setRegion(event.target.value.trim())}
+                      />
+                    )
+                  }
+                </Field>
+              )
+            })}
             <ChangesAndSign
               lines={gateChangeLines(reviewing.review.review)}
               loosens={reviewing.review.review.loosens}
               ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+              shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+              shadowedRules={reviewing.review.review.shadowedRules ?? []}
+              empty={gateEmptyMessage("AWS", inForce.version, reviewing.review.review)}
+              allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
               busy={busy}
               opening={opening}
               signLabel="Sign on the vault page"

@@ -11,6 +11,7 @@ type API string
 
 const (
 	APIVertex          API = "aiplatform"
+	APISpeech          API = "speech"
 	APIStorage         API = "storage"
 	APIIAM             API = "iam"
 	APIResourceManager API = "cloudresourcemanager"
@@ -19,6 +20,11 @@ const (
 // TokenHost is the host of Google's token endpoint. The proxy process answers
 // it itself and forwards nothing (docs/design/google-cloud.md §2.3).
 const TokenHost = "oauth2.googleapis.com"
+
+// SearchConsoleHost is the host of the Google Search Console API. Kept apart
+// from the Google host table (gate gcp) so a Search Console service account or
+// OAuth root cannot reach Cloud Storage, IAM, or Vertex AI.
+const SearchConsoleHost = "searchconsole.googleapis.com"
 
 // LocationPattern is {l}: a Google Cloud location as a Vertex AI host names
 // it, such as us-central1, europe-west4 or northamerica-northeast1, or the
@@ -53,6 +59,8 @@ func Lookup(host string) (Row, bool) {
 	switch label {
 	case "aiplatform":
 		return Row{API: APIVertex}, true
+	case "speech":
+		return Row{API: APISpeech}, true
 	case "storage":
 		return Row{API: APIStorage}, true
 	case "iam":
@@ -63,12 +71,28 @@ func Lookup(host string) (Row, bool) {
 	if l, ok := strings.CutSuffix(label, "-aiplatform"); ok && locationPattern.MatchString(l) {
 		return Row{API: APIVertex, Location: l}, true
 	}
+	if l, ok := strings.CutSuffix(label, "-speech"); ok && locationPattern.MatchString(l) {
+		return Row{API: APISpeech, Location: l}, true
+	}
 	return Row{}, false
+}
+
+// IsGoogleAPIsHost reports whether host, a lowercase host name with no port or
+// with port 443, is a subdomain of googleapis.com.
+func IsGoogleAPIsHost(host string) bool {
+	name := strings.TrimSuffix(host, ":443")
+	label, ok := strings.CutSuffix(name, ".googleapis.com")
+	return ok && label != "" && !strings.HasPrefix(label, ".") && !strings.HasSuffix(label, ".") && !strings.Contains(label, "..") && !strings.Contains(label, ":")
 }
 
 // IsToken reports whether host is TokenHost.
 func IsToken(host string) bool {
 	return strings.TrimSuffix(host, ":443") == TokenHost
+}
+
+// IsSearchConsole reports whether host is SearchConsoleHost.
+func IsSearchConsole(host string) bool {
+	return strings.TrimSuffix(host, ":443") == SearchConsoleHost
 }
 
 // mintGuarded lists, per API, the path prefix whose answers the mint guard

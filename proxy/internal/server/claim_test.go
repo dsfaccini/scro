@@ -73,7 +73,11 @@ func (f *claimFixture) start() func() {
 	}
 	f.fetch = "http://" + addrs.Fetch.String()
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(f.cfg.DataDir, hostedClaimSocket))
+		sockPath := f.cfg.HostedClaimSocketPath
+		if sockPath == "" {
+			sockPath = filepath.Join(f.cfg.DataDir, hostedClaimSocket)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
 	}}
 	f.local = &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	stop := sync.OnceFunc(func() {
@@ -459,5 +463,127 @@ func TestHostedClaimShutdownKeepsWriterFence(t *testing.T) {
 				f.receipt("rotate", next, "committed", 2, "active")
 			}
 		})
+	}
+}
+
+func TestListenHostedClaimsOverridePath(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	df, err := os.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { df.Close() })
+
+	// Relative and root-like paths fail closed.
+	for _, bad := range []string{"claim.sock", "/", "/run/scro-claim/"} {
+		if _, err := listenHostedClaims(df, bad); err == nil {
+			t.Fatalf("expected error for invalid socket path %q", bad)
+		}
+	}
+
+	base := t.TempDir()
+	sockDir := filepath.Join(base, "run-scro-claim")
+	if err := os.Mkdir(sockDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// Go's Mkdir applies umask; set exact mode explicitly.
+	if err := os.Chmod(sockDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "claim.sock")
+
+	// Wrong parent directory modes fail closed.
+	for _, perm := range []os.FileMode{0o700, 0o755, 0o770, 0o777} {
+		if err := os.Chmod(sockDir, perm); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := listenHostedClaims(df, sockPath); err == nil {
+			t.Fatalf("expected error for parent dir mode %04o", perm)
+		}
+	}
+	if err := os.Chmod(sockDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked parent directory fails closed.
+	symDir := filepath.Join(base, "sym-dir")
+	if err := os.Symlink(sockDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenHostedClaims(df, filepath.Join(symDir, "claim.sock")); err == nil {
+		t.Fatal("expected error for symlinked parent directory")
+	}
+
+	// Regular file or symlink at socket path fails closed.
+	if err := os.WriteFile(sockPath, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenHostedClaims(df, sockPath); err == nil {
+		t.Fatal("expected error when regular file occupies socket path")
+	}
+	if err := os.Remove(sockPath); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "target")
+	if err := os.WriteFile(target, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, sockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenHostedClaims(df, sockPath); err == nil {
+		t.Fatal("expected error when symlink occupies socket path")
+	}
+	if err := os.Remove(sockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Happy path creates socket with mode 0660 and replaces a stale socket.
+	// Also confirm setgid (2750) parent dirs are accepted so group ownership inherits.
+	if err := os.Chmod(sockDir, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := listenHostedClaims(df, sockPath)
+	if err != nil {
+		t.Fatalf("listenHostedClaims override failed: %v", err)
+	}
+	info, err := os.Lstat(sockPath)
+	if err != nil || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0o660 {
+		ln.Close()
+		t.Fatalf("override socket info=%v err=%v, want socket mode 0660", info, err)
+	}
+	ln.Close()
+
+	// Create a stale socket file left on disk and confirm rebind works.
+	stale, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close()
+	ln2, err := listenHostedClaims(df, sockPath)
+	if err != nil {
+		t.Fatalf("rebind over stale socket failed: %v", err)
+	}
+	ln2.Close()
+
+	// End-to-end hosted server serves /v1/claim on override path while keeping DataDir untouched.
+	create := fixtureClaim("0123456789ABCDEF0123456789", "create", time.Now().Add(time.Hour))
+	cfg := testConfig(t)
+	cfg.HostedClaim, cfg.HostedClaimSocket, cfg.HostedClaimSocketPath = &create, true, sockPath
+	f := &claimFixture{t: t, cfg: cfg}
+	f.start()
+	if _, err := os.Lstat(filepath.Join(cfg.DataDir, hostedClaimSocket)); !os.IsNotExist(err) {
+		t.Fatalf("expected no claim.sock inside DataDir when override path is set, err=%v", err)
+	}
+	info, err = os.Lstat(sockPath)
+	if err != nil || info.Mode().Perm() != 0o660 {
+		t.Fatalf("served override socket info=%v err=%v, want mode 0660", info, err)
+	}
+	if reply := f.call("GET", "/v1/claim", nil, http.StatusOK); reply["ready"] != true {
+		t.Fatalf("unexpected /v1/claim reply: %v", reply)
 	}
 }

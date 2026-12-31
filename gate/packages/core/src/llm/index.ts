@@ -78,6 +78,8 @@ export {
   type LlmRuleFacts,
   llmRuleFacts,
   llmRuleText,
+  llmShadowedAddedRules,
+  llmShadowWarnings,
   llmSpecificity,
   llmDefaultPolicy,
   matchLlmFacts,
@@ -132,4 +134,4 @@ export {
   llmStopAskingDrafts,
   type LlmStopAskingReach,
 } from "./stop-asking"
-export { llmReachWords } from "./reach-words"
+export { llmReachChips, llmReachWords } from "./reach-words"

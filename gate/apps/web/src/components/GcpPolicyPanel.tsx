@@ -1,10 +1,16 @@
 import type { ReactNode } from "react"
-import { gcpPayloadVisibilityOf, GcpPolicy, type GcpRule, gcpRuleText } from "@scro/core/gcp"
-import { gcpRuleLoopholes } from "../lib/policy-view"
+import { gcpPayloadVisibilityOf, GcpPolicy, gcpPolicyRules, type GcpRule, gcpRuleText } from "@scro/core/gcp"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
 
-const gcp: JsonPolicyGate<GcpRule, GcpPolicy> = { gate: "gcp", name: "Google Cloud", policy: GcpPolicy, ruleText: gcpRuleText, ruleLoopholes: gcpRuleLoopholes }
+const gcp: JsonPolicyGate<GcpRule, GcpPolicy> = {
+  gate: "gcp",
+  name: "Google Cloud",
+  policy: GcpPolicy,
+  ruleText: gcpRuleText,
+  ruleLoopholes: (rule) => ruleLoopholesWith(gcpPolicyRules, rule),
+}
 
 const gcpVisibilityOptions: ReadonlyArray<PayloadVisibilityOption> = [
   {

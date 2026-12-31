@@ -25,7 +25,8 @@ Pick the tailnet when every device that needs scro can run Tailscale and you
 want no port open to the internet. Pick public ports otherwise.
 
 Both guides use the host kit, `deploy/host/scro-host`: one command hardens a
-fresh Ubuntu 24.04 VM, installs Docker, writes `deploy/.env` and starts scro.
+fresh Ubuntu 24.04 VM, installs Docker, writes `deploy/.env` and starts scro
+from the release's published images.
 It installs on a VM made with the kit's user data, or on one already running,
 such as a rebuild.
 For a manual install on another Linux, [use base Compose on its own for an
@@ -61,7 +62,11 @@ Other ways to run it:
 - Two DNS names for the VM: the UI origin, such as `scro.example.com`, and the
   vault host, such as `vault.example.com`, whose name is every passkey's RP
   ID. They differ, and the UI host is not below the vault host.
-- A scro checkout to copy onto the VM.
+- A release's deploy bundle, `scro-deploy-<tag>.tar.gz` on its
+  [GitHub release](https://github.com/dsfaccini/scro/releases), from v0.14.0
+  on. Each guide downloads it and checks its SHA-256 (`vm.md`, step 3). You
+  need neither git nor a checkout, except on Railway without the template or
+  to build from source (`vm.md`, "Build from source").
 - The approver device: a phone, or one of your own machines ("Where the
   passkeys live"), with passkeys that support PRF. Never an agent factory.
 - A GitHub fine-grained token per owner (`docs/getting-started.md`, "The
@@ -105,6 +110,28 @@ docs.
   cannot turn its notices on, and the gate process sends nothing to a push
   relay. Web Push and ntfy work either way.
 <!-- /repo-only -->
+
+## Usage counts
+
+scro sends no telemetry today: no build holds an address to send it to.
+Counting is off by default too, and optional.
+
+- `sudo scro-host set-telemetry local` makes the gate process count and write
+  each week's report to `/data/telemetry.jsonl` in its data volume. The first
+  report comes in the install's second week. `sudo scro-host telemetry` shows
+  the setting, each week's outcome and the latest report.
+- `sudo scro-host set-telemetry off` stops it and deletes the install id and
+  the week's counts. The log stays.
+- `ask` and `on` are for a later release that sends the report. Today both
+  only write the log: `ask` once a person taps **Send** on the overview, and
+  `on` once a browser outside the EU signs in, or a person in the EU taps
+  **Send**.
+- Without the host kit, set `SCRO_GATE_TELEMETRY` to the same values: in
+  `deploy/.env`, with `gate/deploy/fly/deploy.sh --telemetry`, or in the gate
+  service's variables on Railway.
+
+A report never holds a secret, an address, or the name of a repo, an owner, a
+host or a person. `docs/design/telemetry.md` §2 lists every value it may hold.
 
 ## What install hardens
 
@@ -203,7 +230,7 @@ agent can give you each command to paste; read it before you run it.
 3. **New secrets.** `sudo scro-host reset` writes `deploy/.env` again from
    install's settings with a new seam secret, deletes every volume, so the
    proxy CA, the TLS keys and the setup code are new and the databases empty,
-   and builds scro's images again. It refuses while `deploy/compose.local.yml`
+   and pulls scro's images again. It refuses while `deploy/compose.local.yml`
    exists. In the tailnet model, then give the new DNS token to
    `sudo scro-host set-dns-token`. `sudo scro-host check` then lists only your
    key and your session.

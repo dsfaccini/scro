@@ -1,6 +1,6 @@
 # Migrating logins: design
 
-Status: design for the product owner, backlog item 5 (`docs/backlog.md`).
+Status: design for the product owner.
 Claude Code's part is decided and built (§5, "Decided for Claude Code"); the
 rest is not. Facts were checked on 2026-11-25 against the sources linked in
 §3, and Claude Code's again on 2026-12-10. §7 lists what is unverified.

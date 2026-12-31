@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, operationSentence, revealInvisible } from "@scro/core"
+import { approvalSchemas, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, revealInvisible, shownName } from "@scro/core"
 import {
   azureActions,
   applyAzureEdits,
@@ -18,6 +18,8 @@ import {
   azureEditGuide,
   azureEditsWithoutEffect,
   azureEditText,
+  azureShadowedAddedRules,
+  azureShadowWarnings,
   type AzureGateTypes,
   azureGrantContains,
   azureGrantOffer,
@@ -34,19 +36,24 @@ import {
   azurePolicyEnds,
   AzureProposalChange,
   azureResourceText,
+  azureResourceTypeName,
+  type AzureRule,
   azureRuleChip,
   azureRuleReach,
   azureScopeAxesFor,
+  azurePolicyRules,
   azureStopAskingDrafts,
+  azureTargetLabels,
   parseAzureIntent,
   azurePresenter,
+  azureReachChips,
   azureReachWords,
 } from "@scro/core/azure"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortAnySentence, shortOperationSentence } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { azureRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -68,20 +75,57 @@ export const azureStores = {
   proposals: makeProposalStore(azureGateId, { policy: policyJson, edits: editsJson }),
 }
 
+const lookedUpSubscriptionName = (intent: AzureIntent, id: string | undefined): string | undefined => {
+  if (id === undefined) return undefined
+  const value = intent.facts.find((f) => f.key === `azure:subscription:${id}`)?.value
+  return value !== undefined && value !== "" && !value.startsWith("not looked up:") ? value : undefined
+}
+
+const lookedUpRoleName = (intent: AzureIntent, id: string | undefined): string | undefined => {
+  if (id === undefined) return undefined
+  const value = intent.facts.find((f) => f.key === `azure:role:${id}`)?.value
+  return value !== undefined && value !== "" ? value : undefined
+}
+
+const grantPlace = (
+  place: AzureGrantScope["place"],
+  options: { readonly includeSubscription: boolean; readonly subscriptionLabel?: string },
+): string => {
+  if (place.vault !== undefined) return `vault ${place.vault}`
+  const sub = options.includeSubscription && place.subscription !== undefined ? (options.subscriptionLabel ?? place.subscription) : undefined
+  if (place.resourceGroup !== undefined) {
+    return sub === undefined ? `resource group ${place.resourceGroup}` : `resource group ${place.resourceGroup} of subscription ${sub}`
+  }
+  if (sub !== undefined) return `subscription ${sub}`
+  return place.subscription === undefined ? "" : "this subscription"
+}
+
 /** What an Azure grant acts on, with the place it is in. */
-const grantTarget = (scope: AzureGrantScope): string => {
-  const { subscription, resourceGroup, vault } = scope.place
-  const place =
-    vault !== undefined
-      ? ` in vault ${vault}`
-      : `${resourceGroup === undefined ? "" : ` in resource group ${resourceGroup}`}${subscription === undefined ? "" : ` of subscription ${subscription}`}`
-  const resource = scope.width === "anyInGroup" ? "anything" : scope.resource === undefined ? "any resource of its type" : azureResourceText(scope.resource, false)
-  return `${resource}${place}`
+const grantTarget = (
+  scope: AzureGrantScope,
+  options: { readonly rbacOperation?: string; readonly includeSubscription?: boolean; readonly subscriptionLabel?: string } = {},
+): string => {
+  const place = grantPlace(scope.place, {
+    includeSubscription: options.includeSubscription ?? true,
+    ...(options.subscriptionLabel === undefined ? {} : { subscriptionLabel: options.subscriptionLabel }),
+  })
+  const resource =
+    scope.width === "anyInGroup"
+      ? "anything"
+      : scope.resource === undefined
+        ? `any ${azureResourceTypeName(options.rbacOperation ?? scope.rbacOperation)}`
+        : scope.resource === ""
+          ? ""
+          : azureResourceText(scope.resource, false)
+  if (resource === "") return place
+  return place === "" ? resource : `${resource} in ${place}`
 }
 
 /** What an Azure grant covers in one line. */
-export const azureGrantText = (scope: AzureGrantScope): string =>
-  revealInvisible(`${scope.action} (${scope.rbacOperation ?? "any operation"}) on ${grantTarget(scope)}`)
+export const azureGrantText = (scope: AzureGrantScope): string => {
+  const target = grantTarget(scope, { includeSubscription: true })
+  return revealInvisible(`${scope.action} (${scope.rbacOperation ?? "any operation"})${target === "" ? "" : ` on ${target}`}`)
+}
 
 const isAzureWidth = Schema.is(AzureGrantWidth)
 
@@ -99,19 +143,50 @@ const azureWidthChip = (width: AzureGrantWidth): string => {
 /** The operation's last words, without its namespace: `storageAccounts/listKeys`. */
 const shortOperation = (rbacOperation: string): string => rbacOperation.replace(/\/action$/, "").split("/").slice(-2).join("/")
 
+const targetChip = (tone: EntityChip["tone"], label: string, text: string | undefined): ReadonlyArray<EntityChip> =>
+  text === undefined || text === "" || text === "(none)" || text === "(unknown)" ? [] : [{ tone, label, text }]
+
 /** Scro-verified target chips for Azure approvals (D29). */
-export const azureTargetChips = (intent: AzureIntent) => {
+export const azureTargetChips = (intent: AzureIntent): ReadonlyArray<EntityChip> => {
   const action = azureAskedAction(intent)
   if (action === undefined) return []
-  const { subscription, resourceGroup, vault } = action.targets
-  return entityChipsFromAxes(azureScopeAxesFor(action.targets), { subscription, resourceGroup, vault, operation: shortOperation(action.rbacOperation) })
+  const { subscription, resourceGroup, vault, role, principal } = action.targets
+  const subscriptionText = lookedUpSubscriptionName(intent, subscription) ?? subscription
+  const roleText = lookedUpRoleName(intent, role) ?? role
+  const base = entityChipsFromAxes(azureScopeAxesFor(action.targets), {
+    subscription: subscriptionText,
+    resourceGroup,
+    vault,
+    operation: shortOperation(action.rbacOperation),
+  })
+  const opIdx = base.findIndex((c) => c.tone === "c")
+  const beforeOp = opIdx < 0 ? base : base.slice(0, opIdx)
+  const fromOp = opIdx < 0 ? [] : base.slice(opIdx)
+  const extras: ReadonlyArray<EntityChip> =
+    vault !== undefined
+      ? targetChip("b", "Resource", action.resource)
+      : [
+          ...targetChip("a", "Resource", action.resource),
+          ...targetChip("a", azureTargetLabels.role, roleText),
+          ...targetChip("b", azureTargetLabels.principal, principal),
+        ]
+  return [...beforeOp, ...extras, ...fromOp]
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
 /** The asked action in words, for the approval sentence. */
 const operationIn = (intent: AzureIntent) => {
   const action = azureAskedAction(intent)
-  return action === undefined ? undefined : operationOf(action, azurePresenter.approval(intent), azureIntentSummary(intent), azureReachWords)
+  if (action === undefined) return undefined
+  const words = operationOf(action, azurePresenter.approval(intent), azureIntentSummary(intent), azureReachWords)
+  if (words === undefined) return undefined
+  if (action.targets.vault === undefined && action.targets.resourceGroup === undefined && action.targets.subscription !== undefined) {
+    const sub = action.targets.subscription
+    const subName = lookedUpSubscriptionName(intent, sub)
+    const label = subName === undefined ? "this subscription" : `subscription ${shownName(subName)}`
+    return { ...words, target: words.target.replace(`subscription ${sub}`, label) }
+  }
+  return words
 }
 
 /** The approval sentence of the request: its operation on its target. */
@@ -120,35 +195,75 @@ const requestSentence = (intent: AzureIntent) => {
   return operation === undefined ? undefined : operationSentence(operation)
 }
 
+const draftTarget = (rule: AzureRule, subscriptionName: string | undefined): string => {
+  const place =
+    rule.vault !== undefined
+      ? `vault ${rule.vault}`
+      : rule.resourceGroup !== undefined
+        ? `resource group ${rule.resourceGroup}`
+        : rule.subscription !== undefined
+          ? subscriptionName === undefined
+            ? "this subscription"
+            : `subscription ${shownName(subscriptionName)}`
+          : ""
+  const resource = rule.resource ?? "anything"
+  return place === "" ? resource : `${resource} in ${place}`
+}
+
 const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
   const action = azureAskedAction(intent)
   if (action === undefined) return null
   const operation = operationIn(intent)
+  const subName = lookedUpSubscriptionName(intent, action.targets.subscription)
+  const subscriptionLabel = subName === undefined ? undefined : shownName(subName)
   return gateApprovalOptions({
     agentId: intent.agentId,
     action: action.action,
     phrase: azureReachWords[action.action],
     offer: azureGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: azureActions[action.action].capReason,
     width: (width) => {
       if (!isAzureWidth(width)) return undefined
       const scope = azureGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
       if (scope === undefined) return undefined
-      return { chip: azureWidthChip(width), reach: `do ${azureGrantText(scope)}`,
-        ...(operation === undefined
-          ? {}
-          : { parts: operationSentence(operation, { any: scope.rbacOperation === undefined, ...(width === "exact" ? {} : { target: grantTarget(scope) }) }) }),
-        ...(width === "exact" ? {} : { tone: "warning" as const }) }
+      const built =
+        operation === undefined
+          ? undefined
+          : shortOperationSentence(operation, azureReachChips[action.action], {
+              any: scope.rbacOperation === undefined,
+              ...(width === "exact"
+                ? {}
+                : {
+                    target: grantTarget(scope, {
+                      rbacOperation: action.rbacOperation,
+                      includeSubscription: false,
+                      ...(subscriptionLabel === undefined ? {} : { subscriptionLabel }),
+                    }),
+                  }),
+            })
+      return {
+        chip: azureWidthChip(width),
+        reach: `do ${azureGrantText(scope)}`,
+        ...(built === undefined ? {} : { parts: built.parts }),
+        ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
+        ...(width === "exact" ? {} : { tone: "warning" as const }),
+      }
     },
     preselected: undefined,
     scopeAxes: azureScopeAxesFor(action.targets),
-    drafts: azureStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: draft.reach === "resource" ? azureRuleChip(draft.rule) : `whole ${azureRuleChip(draft.rule)}`,
-      may: azureRuleReach(draft.rule),
-      anyOf: draft.anyOf,
-      highImpact: azureAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: azureStopAskingDrafts(policy, intent).map((draft) => {
+      const builtDraft = shortAnySentence(action.action, azureReachWords[action.action], azureReachChips[action.action], draftTarget(draft.rule, subName))
+      return {
+        reach: draft.reach,
+        chip: draft.reach === "resource" ? azureRuleChip(draft.rule) : `whole ${azureRuleChip(draft.rule)}`,
+        may: azureRuleReach(draft.rule),
+        parts: builtDraft.parts,
+        ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
+        anyOf: draft.anyOf,
+        highImpact: azureAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 
@@ -201,8 +316,11 @@ export const azurePolicyPages: PolicyPages<AzureGateTypes> = {
   editsSchema: AzureProposalChange,
   editsJson,
   applyEdits: applyAzureEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: azureEditText,
-  ruleLoopholes: azureRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(azurePolicyRules, rule),
+  shadowWarnings: azureShadowWarnings,
+  shadowedAddedRules: azureShadowedAddedRules,
   changeNamesGate: true,
   // An Azure policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => azureDefaultPolicy,

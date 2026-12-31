@@ -27,6 +27,7 @@
  */
 import { Result, Schema } from "effect"
 import { ActionName, ConditionKey } from "./actions"
+import { diffCanonicalRules, diffGrantCaps, grantDurationsUnchanged, sameCanonical } from "../lower-policy"
 import {
   type ApplicableEditsOf,
   applicableEditsWith,
@@ -43,10 +44,12 @@ import {
   chatopsKey,
   ChatopsMatch,
   chatopsMatchOf,
+  chatopsWordReposOf,
   defaultBranchToken,
   GrantCapOverride,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   Policy,
   Rule,
 } from "./policy"
@@ -60,6 +63,7 @@ export {
   ProposalOpen,
   ProposalRejected,
   ProposalState,
+  ProposalWithdrawn,
   proposalTransition,
   StaleProposal,
 } from "../proposal"
@@ -185,6 +189,7 @@ export const conditionTokens: ReadonlyArray<ConditionToken> = [
   { token: defaultBranchToken, conditions: ["base", "branch", "ref"], meaning: "the repo's default branch" },
   { token: gateLabelToken, conditions: ["label"], meaning: "any of the policy's gate labels" },
   { token: botAuthorToken, conditions: ["author"], meaning: "any GitHub App's account, name[bot]" },
+  { token: selfAuthorToken, conditions: ["author"], meaning: "the vaulted GitHub account" },
 ]
 
 /** What an agent proposes: 1 to 50 edits, applied in order. */
@@ -206,6 +211,12 @@ const canonicalText = (value: object): string | null => {
 const sameJson = (a: object, b: object): boolean => {
   const x = canonicalText(a)
   return x !== null && x === canonicalText(b)
+}
+
+const sameWordRepos = (a: Pick<ChatopsCommand, "wordRepos">, b: Pick<ChatopsCommand, "wordRepos">): boolean => {
+  const x = [...chatopsWordReposOf(a)].sort()
+  const y = [...chatopsWordReposOf(b)].sort()
+  return x.length === y.length && x.every((repo, i) => repo === y[i])
 }
 
 interface Draft {
@@ -253,9 +264,14 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const same = (c: ChatopsCommand) => chatopsKey(c.command) === command
       const index = draft.chatops.findIndex(same)
       const known = draft.chatops[index]
-      // A `word` command added again to match anywhere, as chatops discovery offers it, matches
-      // anywhere in place and keeps its action, so the edit only tightens (C187).
-      if (known !== undefined && chatopsMatchOf(known) === "word" && chatopsMatchOf(edit.chatops) === "anywhere") {
+      // A `word` or repo-scoped command added again to match anywhere, as chatops discovery
+      // offers it, matches anywhere in place and keeps its action, so the edit only tightens (C187).
+      if (
+        known !== undefined &&
+        (chatopsMatchOf(known) === "word" || chatopsWordReposOf(known).length > 0) &&
+        chatopsMatchOf(edit.chatops) === "anywhere" &&
+        chatopsWordReposOf(edit.chatops).length === 0
+      ) {
         draft.chatops[index] = { command: known.command, action: known.action }
         return undefined
       }
@@ -266,7 +282,7 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const match = chatopsMatchOf(edit.chatops)
       return remove(
         draft.chatops,
-        (c) => c.command === command && c.action === action && chatopsMatchOf(c) === match,
+        (c) => c.command === command && c.action === action && chatopsMatchOf(c) === match && sameWordRepos(c, edit.chatops),
         `chatops command ${command}`,
       )
     }
@@ -276,7 +292,13 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const known = draft.chatops[index]
       if (known === undefined) return `chatops command ${command} is not in the policy`
       if (chatopsMatchOf(known) === edit.match) return `chatops command ${command} already matches ${edit.match}`
-      draft.chatops[index] = { command: known.command, action: known.action, ...(edit.match === "word" ? { match: edit.match } : {}) }
+      const wordRepos = chatopsWordReposOf(known)
+      draft.chatops[index] = {
+        command: known.command,
+        action: known.action,
+        ...(edit.match === "word" ? { match: edit.match } : {}),
+        ...(wordRepos.length === 0 ? {} : { wordRepos }),
+      }
       return undefined
     }
     case "SetGrantCap": {
@@ -315,14 +337,15 @@ export const applyEdits = (
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
-  // Edits never touch owner credential mappings; SetReadCredential updates readCredential only.
-  const { credentials } = policy
+  // Edits never touch owner credential mappings or grant durations; SetReadCredential updates readCredential only.
+  const { credentials, grantDurations } = policy
   const { mergeLabels, readCredential, ...lists } = draft
   return Result.mapError(
     Schema.decodeUnknownResult(Policy)({
       ...lists,
       ...(policy.mergeLabels === undefined && mergeLabels.length === 0 ? {} : { mergeLabels }),
       ...(credentials === undefined ? {} : { credentials }),
+      ...(grantDurations === undefined ? {} : { grantDurations }),
       ...(readCredential === undefined ? {} : { readCredential }),
     }),
     (error) => new EditConflict({ edit: null, message: error.message }),
@@ -348,3 +371,138 @@ export type ApplicableEdits = ApplicableEditsOf<Policy>
  */
 export const applicableEdits = (policy: Policy, edits: ReadonlyArray<PolicyEdit>): ApplicableEdits =>
   applicableEditsWith(applyEdits, policy, edits)
+
+const diffUniqueStrings = <E>(
+  base: ReadonlyArray<string>,
+  desired: ReadonlyArray<string>,
+  what: string,
+  makeRemove: (value: string) => E,
+  makeAdd: (value: string) => E,
+): Result.Result<ReadonlyArray<E>, string> => {
+  const baseSet = new Set(base)
+  const desiredSet = new Set<string>()
+  for (const item of desired) {
+    if (desiredSet.has(item)) {
+      return Result.fail(`Duplicate ${what} ${item} in desired policy cannot be represented by proposal edits`)
+    }
+    desiredSet.add(item)
+  }
+  const edits: Array<E> = []
+  for (const item of base) {
+    if (!desiredSet.has(item)) edits.push(makeRemove(item))
+  }
+  for (const item of desired) {
+    if (!baseSet.has(item)) edits.push(makeAdd(item))
+  }
+  return Result.succeed(edits)
+}
+
+/**
+ * Lowers a desired GitHub policy against `base` into typed `PolicyEdit`s.
+ * Refuses changes that no GitHub proposal edit can represent (such as owner
+ * `credentials` mappings or unsetting `readCredential`).
+ */
+export const lowerGitHubDesiredPolicy = (base: Policy, desired: Policy): Result.Result<ReadonlyArray<PolicyEdit>, string> => {
+  if (!sameCanonical(base.credentials ?? [], desired.credentials ?? [])) {
+    return Result.fail("GitHub credential map changes (credentials) cannot be represented by policy proposal edits")
+  }
+  if (base.readCredential !== undefined && desired.readCredential === undefined) {
+    return Result.fail("Removing readCredential cannot be represented by policy proposal edits")
+  }
+  const durations = grantDurationsUnchanged(base, desired)
+  if (!sameCanonical(durations.base, durations.desired)) return Result.fail(durations.message)
+
+  const ruleEdits = diffCanonicalRules(base.rules, desired.rules)
+  if (Result.isFailure(ruleEdits)) return Result.fail(ruleEdits.failure)
+
+  const ownerEdits = diffUniqueStrings<PolicyEdit>(
+    base.owners,
+    desired.owners,
+    "owner",
+    (owner) => ({ _tag: "RemoveOwner", owner }),
+    (owner) => ({ _tag: "AddOwner", owner }),
+  )
+  if (Result.isFailure(ownerEdits)) return Result.fail(ownerEdits.failure)
+
+  const gateLabelEdits = diffUniqueStrings<PolicyEdit>(
+    base.gateLabels,
+    desired.gateLabels,
+    "gate label",
+    (label) => ({ _tag: "RemoveGateLabel", label }),
+    (label) => ({ _tag: "AddGateLabel", label }),
+  )
+  if (Result.isFailure(gateLabelEdits)) return Result.fail(gateLabelEdits.failure)
+
+  const mergeLabelEdits = diffUniqueStrings<PolicyEdit>(
+    base.mergeLabels ?? [],
+    desired.mergeLabels ?? [],
+    "merge label",
+    (label) => ({ _tag: "RemoveMergeLabel", label }),
+    (label) => ({ _tag: "AddMergeLabel", label }),
+  )
+  if (Result.isFailure(mergeLabelEdits)) return Result.fail(mergeLabelEdits.failure)
+
+  const baseChatops = new Map<string, ChatopsCommand>()
+  for (const entry of base.chatops) baseChatops.set(chatopsKey(entry.command), entry)
+  const desiredChatops = new Map<string, ChatopsCommand>()
+  for (const entry of desired.chatops) {
+    const key = chatopsKey(entry.command)
+    if (desiredChatops.has(key)) {
+      return Result.fail(`Duplicate chatops command ${key} in desired policy cannot be represented by proposal edits`)
+    }
+    desiredChatops.set(key, entry)
+  }
+
+  const chatopsEdits: Array<PolicyEdit> = []
+  for (const entry of base.chatops) {
+    const key = chatopsKey(entry.command)
+    const next = desiredChatops.get(key)
+    if (next === undefined) {
+      chatopsEdits.push({ _tag: "RemoveChatopsCommand", chatops: entry })
+    } else if (!sameWordRepos(entry, next)) {
+      return Result.fail(
+        `Chatops per-repo whole-word scopes (wordRepos) for ${entry.command} cannot be represented by policy proposal edits; change them on the policy page`,
+      )
+    } else if (entry.command === next.command && entry.action === next.action) {
+      if (chatopsMatchOf(entry) !== chatopsMatchOf(next)) {
+        chatopsEdits.push({ _tag: "SetChatopsMatch", command: entry.command, match: chatopsMatchOf(next) })
+      }
+    } else {
+      chatopsEdits.push({ _tag: "RemoveChatopsCommand", chatops: entry })
+      chatopsEdits.push({ _tag: "AddChatopsCommand", chatops: next })
+    }
+  }
+  for (const entry of desired.chatops) {
+    const key = chatopsKey(entry.command)
+    if (!baseChatops.has(key)) {
+      if (chatopsWordReposOf(entry).length > 0) {
+        return Result.fail(
+          `Chatops per-repo whole-word scopes (wordRepos) for ${entry.command} cannot be represented by policy proposal edits; change them on the policy page`,
+        )
+      }
+      chatopsEdits.push({ _tag: "AddChatopsCommand", chatops: entry })
+    }
+  }
+
+  const capEdits = diffGrantCaps(base.grantCaps, desired.grantCaps)
+  if (Result.isFailure(capEdits)) return Result.fail(capEdits.failure)
+
+  const readCredentialEdits: Array<PolicyEdit> =
+    desired.readCredential !== undefined && desired.readCredential !== base.readCredential
+      ? [{ _tag: "SetReadCredential", credential: desired.readCredential }]
+      : []
+
+  const edits: ReadonlyArray<PolicyEdit> = [
+    ...ruleEdits.success,
+    ...ownerEdits.success,
+    ...gateLabelEdits.success,
+    ...mergeLabelEdits.success,
+    ...chatopsEdits,
+    ...capEdits.success,
+    ...readCredentialEdits,
+  ]
+  if (edits.length === 0) {
+    return Result.fail("Desired policy makes no changes to the base policy")
+  }
+  return Result.succeed(edits)
+}

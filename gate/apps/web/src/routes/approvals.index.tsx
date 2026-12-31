@@ -6,7 +6,8 @@ import { DecidedLine } from "../components/DecidedLine"
 import { LiftStatus, useLift } from "../components/Lift"
 import { AllowedSection, BlockedSection, useViewed, WaitingSection } from "../components/Now"
 import { Page } from "../components/Page"
-import { ErrorBanner, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { ErrorBanner } from "../components/ui"
 import { ResolveStatus, useResolve } from "../components/Resolve"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { afterSearch } from "../lib/after-decision"
@@ -14,7 +15,7 @@ import { Ok } from "../lib/api"
 import { errorMessage, postJson } from "../lib/client"
 import { type NowAllowed, type NowNo } from "../lib/now-api"
 import { reads, withoutWaiting } from "../lib/reads"
-import { orderWaiting, type WaitingItem } from "../lib/waiting-api"
+import { orderWaiting, waitingId, type WaitingItem } from "../lib/waiting-api"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { type LiftTarget, sameTarget } from "../ui-flows/lift"
 
@@ -96,7 +97,6 @@ function Now() {
   /** A hand-off's read: the waiting list again, which says whether the item still waits. */
   const stillWaiting = useCallback(async (id: string) => (await queries.fetchQuery(reads.waiting)).items.some((item) => item.id === id), [])
   const resolve = useResolve(stillWaiting)
-  const busy = lift.opening || resolve.opening
   const see = useCallback(
     (ids: ReadonlyArray<string>) => {
       const items = (queries.getQueryData(reads.waiting.queryKey)?.items ?? []).filter((item) => ids.includes(item.id))
@@ -111,6 +111,21 @@ function Now() {
     [queries],
   )
   const viewedRef = useViewed(see)
+  const [keepError, setKeepError] = useState<string | null>(null)
+  const [keeping, setKeeping] = useState(false)
+  const busy = lift.opening || resolve.opening || keeping
+  /** Rejects a request to remove a bundle template: its row leaves at once, then the list is read again. */
+  const keepTemplate = (removalId: string) => {
+    setKeepError(null)
+    setKeeping(true)
+    postJson("/api/bundles/removals/reject", { removalId }, Ok).then(
+      () => withoutWaiting(queries, [waitingId.bundleRemove(removalId)]),
+      (cause: unknown) => setKeepError(errorMessage(cause)),
+    ).finally(() => {
+      setKeeping(false)
+      void queries.invalidateQueries({ queryKey: reads.waiting.queryKey })
+    })
+  }
   const reload = () => {
     void queries.invalidateQueries({ queryKey: reads.now.queryKey })
   }
@@ -157,7 +172,8 @@ function Now() {
           <ResolveStatus resolve={resolve.state} onCheck={resolve.check} />
         </div>
         {error && <ErrorBanner>{error}</ErrorBanner>}
-        {!ready && !error && <Loading />}
+        {keepError && <ErrorBanner>{keepError}</ErrorBanner>}
+        {!ready && !error && <Loading page />}
         {now !== null && waiting !== null && ready && (
           <>
             {tab === "waiting" && (
@@ -170,6 +186,7 @@ function Now() {
                 viewed={viewedRef}
                 onResolve={resolve.resolve}
                 onUnfreeze={(freeze) => lift.lift({ _tag: "Freeze", ...freeze })}
+                onKeepTemplate={keepTemplate}
               />
             )}
             {tab === "allowed" && (

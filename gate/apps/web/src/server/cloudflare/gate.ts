@@ -27,6 +27,10 @@ import {
   classifyCloudflareWithLookups,
   coveringCloudflareGrants,
   gatherCloudflareIntent,
+  cloudflareGrantCapFor,
+  cloudflareTeardownCreate,
+  cloudflareTeardownTarget,
+  cloudflareWorkerDimension,
 } from "@scro/core/cloudflare"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -45,10 +49,13 @@ export const cloudflareModule: GateModule<CloudflareGateTypes> = {
   hosts: [cloudflareHost],
   targetKeys: cloudflareTargetKinds,
   rules: cloudflarePolicyRules,
+  observableDimensions: [cloudflareWorkerDimension],
   defaultPolicy: cloudflareDefaultPolicy,
   // §7.5: `cf` aborts an API call after 60 s, so an ask holds 50 s; past it the agent gets the ask refusal,
   // runs scro wait, and sends the request again.
   holdMillis: 50_000,
+  // Only an R2 object put or part on an S3 host streams (§7.8); the classifier refuses any other streamed call.
+  streamedBodies: true,
   retryRequest: cloudflareRetryRequest,
   classify: (call) => classifyCloudflareWithLookups(call),
   unclassified: (call, failure) => ({ status: 403, message: cloudflareUnclassifiedMessage(call, failure) }),
@@ -90,12 +97,18 @@ export const cloudflareGate: ServedGate<CloudflareGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: cloudflareModule.holdMillis,
         summary: cloudflareIntentSummary(record.intent),
         view: cloudflarePresenter.approval(record.intent),
       })
     }),
   // The Cloudflare gate freezes nothing: an `allow` goes out as it is.
   holdBack: () => Effect.succeed(Result.succeed(Effect.void)),
+  teardown: {
+    created: cloudflareTeardownCreate,
+    target: cloudflareTeardownTarget,
+    cap: (policy, { action }) => cloudflareGrantCapFor(policy, action),
+  },
   pages: cloudflareApprovalPages,
   policyPages: cloudflarePolicyPages,
 }

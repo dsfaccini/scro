@@ -8,6 +8,7 @@ import { Context, Duration, Effect, Layer, Option, Redacted, Schedule, Schema, t
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
 import { Sessions } from "./sessions"
+import { countUsage } from "./telemetry/usage"
 
 const Base64UrlText = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/))
 
@@ -81,7 +82,7 @@ export class ProxyPasskeys extends Context.Service<
               )
             : Effect.fail(new PasskeysUnavailable({ detail: `the passkey read answered ${reply.status}` })),
         ),
-        Effect.tapError((error) => Effect.logWarning(`passkey read failed: ${error.detail}`)),
+        Effect.tapError((error) => Effect.logWarning(`passkey read failed: ${error.detail}`).pipe(Effect.andThen(countUsage("seam_failures", "passkeys")))),
       )
       return ProxyPasskeys.of({ list: read })
     }),

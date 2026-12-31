@@ -1,9 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { DenyChoice } from "./ApprovalDecision"
 import { ApprovalScreen, readableApproval } from "./ApprovalScreen"
-import { DecidedLine } from "./DecidedLine"
 import { Page } from "./Page"
 import { LiftStatus, useLift } from "./Lift"
 import { ErrorBanner } from "./ui"
@@ -11,10 +10,10 @@ import { Ok } from "../lib/api"
 import { StopAskingReply } from "../lib/approval-api"
 import { approveGroupOnVault, approveOnVault, errorMessage, postJson, RequestFailed, returnMember, vaultHref } from "../lib/client"
 import { desktopClassHere } from "../lib/device"
-import { cameBackToFinished, markFinished, onReturnToFinished, stepBack } from "../lib/finished-approval"
+import { cameBackToFinished, consumeFinishedReturn, ensurePopTracking, markFinished, onReturnToFinished } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
-import { useApprovalReads, useUiFlow } from "../ui-flows/flow"
+import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 
 /** The address this document loaded, or `null` when the browser does not say. */
@@ -68,10 +67,8 @@ const dropNotificationMark = () => {
  * or at the state the read cache's copy of it leads to. This tab keeps the
  * pick for the approval, so a load of its page opens with it.
  * `moveOn`: the person just decided it elsewhere (`/approvals/<id>/next`).
- * `after`: the approval decided just before, whose outcome the page starts
- * with while this one waits (C217).
  */
-export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; readonly moveOn: boolean; readonly after?: string }) {
+export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly moveOn: boolean }) {
   const queries = useQueryClient()
   // An approval the read cache holds shows at once, as read, while it is read again (C238). After a decision
   // elsewhere (`moveOn`) the page waits for the fresh read: what the cache holds is from before it.
@@ -83,9 +80,18 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       : (approvalFlow.next(loading, { _tag: "Read", detail: cached, readable: readableApproval(cached) }) ?? loading)
   })
   const { state: page, send, peek, root } = useUiFlow(approvalFlow, start)
+  const [readSeq, setReadSeq] = useState(0)
   const [desktop, setDesktop] = useState(false)
   const [endGrantError, setEndGrantError] = useState<string | null>(null)
   const navigate = useNavigate()
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => setDesktop(desktopClassHere()), [])
 
@@ -101,19 +107,19 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     if (pick !== undefined) keepPick(id, pick)
   }, [id, pick])
 
-  // Back or a swipe never lands on an approval the person already decided: the page goes one step further back.
-  const [passing] = useState(() => !openedHere.has(id) && cameBackToFinished(id))
+  // Back or a swipe never lands on an approval the person already decided: replace straight to /approvals with zero flash.
+  const [passing, setPassing] = useState(() => cameBackToFinished(id))
   useEffect(() => {
+    ensurePopTracking()
     const list = () => void navigate({ to: "/approvals", replace: true })
-    let stop = passing ? stepBack(list) : undefined
-    const unlisten = onReturnToFinished(id, () => {
-      stop?.()
-      stop = stepBack(list)
-    })
-    return () => {
-      stop?.()
-      unlisten()
+    if (passing) {
+      consumeFinishedReturn(id)
+      list()
     }
+    return onReturnToFinished(id, () => {
+      setPassing(true)
+      list()
+    })
   }, [id, passing, navigate])
 
   // After the person's decision the page goes on, as their setting says, and leaves no entry to come back to.
@@ -140,7 +146,9 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
 
   const read = useCallback(async () => {
     const detail = await fetchDetail()
-    if (detail !== undefined) send({ _tag: "Read", detail, readable: readableApproval(detail) })
+    if (detail !== undefined && send({ _tag: "Read", detail, readable: readableApproval(detail) })) {
+      setReadSeq((seq) => seq + 1)
+    }
     return detail
   }, [fetchDetail, send])
 
@@ -193,7 +201,12 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       if (pick._tag === "StopAsking") {
         const review = await postJson(
           "/api/approvals/stop-asking",
-          { approvalId: id, reach: pick.reach, ...(pick.machine === undefined ? {} : { machine: pick.machine }) },
+          {
+            approvalId: id,
+            reach: pick.reach,
+            ...(pick.machine === undefined ? {} : { machine: pick.machine }),
+            ...(pick.selected === undefined ? {} : { selected: pick.selected }),
+          },
           StopAskingReply,
         )
         if (review.highImpact || review.standingDenies.length > 0) {
@@ -212,6 +225,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
               ...(pick.uses === undefined ? {} : { uses: pick.uses }),
               ...(pick.audience === undefined ? {} : { audience: pick.audience }),
               ...(pick.prefix === undefined ? {} : { prefix: pick.prefix }),
+              ...(pick.selected === undefined ? {} : { selected: pick.selected }),
             }
           : null
       await postJson("/api/approvals/choose", { approvalId: id, chosen }, Ok)
@@ -247,15 +261,35 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       })
   }
 
-  /** Denies, then reads the outcome; a failed deny reads too, since another device may have decided meanwhile. */
+  /**
+   * Denies, then reads the outcome so the flow moves on with the decided detail
+   * in cache for `DecidedLine`. Keeping the POST separate from the readback
+   * ensures a committed deny never falls back to `DenyFailed` (which lands on
+   * `Decided` instead of `MovingOn`) or stalls on a stale pre-deny read.
+   */
   const denyBy = (call: () => Promise<unknown>) => {
+    const stillDenying = () => mounted.current && peek()._tag === "Denying"
     send({ _tag: "Deny" })
-    call()
-      .then(refreshAfterPending)
-      .catch((cause: unknown) => {
+    call().then(
+      () => {
+        if (!stillDenying()) return
+        void readCommittedDecision({
+          readInitial: refreshAfterPending,
+          readRetry: refresh,
+          shouldContinue: stillDenying,
+          onExhausted: (cause) => {
+            if (!stillDenying()) return
+            send({ _tag: "DenyFailed", message: errorMessage(cause) })
+            check()
+          },
+        })
+      },
+      (cause: unknown) => {
+        if (!stillDenying()) return
         send({ _tag: "DenyFailed", message: errorMessage(cause) })
         check()
-      })
+      },
+    )
   }
   const agentId = page._tag === "Loading" || page._tag === "Failed" ? undefined : page.detail.agentId
   const deny = ({ reason, standing }: DenyChoice) =>
@@ -273,14 +307,14 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     if (agentId !== undefined) lift.lift({ _tag: "Block", agentId, instanceId: blockedInstanceId })
   }
 
-  const waits = page._tag === "Loading" || page._tag === "Deciding" || page._tag === "Unreadable"
+  if (passing) return null
+
   return (
     <Page>
-      {after !== undefined && waits && <DecidedLine id={after} />}
       <div {...lift.root} className="flow">
         <LiftStatus lift={lift.state} onCheck={lift.check} />
       </div>
-      <div {...root} className="flow">
+      <div {...root} data-read-seq={readSeq} className="flow">
         {refreshFailed && page._tag !== "Loading" && page._tag !== "Failed" && page._tag !== "MovingOn" && (
           <ErrorBanner>Couldn’t refresh this approval. Reload to try again.</ErrorBanner>
         )}

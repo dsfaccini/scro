@@ -42,6 +42,7 @@
 import { Schema } from "effect"
 import { fold } from "../fold"
 import { capWithin, fitsCap, GrantCap, tighterCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
@@ -67,7 +68,7 @@ import {
   specificityWith,
 } from "../policy"
 import { ActionName, actionNames, actions, type ConditionKey, type ExclusionKey, exclusionKeys } from "./actions"
-import { type ClassifiedAction, Owner, ownerOf, type TargetKey } from "./classified-action"
+import { type ClassifiedAction, CommentDeleteKind, Owner, ownerOf, RepoName, type TargetKey } from "./classified-action"
 import { CredentialId, CredentialOwner, credentialMapIssue } from "./credentials"
 
 export { capWithin, fitsCap, moreSpecific, tighterCap }
@@ -83,6 +84,8 @@ export const defaultBranchToken = "~DEFAULT_BRANCH"
 export const gateLabelToken = "~GATE_LABEL"
 /** Matches an author that is a GitHub App's account, `name[bot]`. */
 export const botAuthorToken = "~BOT"
+/** Matches an author that is the vaulted GitHub token's account. */
+export const selfAuthorToken = "~SELF"
 
 const RefPattern = Schema.Union([Glob, Schema.Literal(defaultBranchToken)])
 /** A variable name pattern in GitHub's stored spelling: upper-case letters, digits and `_`. */
@@ -90,7 +93,7 @@ const VariablePattern = Glob.check(
   Schema.isPattern(/^(?:\*|[A-Z0-9_]+\*?)$/, { message: "expected an upper-case variable name, a prefix of one with `*`, or `*`" }),
 )
 const LabelPattern = Schema.Union([Glob, Schema.Literal(gateLabelToken)])
-const AuthorPattern = Schema.Union([Glob, Schema.Literal(botAuthorToken)])
+const AuthorPattern = Schema.Union([Glob, Schema.Literal(botAuthorToken), Schema.Literal(selfAuthorToken)])
 /**
  * A bot command is matched exactly, never by prefix or `*` (persona-03 §4):
  * an AI bot reads the whole text, so `review*` would let `review, then
@@ -131,8 +134,10 @@ export const Conditions = Schema.Struct({
   bot: Schema.optionalKey(Glob),
   /** What a `bot.invoke` tells the bot, exactly: `review`. Never matches a text that says more. */
   command: Schema.optionalKey(BotCommandPattern),
-  /** The login of a dismissed review's author, matched ignoring case, or `~BOT` for any GitHub App's account. */
+  /** The login of a dismissed review's or deleted comment's author, matched ignoring case, `~BOT` for any GitHub App's account, or `~SELF` for the vaulted token's account. */
   author: Schema.optionalKey(AuthorPattern),
+  /** For `comment.delete`: `"delete"` for permanent deletion or `"minimize"` for reversible hiding (`minimizeComment`). */
+  kind: Schema.optionalKey(CommentDeleteKind),
   /** `false` matches repos and owners the person did not list (D25). */
   ownerListed: Schema.optionalKey(Schema.Boolean),
   /** Whether a `git.push` drops commits, as a force push does. */
@@ -162,6 +167,7 @@ export const targetConditionKeys = [
   "bot",
   "command",
   "author",
+  "kind",
 ] as const satisfies ReadonlyArray<ConditionKey & keyof Conditions>
 type TargetConditionKey = (typeof targetConditionKeys)[number]
 
@@ -202,12 +208,24 @@ export type GrantCapOverride = typeof GrantCapOverride.Type
 export const ChatopsMatch = Schema.Literals(["anywhere", "word"])
 export type ChatopsMatch = typeof ChatopsMatch.Type
 
+const chatopsCommandIssues = (command: { readonly wordRepos?: ReadonlyArray<RepoName> }): string | undefined => {
+  if (command.wordRepos === undefined) return undefined
+  const seen = new Set<string>()
+  for (const repo of command.wordRepos) {
+    if (seen.has(repo)) return `duplicate repo ${repo} in wordRepos`
+    seen.add(repo)
+  }
+  return undefined
+}
+
 /**
  * A chatops command (D25): a comment, issue or PR body that contains `command`,
  * compared through `fold` and however whitespace is spelled, may make a bot
  * act. The classifier emits `action` for such a text next to the action that
  * posts it, so a command can only make a request stricter. `match` absent is
- * `anywhere`.
+ * `anywhere`. `wordRepos` names exact repos where the command matches only as
+ * a whole word and skips single-line inline backtick code spans
+ * (C-chatops-word-repos); every other repo keeps `match`.
  */
 export const ChatopsCommand = Schema.Struct({
   command: Schema.String.check(
@@ -217,11 +235,16 @@ export const ChatopsCommand = Schema.Struct({
   ),
   action: ActionName,
   match: Schema.optionalKey(ChatopsMatch),
-})
+  wordRepos: Schema.optionalKey(Schema.Array(RepoName)),
+}).check(Schema.makeFilter(chatopsCommandIssues))
 export type ChatopsCommand = typeof ChatopsCommand.Type
 
 /** A command's match: `anywhere` when it names none. */
 export const chatopsMatchOf = (command: Pick<ChatopsCommand, "match">): ChatopsMatch => command.match ?? "anywhere"
+
+/** Exact repos where `command` matches only as a whole word and skips inline backtick code spans. */
+export const chatopsWordReposOf = (command: Pick<ChatopsCommand, "wordRepos">): ReadonlyArray<RepoName> =>
+  command.wordRepos ?? []
 
 const policyIssues = (policy: {
   readonly grantCaps: ReadonlyArray<GrantCapOverride>
@@ -253,6 +276,8 @@ export const Policy = Schema.Struct({
   owners: Schema.Array(Owner),
   /** Per-action grant caps. An override can only tighten the cap in `actions`. */
   grantCaps: Schema.Array(GrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** Comment commands that make a bot act, classified as the action they trigger (D25). */
   chatops: Schema.Array(ChatopsCommand),
   /** The credential whose token covers each owner (D181). Absent: the policy maps none. */
@@ -284,7 +309,7 @@ export const actionPatternMatches = (pattern: string, action: ActionName, operat
 const conditionRank = (pattern: string | boolean | undefined): number => {
   if (pattern === undefined) return -1
   if (typeof pattern === "boolean" || pattern === gateLabelToken || pattern === botAuthorToken) return 0
-  if (pattern === defaultBranchToken) return Number.POSITIVE_INFINITY
+  if (pattern === defaultBranchToken || pattern === selfAuthorToken) return Number.POSITIVE_INFINITY
   return globRank(pattern)
 }
 
@@ -317,6 +342,11 @@ const matchTargetCondition = (
     return fromBoolean(pattern === gateLabelToken ? isGateLabel(policy, value) : globMatchesFolded(pattern, value))
   }
   if (key === "author" && pattern === botAuthorToken) return fromBoolean(fold(value).endsWith("[bot]"))
+  if (key === "author" && pattern === selfAuthorToken) {
+    const viewer = action.targets.viewer
+    return viewer === undefined ? indeterminate("viewer") : fromBoolean(fold(value) === fold(viewer))
+  }
+  if (key === "kind") return fromBoolean(value === pattern)
   if (key === "bot" || key === "command" || key === "author") return fromBoolean(globMatchesFolded(pattern, value))
   return fromBoolean(globMatches(pattern, value))
 }
@@ -475,6 +505,102 @@ const wordPattern = (key: string): RegExp => {
 const wordText = (body: string): string =>
   fold(body.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, invisible)).replace(spaceRun, " ")
 
+const fenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/
+
+/**
+ * Strips single-line CommonMark inline backtick code spans from one line,
+ * replacing each span with a single space so adjacent text never glues onto
+ * a command. Unclosed or backslash-escaped backticks stay intact (fail closed).
+ * Runs in linear time in `line.length`.
+ */
+const stripInlineCodeLine = (line: string): string => {
+  if (!line.includes("`")) return line
+  const positionsByLen = new Map<number, Array<number>>()
+  for (let i = 0; i < line.length; ) {
+    if (line[i] !== "`") {
+      i++
+      continue
+    }
+    const start = i
+    while (i < line.length && line[i] === "`") i++
+    const len = i - start
+    const list = positionsByLen.get(len)
+    if (list === undefined) positionsByLen.set(len, [start])
+    else list.push(start)
+  }
+  const cursorByLen = new Map<number, number>()
+  let out = ""
+  for (let i = 0; i < line.length; ) {
+    const ch = line[i]
+    if (ch === "\\") {
+      out += line.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (ch !== "`") {
+      out += ch
+      i++
+      continue
+    }
+    const start = i
+    while (i < line.length && line[i] === "`") i++
+    const len = i - start
+    const positions = positionsByLen.get(len)
+    let closeStart: number | undefined
+    if (positions !== undefined) {
+      let cursor = cursorByLen.get(len) ?? 0
+      while (cursor < positions.length && (positions[cursor] ?? -1) < i) cursor++
+      if (cursor < positions.length) {
+        closeStart = positions[cursor]
+        cursor++
+      }
+      cursorByLen.set(len, cursor)
+    }
+    if (closeStart !== undefined) {
+      out += " "
+      i = closeStart + len
+    } else {
+      out += line.slice(start, i)
+    }
+  }
+  return out
+}
+
+/**
+ * Strips single-line inline backtick code spans outside fenced code blocks
+ * (C-chatops-word-repos). Fenced code blocks and multi-line backtick spans are
+ * kept intact so a command on its own line inside a fence still asks.
+ */
+const stripInlineCode = (body: string): string => {
+  if (!body.includes("`")) return body
+  // Split on all ASCII/Unicode line breaks (matching Python's str.splitlines()) so control
+  // line breaks cannot smuggle a standalone command line inside a single-line backtick span.
+  // oxlint-disable-next-line no-control-regex
+  const lines = body.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)
+  let fence: { readonly char: "`" | "~"; readonly len: number } | null = null
+  return lines
+    .map((line) => {
+      if (fence !== null) {
+        const close = new RegExp(`^ {0,3}${fence.char}{${fence.len},}[ \\t]*$`)
+        if (close.test(line)) fence = null
+        return line
+      }
+      const open = fenceOpen.exec(line)
+      if (open !== null) {
+        const marker = open[1] ?? ""
+        const info = open[2] ?? ""
+        // CommonMark backtick fences cannot hold a backtick in their info string;
+        // e.g. ```/deploy``` on one line is an inline code span, not a fence.
+        if (marker.startsWith("~") || !info.includes("`")) {
+          fence = { char: marker.startsWith("~") ? "~" : "`", len: marker.length }
+          return line
+        }
+      }
+      return stripInlineCodeLine(line)
+    })
+    .join("\n")
+}
+
 /**
  * The chatops commands a comment, issue or PR body carries, in policy order,
  * mid-line and in quoted lines too. An `anywhere` command matches inside a
@@ -482,19 +608,28 @@ const wordText = (body: string): string =>
  * `contains(github.event.comment.body, '/deploy')` reads the whole raw body.
  * A `word` command (C187) matches only where no letter, digit, `-`, `_` or `/`
  * touches it on either side, so Markdown never hides it: a backtick, `>` or
- * bracket only ends a word. A format character or combining mark reads as
- * whichever asks: nothing inside the command, an edge beside it. So no
- * invisible character hides the command or glues it to the next word. A
- * false match only makes the request `ask`.
+ * bracket only ends a word. When `repo` is in a command's `wordRepos`
+ * (C-chatops-word-repos), it matches as a whole word and skips single-line
+ * inline backtick code spans; when `repo` is absent or not listed, `match`
+ * applies. A format character or combining mark reads as whichever asks:
+ * nothing inside the command, an edge beside it. So no invisible character
+ * hides the command or glues it to the next word. A false match only makes the
+ * request `ask`.
  */
 export const chatopsCommandsIn = (
   commands: ReadonlyArray<ChatopsCommand>,
   body: string,
+  repo?: RepoName,
 ): ReadonlyArray<ChatopsCommand> => {
   const text = chatopsKey(body)
   let edged: string | undefined
+  let edgedNoInlineCode: string | undefined
   return commands.filter((command) => {
     const key = chatopsKey(command.command)
+    if (repo !== undefined && chatopsWordReposOf(command).includes(repo)) {
+      edgedNoInlineCode ??= wordText(stripInlineCode(body))
+      return wordPattern(key).test(edgedNoInlineCode)
+    }
     if (chatopsMatchOf(command) === "anywhere") return text.includes(key)
     edged ??= wordText(body)
     return wordPattern(key).test(edged)
@@ -532,7 +667,8 @@ const joinedRun = (chars: ReadonlyArray<string>): { readonly run: ReadonlyArray<
  * one the body does not carry, and for one with no joiner on its left
  * somewhere in it.
  */
-export const chatopsLongerWord = (command: ChatopsCommand, body: string): string | undefined => {
+export const chatopsLongerWord = (command: ChatopsCommand, body: string, repo?: RepoName): string | undefined => {
+  if (repo !== undefined && chatopsWordReposOf(command).includes(repo)) return undefined
   if (chatopsMatchOf(command) !== "anywhere") return undefined
   const key = chatopsKey(command.command)
   const text = chatopsKey(body)

@@ -69,6 +69,7 @@ type setupLinesPreset struct {
 	Name        string            `json:"name"`
 	Title       string            `json:"title"`
 	Allow       any               `json:"allow"`
+	Ask         any               `json:"ask,omitempty"`
 	Deny        any               `json:"deny"`
 	Inject      any               `json:"inject"`
 	Placeholder string            `json:"placeholder"`
@@ -93,10 +94,11 @@ type setupLinesFile struct {
 
 // servedNoProxy is proxy.NoProxy's list, which presets cannot import.
 var servedNoProxy = []string{"localhost", "::1", "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "161.26.0.0/16", "166.8.0.0/14", "168.63.129.16/32",
-	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"}
+	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+	ReleaseAssetsHost}
 
 func cred(id string, p Preset, env []string, placeholder string) store.Credential {
-	return store.Credential{ID: id, Allow: p.Allow, Deny: p.Deny, Inject: p.Inject, Gate: p.Gate, Env: env, Placeholder: placeholder}
+	return store.Credential{ID: id, Allow: p.Allow, Ask: p.Ask, Deny: p.Deny, Inject: p.Inject, Gate: p.Gate, Env: env, Placeholder: placeholder}
 }
 
 func buildSetupLinesFile() setupLinesFile {
@@ -106,10 +108,15 @@ func buildSetupLinesFile() setupLinesFile {
 		if params == nil {
 			params = map[string]string{}
 		}
-		ps = append(ps, setupLinesPreset{p.Name, p.Title, p.Allow, p.Deny, p.Inject, p.PlaceholderValue(), append([]string{}, p.Setup...), params, p.MintNotes})
+		var ask any
+		if len(p.Ask) > 0 {
+			ask = p.Ask
+		}
+		ps = append(ps, setupLinesPreset{p.Name, p.Title, p.Allow, ask, p.Deny, p.Inject, p.PlaceholderValue(), append([]string{}, p.Setup...), params, p.MintNotes})
 	}
 	awsTwo := AWS().Fill(map[string][]string{RegionParam: {"us-east-1", "eu-west-1"}}, nil)
 	awsOne := AWS().Fill(map[string][]string{RegionParam: {"eu-west-1"}}, []string{"bedrock-runtime", "sts"})
+	r2 := CloudflareR2().ForRegions([]string{"023e105f4ecef8ad9ca31a8372d0c353"})
 	custom := store.Credential{ID: "nas", Allow: []allowlist.Rule{rule("10.1.2.3:8443", anyMethod, "/**")}, Deny: []allowlist.Rule{},
 		Inject: []store.Injection{{Host: "10.1.2.3:8443", Scheme: store.SchemeBearer}}}
 	gatewayEU := store.Credential{ID: "pydantic-ai-gateway", Allow: []allowlist.Rule{rule(gatewayEU, anyMethod, "/proxy/**")}, Deny: []allowlist.Rule{},
@@ -121,7 +128,17 @@ func buildSetupLinesFile() setupLinesFile {
 	}
 	azureOne := azureCred("azure-k3n9x2ab", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "my-vault")
 	azureTwo := azureCred("azure-x8k2m4pq", "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee")
+	fields := store.Credential{ID: "custom-k3n9x2ab", Allow: []allowlist.Rule{rule("api.example.com", anyMethod, "/**")}, Deny: []allowlist.Rule{},
+		Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeFields, Place: []store.Placement{
+			{In: store.PlaceHeader, Name: "X-Client-Id", Value: "{client_id}"}, {In: store.PlaceHeader, Name: "X-App-Key", Value: "{app_key}"}}}},
+		Fields: []store.Field{{Name: "client_id", Kind: store.FieldIdentifier, Value: "abc.access", Env: "EXAMPLE_CLIENT_ID"},
+			{Name: "app_key", Kind: store.FieldSecret, Env: "EXAMPLE_APP_KEY"}},
+		Env: []string{"EXAMPLE_APP_KEY", "EXAMPLE_CLIENT_ID"}, Placeholder: "scro-custom-k3n9x2ab"}
 	cases := []setupLinesCase{
+		{Name: "a credential with fields: an identifier's own value beside a placeholder", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{fields}},
+		{Name: "a credential with fields and no placeholder names", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{{ID: "custom-x8k2m4pq", Allow: fields.Allow, Deny: fields.Deny,
+			Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeFields, Place: []store.Placement{{In: store.PlaceHeader, Name: "X-App-Key", Value: "{app_key}"}}}},
+			Fields: []store.Field{{Name: "app_key", Kind: store.FieldSecret}}, Placeholder: "scro-custom-x8k2m4pq"}}},
 		{Name: "GitHub and OpenAI", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("github-k3n9x2ab", GitHub(), []string{"GH_TOKEN"}, "scro-github-k3n9x2ab"),
 			cred("openai-x8k2m4pq", OpenAI(), []string{"OPENAI_API_KEY"}, "scro-openai-x8k2m4pq"),
@@ -135,6 +152,9 @@ func buildSetupLinesFile() setupLinesFile {
 		}},
 		{Name: "AWS in one region", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("aws-x8k2m4pq", awsOne, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, "scro-aws-x8k2m4pq"),
+		}},
+		{Name: "Cloudflare R2", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
+			cred("cloudflare-r2-k3n9x2ab", r2, []string{"R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"}, "scro-cloudflare-r2-k3n9x2ab"),
 		}},
 		{Name: "an IPv4 host, no placeholder names, placeholders stored before placeholders", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			custom,
@@ -152,6 +172,9 @@ func buildSetupLinesFile() setupLinesFile {
 		}},
 		{Name: "Azure", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne}},
 		{Name: "two Azure service principals of one tenant", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne, azureTwo}},
+		{Name: "PyPI ask-only preset", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
+			cred("pypi-k3n9x2ab", PyPI(), []string{"TWINE_PASSWORD", "UV_PUBLISH_TOKEN"}, "scro-pypi-k3n9x2ab"),
+		}},
 		{Name: "no credentials", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{}},
 	}
 	for i := range cases {
@@ -187,7 +210,7 @@ func TestSetupLinesVectors(t *testing.T) {
 	if strings.TrimSpace(string(raw)) != string(wantRaw) {
 		t.Fatal("docs/testdata/setup_lines.json is stale; regenerate it with -update")
 	}
-	noProxy := regexp.MustCompile(`^export NO_PROXY=[0-9a-z.:/,]+$`)
+	noProxy := regexp.MustCompile(`^export NO_PROXY=[0-9a-z.:/,-]+$`)
 	for _, c := range want.Cases {
 		ca := CALines(c.CAHash)
 		for i, l := range c.Lines {
@@ -236,5 +259,72 @@ func TestSetupLinesVectors(t *testing.T) {
 	if rw := lines("a Railway project token"); !slices.Equal(rw[len(rw)-3:], []string{"export RAILWAY_NO_TELEMETRY=1", "export RAILWAY_HTTP_TIMEOUT=300", "export RAILWAY_TOKEN=scro-railway-project-k3n9x2ab"}) ||
 		slices.ContainsFunc(rw, func(l string) bool { return strings.HasPrefix(l, "export RAILWAY_API_TOKEN=") }) {
 		t.Errorf("Railway: %q", rw)
+	}
+}
+
+func TestNoProxyReleaseAssetsOverlap(t *testing.T) {
+	t.Parallel()
+	served := []string{"localhost", "::1", "10.0.0.0/8", ReleaseAssetsHost}
+	for _, nonOverlapping := range []string{
+		"github.com",
+		"api.github.com",
+		"uploads.github.com",
+		"objects.githubusercontent.com",
+		"githubusercontent.com",
+		"evilrelease-assets.githubusercontent.com",
+	} {
+		if OverlapsReleaseAssetsHost(nonOverlapping) {
+			t.Errorf("OverlapsReleaseAssetsHost(%q) = true, want false", nonOverlapping)
+		}
+		got := NoProxyEntries(served, []string{nonOverlapping})
+		if !slices.Contains(got, ReleaseAssetsHost) {
+			t.Errorf("NoProxyEntries(%q) = %v, want %s kept", nonOverlapping, got, ReleaseAssetsHost)
+		}
+	}
+	for _, overlapping := range []string{
+		ReleaseAssetsHost,
+		ReleaseAssetsHost + ":443",
+		ReleaseAssetsHost + ":8443",
+		ReleaseAssetsHost + ".",
+		strings.ToUpper(ReleaseAssetsHost),
+		"sub." + ReleaseAssetsHost,
+		"a.b." + ReleaseAssetsHost + ":8443",
+	} {
+		if !OverlapsReleaseAssetsHost(overlapping) {
+			t.Errorf("OverlapsReleaseAssetsHost(%q) = false, want true", overlapping)
+		}
+		got := NoProxyEntries(served, []string{overlapping})
+		if slices.Contains(got, ReleaseAssetsHost) {
+			t.Errorf("NoProxyEntries(%q) = %v, want %s omitted", overlapping, got, ReleaseAssetsHost)
+		}
+	}
+	for _, p := range All() {
+		for _, r := range slices.Concat(p.Allow, p.Deny) {
+			if OverlapsReleaseAssetsHost(r.Host) {
+				t.Errorf("built-in preset %s rule host %q overlaps %s", p.Name, r.Host, ReleaseAssetsHost)
+			}
+		}
+		for _, in := range p.Inject {
+			if OverlapsReleaseAssetsHost(in.Host) {
+				t.Errorf("built-in preset %s inject host %q overlaps %s", p.Name, in.Host, ReleaseAssetsHost)
+			}
+		}
+	}
+}
+
+func TestGatePicksAllowlist(t *testing.T) {
+	t.Parallel()
+	for _, gate := range []string{"github", "aws"} {
+		if !GatePicks(store.Credential{Gate: gate}, store.Credential{Gate: gate}) {
+			t.Errorf("GatePicks(%q, %q) = false, want true", gate, gate)
+		}
+	}
+	for _, gate := range []string{"", "cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack", "hetzner", "polar", "llm", "mcp", "pg", "route", "future"} {
+		if GatePicks(store.Credential{Gate: gate}, store.Credential{Gate: gate}) {
+			t.Errorf("GatePicks(%q, %q) = true, want false", gate, gate)
+		}
+	}
+	if GatePicks(store.Credential{Gate: "github"}, store.Credential{Gate: "aws"}) {
+		t.Error("GatePicks(github, aws) = true, want false")
 	}
 }

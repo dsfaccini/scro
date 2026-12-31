@@ -101,6 +101,21 @@ export const gatherMcpIntent = (
       facts.push(fact(`mcp:arg:${arg.name}`, arg.name, value, true))
     }
 
+    let argsPreviewTruncated = first.rawArgsTruncated === true
+    let argsJsonFact: IntentFact | undefined
+    if (first.rawArgsPreview !== undefined) {
+      const currentSize = JSON.stringify(facts).length
+      const budget = Math.max(0, maxIntentFactsBytes - currentSize)
+      if (budget > 64) {
+        const chars = [...first.rawArgsPreview]
+        const sliced = chars.length > budget ? chars.slice(0, budget).join("") : first.rawArgsPreview
+        if (chars.length > budget) argsPreviewTruncated = true
+        argsJsonFact = fact("mcp:args_json", "Arguments (folded)", sliced, true)
+      } else {
+        argsPreviewTruncated = true
+      }
+    }
+
     if (first.omittedArgs.length > 0) {
       const trimmedTopLevelKeys = new Set(
         trimmedFields
@@ -109,24 +124,24 @@ export const gatherMcpIntent = (
           .filter((rest) => !rest.includes("/"))
           .map((seg) => seg.replaceAll("~1", "/").replaceAll("~0", "~")),
       )
-      const nonTrimmedOmitted = first.omittedArgs.filter((k) => !trimmedTopLevelKeys.has(k))
-      if (nonTrimmedOmitted.length > 0) {
-        facts.push(fact("unshown:fields", "Unshown", `Omitted or truncated fields: ${nonTrimmedOmitted.join(", ")}`))
+      const trimmedNestedParents = new Set(
+        trimmedFields
+          .filter((tf) => tf.path.startsWith("/params/arguments/"))
+          .map((tf) => tf.path.slice("/params/arguments/".length))
+          .filter((rest) => rest.includes("/"))
+          .map((rest) => (rest.split("/")[0] ?? "").replaceAll("~1", "/").replaceAll("~0", "~")),
+      )
+      const fullArgsInFoldedJson = argsJsonFact !== undefined && !argsPreviewTruncated
+      const genuinelyUnshown = fullArgsInFoldedJson
+        ? first.omittedArgs.filter((k) => !trimmedTopLevelKeys.has(k) && trimmedNestedParents.has(k))
+        : first.omittedArgs.filter((k) => !trimmedTopLevelKeys.has(k))
+      if (genuinelyUnshown.length > 0) {
+        facts.push(fact("unshown:fields", "Unshown", `Omitted or truncated fields: ${genuinelyUnshown.join(", ")}`))
       }
     }
 
-    let argsPreviewTruncated = first.rawArgsTruncated === true
-    if (first.rawArgsPreview !== undefined) {
-      const currentSize = JSON.stringify(facts).length
-      const budget = Math.max(0, maxIntentFactsBytes - currentSize)
-      if (budget > 64) {
-        const chars = [...first.rawArgsPreview]
-        const sliced = chars.length > budget ? chars.slice(0, budget).join("") : first.rawArgsPreview
-        if (chars.length > budget) argsPreviewTruncated = true
-        facts.push(fact("mcp:args_json", "Arguments (folded)", sliced, true))
-      } else {
-        argsPreviewTruncated = true
-      }
+    if (argsJsonFact !== undefined) {
+      facts.push(argsJsonFact)
     }
 
     if (argsPreviewTruncated && first.rawArgsCanonical !== undefined) {

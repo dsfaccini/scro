@@ -5,9 +5,11 @@
 # A v<X.Y.Z>-rc.<N> prerelease tag or promoted v<X.Y.Z> stable tag builds
 # linux/amd64 and linux/arm64 natively, verifies
 # proxy/scripts/check-release-build.sh on each native proxy binary, pushes that
-# exact verified image, creates the multi-arch manifest list, signs each image
-# by immutable digest with keyless Cosign (OIDC), and attaches GitHub build
-# provenance attestations pushed to GHCR.
+# verified image by digest with no tag, and creates the multi-arch index. It
+# signs the index and both per-arch manifests by digest with keyless Cosign
+# (OIDC), and attaches a GitHub build provenance attestation to each in GHCR. `deploy-bundle` then packs the files a
+# self-hosted deployment runs from, with both images pinned by digest, and adds
+# scro-deploy-<tag>.tar.gz and its .sha256 to the tag's GitHub release.
 #
 # RC tags publish :X.Y.Z-rc.N, :rc, and :sha-<short> only (disabling :latest
 # and :X.Y). Stable tags fail closed in `verify-rc-gate` unless a matching
@@ -90,6 +92,7 @@ jobs:
           REQUIRED_IMAGE_JOBS = (
               "publish (proxy)",
               "publish (gate)",
+              "deploy-bundle",
           )
           LEGACY_JOB_ALIASES: dict[str, tuple[str, ...]] = {
               "registry (linux-x64)": ("registry (linux-x64, ubuntu-latest)",),
@@ -491,6 +494,15 @@ jobs:
           else
             echo "version=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
           fi
+          # The commit's time, so both builds below carry the same labels.
+          created=$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)
+          {
+            echo 'labels<<EOF'
+            echo "org.opencontainers.image.version=${REF_NAME#v}"
+            echo "org.opencontainers.image.revision=$(git rev-parse HEAD)"
+            echo "org.opencontainers.image.created=${created}"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -502,6 +514,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platform }}
           build-args: VERSION=${{ steps.info.outputs.version }}
+          labels: ${{ steps.info.outputs.labels }}
           load: true
           push: false
           no-cache: true
@@ -525,22 +538,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push verified image and record digest
+      # Every step comes from this job's builder, which holds the verified build.
+      # The next step refuses a push whose layers or run configuration differ
+      # from what was verified.
+      - name: Push the verified image by digest
+        id: push
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: VERSION=${{ steps.info.outputs.version }}
+          labels: ${{ steps.info.outputs.labels }}
+          provenance: false
+          outputs: type=image,name=${{ steps.info.outputs.name }},push-by-digest=true,name-canonical=true,oci-mediatypes=true,push=true
+
+      - name: Check the pushed image is the verified one and record its digest
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           IMAGE: ${{ matrix.image }}
           ARCH: ${{ matrix.arch }}
           IMAGE_NAME: ${{ steps.info.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
-          tmp_tag="${IMAGE_NAME}:build-${ARCH}-${GITHUB_SHA::12}"
-          docker tag "scro-${IMAGE}:verify" "$tmp_tag"
-          docker push "$tmp_tag"
-          repo_digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$tmp_tag")
-          digest="${repo_digest##*@sha256:}"
-          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid digest from $repo_digest" >&2; exit 1; }
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid digest: $DIGEST" >&2; exit 1; }
+          verified=$(docker image inspect "scro-${IMAGE}:verify" |
+            jq -ceS '.[0] | {layers: .RootFS.Layers, run: (.Config | {User, Entrypoint, Cmd, Env, WorkingDir, Labels})} | select(.layers | length > 0)')
+          pushed=$(docker buildx imagetools inspect --format '{{json .Image}}' "${IMAGE_NAME}@${DIGEST}" |
+            jq -ceS '{layers: .rootfs.diff_ids, run: (.config | {User, Entrypoint, Cmd, Env, WorkingDir, Labels})} | select(.layers | length > 0)')
+          [ "$pushed" = "$verified" ] || { printf 'pushed %s\nverified %s\n' "$pushed" "$verified" >&2; exit 1; }
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${IMAGE}__${digest}"
+          touch "/tmp/digests/${IMAGE}__${ARCH}__${DIGEST#sha256:}"
 
       - name: Upload digest artifact
         if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -598,7 +628,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Docker metadata (tags and labels)
+      - name: Extract Docker metadata (tags and index annotations)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -611,53 +641,164 @@ jobs:
             type=raw,value=latest,enable=${{ needs.verify-rc-gate.outputs.is_rc != 'true' }}
             type=raw,value=rc,enable=${{ needs.verify-rc-gate.outputs.is_rc == 'true' }}
             type=sha,prefix=sha-
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
 
       - name: Create and push multi-arch manifest list
         id: manifest
         env:
+          IMAGE: ${{ matrix.image }}
           IMAGE_NAME: ${{ steps.info.outputs.name }}
           TAGS: ${{ steps.meta.outputs.tags }}
+          ANNOTATIONS: ${{ steps.meta.outputs.annotations }}
+          VERSION: ${{ needs.verify-rc-gate.outputs.version }}
         run: |
           set -euo pipefail
           sources=()
-          for f in /tmp/digests/*; do
-            digest="${f##*__}"
-            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid digest file $f" >&2; exit 1; }
+          for arch in amd64 arm64; do
+            files=(/tmp/digests/"${IMAGE}__${arch}__"*)
+            digest="${files[0]##*__}"
+            [[ "${#files[@]}" -eq 1 && "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "expected one $arch digest, got ${files[*]}" >&2; exit 1; }
             sources+=("${IMAGE_NAME}@sha256:${digest}")
+            echo "${arch}_digest=sha256:${digest}" >> "$GITHUB_OUTPUT"
           done
           [ "${#sources[@]}" -eq 2 ] || { echo "expected 2 arch digests, got ${#sources[@]}" >&2; exit 1; }
           tag_args=()
           while IFS= read -r tag; do
             [ -n "$tag" ] && tag_args+=(-t "$tag")
           done <<<"$TAGS"
-          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          annotation_args=()
+          while IFS= read -r annotation; do
+            [ -n "$annotation" ] && annotation_args+=(--annotation "$annotation")
+          done <<<"$ANNOTATIONS"
+          docker buildx imagetools create "${annotation_args[@]}" "${tag_args[@]}" "${sources[@]}"
           first_tag=$(head -n 1 <<<"$TAGS")
           manifest_digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
           [[ "$manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid manifest digest: $manifest_digest" >&2; exit 1; }
+          got_children=$(docker buildx imagetools inspect "${IMAGE_NAME}@${manifest_digest}" --raw | jq -r '.manifests[].digest' | sort)
+          want_children=$(printf '%s\n' "${sources[@]#*@}" | sort)
+          [ "$got_children" = "$want_children" ] || { echo "index children mismatch: got=$got_children want=$want_children" >&2; exit 1; }
           echo "digest=${manifest_digest}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_NAME}:${VERSION}@${manifest_digest}" >> "$GITHUB_OUTPUT"
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Sign multi-arch manifest by immutable digest (keyless OIDC)
+      - name: Sign the index and both per-arch manifests by digest (keyless OIDC)
         env:
           IMAGE_NAME: ${{ steps.info.outputs.name }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
-        run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+          INDEX: ${{ steps.manifest.outputs.digest }}
+          AMD64: ${{ steps.manifest.outputs.amd64_digest }}
+          ARM64: ${{ steps.manifest.outputs.arm64_digest }}
+        run: |
+          set -euo pipefail
+          for digest in "$INDEX" "$AMD64" "$ARM64"; do
+            cosign sign --yes "${IMAGE_NAME}@${digest}"
+          done
 
-      - name: Verify signature
+      - name: Verify the signatures
         env:
           IMAGE_NAME: ${{ steps.info.outputs.name }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          INDEX: ${{ steps.manifest.outputs.digest }}
+          AMD64: ${{ steps.manifest.outputs.amd64_digest }}
+          ARM64: ${{ steps.manifest.outputs.arm64_digest }}
           WORKFLOW_REF: "https://github.com/${{ github.repository }}/.github/workflows/images-release.yml@${{ github.ref }}"
         run: |
-          cosign verify "${IMAGE_NAME}@${DIGEST}" \
-            --certificate-identity "$WORKFLOW_REF" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          set -euo pipefail
+          for digest in "$INDEX" "$AMD64" "$ARM64"; do
+            cosign verify "${IMAGE_NAME}@${digest}" \
+              --certificate-identity "$WORKFLOW_REF" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          done
 
-      - name: Attest build provenance
+      - name: Attest build provenance of the index
         uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.info.outputs.name }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
+
+      - name: Attest build provenance of the amd64 image
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.info.outputs.name }}
+          subject-digest: ${{ steps.manifest.outputs.amd64_digest }}
+          push-to-registry: true
+
+      - name: Attest build provenance of the arm64 image
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.info.outputs.name }}
+          subject-digest: ${{ steps.manifest.outputs.arm64_digest }}
+          push-to-registry: true
+
+      - name: Record published image reference
+        env:
+          IMAGE: ${{ matrix.image }}
+          IMAGE_REF: ${{ steps.manifest.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/published-images
+          printf '%s\n' "$IMAGE_REF" > "/tmp/published-images/${IMAGE}"
+
+      - name: Upload published image reference
+        uses: actions/upload-artifact@v7
+        with:
+          name: published-image-${{ matrix.image }}
+          path: /tmp/published-images/${{ matrix.image }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # cli-release.yml's github-release job publishes the same release. Whichever
+  # job runs first creates it: this one as a draft, which that job publishes. The
+  # concurrency group both share keeps them from creating it twice.
+  deploy-bundle:
+    needs: [verify-rc-gate, publish]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+          package-manager-cache: false
+      - name: Download published image references
+        uses: actions/download-artifact@v7
+        with:
+          pattern: published-image-*
+          path: /tmp/published-images
+          merge-multiple: true
+      - name: Build the deploy bundle and verify its checksum
+        run: |
+          set -euo pipefail
+          PROXY_IMAGE=$(cat /tmp/published-images/proxy)
+          GATE_IMAGE=$(cat /tmp/published-images/gate)
+          node scripts/build-deploy-bundle.mjs --tag "$GITHUB_REF_NAME" \
+            --proxy-image "$PROXY_IMAGE" --gate-image "$GATE_IMAGE" --out dist/deploy
+          cd dist/deploy
+          sha256sum --check --strict "scro-deploy-$GITHUB_REF_NAME.tar.gz.sha256"
+      - name: Add the bundle to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            flags=()
+            if [ "$IS_RC" = 'true' ]; then flags=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" "${flags[@]}"
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/deploy/* --clobber

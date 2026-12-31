@@ -180,10 +180,9 @@ describe("Cloudflare Workers AI body.model extraction (#84)", () => {
     const ok200 = classifyAction(authorize({ method: "POST", url: `${A}/ai/run`, body: { model: exact200 } }))
     assert.strictEqual(ok200.resource, `model/${exact200}`)
 
-    // Non-object JSON array on OpenAI-compat route fails closed with unknown resource.
-    const chatArray = classifyAction(authorize({ method: "POST", url: `${A}/ai/v1/chat/completions`, body: [model] }))
-    assert.isUndefined(chatArray.resource)
-    assert.include(chatArray.unknown, "resource")
+    // Non-object JSON array on OpenAI-compat route is refused as bad-value (matching /ai/run).
+    const chatArray = classifyCloudflareCall(authorize({ method: "POST", url: `${A}/ai/v1/chat/completions`, body: [model] }))
+    assert.isTrue(Result.isFailure(chatArray) && chatArray.failure.code === "bad-value")
 
     // Cut body (body_truncated: true) fails closed with unknown resource and body-not-read finding.
     for (const url of [`${A}/ai/run`, `${A}/ai/v1/chat/completions`, `${A}/ai/v1/embeddings`]) {
@@ -305,8 +304,10 @@ describe("Cloudflare ai.invoke composable grants, widthCaps, and Stop-asking (#8
     assert.deepStrictEqual(aiInvokeWidthCaps, {
       exact: { minutes: 480, uses: 50_000 },
       anyOperation: { minutes: 480, uses: 50_000 },
+      anyResource: "none",
       modelFamily: { minutes: 480, uses: 50_000 },
       anyModel: { minutes: 240, uses: 10_000 },
+      teardown: "none",
     })
     assert.deepStrictEqual(cloudflareGrantCapFor(askAiPolicy, "ai.invoke", "modelFamily"), { minutes: 480, uses: 50_000 })
     assert.deepStrictEqual(cloudflareGrantCapFor(askAiPolicy, "ai.invoke", "anyModel"), { minutes: 240, uses: 10_000 })
@@ -380,6 +381,9 @@ describe("Cloudflare ai.invoke composable grants, widthCaps, and Stop-asking (#8
       if (action === undefined) return assert.fail("expected asked action")
       const offer = cloudflareGrantOffer(askAiPolicy, intent)
       assert.deepStrictEqual(offer?.choices.map((c) => c.width), ["exact", "anyOperation", "modelFamily", "anyModel"])
+      assert.deepStrictEqual(offer?.cap, { minutes: 480, uses: 50_000 })
+      assert.isUndefined(offer?.choices.find((c) => c.width === "exact")?.cap)
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModel")?.cap, { minutes: 240, uses: 10_000 })
       assert.strictEqual(offer?.choices.find((c) => c.width === "modelFamily")?.label, "Send any AI or browser request to @cf/meta/*")
       assert.strictEqual(offer?.choices.find((c) => c.width === "anyModel")?.label, "Send any AI or browser request to any model")
 

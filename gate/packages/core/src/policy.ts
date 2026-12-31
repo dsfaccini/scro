@@ -65,6 +65,8 @@ export interface ActionMeta<K extends string = string> {
   readonly widthCaps?: Readonly<Record<string, GrantCap>>
   /** One-sentence reason recorded beside `grantCap`. Required when `grantCap !== "none"`. */
   readonly capReason?: string
+  /** The owner may lower `grantCap` and not raise it: the cap bounds what one grant can do, such as move money. */
+  readonly fixedCap?: true
   /** `deny` in every policy: no rule, grant or proposal loosens it. */
   readonly locked: boolean
   /** The conditions a rule may name for this action. */
@@ -94,6 +96,8 @@ export interface PolicyShape<R extends RuleShape = RuleShape> {
   readonly rules: ReadonlyArray<R>
   /** Per-action grant caps. An override can only tighten the action's built-in cap. */
   readonly grantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }>
+  /** The minutes the approval page offers for a grant (`grant-durations.ts`); absent: the defaults. The evaluator ignores it. */
+  readonly grantDurations?: ReadonlyArray<number>
 }
 
 export type RuleMatchOf<K> =
@@ -182,22 +186,24 @@ export const lockedRuleIssue = <A extends string>(
     : undefined
 }
 
-/** Hard ceiling for a person-signed grant cap override on a timed action (24 h, at least 250 uses). */
+/** Hard ceiling for a person-signed grant cap override on a timed action (24 h, at least 250 uses), unless its cap is fixed. */
 export const maxGrantCapMinutes = 24 * 60
 export const minGrantCapUsesCeiling = 250
 
 export const grantCapCeiling = (meta: ActionMeta): GrantCap =>
   meta.locked || meta.grantCap === "none"
     ? "none"
-    : {
-        minutes: Math.max(meta.grantCap.minutes, maxGrantCapMinutes),
-        uses: Math.max(meta.grantCap.uses, minGrantCapUsesCeiling),
-      }
+    : meta.fixedCap === true
+      ? meta.grantCap
+      : {
+          minutes: Math.max(meta.grantCap.minutes, maxGrantCapMinutes),
+          uses: Math.max(meta.grantCap.uses, minGrantCapUsesCeiling),
+        }
 
 /**
  * Why a policy's grant cap overrides are not valid: an action named twice,
  * raising a locked action or an action with cap `none`, or exceeding the
- * action's hard ceiling (24 h).
+ * action's hard ceiling (24 h, or the built-in cap where it is fixed).
  */
 export const grantCapsIssue = <A extends string>(
   meta: (action: A) => ActionMeta,

@@ -80,6 +80,7 @@ export const mcpGate: ServedGate<McpGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: mcpModule.holdMillis,
         summary: mcpIntentSummary(record.intent),
         view: mcpPresenter.approval(record.intent),
       })

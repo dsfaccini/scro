@@ -7,8 +7,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { diffAzureGrantCaps, diffAzureModes, maxAzureDiffWork } from "./policy-diff"
-import { AzureActionNameSchema, AzureGrantCapOverride, AzurePolicy, AzureRule } from "./policy"
+import { AzureActionNameSchema, AzureGrantCapOverride, AzurePolicy, azurePolicyRules, AzureRule } from "./policy"
 
 export const AzurePolicyEdit = Schema.Union([
   Schema.TaggedStruct("AddRule", { rule: AzureRule }),
@@ -68,7 +69,7 @@ const applyEdit = (draft: Draft, edit: AzurePolicyEdit): string | undefined => {
 
 /** The policy `edits` make of `policy`, or the conflict: an edit that does not apply, or an invalid result. */
 export const applyAzureEdits = (policy: AzurePolicy, edits: ReadonlyArray<AzurePolicyEdit>): Result.Result<AzurePolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
@@ -125,3 +126,18 @@ export const azureEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const azureShadows = makeShadowChecker(
+  azurePolicyRules,
+  [
+    { field: "subscription", read: (r) => r.subscription, rankIndex: 1, caseInsensitive: true },
+    agentDimension<AzureRule>(),
+    { field: "resourceGroup", read: (r) => r.resourceGroup, rankIndex: 3, caseInsensitive: true },
+    { field: "vault", read: (r) => r.vault, rankIndex: 4, caseInsensitive: true, starCoversUndefined: false },
+    { field: "resource", read: (r) => r.resource, rankIndex: 5, caseInsensitive: true },
+  ],
+  azureRuleText,
+)
+
+export const azureShadowWarnings = azureShadows.shadowWarnings
+export const azureShadowedAddedRules = azureShadows.shadowedAddedRules

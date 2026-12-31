@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import type { WaitingItem } from "../lib/waiting-api"
 import { AllowedSection, BlockedSection, WaitingSection } from "./Now"
+import { QueueItem } from "./QueueItem"
 
 const t0 = Date.parse("2026-11-27T17:00:00Z")
 const minute = 60_000
@@ -43,6 +44,7 @@ const items: ReadonlyArray<WaitingItem> = [
     agentId: "zeppelin-claude",
     at: t0 - 2 * minute,
     offerId: "O1",
+    batch: false,
     title: "DeepSeek",
     sender: "Mac",
     code: "4821 9930",
@@ -55,7 +57,7 @@ const unlinked = items.filter((i) => i.kind !== "approval" && i.kind !== "propos
 
 const render = (shown: ReadonlyArray<WaitingItem>, seen: ReadonlySet<string> = new Set()) =>
   renderToStaticMarkup(
-    <WaitingSection items={shown} count={shown.length - seen.size} seen={seen} busy={false} now={t0} viewed={noop} onResolve={noop} onUnfreeze={noop} />,
+    <WaitingSection items={shown} count={shown.length - seen.size} seen={seen} busy={false} now={t0} viewed={noop} onResolve={noop} onUnfreeze={noop} onKeepTemplate={noop} />,
   )
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
 
@@ -80,6 +82,40 @@ describe("Now's Waiting for you", () => {
       assert.include(page, words)
     }
     assert.strictEqual(render(unlinked).match(/class="now-agent-name/g)?.length, 2)
+  })
+
+  it("a release, a deletion and a bundle removal each say what the agent asks", () => {
+    const request = { kind: "request", agentId: "buildbox", at: t0, names: false, expiresAt: t0 + hour } as const
+    const html = render([
+      { ...request, id: "request:R1", requestId: "R1", title: "", change: { add: 0, remove: 1 } },
+      { ...request, id: "request:R2", requestId: "R2", title: "", change: { add: 0, remove: 2 } },
+      { ...request, id: "request:R3", requestId: "R3", title: "DeepSeek", delete: true },
+      {
+        kind: "bundle_remove",
+        id: "bundle-remove:bdr_1",
+        agentId: "buildbox",
+        at: t0,
+        removalId: "bdr_1",
+        templateName: "release-prep",
+        templateVersion: 2,
+        reason: "The release is out",
+        activeCount: 1,
+        displayHint: null,
+      },
+    ])
+    const page = text(html)
+    for (const words of [
+      "Asks to release a credential",
+      "Asks to release 2 credentials",
+      "Asks to delete a DeepSeek key",
+      "Asks to remove bundle template: release-prep",
+      "Reason (untrusted): The release is out",
+      "ends 1 active bundle",
+      "Keep template",
+    ]) {
+      assert.include(page, words)
+    }
+    assert.include(html, 'aria-label="Keep template release-prep"')
   })
 
   it("names the agent in each row when one agent has items, and says when nothing waits", () => {
@@ -167,5 +203,177 @@ describe("Now's Waiting for you", () => {
     )
     assert.include(page, "Every agent: the vault is locked")
     assert.include(page, "Unlock")
+  })
+
+  it("renders a rose machine pill, provider icon tooltip, and omits bottom provider text on QueueItem", async () => {
+    const rootRoute = createRootRoute({
+      component: () => (
+        <>
+          <QueueItem
+            agentId="laptop-claude"
+            approval={{
+              id: "apr_cf",
+              gate: "cloudflare",
+              summary: "security.write setting/always_use_https example.com",
+              title: null,
+              createdAt: t0 - 2 * minute,
+              waiting: true,
+              targetChips: [
+                { label: "Setting", text: "setting/always_use_https", tone: "a" },
+                { label: "Zone", text: "example.com", tone: "b" },
+              ],
+            }}
+          />
+          <QueueItem
+            approval={{
+              id: "apr_gh",
+              gate: "github",
+              summary: "pull_request.merge acme/web#12",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: false,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_fly_1",
+              gate: "fly",
+              summary: "app.deploy edge",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_fly_2",
+              gate: "fly",
+              summary: "app.deploy edge-2",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_custom",
+              gate: "custom-provider",
+              summary: "route.call example",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+        </>
+      ),
+    })
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) })
+    await router.load()
+    const html = renderToStaticMarkup(<RouterProvider router={router} />)
+    assert.include(html, 'class="machine-chip" translate="no">laptop-claude</code>')
+    assert.include(html, 'class="gate-badge" data-tip="Cloudflare"')
+    assert.notInclude(html, 'title="Cloudflare"')
+    assert.include(html, '<span class="visually-hidden">Cloudflare</span>')
+    assert.include(html, 'class="gate-badge" data-tip="GitHub"')
+    assert.include(html, 'class="gate-badge" data-tip="Fly.io"')
+    assert.include(html, 'class="gate-badge" data-tip="custom-provider"')
+    // Brand marks and KEY/MCP surface tags omit .queue-provider-touch; only pg, ssbroker, and unknown icon-only marks emit it on touch.
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Cloudflare')
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">GitHub')
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Fly.io')
+    assert.include(html, 'class="queue-provider-touch" aria-hidden="true">custom-provider')
+    // Verify all 3 caller surface channels across canonical gates + LLM provider hint.
+    const surfaceRouter = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <>
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_route",
+                gate: "route",
+                summary: "POST api.stripe.com/v1/charges",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_llm",
+                gate: "llm",
+                summary: "llm.invoke gpt-5",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+                targetChips: [
+                  { label: "Model", text: "gpt-5", tone: "a" },
+                  { label: "Provider", text: "openai", tone: "b" },
+                ],
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_mcp",
+                gate: "mcp",
+                summary: "call create_issue",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_pg",
+                gate: "pg",
+                summary: "pg.mutation billing_prod",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_ssbroker",
+                gate: "ssbroker",
+                summary: "session.read",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+          </>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    })
+    await surfaceRouter.load()
+    const surfaceHtml = renderToStaticMarkup(<RouterProvider router={surfaceRouter} />)
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="API key"')
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="OpenAI · API key"')
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="MCP server"')
+    assert.include(surfaceHtml, 'class="gate-badge" data-tip="PostgreSQL · MCP"')
+    assert.include(surfaceHtml, 'class="gate-badge" data-tip="Session Syncer broker"')
+    assert.strictEqual(surfaceHtml.match(/class="surface-tag"/g)?.length, 3)
+    assert.strictEqual(surfaceHtml.match(/class="queue-provider-touch"/g)?.length, 2)
+    assert.include(surfaceHtml, 'class="queue-provider-touch" aria-hidden="true">PostgreSQL · MCP')
+    assert.include(surfaceHtml, 'class="queue-provider-touch" aria-hidden="true">Session Syncer broker')
+    assert.notInclude(surfaceHtml, 'data-tip="Route"')
+    // Grouped/agentless QueueItem omits the machine chip and separator (no orphan dot).
+    const ghRow = html.slice(html.indexOf("pull_request.merge") - 400, html.indexOf("pull_request.merge"))
+    assert.notInclude(ghRow, "queue-sep")
+    // Inline brand SVGs emit no duplicate id attributes across repeated providers.
+    assert.notMatch(html, /<svg[^>]*id=|<radialGradient[^>]*id=/)
+    // Grouped WaitingSection headings also style the machine name with .machine-chip.
+    const groupedHtml = render(unlinked)
+    assert.include(groupedHtml, 'class="now-agent-name row"')
+    assert.include(groupedHtml, 'class="machine-chip" translate="no">buildbox</code>')
   })
 })

@@ -1,0 +1,13 @@
+- C-polar-gate [polar] The `polar` gate reads each production write's body and looks up at most two items, asks before money moves or a customer loses something, and refuses a route or a money key it does not know — the path says nothing of the amount, so the person must see the order, the customer and the money before the tap.
+
+- A subscription `PATCH` gives one action per kind of key it carries, and the strictest decides: `metadata` alone runs, a cancel or pause asks, and a plan, seat, discount or trial change asks as high impact.
+- Resuming a paused subscription charges the customer, so it gets no grant, and no `allow` rule for `subscription.pause` covers it.
+- A refund over what is left, a charge of an order that is not a draft, and `revoke_benefits` on a subscription's order are refused before anyone is asked: Polar would refuse them after the tap.
+- An approval covers one request. Before it goes out scro reads the item again, and asks again when an order's status or refunded amount moved.
+- A refund or charge grant names one currency, the approved amount as the most per request, and one customer or any. A refund grant also binds `revoke_benefits` (default `false`), and a charge grant binds an explicit `payment_method_id` (absent means the customer's default only). It lasts at most 60 minutes and 10 uses, which no policy raises (`fixedCap`), and the page states the total. No approval offers "from now on" for a refund, a charge, a subscription change or a resume; such a rule needs a policy change of its own.
+- `customer.create` is an action of its own, allowed: it adds a record and moves nothing.
+- A webhook endpoint read needs `Polar-Version: 2027-01` or later. Earlier versions answer the signing secret. Endpoint writes, customer sessions, tokens and payouts are locked: each hands out access that works without scro, or moves money out of the organization.
+- Customer, product and benefit are named by Polar's id in a rule or a grant, and an external customer id resolves to it. Names and email addresses show only in the gate app and on the vault page. What scro tells the agent, and each notification, names an order or a subscription by id.
+- Polar has no single read for a benefit grant, a seat or a credit. Such an approval says so, and an `allow` rule for one customer does not match it.
+- `POST /v1/events/ingest` runs without its body being read: apps send it constantly.
+- When Polar's answer to a write is lost, the proxy process says what to read before the agent sends it again, with `403`: a client may resend after a 5xx by itself, and a refund must not go out twice.

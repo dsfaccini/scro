@@ -7,24 +7,33 @@ import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
-  AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
+  ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
+  gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
-  mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
-  STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
+  mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
+  STORE_CHOICE_GATES, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
-// A fragment that fills a form, #setup=…, a mint request's #mint=… or an
-// expiry alert's #renew=…, or names a machine (vault.js parseLinkFragment), is taken
-// and replaced in the address bar and the history before any other code of
-// the page runs: a fragment never reaches the server, but it stays in the
-// history until replaced. LINKED_VIEW names the view a link leaves in its
-// place; a refused one and a setup link leave none.
-let linked = v.parseLinkFragment(location.hash);
+// LINKED_VIEW names the view a link leaves in the address bar in place of its
+// fragment; a refused one and a setup link leave none.
 const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials", "pg-target": "#vault" };
-if (linked) history.replaceState(null, "", !linked.refused && LINKED_VIEW[linked.kind] ? LINKED_VIEW[linked.kind] : `${location.pathname}${location.search}`);
+
+// takeLink takes a fragment that fills a form, #setup=…, a mint request's
+// #mint=… or an expiry alert's #renew=…, or names a machine (vault.js
+// parseLinkFragment), and replaces it in the address bar and the history: a
+// fragment never reaches the server, but it stays in the history until
+// replaced. Null for any other fragment.
+function takeLink() {
+  const l = v.parseLinkFragment(location.hash);
+  if (l) history.replaceState(null, "", !l.refused && LINKED_VIEW[l.kind] ? LINKED_VIEW[l.kind] : `${location.pathname}${location.search}`);
+  return l;
+}
+
+// linked is the link the page acts on next (openLinked). The one the page
+// loads with is taken before any other code of the page runs.
+let linked = takeLink();
 
 const $ = (id) => document.getElementById(id);
 
@@ -67,6 +76,8 @@ class PageError extends Error {
 }
 
 class Cancelled extends Error {}
+// Declined says the person pressed a tap's decline button.
+class Declined extends Error {}
 
 // ---- API ----
 
@@ -729,6 +740,7 @@ function clearStartupWait() {
   startupRetry.reset();
   openLinkedAfterStartup = false;
   waitAsked = false;
+  delete $("startup-wait").dataset.said;
   hideStartupMessages();
 }
 
@@ -748,7 +760,12 @@ function renderStartupWait() {
   hideStartupMessages();
   if (!$("error").hidden || (dashboardLoaded && !waitAsked)) return;
   const waitBox = $("startup-wait");
-  fill(waitBox, h("p", null, h("strong", null, dashboardLoaded ? "This page is not up to date yet. " : "Finishing startup… "), h("span", { class: "meta" }, "Retrying automatically.")));
+  const said = dashboardLoaded ? "This page is not up to date yet. " : "Finishing startup… ";
+  // Each retry comes here again: a redraw would start the loader's motion over.
+  if (waitBox.dataset.said !== said) {
+    waitBox.dataset.said = said;
+    fill(waitBox, h("p", null, h("span", { class: "wait" }, loader(), h("span", null, h("strong", null, said), h("span", { class: "meta" }, "Retrying automatically.")))));
+  }
   waitBox.hidden = false;
 }
 
@@ -853,7 +870,10 @@ function run(flow, { refreshAfter = true } = {}) {
       busy = false;
       document.body.classList.remove("busy");
       setBusyNotes(false);
-      if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
+      if (linkWaits) {
+        linkWaits = false;
+        followLinked({ acted });
+      } else if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
     }
   };
   return wrapped;
@@ -913,6 +933,7 @@ function ruleText(r) {
 }
 
 function injectText(i) {
+  if (i.place) return `${i.host}: ${i.place.map(v.placeText).join("; ")}`;
   return i.name ? `${i.host}: ${i.scheme} (${i.name})` : `${i.host}: ${i.scheme}`;
 }
 
@@ -927,6 +948,7 @@ const KIND_TITLES = {
   "ca.replace": "Replace the proxy CA",
   "credential.put": "Store a credential",
   "credential.add": "Store a credential",
+  "credential.add_many": "Store credentials",
   "credential.replace": "Replace a credential",
   "credential.put_many": "Store credentials",
   "credential.delete": "Delete a credential",
@@ -969,6 +991,7 @@ const KIND_INTROS = {
   "ca.replace": "Creates a new ECDSA P-384 proxy CA and serves new TLS certificates from it without restarting. Machine tokens stay valid; refresh direct machines with the CA command and forwarded machines with the forwarder refresh command.",
   "credential.put": "Stores the credential below. You sign the sealed secret's hash.",
   "credential.add": "Stores the new credential below for the machines it names. You sign the sealed secret's hash.",
+  "credential.add_many": "Stores every new credential below for the machines each names, or none. You sign each sealed secret's hash.",
   "credential.replace": "Replaces the stored credential's secret in place, keeping its id, rules, placeholder names, machines and policies. You sign the sealed secret's hash.",
   "credential.delete": "Deletes this credential and its sealed secret, and every machine that uses it drops it. No request can use it after this.",
   "token.mint": "Creates a machine token for this machine. The page shows it once, right after.",
@@ -1021,6 +1044,7 @@ const FIELD_LABELS = {
   alerts_s: "Expiry alerts",
   alg: "Algorithm",
   allow: "Allow rules",
+  ask: "Ask rules",
   canary_policy: "Breach detection policy",
   incident_id: "Incident id",
   ciphertext_sha256: "Sealed secret",
@@ -1035,6 +1059,7 @@ const FIELD_LABELS = {
   id: "Id",
   ids: "Credentials",
   inject: "Injections",
+  fields: "Fields",
   instance_id: "Run",
   intake_id: "Intake",
   label: "Label",
@@ -1049,6 +1074,7 @@ const FIELD_LABELS = {
   replaces: "Replaces",
   revokes: "Revokes",
   sealed_sha256: "Sealed secret",
+  stamp: "Token stamp",
   tokens: "Machines that use it",
   source_cidrs: "Source CIDRs",
   bind_first_use: "Binds to",
@@ -1107,10 +1133,13 @@ async function describeField(key, value, action) {
     case "alg":
       return ALG_NAMES[String(value)] || String(value);
     case "allow":
+    case "ask":
     case "deny":
       return list(value.map(ruleText));
     case "inject":
-      return list(value.map(injectText));
+      return list(value.map((i) => (v.queryPlacements([i]).length ? h("span", { class: "warn-text" }, injectText(i)) : injectText(i))));
+    case "fields":
+      return list(value.map((f) => mono(v.fieldText(f))));
     case "gate":
       return value ? h("span", { class: "mono", translate: "no" }, value) : "none";
     case "group":
@@ -1125,10 +1154,11 @@ async function describeField(key, value, action) {
       // Each token's stamp only ties the change to the token as the page read it.
       return list(value.map((t) => tokenNodes(t.id)));
     case "offer":
+    case "stamp":
       return mono(value);
     case "name":
       // Whoever opened a passkey offer wrote its name.
-      return action.offer ? uncheckedText(rm.reveal(value)) : value;
+      return action.offer ? uncheckedText(rm.reveal(value), "Unverified name", OFFER_NAME_EXPLANATION) : value;
     case "credentials":
       return value.length ? list(value) : NO_CREDENTIALS;
     case "ids":
@@ -1144,7 +1174,7 @@ async function describeField(key, value, action) {
     case "folder":
       return value || (action.kind === "credential.set_folder" ? "No folder" : "none");
     case "label":
-      return value || (action.kind === "credential.set_label" ? "none: the label is cleared" : "none");
+      return rm.reveal(value) || (action.kind === "credential.set_label" ? "none: the label is cleared" : "none");
     case "replaces":
       return h("span", { class: "warn-text" }, `yes: the stored credential ${action.id}, whose id and label stay`);
     case "source_cidrs":
@@ -1162,6 +1192,7 @@ async function describeField(key, value, action) {
 
 async function describeAction(action, notes) {
   if (action.kind === "credential.put_many") return describePutMany(action, notes);
+  if (action.kind === "credential.add_many") return describeAddMany(action);
   const fold = ["credential.put", "credential.add", "credential.set_rules"].includes(action.kind) ? presetFold(action) : null;
   const rows = [["Action", h("code", null, action.kind)]];
   for (const key of Object.keys(action).sort()) {
@@ -1216,6 +1247,24 @@ async function describePutMany(action, notes = new Map()) {
     title: `Store ${count(n, "credential")}`,
     intro: `This tap signs all ${count(n, "credential")} below at once: the proxy process stores every one or none. It receives only the sealed secrets; their hashes are part of what you sign.${action.intake ? " It also seals the intake: scro key import then replaces exactly the entries listed with placeholders." : ""}`,
     rows,
+    foldable: true,
+  };
+}
+
+// describeAddMany shows every member of each credential.add_many item, one
+// block per credential.
+async function describeAddMany(action) {
+  const items = [];
+  for (const c of action.credentials) {
+    const { rows } = await describeAction({ kind: "credential.add", ...c });
+    items.push(h("section", { class: "bulk-item", "aria-label": `Credential ${c.id}` },
+      h("h3", { class: "bulk-item-title" }, mono(c.id)),
+      factList(rows.slice(1).filter(([label]) => label !== FIELD_LABELS.id))));
+  }
+  return {
+    title: `Store ${count(items.length, "credential")}`,
+    intro: KIND_INTROS[action.kind],
+    rows: [["Action", h("code", null, action.kind)], ["Batch", mono(action.offer)], ["Credentials", h("div", { class: "bulk-items" }, items)]],
     foldable: true,
   };
 }
@@ -1322,7 +1371,7 @@ const RULE_TOPICS = {
 
 function ruleTopic(r) {
   if (r.methods.every((m) => m === SOCKET_METHOD)) return "WebSockets";
-  const words = r.path.split("/").filter((s) => s && !s.includes("*"));
+  const words = r.path.split("/").filter((s) => s && s !== "*" && s !== "**");
   if (!words.length) return r.methods.includes("*") ? `all of ${r.host}` : `${r.methods.join(" ")} on all of ${r.host}`;
   const last = words[words.length - 1];
   const topic = RULE_TOPICS[words.slice(-2).join("/")] || RULE_TOPICS[last];
@@ -1506,7 +1555,7 @@ const SIGNS_TITLE = "What this tap signs";
 // cancelTap cancels the tap that waits for its Approve, if any.
 let cancelTap = () => {};
 
-function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], dangerRows = [], danger = false, deletes = false, foldable = false, step, prompt, describeApprove = false, approveLabel }, start) {
+function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], dangerRows = [], danger = false, deletes = false, foldable = false, step, prompt, describeApprove = false, approveLabel, decline }, start) {
   const dialog = $("tap");
   dialog.classList.toggle("deletes", deletes);
   const named = step ? step.names[step.n - 1] : approveLabel;
@@ -1554,6 +1603,13 @@ function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], 
         facts);
     }
     const cancelBtn = danger ? h("button", { type: "button", class: "secondary", onclick: () => cancelDialog(dialog) }, "Cancel") : null;
+    // decline is the tap's No, such as Reject on a request: it runs in place of the prompt.
+    const declineBtn = decline ? h("button", { type: "button", class: "secondary", id: "tap-decline", onclick: () => {
+      if (!waiting) return;
+      waiting = false;
+      close();
+      reject(new Declined());
+    } }, decline) : null;
     fill(dialog, ...[
       h("header", { class: "tap-head" },
         step ? tapStepList(step, describeApprove) : null,
@@ -1564,7 +1620,7 @@ function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], 
       body,
       h("footer", { class: "tap-foot" },
         h("p", { id: describeApprove && promptText ? "tap-prompt" : null, class: "hint" }, promptText),
-        h("div", { class: "row" }, approve, cancelBtn)),
+        h("div", { class: "row" }, approve, declineBtn, cancelBtn)),
     ].filter(Boolean));
     dialog.dataset.presentation = !danger && !foldable && rows.length <= 4 ? "sheet" : "view";
     dialog.setAttribute("aria-describedby", warnings.length ? "tap-intro tap-warn" : "tap-intro");
@@ -1897,6 +1953,7 @@ const WIDENING = {
   "credential.put": "store a credential",
   "credential.put_many": "store credentials",
   "credential.add": "store a credential",
+  "credential.add_many": "store credentials",
   "credential.replace": "replace a credential",
   "credential.set_rules": "change a credential's rules",
   "credential.set_tokens": "give a credential to a machine",
@@ -1934,6 +1991,7 @@ const TAP_VERBS = {
   "ca.replace": "Replace with passkey",
   "credential.put": "Store with passkey",
   "credential.add": "Store with passkey",
+  "credential.add_many": "Store with passkey",
   "credential.replace": "Replace with passkey",
   "credential.put_many": "Store with passkey",
   "credential.delete": "Delete with passkey",
@@ -1971,7 +2029,7 @@ const DELETES = new Set(["token.revoke", "jwt_trust.remove", "credential.delete"
 // confirmation. needsUnlocks names what only a passkey that unlocks may sign,
 // and asks only those; a kind in WIDENING asks only those too. only names the
 // one passkey that may sign, by id.
-async function signed(action, { extra = {}, contextRows = [], dangerRows = [], danger = false, step, notes, title: titleOverride, intro: introOverride, needsUnlocks, approveLabel, only, warning } = {}) {
+async function signed(action, { extra = {}, contextRows = [], dangerRows = [], danger = false, step, notes, title: titleOverride, intro: introOverride, needsUnlocks, approveLabel, only, warning, decline } = {}) {
   const { title, intro, rows, foldable } = await describeAction(action, notes);
   const warnings = warning ? [warning] : action.kind.startsWith("credential.") ? actionMintWarnings(await loadPresets(), action) : [];
   const ch = await challengeFor(action);
@@ -1980,7 +2038,7 @@ async function signed(action, { extra = {}, contextRows = [], dangerRows = [], d
   const onlyName = only ? (status.passkeys.find((p) => p.credential_id === only) || { name: "the passkey that started it" }).name : null;
   const prompt = onlyName ? `Then confirm with ${onlyName}, the passkey that started it.` : unlocksOnly ? unlocksPrompt() : undefined;
   const cred = await tap(
-    { title: titleOverride || title, intro: introOverride || intro, step, rows: [...contextRows, ...rows], warnings, dangerRows, danger, deletes: DELETES.has(action.kind), foldable, prompt, approveLabel: approveLabel || TAP_VERBS[action.kind] },
+    { title: titleOverride || title, intro: introOverride || intro, step, rows: [...contextRows, ...rows], warnings, dangerRows, danger, deletes: DELETES.has(action.kind), foldable, prompt, approveLabel: approveLabel || TAP_VERBS[action.kind], decline },
     unlocksOnly ? () => byUnlocks(unlocksOnly, assert) : assert,
   );
   const payload = { action, nonce: ch.nonce, assertion: assertionJSON(cred), ...extra };
@@ -2133,8 +2191,7 @@ async function unlock() {
   const duration = await openWindow(unlockField);
   if (duration === null) throw new Cancelled();
   notice(`The vault is unlocked for ${fmtDuration(duration)}.`);
-  if (linked && linked.kind === "mint" && !linked.refused) openMintRequest();
-  if (linked && linked.kind === "renew" && !linked.refused) openRenewLink();
+  linkWaits = Boolean(linked);
 }
 
 // extend sets the open window's end with one tap of a passkey that unlocks;
@@ -2351,7 +2408,7 @@ async function showCACommandDialog(replaced) {
     if (!ca || !caSha) {
       fill(slot,
         h("p", null, loading
-          ? "Reading and verifying the proxy CA…"
+          ? waitLine("Reading and verifying the proxy CA…")
           : "Could not verify the proxy CA against the active vault fingerprint, so the direct and token forwarder commands are withheld."),
         loading
           ? null
@@ -2554,7 +2611,8 @@ const jobInfo = (t) => openInfo(t.id, factList([
 
 // The rule editor holds one rule per line in the form the tap dialog shows it,
 // "GET POST api.example.com/v1/**", and one injection per line,
-// "host scheme [name]". A line that does not parse names its list and number.
+// "host scheme [name]", or one per field sent (vault.js parsePlace). A line that
+// does not parse names its list and number.
 class RulesError extends PageError {
   constructor(field, message) {
     super("bad_rules", message);
@@ -2574,26 +2632,121 @@ function parseRuleLines(field, label, text) {
     }
     const unknown = unknownMethod(words);
     if (unknown) throw new RulesError(field, `${label}, line ${n}: ${unknown} is not a method; write ${RULE_METHODS.slice(0, -1).join(", ")} or *`);
-    return { host: target.slice(0, slash).toLowerCase(), methods: words.map((m) => m.toUpperCase()), path: target.slice(slash) };
+    const methods = words.map((m) => m.toUpperCase());
+    if (methods.includes("*") && methods.length > 1) {
+      throw new RulesError(field, `${label}, line ${n}: "*" must be the only method`);
+    }
+    const path = target.slice(slash);
+    const pathProblem = rulePathError(path);
+    if (pathProblem) throw new RulesError(field, `${label}, line ${n}: ${pathProblem}`);
+    return { host: target.slice(0, slash).toLowerCase(), methods, path };
   });
 }
 
 // An empty injection name is absent in the proxy process's encoding (docs/formats.md).
+// The lines that send a field to one host make one injection, in their order.
 function parseInjectLines(text) {
-  return lines(text).map(([line, n]) => {
-    const words = line.split(/\s+/);
-    if (words.length < 2 || words.length > 3) {
-      throw new RulesError("inject", `how the secret is sent, line ${n}: write the host, the scheme and, for basic or header, a name, e.g. api.anthropic.com header x-api-key`);
-    }
-    const [host, scheme, name] = words;
-    const i = { host: host.replace(/:$/, "").toLowerCase(), scheme: scheme.toLowerCase() };
-    if (name) i.name = name;
-    return i;
-  });
+  const out = [];
+  for (const [line, n] of lines(text)) {
+    const placed = v.parsePlace(line);
+    const i = placed ? { host: injectHost(placed.host), scheme: "fields", place: [placed.place] } : parseInjectLine(line, n);
+    const same = placed && out.find((x) => x.host === i.host && x.place);
+    if (same) same.place.push(placed.place);
+    else out.push(i);
+  }
+  return out;
+}
+
+const injectHost = (host) => host.replace(/:$/, "").toLowerCase();
+
+function parseInjectLine(line, n) {
+  const words = line.split(/\s+/);
+  if (words.length < 2 || words.length > 3) {
+    throw new RulesError("inject", `how the secret is sent, line ${n}: write the host, the scheme and, for basic or header, a name, e.g. api.anthropic.com header x-api-key`);
+  }
+  const [host, scheme, name] = words;
+  const i = { host: injectHost(host), scheme: scheme.toLowerCase() };
+  if (name) i.name = name;
+  return i;
 }
 
 const rulesText = (rules) => rules.map(ruleText).join("\n");
-const injectLines = (inject) => inject.map((i) => [i.host, i.scheme, i.name].filter(Boolean).join(" ")).join("\n");
+const injectLines = (inject) =>
+  inject.flatMap((i) => (i.place ? i.place.map((p) => `${i.host} ${v.placeText(p)}`) : [[i.host, i.scheme, i.name].filter(Boolean).join(" ")])).join("\n");
+
+// readFields reads the credential form's fields, [] for a single secret.
+function readFields(form) {
+  try {
+    return v.parseFieldLines(form.fields.value);
+  } catch (err) {
+    if (err instanceof v.FieldError) throw new RulesError("fields", err.message);
+    throw err;
+  }
+}
+
+// fieldInputs are the credential form's inputs of the secret fields, by name.
+const fieldInputs = () => new Map([...$("cred-field-secrets").querySelectorAll("input")].map((i) => [i.dataset.field, i]));
+
+// syncFields shows one box per secret field in place of the secret and the
+// placeholder names, which the fields hold; a box keeps its value while its
+// field stays. Lines that do not parse yet change nothing.
+function syncFields() {
+  const form = $("credential-form");
+  $("cred-fields-field").hidden = Boolean(credentialTemplate || credentialGate);
+  let fields;
+  try {
+    fields = readFields(form);
+  } catch {
+    return;
+  }
+  const names = fields.filter((f) => f.kind === "secret").map((f) => f.name);
+  const box = $("cred-field-secrets");
+  const inputs = fieldInputs();
+  $("cred-env-field").hidden = fields.length > 0;
+  const own = keyPairPreset(credentialTemplate) || Boolean(rootPreset(credentialTemplate));
+  $("cred-secret-field").hidden = own || names.length > 0;
+  form.secret.required = !own && !names.length;
+  if (names.join(" ") === [...inputs.keys()].join(" ")) return;
+  fill(box, names.map((name) => {
+    const old = inputs.get(name);
+    if (old) return old.closest(".field");
+    const id = `cred-field-${name}`;
+    const input = h("input", { id, name: "field_secret", "data-field": name, type: "password", required: true, autocomplete: "off", spellcheck: "false", autocapitalize: "none", "aria-describedby": `${id}-error` });
+    input.addEventListener("input", () => markField(input, `${id}-error`, ""));
+    return h("div", { class: "field" }, h("label", { for: id, translate: "no" }, name),
+      h("div", { class: "secret-wrap" }, input, secretToggleButton(input, name)),
+      h("p", { class: "field-error", id: `${id}-error`, "aria-live": "polite" }));
+  }));
+}
+
+// readFieldSecrets is the secret of a credential with fields, from its boxes.
+function readFieldSecrets(fields) {
+  const inputs = fieldInputs();
+  try {
+    return v.fieldsSecret(fields, new Map([...inputs].map(([name, i]) => [name, i.value.trim()])));
+  } catch (err) {
+    if (!(err instanceof v.FieldError)) throw err;
+    const input = [...inputs].find(([name]) => err.message.split(" ").includes(name))?.[1];
+    if (input) markField(input, `${input.id}-error`, err.message, true);
+    throw new PageError("bad_request", err.message);
+  }
+}
+
+// clearSecretInputs empties every box of the credential form that holds a secret.
+function clearSecretInputs(form) {
+  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root, ...fieldInputs().values()]) {
+    f.value = "";
+    f._resetSecretMask?.();
+  }
+}
+
+// queryRows are the red rows of what inject, over fields, puts in a URL and
+// stored does not.
+function queryRows(stored, inject, fields) {
+  const added = v.queryAdded(stored, inject, fields, pageHost);
+  return added.length ? [["Sent in the URL", [h("ul", { class: "plain danger" }, added.map((q) => h("li", null, mono(`${q.host} ?${q.name}=`)))),
+    h("p", null, "The service's logs may keep it.")]]] : [];
+}
 
 // readRules reads the allowlist and injections from the rule editor.
 function readRules(form) {
@@ -2606,6 +2759,10 @@ function readRules(form) {
   };
   if (!rules.allow.length && !ask.length) throw new RulesError("allow", "the credential has no allow rules yet; pick a preset or write them under Edit hosts and rules");
   if (!rules.inject.length) throw new RulesError("inject", "say how the secret is sent, under Edit hosts and rules");
+  const fields = readFields(form);
+  const problem = v.checkFields(fields, rules.inject);
+  if (problem) throw new RulesError("inject", problem);
+  if (fields.length) rules.fields = fields;
   return rules;
 }
 
@@ -2614,6 +2771,7 @@ function writeRules(form, r) {
   if (form.ask) form.ask.value = rulesText(r.ask || []);
   form.deny.value = rulesText(r.deny);
   form.inject.value = injectLines(r.inject);
+  form.fields.value = v.fieldLines(r.fields);
   updateRulesSummary();
 }
 
@@ -2666,10 +2824,8 @@ async function putCredential(ev) {
   markField(form.secret, "cred-secret-error", "");
   markField(form.secret_key, "cred-secret-key-error", "");
   $("cred-services-error").textContent = "";
-  checkEnvField(true);
-  const env = parseEnv(form.env.value);
   if (credentialTemplate) checkTemplateFields();
-  for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   let rules;
   try {
     rules = readRules(form);
@@ -2680,6 +2836,13 @@ async function putCredential(ev) {
     }
     throw err;
   }
+  let env;
+  if (rules.fields) {
+    markField($("cred-env"), "cred-env-error", "");
+  } else {
+    checkEnvField(true);
+    env = parseEnv(form.env.value);
+  }
   const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), gate);
   if (gateProblem) {
     $("rules-details").open = true;
@@ -2689,6 +2852,16 @@ async function putCredential(ev) {
   if (keyPairPreset(credentialTemplate)) secret = readKeyPair();
   if (rootPreset(credentialTemplate)) secret = readRoot();
   if (rules.inject.some((i) => i.scheme === "flyv1")) secret = flyToken(secret);
+  if (rules.fields) {
+    try {
+      env = parseEnv(v.fieldsEnv(rules.fields).join(" "));
+    } catch (err) {
+      $("rules-details").open = true;
+      markField(form.fields, "cred-fields-error", err.message, true);
+      throw err;
+    }
+    secret = readFieldSecrets(rules.fields);
+  }
   if (!secret) {
     if (!keyPairPreset(credentialTemplate) && !rootPreset(credentialTemplate)) {
       markField(form.secret, "cred-secret-error", "paste the secret", true);
@@ -2713,7 +2886,7 @@ async function putCredential(ev) {
   } finally {
     vaultKey.fill(0);
   }
-  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root]) f.value = "";
+  clearSecretInputs(form);
   const action = {
     kind: "credential.put",
     id,
@@ -2722,6 +2895,7 @@ async function putCredential(ev) {
     ...(rules.ask && rules.ask.length ? { ask: rules.ask } : {}),
     deny: rules.deny,
     inject: rules.inject,
+    ...(rules.fields ? { fields: rules.fields } : {}),
     gate,
     group,
     env,
@@ -2780,10 +2954,11 @@ function keyCheckRow(res) {
 async function addCredential(form, { id, label, secret, rules, gate, group, env, placeholder }) {
   if (!status.seal_key) throw new PageError("vault_locked", "storing a credential needs an unlocked vault");
   const picked = agentsPicked($("cred-agents-list"));
-  const letAgents = form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow";
   const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
   const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
   const presetName = presetsOf({ ...rules, placeholder })[0]?.name || CUSTOM_PRESET;
+  const choiceAllowed = offersStoreChoice(gate, presetName);
+  const letAgents = choiceAllowed && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow";
   const check = presetName === CUSTOM_PRESET
     ? { status: "not_checked", summary: "Not checked." }
     : await checkSealedKey({ preset: presetName, id, sealed: sealedBody, env });
@@ -2791,21 +2966,23 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   const res = await signed(action, {
     extra: { sealed: sealedBody },
     contextRows: [keyCheckRow(check)],
+    dangerRows: queryRows(null, rules.inject, rules.fields),
+    danger: v.queryPlacements(rules.inject).length > 0,
     intro: addIntro(action),
     approveLabel: storeLabel(picked),
   }).catch((err) => {
     throw placeholderTaken(err);
   });
   // Stored: the secret leaves the form now, not at the dialog's close event.
-  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root]) {
-    f.value = "";
-    f._resetSecretMask?.();
-  }
+  clearSecretInputs(form);
   clearDraft(credentialDraft);
   $("credential-dialog").close();
   const named = label ? `${id} (${label})` : id;
-  const next = letAgents ? storeChoiceNext(gate, id) : null;
-  const policyNote = next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
+  const alreadyAllows = choiceAllowed && gate === "cloudflare" && cloudflarePolicyAllows(check && check.cloudflare_policy);
+  const next = !alreadyAllows && letAgents ? storeChoiceNext(gate, id) : null;
+  const policyNote = alreadyAllows
+    ? ` ${cloudflarePolicyStatusText(check.cloudflare_policy)}`
+    : next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
   if (res.tokens.length) return notice(`Stored as ${named}. ${pickUp(res.tokens, env)}${policyNote}`, next);
   notice(`Stored as ${named}. No machine uses it yet.${policyNote}`,
     next, h("button", { type: "button", class: next ? "secondary" : null, onclick: () => mintFor([id]) }, `Add a machine for ${id}`));
@@ -2813,9 +2990,10 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
 
 // addAction is a credential.add: members with no value are left out, as the
 // proxy process's canonical form leaves them (docs/formats.md).
-function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, env, placeholder, folder, label, tokens: ids = [], offer, mcp_oauth }) {
+function addAction({ id, sealed_sha256, allow, ask, deny, inject, fields, gate, group, env, placeholder, folder, label, tokens: ids = [], offer, mcp_oauth }) {
   const action = { kind: "credential.add", id, sealed_sha256, allow, deny, inject, gate, group, env };
   if (ask && ask.length) action.ask = ask;
+  if (fields && fields.length) action.fields = fields;
   if (placeholder) action.placeholder = placeholder;
   if (folder) action.folder = folder;
   if (label) action.label = label;
@@ -2830,12 +3008,14 @@ function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, e
 // storeChoiceField is the store screen's choice for a key whose gate is in
 // STORE_CHOICE_GATES: "Ask me before changes", the default, which signs
 // nothing more, or "Let agents do what this token allows", whose policy
-// version the gate app signs once the key is stored (storeChoiceNext). null
-// for another gate, or with no UI origin to go on to.
-function storeChoiceField(gate, name, onPick) {
-  if (!STORE_CHOICE_GATES.has(gate) || !status || !status.ui_origin) return null;
-  const option = (value, text) => h("label", { class: "check choice" },
-    h("input", { type: "radio", name, value, checked: value === "ask", onchange: () => onPick && onPick(value) }), h("span", null, text));
+// version the gate app signs once the key is stored (storeChoiceNext). For
+// Cloudflare, when the gate confirms the active policy already allows actions
+// on the account, it shows that state and a link to narrow rules instead of
+// offering a no-op sign choice. null for another gate, or with no UI origin.
+function storeChoiceField(gate, name, onPick, { policy = null, selected = "ask", preset = "" } = {}) {
+  if (!offersStoreChoice(gate, preset) || !status || !status.ui_origin) return null;
+  const option = (value, text, extra = {}) => h("label", { class: "check choice" },
+    h("input", { type: "radio", name, value, checked: value === selected, onchange: () => onPick && onPick(value), ...extra }), h("span", null, text));
   if (gate === "mcp") {
     return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
       option("ask", "Ask me before tool calls"),
@@ -2843,18 +3023,66 @@ function storeChoiceField(gate, name, onPick) {
         h("p", null, "Allow all tools on this MCP server: once the key is stored, scro opens the policy version that allows every MCP tool call on this server credential without pinning tool inputSchemas, and you sign it there with one more tap."),
         h("p", null, "Warning: new or modified tools run without asking. To keep schema drift checks, leave Ask me before tool calls selected and use Stop asking per tool."))));
   }
-  return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
+  const policyHref = cloudflarePolicyHref(status.ui_origin);
+  const policyStatus = cloudflarePolicyStatusText(policy);
+  const accountTarget = policy ? `account ${cloudflareAccountLabel(policy)}` : "that account";
+  if (cloudflarePolicyAllows(policy)) {
+    return h("fieldset", { class: "choices", "data-cloudflare-policy": "allows" },
+      h("legend", null, "What agents may do"),
+      h("p", { class: "choice-state ok-text", role: "status" }, policyStatus),
+      h("p", { class: "hint choice-scope-full" },
+        `Every Cloudflare action on ${accountTarget} runs without asking for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+        policyHref ? ["To narrow to one machine or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
+  }
+  const scopeId = `${name}-allow-scope`;
+  return h("fieldset", { class: "choices", "data-cloudflare-policy": policy ? "asks" : "unknown" },
+    h("legend", null, "What agents may do"),
+    policyStatus ? h("p", { class: "choice-state hint", role: "status" }, policyStatus) : null,
     option("ask", "Ask me before changes"),
-    h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",
-      h("p", null, "Let agents do what this token allows: once the key is stored, scro opens the policy version that allows every Cloudflare action on the token's account, and you sign it there with one more tap. Agents' requests on that account then stop asking."),
-      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query, and any call outside the account, still asks."))));
+    h("div", { class: "choice-about" },
+      option("allow", "Let agents do what this token allows", { "aria-describedby": scopeId }),
+      aboutHint("About what agents may do",
+        h("p", null, "Once the key is stored, scro opens the policy version for you to sign with one more passkey tap."),
+        h("p", null, "A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))),
+    h("p", { class: "hint choice-scope", id: scopeId },
+      `Allows every Cloudflare action on ${accountTarget} for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+      policyHref ? ["For machine-scoped or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
 }
+
+let credChoicePolicy = null;
+let credChoiceCheckSeq = 0;
 
 // showStoreChoice puts the choice for gate on the credential form, or hides
 // its place.
-function showStoreChoice(gate) {
-  const field = storeChoiceField(gate, "store_choice");
+function showStoreChoice(gate, policy = null, preset = credentialChoice) {
+  const allowed = offersStoreChoice(gate, preset);
+  credChoicePolicy = allowed && gate === "cloudflare" ? policy : null;
+  const form = $("credential-form");
+  const selected = form && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow" ? "allow" : "ask";
+  const field = storeChoiceField(gate, "store_choice", null, { policy: credChoicePolicy, selected, preset });
   fill($("cred-choice"), field).hidden = !field;
+}
+
+// checkManualCloudflarePolicy reads the Cloudflare account policy state once a
+// token is entered in the manual credential form so the store choice reflects
+// the active policy before storing.
+async function checkManualCloudflarePolicy() {
+  const form = $("credential-form");
+  if (!form || form.hidden || credentialReplacing || credentialChoice !== "cloudflare" || !status || !status.seal_key) return;
+  const secret = form.secret.value.trim();
+  if (!secret) return;
+  const id = form.credential_id.value.trim();
+  if (!v.CREDENTIAL_ID.test(id)) return;
+  const seq = ++credChoiceCheckSeq;
+  try {
+    const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
+    const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
+    const res = await checkSealedKey({ preset: "cloudflare", id, sealed: sealedBody, env: words(form.env.value) });
+    if (seq !== credChoiceCheckSeq || form.hidden || credentialReplacing || credentialChoice !== "cloudflare") return;
+    showStoreChoice("cloudflare", res && res.cloudflare_policy ? res.cloudflare_policy : null);
+  } catch {
+    // Non-blocking: the form still submits and runs checkSealedKey before tap.
+  }
 }
 
 // storeChoiceNext goes on to the gate app's page that signs "Let agents do
@@ -2891,7 +3119,7 @@ function addIntro(action) {
     const names = agentNames(action.tokens || []);
     return `Stores this OAuth 2.1 credential for ${names.length ? names.join(", ") : host}. You sign the sealed secret's hash.`;
   }
-  const hosts = [...new Set(action.allow.map((r) => r.host))];
+  const hosts = [...new Set([...action.allow, ...(action.ask || [])].map((r) => r.host))];
   const names = agentNames(action.tokens || []);
   const reach = names.length ? `lets ${names.join(", ")} use it` : "no machine uses it yet";
   return `Stores it for ${hosts.join(", ") || "no host"} only and ${reach}. You sign the sealed secret's hash.`;
@@ -2926,18 +3154,24 @@ function agentChecks(picked, proposed = new Set()) {
 
 const agentsPicked = (box) => [...box.querySelectorAll("input[name=token]:checked")].map((i) => i.value);
 
-// updateSecondGithubWarning warns when a new GitHub credential is about to be
-// added to a token that already holds one: with more than one candidate the
+// updateSecondGithubWarning warns when a token is about to hold more than one
+// GitHub credential: picked names the tokens that gain one, a token once for
+// each it gains. With more than one candidate the
 // GitHub gate stops falling back to the single token, so every owner must be
 // mapped in the GitHub policy.
 function updateSecondGithubWarning(el, gate, picked) {
   if (!el) return;
-  const ids = new Set(picked);
-  const gh = gate === "github" ? new Set(credentials.filter((c) => c.gate === "github").map((c) => c.id)) : null;
-  const who = gh ? [...new Set(tokens.filter((t) => ids.has(t.id) && t.credentials.some((id) => gh.has(id))).map((t) => t.agent_id))] : [];
+  const ids = [...picked];
+  const gh = new Set(credentials.filter((c) => c.gate === "github").map((c) => c.id));
+  const added = (t) => (gate === "github" ? ids.filter((id) => id === t.id).length : 0);
+  const has = (t) => t.credentials.some((id) => gh.has(id));
+  const gaining = tokens.filter((t) => added(t) > 1 || (added(t) === 1 && has(t)));
+  const who = [...new Set(gaining.map((t) => t.agent_id))];
   el.hidden = !who.length;
   fill(el, ...(who.length ? [
-    h("strong", null, `${andList(who)} already ${who.length === 1 ? "has" : "have"} a GitHub credential.`),
+    h("strong", null, gaining.every(has)
+      ? `${andList(who)} already ${who.length === 1 ? "has" : "have"} a GitHub credential.`
+      : `${andList(who)} ${who.length === 1 ? "gets" : "get"} more than one GitHub credential.`),
     " With more than one on a machine, GitHub requests go through only for owners mapped in the GitHub policy. To rotate a key instead, use Edit secret under its pencil in Credentials.",
   ] : []));
 }
@@ -2993,6 +3227,7 @@ function credentialDiff(stored, action) {
   }
   const allowAdded = minus(action.allow, stored.allow);
   if (allowAdded.length) rows.push(["Allow rules added", h("ul", { class: "plain danger" }, allowAdded.map((r) => h("li", null, ruleText(r))))]);
+  rows.push(...queryRows(stored, action.inject, action.fields));
   if (!rows.length) return { rows: [["Change", "no gate, group, ask, deny or allow widening against the stored credential"]], danger: false };
   return { rows, danger: true };
 }
@@ -3014,6 +3249,9 @@ const skippedGate = (c) => skippedGateOf(presetCache, c);
 function askUpgradeWhat(preset) {
   if (preset.name === "tailscale") return "deleting a device";
   if (preset.name === "hetzner-cloud") return "deleting a server";
+  if (preset.name === "npm") return "publishing or changing dist-tags, visibility, collaborators or trusted publishers";
+  if (preset.name === "pypi") return "uploading a package file";
+  if (preset.name === "crates-io") return "publishing, yanking or unyanking a crate";
   return "destructive routes";
 }
 
@@ -3026,11 +3264,7 @@ function presetAskUpdatePrompt(c) {
 }
 
 async function applyPresetAskUpdate(c, preset) {
-  const key = (r) => v.canonicalize(r);
-  const askKeys = new Set((preset.ask || []).map(key));
-  const ask = [...(c.ask || []), ...(preset.ask || []).filter((r) => !(c.ask || []).some((x) => key(x) === key(r)))];
-  const deny = (c.deny || []).filter((r) => !askKeys.has(key(r)));
-  const rules = { allow: c.allow, ...(ask.length ? { ask } : {}), deny, inject: c.inject };
+  const { rules } = presetAskUpdateRules(c, preset);
   const diff = rulesDiff(c, rules, "");
   const action = { kind: "credential.set_rules", id: c.id, ...rules };
   await signed(action, {
@@ -3071,7 +3305,7 @@ async function applyPresetSocketUpdate(c, { preset, rules }) {
 // it stores rules for: those its rules open that the stored credential's
 // did not, for a Replace or a rules change, else all its rules open.
 function actionMintWarnings(presets, action) {
-  const items = action.kind === "credential.put_many" ? action.credentials
+  const items = ["credential.put_many", "credential.add_many"].includes(action.kind) ? action.credentials
     : ["credential.add", "credential.put", "credential.set_rules"].includes(action.kind) ? [action] : [];
   const stored = (c) => (c.replaces || action.kind === "credential.set_rules" ? credentials.find((x) => x.id === c.id) || null : null);
   return [...new Set(items.flatMap((c) => mintNoteWarnings(presets, c, stored(c))))];
@@ -3138,6 +3372,7 @@ const SERVICE_TITLES = {
   s3: "S3",
   // The preset gcp's: the Google host table, and its token host, which is no service.
   aiplatform: "Vertex AI",
+  speech: "Speech-to-Text",
   storage: "Cloud Storage",
   cloudresourcemanager: "Resource Manager",
   oauth2: "",
@@ -3149,13 +3384,24 @@ const SERVICE_TITLES = {
 const serviceTitle = (svc) => SERVICE_TITLES[svc] ?? svc;
 
 // keyPairPreset reports whether p's secret is a key pair, {access key
-// id}:{secret access key}, which the form takes as two fields: the preset aws
-// (proxy docs/design/aws-proxy.md §6).
-const keyPairPreset = (p) => Boolean(p) && p.name === "aws";
-// LONG_TERM_KEY_ID is a long-term AWS access key id (C31), as the proxy
-// process checks it once the secret opens (sigv4.ParseSecret).
-const LONG_TERM_KEY_ID = /^AKIA[A-Za-z0-9_]{12,124}$/;
-const SECRET_ACCESS_KEY = /^[!-~]{1,128}$/;
+// id}:{secret access key}, which the form takes as two fields: the presets aws
+// (proxy docs/design/aws-proxy.md §6) and cloudflare-r2.
+const keyPairPreset = (p) => Boolean(p) && Object.hasOwn(KEY_PAIRS, p.name);
+// KEY_PAIRS are the shapes of each key pair preset's two parts, as the proxy
+// process checks them once the secret opens (sigv4.ParseSecretOn): for aws a
+// long-term access key id (C31).
+const KEY_PAIRS = {
+  aws: {
+    id: /^AKIA[A-Za-z0-9_]{12,124}$/, idHint: ["A long-term access key ID, which starts ", h("code", null, "AKIA"), "."],
+    idProblem: "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.",
+    key: /^[!-~]{1,128}$/, keyProblem: "the secret access key is 1 to 128 printable characters with no space",
+  },
+  "cloudflare-r2": {
+    id: /^[0-9a-f]{32}$/, idHint: ["From the R2 API token's page, under S3 clients."],
+    idProblem: "An R2 access key ID is 32 letters a-f and digits.",
+    key: /^[0-9a-f]{64}$/, keyProblem: "an R2 secret access key is 64 letters a-f and digits",
+  },
+};
 
 // GOOGLE_ROOT are the members of ROOT_PRESETS the presets gcp and
 // google-workspace share: one field of the form.
@@ -3171,6 +3417,7 @@ const ROOT_PRESETS = {
   gcp: { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "gcp"),
     param: LOCATION, names: "locations", namesEl: "cred-locations", namesFields: "location-fields" },
   "google-workspace": { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "google-workspace") },
+  "google-search-console": { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "google-search-console") },
   azure: { field: "azure_root", el: "cred-azure-root", fields: "azure-root-fields", what: "service principal", max: AZURE_ROOT_MAX, check: checkAzureRoot,
     shown: (r) => [r.type === "certificate" ? "certificate" : "client secret", ", client id ", mono(r.client_id)],
     param: VAULT, names: "vaults", namesEl: "cred-vaults", namesFields: "vault-fields" },
@@ -3183,7 +3430,18 @@ const PARAM_REFUSALS = {
   [BUCKET]: "not a bucket name of one DNS label: 3 to 63 of a-z, 0-9 and '-', with no dot",
   [LOCATION]: "not a Vertex AI location, such as us-central1, us or eu",
   [VAULT]: "not a Key Vault name: 3 to 24 of a-z, 0-9 and '-', starting with a letter",
+  [HOST]: "not a host name in lowercase with no port, such as broker-admin.example.com",
+  [ACCOUNT]: "not a Cloudflare account ID: 32 letters a-f and digits",
 };
+
+// ONE_VALUE are the host params whose preset takes exactly one value, in a form
+// field of its own, in place of regions and services.
+const ONE_VALUE = {
+  [HOST]: { field: "host", el: "cred-host", fields: "host-fields", need: "name one host, such as broker-admin.example.com", refusal: "name one admin host" },
+  [ACCOUNT]: { field: "account", el: "cred-account", fields: "account-fields", need: "enter one account ID", refusal: "enter one Cloudflare account ID" },
+};
+const oneValueParam = (p) => Object.keys(ONE_VALUE).find((param) => p && p.host_params && p.host_params[param]) || null;
+const oneValue = (p) => ONE_VALUE[oneValueParam(p)] || null;
 
 // ownFields reports whether the credential form shows fields of p's own.
 const ownFields = (p) => hasTemplates(p) || Boolean(rootPreset(p));
@@ -3195,9 +3453,9 @@ let credentialTemplate = null;
 // words splits a field into its values, separated by spaces or commas, each once.
 const words = (text) => [...new Set(String(text).split(/[\s,]+/).filter(Boolean))];
 
-// templateOf returns the served preset with fields of its own that names one of
-// rules' hosts, or null.
-const templateOf = (rules) => (presetCache || []).find((p) => ownFields(p) && serviceRules(rules).some((r) => namesHost(p, r.host))) || null;
+// templateOf returns the served preset with fields of its own for credential c:
+// by its gate when the preset takes any host, else by one of its hosts, or null.
+const templateOf = (c) => (presetCache || []).find((p) => ownFields(p) && (anyHost(p) ? Boolean(c.gate && p.gate === c.gate) : serviceRules(c.allow).some((r) => namesHost(p, r.host)))) || null;
 
 // showTemplateFields shows the regions, services and bucket fields for p, a
 // preset with host templates, filled from values and with services ticked
@@ -3208,8 +3466,17 @@ function showTemplateFields(p, values = {}, services = null) {
   credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const root = rootPreset(credentialTemplate);
-  $("template-fields").hidden = !credentialTemplate || Boolean(root);
+  const one = oneValue(credentialTemplate);
+  $("template-fields").hidden = !credentialTemplate || Boolean(root) || Boolean(one);
+  for (const [param, f] of Object.entries(ONE_VALUE)) {
+    $(f.fields).hidden = f !== one;
+    form[f.field].required = f === one;
+    form[f.field].value = (values[param] || []).join(" ");
+    form[f.field].removeAttribute("aria-invalid");
+    $(`${f.el}-error`).textContent = "";
+  }
   $("key-pair-fields").hidden = !pair;
+  if (pair) fill($("cred-key-id-hint"), ...KEY_PAIRS[credentialTemplate.name].idHint);
   $("cred-secret-field").hidden = pair || Boolean(root);
   form.secret.required = !pair && !root;
   form.key_id.required = pair;
@@ -3228,7 +3495,7 @@ function showTemplateFields(p, values = {}, services = null) {
     }
     $(`${r.el}-kind`).textContent = "";
   }
-  fill($("cred-services-list"), ...(credentialTemplate && !root ? presetServices(p).map((svc) => h("label", { class: "check" },
+  fill($("cred-services-list"), ...(credentialTemplate && !root && !one ? presetServices(p).map((svc) => h("label", { class: "check" },
     h("input", { type: "checkbox", name: "service", value: svc, checked: services === null || services.includes(svc) }),
     h("span", null, serviceTitle(svc)))) : []));
   for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.key_id, "cred-key-id-error"],
@@ -3251,8 +3518,10 @@ function readTemplateFields() {
   const values = {};
   let bad = null;
   const root = rootPreset(credentialTemplate);
+  const one = oneValue(credentialTemplate);
   const fields = root ? (root.names ? [[root.param, form[root.names], `${root.namesEl}-error`]] : [])
-    : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
+    : one ? [[oneValueParam(credentialTemplate), form[one.field], `${one.el}-error`]]
+      : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
     const refused = values[param].map((x) => [x, paramError(credentialTemplate, param, x)]).find(([, e]) => e);
@@ -3261,7 +3530,7 @@ function readTemplateFields() {
     $(error).textContent = message;
     if (refused && !bad) bad = { field, error, message };
   }
-  return { values, services: root ? null : pickedServices(), bad };
+  return { values, services: root || one ? null : pickedServices(), bad };
 }
 
 // fillTemplateRules writes the rules the template fields give into the rule
@@ -3286,6 +3555,12 @@ function checkTemplateFields() {
   }
   // A root preset has hosts that are always on, so it needs no name.
   if (rootPreset(credentialTemplate)) return;
+  const one = oneValue(credentialTemplate);
+  if (one) {
+    if (t.values[oneValueParam(credentialTemplate)].length === 1) return;
+    markField(form[one.field], `${one.el}-error`, one.need, true);
+    throw new PageError("bad_request", one.refusal);
+  }
   if (!t.values[REGION].length) {
     markField(form.regions, "cred-regions-error", "name at least one region, such as us-east-1", true);
     throw new PageError("bad_request", "name at least one AWS region");
@@ -3299,15 +3574,16 @@ function checkTemplateFields() {
 }
 
 // checkKeyID says next to the access key ID field why the vault would refuse
-// it, before any tap: at once for a temporary ASIA key, and, when complete,
-// for anything but a long-term AKIA key. It returns the message, "" for none.
+// it, before any tap: at once for a temporary AWS key, and, when complete,
+// for anything but the shape KEY_PAIRS gives. It returns the message, "" for none.
 function checkKeyID(complete) {
   const field = $("credential-form").key_id;
   const id = field.value.trim();
+  const shape = KEY_PAIRS[credentialTemplate?.name] || KEY_PAIRS.aws;
   let message = "";
-  if (id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
+  if (shape === KEY_PAIRS.aws && id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
   else if (complete && !id) message = "Paste the access key ID.";
-  else if (complete && !LONG_TERM_KEY_ID.test(id)) message = "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.";
+  else if (complete && !shape.id.test(id)) message = shape.idProblem;
   field.setAttribute("aria-invalid", String(Boolean(message)));
   $("cred-key-id-error").textContent = message;
   return message;
@@ -3323,8 +3599,9 @@ function readKeyPair() {
     throw new PageError("bad_request", problem.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase()));
   }
   const key = form.secret_key.value.trim();
-  if (!SECRET_ACCESS_KEY.test(key)) {
-    const msg = key ? "the secret access key is 1 to 128 printable characters with no space" : "paste the secret access key";
+  const shape = KEY_PAIRS[credentialTemplate.name];
+  if (!shape.key.test(key)) {
+    const msg = key ? shape.keyProblem : "paste the secret access key";
     markField(form.secret_key, "cred-secret-key-error", msg, true);
     throw new PageError("bad_request", msg);
   }
@@ -3370,9 +3647,10 @@ async function readRootFile(root, file) {
   field.focus();
 }
 
-// secretInput is the form's first secret field: the access key ID for a key
-// pair, the root's field for a root preset.
-const secretInput = (form) => (keyPairPreset(credentialTemplate) ? form.key_id : form[rootPreset(credentialTemplate)?.field || "secret"]);
+// secretInput is the form's first secret field: the first secret field box for
+// a credential with fields, the access key ID for a key pair, the root's field
+// for a root preset.
+const secretInput = (form) => fieldInputs().values().next().value || (keyPairPreset(credentialTemplate) ? form.key_id : form[rootPreset(credentialTemplate)?.field || "secret"]);
 
 // ---- the credential chooser ----
 
@@ -3393,7 +3671,7 @@ function presetMatches(query) {
   const q = query.toLowerCase();
   if (!q) return SUGGESTED_PRESETS.map((name) => presets.find((p) => p.name === name)).filter(Boolean);
   const host = (s) => (q.includes(".") ? s : s.slice(0, s.lastIndexOf(".")));
-  const found = presets.filter((p) => [presetTitle(p), p.name, ...p.allow.map((r) => host(r.host)), ...(p.env || [])].some((s) => String(s).toLowerCase().includes(q)));
+  const found = presets.filter((p) => [presetTitle(p), p.name, ...allowAndAsk(p).map((r) => host(r.host)), ...(p.env || [])].some((s) => String(s).toLowerCase().includes(q)));
   const prefix = (p) => presetTitle(p).toLowerCase().startsWith(q);
   return [...found.filter(prefix), ...found.filter((p) => !prefix(p))];
 }
@@ -3410,9 +3688,9 @@ function renderChoices() {
   const presets = presetMatches(query);
   const sub = (text, mono) => h("span", { class: mono ? "combo-option-sub mono" : "combo-option-sub", translate: mono ? "no" : null }, text);
   const rows = [
-    ...presets.map((p) => [p.name, presetTitle(p), hasTemplates(p)
+    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : oneValue(p) ? sub("Uploads over 64 MiB, on one account.") : hasTemplates(p)
       ? sub(`${andList(presetServices(p).map(serviceTitle).filter(Boolean))}${rootPreset(p) ? "." : ", in the regions you pick."}`)
-      : sub([...new Set(p.allow.map((r) => r.host))].join(", "), true),
+      : sub([...new Set(allowAndAsk(p).map((r) => r.host))].join(", "), true),
       null, () => chooseCredential(p)]),
     ["custom", "Custom", sub("Any other API: you write the hosts and rules."), null, () => chooseCredential(null)],
     ["dotenv", "Paste a .env file", sub("Several API keys at once, with two passkey taps."), null, openImport],
@@ -3606,15 +3884,29 @@ function saveCredentialDraft() {
     ask: f.ask ? f.ask.value : "",
     deny: f.deny.value,
     inject: f.inject.value,
+    fields: draftFields(f),
     env: f.env.value,
     regions: f.regions.value,
     buckets: f.buckets.value,
     locations: f.locations.value,
     vaults: f.vaults.value,
+    host: f.host.value,
+    account: f.account.value,
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
   });
+}
+
+// draftFields is the text of the form's fields, "" while a line does not
+// parse, since it may hold a secret pasted in the wrong box.
+function draftFields(form) {
+  try {
+    readFields(form);
+    return form.fields.value;
+  } catch {
+    return "";
+  }
 }
 
 function choiceTitle(choice) {
@@ -3645,6 +3937,38 @@ const SECRET_PAGE_COPY = {
     label: "Create an OAuth client in the Cloud console",
     how: "scro key add google-workspace on your computer signs in with that client and sends the sign-in here.",
   },
+  "google-search-console": {
+    label: "Create a service account key in the Cloud console",
+    how: "Paste a service account JSON key or authorized_user OAuth JSON file scoped to webmasters.readonly or webmasters. A zero-IAM-role service account added as a Restricted user on a Search Console property is enough for all read-only queries, kept separate from broad gcp ADC.",
+  },
+  fishaudio: {
+    label: "Create an API key on Fish Audio",
+    how: "Create an API key scoped to the voice-agent, inference, or model permissions the agent needs, and paste it above.",
+  },
+  scaleway: {
+    label: "Create an API key in the Scaleway console",
+    how: "Scaleway IAM generates an Access Key (SCW...) and a Secret Key. Paste only the Secret Key here (X-Auth-Token uses only the Secret Key; the Access Key is a public identifier for Object Storage). Scope the key to a least-privilege IAM Application.",
+  },
+  meta: {
+    label: "Open Meta Model API docs",
+    how: "Paste your Meta Model API key, or the key minted by Muse Code sign-in, into the vault so clients send the placeholder and do not keep a real key on the machine.",
+  },
+  npm: {
+    label: "Create a granular access token on npm",
+    how: "Scope the token to the packages the agent publishes, and paste it above. Approvals of staged publishes on npmjs.com are outside scro's audit log, and a trusted publisher lets CI publish without scro.",
+  },
+  pypi: {
+    label: "Create an API token on PyPI",
+    how: "Scope the token to one project where possible, and paste it above. Each uploaded file asks for approval.",
+  },
+  testpypi: {
+    label: "Create an API token on TestPyPI",
+    how: "Scope the token to the test project and paste it above. Uploads to TestPyPI run without asking; keep production PyPI on the PyPI preset.",
+  },
+  "crates-io": {
+    label: "Create an API token on crates.io",
+    how: "Scope the token to the crates and actions the agent needs, and paste it above. Publish, yank and unyank ask for approval.",
+  },
   azure: {
     label: "Create a client secret in the Entra admin center",
     how: "Or paste what az ad sp create-for-rbac prints. Give the service principal the narrowest role that works, such as Contributor on one resource group, never Owner.",
@@ -3652,6 +3976,10 @@ const SECRET_PAGE_COPY = {
   cloudflare: {
     label: "Create an account API token on Cloudflare",
     how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, set Client IP Address Filtering to the scro VM's egress address, create the token, and paste it above.",
+  },
+  "cloudflare-r2": {
+    label: "Create an R2 API token on Cloudflare",
+    how: "Give it Object Read & Write on only the buckets the agent uploads to. Copy the access key ID and the secret access key shown for S3 clients.",
   },
   railway: {
     label: "Create a workspace token on Railway",
@@ -3740,11 +4068,11 @@ function fillCredentialDialog(c) {
   syncLlmOptin();
   // A credential that fills a preset's host templates shows that preset's
   // fields, from its own hosts.
-  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
+  const template = c ? templateOf(c) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
   showTemplateFields(template, c && template ? paramValues(template, c.allow) : {}, c && template ? namedServices(template, c.allow) : null);
-  for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   if (draft) {
-    for (const k of ["allow", "deny", "inject"]) form[k].value = str(draft.fields[k]);
+    for (const k of ["allow", "deny", "inject", "fields"]) form[k].value = str(draft.fields[k]);
     if (form.ask && typeof draft.fields.ask === "string") form.ask.value = draft.fields.ask;
     // An added credential keeps the id its draft was assigned while that id
     // is still free (C149).
@@ -3759,6 +4087,8 @@ function fillCredentialDialog(c) {
       form.buckets.value = str(draft.fields.buckets);
       form.locations.value = str(draft.fields.locations);
       form.vaults.value = str(draft.fields.vaults);
+      form.host.value = str(draft.fields.host);
+      form.account.value = str(draft.fields.account);
       $("buckets-details").open = Boolean(form.buckets.value);
       const ticked = words(str(draft.fields.services));
       if (ticked.length) for (const box of $("cred-services-list").querySelectorAll("input")) box.checked = ticked.includes(box.value);
@@ -3766,7 +4096,8 @@ function fillCredentialDialog(c) {
     updateRulesSummary();
   }
   showAgents(c, !c && draft ? words(str(draft.fields.agents)) : []);
-  showStoreChoice(c ? "" : presetGate(credentialChoice));
+  credChoiceCheckSeq++;
+  showStoreChoice(c ? "" : presetGate(credentialChoice), null, credentialChoice);
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
   $("rules-details").open = credentialChoice === "custom";
@@ -3785,7 +4116,11 @@ function focusCredentialDialog(c) {
   const form = $("credential-form");
   if (form.hidden) {
     if (matchMedia("(pointer: fine)").matches) focusChooser();
-  } else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
+  } else if (oneValue(credentialTemplate)) {
+    const first = form[oneValue(credentialTemplate).field];
+    focusOnFine(first.value ? secretInput(form) : first);
+  }
+  else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
   else focusOnFine(secretInput(form));
 }
 
@@ -3843,11 +4178,12 @@ function chooseCredential(p) {
   syncLlmOptin();
   setChosenText(credentialChoice);
   showAgents(null);
-  showStoreChoice(p ? p.gate || "" : "");
+  credChoiceCheckSeq++;
+  showStoreChoice(p ? p.gate || "" : "", null, p ? p.name : "");
   $("rules-details").open = !p;
   showCredentialStep("form");
   saveCredentialDraft();
-  (!p ? form.label : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
+  (!p ? form.label : oneValue(p) ? form[oneValue(p).field] : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
 }
 
 // ---- the .env import ----
@@ -4182,6 +4518,91 @@ const ROTATION = {
     label: "Polar sandbox access tokens",
     how: "create a token with the same scopes, store it here with Edit secret, then revoke the old one.",
   },
+  // API keys are created and revoked in the fal dashboard (fal.ai/dashboard/keys).
+  fal: {
+    href: "https://fal.ai/dashboard/keys",
+    label: "fal.ai API keys",
+    how: "create a new API-scoped key, store it here with Edit secret, then delete the old one.",
+  },
+  // Personal/team/project access tokens live in Vercel account settings
+  // (vercel.com/account/settings/tokens).
+  vercel: {
+    href: "https://vercel.com/account/settings/tokens",
+    label: "Vercel access tokens",
+    how: "create a new token with the narrowest scope needed, store it here with Edit secret, then revoke the old one.",
+  },
+  // Service tokens are created per organization in the PlanetScale dashboard
+  // (app.planetscale.com); store the combined <id>:<token> string.
+  planetscale: {
+    href: "https://app.planetscale.com",
+    label: "PlanetScale service tokens",
+    how: "create a new service token in your organization settings, store <id>:<token> here with Edit secret, then delete the old one.",
+  },
+  // API keys live in the ScrapeCreators dashboard (app.scrapecreators.com).
+  scrapecreators: {
+    href: "https://app.scrapecreators.com",
+    label: "ScrapeCreators API keys",
+    how: "rotate or generate a new API key in your account dashboard, then store it here with Edit secret.",
+  },
+  // Workspace API keys live in the Agent37 dashboard
+  // (www.agent37.com/dashboard/cloud/api-keys) and apply across the workspace.
+  agent37: {
+    href: "https://www.agent37.com/dashboard/cloud/api-keys",
+    label: "Agent37 workspace API keys",
+    how: "create a new workspace key (permissions apply across the whole workspace), store it here with Edit secret, then revoke the old one.",
+  },
+  // API keys are created and revoked in the Fish Audio dashboard
+  // (fish.audio/app/api-keys/).
+  fishaudio: {
+    href: "https://fish.audio/app/api-keys/",
+    label: "Fish Audio API keys",
+    how: "create a new API key with the same scopes, store it here with Edit secret, then revoke the old one.",
+  },
+  // Scaleway IAM API keys are managed in the Scaleway console
+  // (console.scaleway.com/iam/api-keys); paste only the Secret Key.
+  scaleway: {
+    href: "https://console.scaleway.com/iam/api-keys",
+    label: "Scaleway IAM API keys",
+    how: "create a new API key on the same least-privilege IAM Application, store only the Secret Key here with Edit secret, then delete the old key.",
+  },
+  // Meta Model API / Muse Code keys (dev.meta.ai/docs/models).
+  meta: {
+    href: "https://dev.meta.ai/docs/models",
+    label: "Meta Model API docs",
+    how: "create or mint a new Meta Model API key, store it here with Edit secret so clients keep sending the placeholder, then revoke the old key.",
+  },
+  // A token's value cannot change: create one, then delete the old one
+  // (docs.npmjs.com/creating-and-viewing-access-tokens).
+  npm: {
+    href: "https://www.npmjs.com/settings/~/tokens",
+    label: "npm access tokens",
+    how: "create a granular token for the same packages, store it here with Edit secret, then delete the old one.",
+  },
+  // API tokens are listed on the account settings page (pypi.org/help/#apitoken).
+  pypi: {
+    href: "https://pypi.org/manage/account/#api-tokens",
+    label: "PyPI API tokens",
+    how: "create a token with the same project scope, store it here with Edit secret, then remove the old one.",
+  },
+  testpypi: {
+    href: "https://test.pypi.org/manage/account/#api-tokens",
+    label: "TestPyPI API tokens",
+    how: "create a token with the same project scope, store it here with Edit secret, then remove the old one.",
+  },
+  // crates.io/settings/tokens lists, creates and revokes tokens
+  // (doc.rust-lang.org/cargo/reference/publishing.html).
+  "crates-io": {
+    href: "https://crates.io/settings/tokens",
+    label: "crates.io API tokens",
+    how: "create a token with the same scopes and crates, store it here with Edit secret, then revoke the old one.",
+  },
+  // Google Search Console uses a dedicated service account JSON key or OAuth
+  // root kept separate from broad gcp ADC.
+  "google-search-console": {
+    href: "https://console.cloud.google.com/iam-admin/serviceaccounts",
+    label: "Cloud console service accounts",
+    how: "create a new key on the Search Console service account, store it here with Edit secret, then delete the old key.",
+  },
 };
 
 function externalLink(href, text) {
@@ -4212,9 +4633,12 @@ function hostFor(p, c, hosts) {
   return c.keyHost ? { host: c.keyHost, key: true } : null;
 }
 
-// presetRules are preset p's allow rules, deny rules and injections, with the
+// presetRules are preset p's allow, ask and deny rules and injections, with the
 // host of a base URL in the file in place of p's hosts.
-const presetRules = (p, host) => (host && host.host ? rehost(p, host.host) : { allow: p.allow, deny: p.deny, inject: p.inject });
+const presetRules = (p, host) => (host && host.host ? rehost(p, host.host) : { allow: p.allow, ...askMember(p.ask), deny: p.deny, inject: p.inject });
+
+// allowAndAsk are the rules that let a request through, alone or once approved.
+const allowAndAsk = (rules) => [...(rules.allow || []), ...(rules.ask || [])];
 
 // readReview parses the source and keeps names, lines and value lengths only;
 // a base URL's host is not secret and is kept.
@@ -4233,7 +4657,7 @@ function readReview() {
       }
       // A row's key is its planned credential id, unique in the plan.
       const host = hostFor(p, c, plan.hosts);
-      creds.push({ key: c.id, preset: c.preset, id: c.id, names: c.names, lines: c.lines, length: c.value.length, host, allow: presetRules(p, host).allow, keyHost: c.keyHost || null, regions: c.regions || [] });
+      creds.push({ key: c.id, preset: c.preset, id: c.id, names: c.names, lines: c.lines, length: c.value.length, host, uses: allowAndAsk(presetRules(p, host)), keyHost: c.keyHost || null, regions: c.regions || [] });
     }
     const left = [...unmapped, ...plan.settings.map((s) => ({ ...s, reason: "marked a secret by you", setting: true }))];
     const ignored = (u) => (imp.moved.get(u.name) ?? (u.setting ? "settings" : "unmapped")) === "settings";
@@ -4553,7 +4977,7 @@ function hostNote(c) {
   if (!c.host.host) {
     return h("p", { class: "meta" }, `${c.host.name}, line ${c.host.line}: ${c.host.reason}, so the key goes to the preset's hosts.`);
   }
-  const own = c.host.host === c.keyHost || servedPreset(c.preset).allow.some((r) => r.host === c.host.host);
+  const own = c.host.host === c.keyHost || allowAndAsk(servedPreset(c.preset)).some((r) => r.host === c.host.host);
   return h("p", { class: own ? "meta" : "meta warn-text" },
     "Sends the key only to ", host, `, from ${c.host.name}, line ${c.host.line}`,
     own ? ". " : `, which is not a host of the preset${c.keyHost ? " or of the key" : ""}. Keep it only if you set that URL yourself. `,
@@ -4564,11 +4988,11 @@ function hostNote(c) {
     } }, c.keyHost ? "Use the key's own host" : "Use the preset's hosts"));
 }
 
-// importProblem says why a row of preset p, whose credential gets allow rules
-// allow, cannot be stored under its id, with its placeholder names or, for a
+// importProblem says why a row of preset p, whose credential gets the allow
+// and ask rules uses, cannot be stored under its id, with its placeholder names or, for a
 // preset with host templates, in its regions, or null. A credential with a
 // gate is stored only as a new one (C31), and its placeholder must be its own.
-function importProblem(row, ids, p, allow) {
+function importProblem(row, ids, p, uses) {
   try {
     parseEnv(row.env);
   } catch (err) {
@@ -4582,7 +5006,7 @@ function importProblem(row, ids, p, allow) {
   if (!stored && row.id !== row.newId) return `${row.id} is no longer stored. Store this one as a new credential.`;
   const labelProblem = textProblem("label", rowLabel(row), 100);
   if (labelProblem) return `Label: ${labelProblem}.`;
-  const holder = heldBy(proposePlaceholder({ allow, inject: p && p.inject }, row.id), row.id);
+  const holder = heldBy(proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id), row.id);
   if (holder) return `The stored ${holder.id} holds the placeholder the page builds from the preset and this id.`;
   if (hasTemplates(p)) {
     const regions = words(row.regions);
@@ -4613,7 +5037,7 @@ function updateImport() {
   for (const c of imp.review.credentials) {
     const row = imp.rows.get(c.key);
     if (!row.status) continue;
-    const problem = row.selected ? importProblem(row, ids, servedPreset(c.preset), c.allow) : null;
+    const problem = row.selected ? importProblem(row, ids, servedPreset(c.preset), c.uses) : null;
     const refused = imp.failed && imp.failed.key === c.key ? imp.failed.message : null;
     if (problem) problems += 1;
     markRow(row, problem);
@@ -4654,7 +5078,7 @@ async function storeImport() {
   if (!picked.length) throw new PageError("bad_request", "tick at least one key to store");
   if (picked.length > v.PUT_MANY_MAX) throw new PageError("bad_request", `an import stores at most ${v.PUT_MANY_MAX} credentials`);
   for (const [key, row] of picked) {
-    const problem = importProblem(row, ids, servedPreset(row.preset), reviewed.get(key).allow);
+    const problem = importProblem(row, ids, servedPreset(row.preset), reviewed.get(key).uses);
     if (problem) throw new PageError("bad_request", `${row.id}: ${problem}`);
   }
   imp.failed = null;
@@ -4684,11 +5108,12 @@ async function storeImport() {
       // every service. The credential carries its preset's gate (C4), which
       // only an AWS key pair has here (C31).
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : presetRules(p, host);
-      if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: ${host && host.name ? host.name : row.id} names a host of a preset with a gate, which an import never stores`);
+      if (importRefuses(allowAndAsk(rules))) throw new PageError("bad_request", `${row.id}: ${host && host.name ? host.name : row.id} names a host of a preset with a gate, which an import never stores`);
       items.push({
         id: row.id,
         ciphertext: await v.sealCredential(vaultKey, row.id, c.value),
         allow: rules.allow,
+        ...askMember(rules.ask),
         deny: rules.deny,
         inject: rules.inject,
         gate: p.gate,
@@ -4718,7 +5143,7 @@ async function storeImport() {
   } catch (err) {
     throw placeholderTaken(itemError(err, action, keyOf));
   }
-  const stored = action.credentials.map((c) => ({ id: c.id, replaces: c.replaces, preset: imp.rows.get(keyOf.get(c.id)).preset, env: c.env, allow: c.allow, placeholder: c.placeholder, from: notes.get(c.id) }));
+  const stored = action.credentials.map((c) => ({ id: c.id, replaces: c.replaces, preset: imp.rows.get(keyOf.get(c.id)).preset, env: c.env, allow: c.allow, ...(c.ask && c.ask.length ? { ask: c.ask } : {}), inject: c.inject, placeholder: c.placeholder, from: notes.get(c.id) }));
   const leftovers = { single: imp.review.single, refused: imp.review.refused, unmapped: imp.review.unmapped };
   setImportFile(null);
   $("import-text").value = "";
@@ -4991,10 +5416,12 @@ function planIntake(entries) {
   const r = { single: [], refused: [], unmapped: [], settings: [] };
   const place = (e) => ({ index: e.index, source: e.source, name: e.name, length: e.value.length });
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   const regions = servedPreset("aws") ? profileRegions(servedPreset("aws"), entries) : new Map();
   try {
     for (const l of aws.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
-    for (const e of aws.rest) {
+    for (const l of pscale.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
+    for (const e of pscale.rest) {
       const m = classifyEnv(e.name, e.value);
       const keyHost = m.kind === "bulk" && m.preset === GATEWAY_PRESET ? gatewayKeyHost(e.value) : null;
       if (keyHost && servedPreset(m.preset) && !servedPreset(m.preset).allow.some((x) => x.host === keyHost)) {
@@ -5015,6 +5442,14 @@ function planIntake(entries) {
       const id = pair.profile ? `aws-${pair.profile}`.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 64) : "aws";
       credentials.push({ key: `aws-${n}`, preset: "aws", id, groups: [keys], regions: regions.get(pair.profile) || [] });
     });
+    pscale.pairs.forEach((pair, n) => {
+      const keys = pair.entries.map((e) => ({ ...place(e), env: e.name }));
+      if (!servedPreset("planetscale")) {
+        r.unmapped.push(...keys.map((k) => ({ ...k, reason: "this proxy process serves no preset for it" })));
+        return;
+      }
+      credentials.push({ key: `planetscale-${n}`, preset: "planetscale", id: "planetscale", groups: [keys] });
+    });
     for (const preset of [...byPreset.keys()].sort()) {
       const groups = [];
       for (const e of byPreset.get(preset)) {
@@ -5022,13 +5457,14 @@ function planIntake(entries) {
         if (g) g.entries.push(e);
         else groups.push({ value: e.value, entries: [e] });
       }
-      credentials.push({ key: preset, preset, id: preset, groups: groups.map((g) => g.entries.map((e) => ({ ...place(e), env: e.name }))) });
+      credentials.push({ key: preset, preset, id: preset, groups: groups.map((g) => g.entries.map((e) => ({ ...place(e), env: entryEnv(e.name) }))) });
     }
     credentials.sort((a, b) => (a.preset < b.preset ? -1 : a.preset > b.preset ? 1 : 0));
     r.unmapped.sort((a, b) => a.index - b.index);
     return { credentials, ...r, count: entries.length };
   } finally {
     wipe(aws.pairs);
+    wipe(pscale.pairs);
   }
 }
 
@@ -5165,7 +5601,7 @@ function intakeRow(c) {
           h("span", { class: "choice-text" }, placeList(g)))))];
   return h("li", { class: "import-item", "data-preset": c.preset, "data-key": c.key },
     h("label", { class: "check", for: box.id }, box, h("span", { class: "item-title" }, presetTitle(servedPreset(c.preset)))),
-    h("p", { class: "meta" }, keyPairPreset(servedPreset(c.preset)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
+    h("p", { class: "meta" }, (keyPairPreset(servedPreset(c.preset)) || (c.preset === "planetscale" && c.groups[0]?.length === 2)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
     ...groups,
     storeAs,
     hasTemplates(servedPreset(c.preset)) ? regionsField(row, key, updateIntake) : null,
@@ -5177,7 +5613,7 @@ function intakeRow(c) {
 // placeholder, and the seal maps the entry to it.
 function intakeProblem(c, row, ids) {
   const p = servedPreset(c.preset);
-  const problem = importProblem(row, ids, p, p.allow);
+  const problem = importProblem(row, ids, p, allowAndAsk(p));
   if (problem) return problem;
   const picked = rowEntries(c);
   if (!picked) return "Pick the key to seal.";
@@ -5243,22 +5679,25 @@ async function sealIntake() {
       const opened = group.map((g) => entries.find((e) => e.index === g.index));
       const p = servedPreset(c.preset);
       const pair = keyPairPreset(p);
-      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || !pair && !sameBytes(e.value, opened[0].value))) {
+      const pscalePair = p && p.name === "planetscale";
+      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || (!pair && !pscalePair && !sameBytes(e.value, opened[0].value)))) {
         throw new PageError("intake_changed", "the upload no longer matches the review; review it again");
       }
       // An AWS key pair's two entries join into one secret, which the
       // credential holds with the preset's hosts filled for the row's
-      // regions and the preset's gate (C31).
-      const joined = pair ? pairAws(opened).pairs[0] : null;
-      if (pair && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
+      // regions and the preset's gate (C31). PlanetScale's service token id
+      // and token join into <id>:<token> the same way.
+      const joined = pair ? pairAws(opened).pairs[0] : pscalePair ? pairPlanetScale(opened).pairs[0] : null;
+      if ((pair || pscalePair) && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : p;
-      if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
+      if (importRefuses(allowAndAsk(rules))) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
       const stored = credentials.find((x) => x.id === row.id);
       try {
         items.push({
           id: row.id,
           ciphertext: await v.sealCredential(vaultKey, row.id, joined ? joined.value : opened[0].value),
           allow: rules.allow,
+          ...askMember(rules.ask),
           deny: rules.deny,
           inject: rules.inject,
           gate: p.gate,
@@ -5664,17 +6103,20 @@ function renderDrafts() {
 // deleteCredential names what else the delete changes before the tap: the
 // tokens that drop it (C463) and, for a gated credential, the policy that
 // may name it.
-async function deleteCredential(id) {
+async function deleteCredential(id, { rows: asked = [], decline, request, title } = {}) {
   const c = credentials.find((x) => x.id === id);
   const users = tokens.filter((t) => t.credentials.includes(id));
+  const jobs = c ? trustsUsing(c) : [];
   const policy = rm.returnHref(status && status.ui_origin, "/policy");
   const rows = [
-    ["Machines", users.length ? [mono(users.map(tokenName).join(", ")), " drop it."] : "No machine uses it."],
+    ...asked,
+    ["Machines", users.length ? [mono(users.map(tokenName).join(", ")), users.length === 1 ? " drops it." : " drop it."] : "No machine uses it."],
+    jobs.length ? ["Cloud jobs", [mono(jobs.map((t) => t.id).join(", ")), jobs.length === 1 ? " drops it." : " drop it."]] : null,
     c && c.gate === "github" ? ["GitHub policy", ["If it maps this credential or reads GitHub with it, change it first: the gate's reads with it fail. ",
       policy ? h("a", { href: policy, rel: "noreferrer" }, "Open the policy") : null]] : null,
     c && c.gate ? ["To rotate", "Edit secret keeps the id, its machines and the policy that names it."] : null,
   ].filter(Boolean);
-  await signed({ kind: "credential.delete", id }, { contextRows: rows });
+  await signed({ kind: "credential.delete", id }, { contextRows: rows, decline, title, extra: request ? { request } : {} });
   notice(`Credential ${id} deleted.`);
 }
 
@@ -5915,8 +6357,8 @@ function mintAgain(t) {
 
 // ---- links that fill a form (C150) ----
 
-// openLinked acts on the fragment the page took at load, once the first
-// status read is in: it names a refused one; a setup link fills Setup code
+// openLinked acts on the fragment the page took, once the status read that
+// follows is in: it names a refused one; a setup link fills Setup code
 // while the vault needs setup; a mint request opens the mint form, and a
 // renew link its token's Renew, once the vault is set up and unlocked, after
 // the unlock while it is locked; a machine link shows its machine or cloud
@@ -6006,8 +6448,39 @@ function openLinked() {
   }
 }
 
+// linkWaits: a link opens once the running flow ends: it arrived while the
+// flow ran, which may still use the form the link fills, or the flow was the
+// unlock or the read tap it needs.
+let linkWaits = false;
+
+// linkFollows counts the calls of followLinked: only the latest acts on the
+// link, since an earlier one may have read its lists before the link arrived.
+let linkFollows = 0;
+
+// followLinked acts on the link once the page has read its lists. A read that
+// a newer status read overtook read no list, so it is done again, once.
+async function followLinked({ acted = false } = {}) {
+  const follow = ++linkFollows;
+  if (busy) {
+    linkWaits = true;
+    return;
+  }
+  // A flow that has just ended may have kept its dialog open.
+  closeLayers(0);
+  queueSync();
+  try {
+    let read = await refresh();
+    if (!read && follow === linkFollows && !busy) read = await refresh();
+    if (follow !== linkFollows) return;
+    if (busy) linkWaits = Boolean(linked);
+    else if (read) openLinked();
+  } catch (err) {
+    showDashboardError(err, { runOpenLinked: follow === linkFollows, acted });
+  }
+}
+
 // openMintRequest opens the mint form filled from the mint request the page
-// took at load: its agent id, source CIDR and proxy host, never a credential,
+// took: its agent id, source CIDR and proxy host, never a credential,
 // a label or a lifetime, and not the form draft. Whoever got the person to
 // open the link wrote it, an agent among them: the note lists each value it
 // proposed, and token.mint keeps its passkey tap, which shows what it signs.
@@ -6040,7 +6513,7 @@ function openMintRequest() {
   focusOnFine(f.agent);
 }
 
-// renewLinked is the token id of the renew link the page took at load, whose
+// renewLinked is the token id of the renew link the page took, whose
 // row shows Renew whatever the token's time left; renewFocus asks the next
 // draw of the token list while unlocked to open its dial (C179).
 let renewLinked = null;
@@ -6048,8 +6521,7 @@ let renewFocus = false;
 
 // openRenewLink shows the token an expiry alert's link names, with its renew
 // dial open. The link names a token id only, and Renew keeps its tap, which
-// shows what it signs. Called within the unlock, it opens the dial at the
-// refresh that follows.
+// shows what it signs.
 function openRenewLink() {
   const id = linked.tokenId;
   linked = null;
@@ -6077,19 +6549,28 @@ const runBlocks = (agentId, trustId) => blocks.filter((b) => b.agent_id === agen
 const sessionBlocks = (agentId, tokenId) => blocks.filter((b) => b.agent_id === agentId && b.instance_id && b.instance_id.startsWith(`fw:${tokenId}:`) && inForce(b));
 
 // machineSessions are the active forwarder sessions/groups of a machine token
-// to choose from in the Block modal, plus any already-blocked ones.
-function machineSessions(tok) {
+// to choose from in the Block modal, plus any already-blocked or linked ones.
+function machineSessions(tok, linkedInstanceId = null) {
   const blocked = sessionBlocks(tok.agent_id, tok.id);
   const byGroup = new Map();
   for (const s of (tok.sessions || [])) {
     const groupSel = `${s.group_id || s.instance_id}/*`;
     if (!byGroup.has(groupSel)) {
-      byGroup.set(groupSel, { id: groupSel, hint: s.display_hint, at: s.last_seen, block: blocked.find((b) => b.instance_id === groupSel) });
+      byGroup.set(groupSel, { id: groupSel, hint: s.display_hint, at: s.last_seen, connected: true, block: blocked.find((b) => b.instance_id === groupSel) });
     }
   }
   const active = [...byGroup.values()];
-  const gone = blocked.filter((b) => !active.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, block: b }));
-  return [...active, ...gone];
+  const gone = blocked.filter((b) => !active.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, connected: false, block: b }));
+  const list = [...active, ...gone];
+  const prefix = `fw:${tok.id}:`;
+  if (linkedInstanceId && linkedInstanceId.startsWith(prefix) && !list.some((r) => r.id === linkedInstanceId)) {
+    const group = linkedInstanceId.includes("/") ? linkedInstanceId.slice(0, linkedInstanceId.indexOf("/")) : linkedInstanceId;
+    const groupSel = `${group}/*`;
+    if (!list.some((r) => r.id === groupSel)) {
+      list.push({ id: linkedInstanceId, hint: "", at: null, connected: false, block: blocked.find((b) => b.instance_id === linkedInstanceId) });
+    }
+  }
+  return list;
 }
 
 // blockLeft says how long a block still holds.
@@ -6147,13 +6628,44 @@ async function loadBlocks() {
   renderBlocks();
 }
 
-// jobRuns are the runs of a cloud job to choose from: the connected ones,
-// and those blocked since.
-function jobRuns(trust) {
+// shortRunId strips the "jwt:<trust_id>:" or "fw:<token_id>:" prefix from an
+// instance id, leaving the run id (such as "run:12345") or forwarder suffix.
+function shortRunId(id) {
+  const first = id.indexOf(":");
+  if (first < 0) return id;
+  const second = id.indexOf(":", first + 1);
+  return second >= 0 ? id.slice(second + 1) : id;
+}
+
+// formatBlockChoiceTitle formats a run or session choice in the block dialog.
+// Cloud-job runs always show their verified run id alongside any untrusted
+// display hint (e.g. "run:12345 · octo/web@refs/heads/main") so sibling runs
+// of the same workflow are unambiguous.
+function formatBlockChoiceTitle(r, isMachine) {
+  const short = rm.reveal(shortRunId(r.id));
+  const hint = r.hint ? rm.reveal(r.hint) : "";
+  if (isMachine) return hint || short;
+  return hint && hint !== short ? `${short} · ${hint}` : short;
+}
+
+// jobRuns are the runs of a cloud job to choose from: connected and recently
+// seen runs, runs blocked since, and any run named by the approval link.
+function jobRuns(trust, linkedInstanceId = null) {
   const blocked = runBlocks(trust.agent_id, trust.id);
-  const connected = (trust.runs || []).map((r) => ({ id: r.instance_id, hint: r.display_hint, at: r.connected_at, block: blocked.find((b) => b.instance_id === r.instance_id) }));
-  const gone = blocked.filter((b) => !connected.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, block: b }));
-  return [...connected, ...gone];
+  const known = (trust.runs || []).map((r) => ({
+    id: r.instance_id,
+    hint: r.display_hint,
+    at: r.connected_at,
+    connected: r.connected !== false,
+    block: blocked.find((b) => b.instance_id === r.instance_id),
+  }));
+  const gone = blocked.filter((b) => !known.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, connected: false, block: b }));
+  const list = [...known, ...gone];
+  const prefix = `jwt:${trust.id}:`;
+  if (linkedInstanceId && linkedInstanceId.startsWith(prefix) && !list.some((r) => r.id === linkedInstanceId)) {
+    list.push({ id: linkedInstanceId, hint: "", at: null, connected: false, block: blocked.find((b) => b.instance_id === linkedInstanceId) });
+  }
+  return list;
 }
 
 // tapBlock lifts the block of a machine or a cloud job; with none it asks
@@ -6161,18 +6673,26 @@ function jobRuns(trust) {
 // forwarder sessions, of which.
 function tapBlock(agentId, trust, tok = null) {
   const whole = blockOf(agentId);
-  const runs = trust ? jobRuns(trust) : tok ? machineSessions(tok) : [];
-  if (whole && !runs.some((r) => r.block)) return run(() => liftBlock(whole))();
-  openBlockDialog(agentId, whole, runs, Boolean(tok));
+  const linkedInstance = machineLinked && machineLinked.agentId === agentId ? machineLinked.instanceId : null;
+  const runs = trust ? jobRuns(trust, linkedInstance) : tok ? machineSessions(tok, linkedInstance) : [];
+  if (whole && !runs.some((r) => r.block) && !linkedInstance) return run(() => liftBlock(whole))();
+  openBlockDialog(agentId, whole, runs, Boolean(tok), linkedInstance);
 }
 
 // blockPick is what the block dialog acts on: the target and its block, if any.
 let blockPick = null;
 
-function openBlockDialog(agentId, whole, runs, isMachine = false) {
+function openBlockDialog(agentId, whole, runs, isMachine = false, preferredInstance = null) {
   const choices = [
     { target: { agent_id: agentId }, block: whole, title: isMachine ? `All of ${agentId}` : "Every run", hint: isMachine ? "Every session on this machine until then." : "Those running now, and any that starts until then." },
-    ...runs.map((r) => ({ target: { agent_id: agentId, instance_id: r.id }, block: r.block, title: rm.reveal(r.hint || r.id.slice(r.id.indexOf(":", 4) + 1)), hint: r.at ? `${isMachine ? "Active" : "Connected"} ${fmtTime(r.at)}` : "Not connected" })),
+    ...runs.map((r) => ({
+      target: { agent_id: agentId, instance_id: r.id },
+      block: r.block,
+      title: formatBlockChoiceTitle(r, isMachine),
+      hint: r.connected && r.at
+        ? `${isMachine ? "Active" : "Connected"} ${fmtTime(r.at)}`
+        : r.at ? `Not connected · last seen ${fmtTime(r.at)}` : "Not connected",
+    })),
   ];
   const pick = (c) => {
     blockPick = c;
@@ -6182,7 +6702,17 @@ function openBlockDialog(agentId, whole, runs, isMachine = false) {
   $("block-dialog-title").textContent = `Block ${agentId}`;
   $("block-what").hidden = Boolean(runs.length);
   $("block-targets").hidden = !runs.length;
-  const start = runs.length ? choices.find((c) => c.block) || choices[0] : choices[0];
+  const matchPreferred = () => {
+    if (!preferredInstance) return null;
+    const exact = choices.find((c) => c.target.instance_id === preferredInstance);
+    if (exact) return exact;
+    if (isMachine && preferredInstance.startsWith("fw:")) {
+      const group = preferredInstance.includes("/") ? preferredInstance.slice(0, preferredInstance.indexOf("/")) : preferredInstance;
+      return choices.find((c) => c.target.instance_id === `${group}/*`) || null;
+    }
+    return null;
+  };
+  const start = matchPreferred() || (runs.length ? choices.find((c) => c.block) || choices[0] : choices[0]);
   fill($("block-choices"), ...(runs.length ? choices.map((c, i) => h("label", { class: "check choice" },
     h("input", { type: "radio", name: "block-target", checked: c === start, "aria-describedby": `block-target-${i}`, onchange: () => pick(c) }),
     h("span", { class: "choice-text" },
@@ -6365,18 +6895,18 @@ const proxySuffix = (host) => `@${host}:${proxyPort()}`;
 // The page's own wrappers of the setup line helpers of dotenv.js, over the
 // served presets and status and the stored credentials.
 const presetsOf = (c) => presetsNaming(presetCache, c);
-const presetPart = (allow, inject, chosen) => presetPartOf(presetCache, allow, inject, chosen);
+const presetPart = (rules, inject, chosen) => presetPartOf(presetCache, rules, inject, chosen);
 const placeholderOf = (c) => placeholderOfIn(presetCache, c);
 const setupNames = () => setupNamesOf(presetCache);
 const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 
 // proposePlaceholder is the placeholder the page gives a credential with
-// rules, its allow rules and injections, and id id, {preset part}-{id}
+// rules, its allow and ask rules and injections, and id id, {preset part}-{id}
 // (import-and-mint.md §1), or "" for none when that breaks the proxy
 // process's rule. chosen names the preset the person picked, if any. The
 // person never types one.
 function proposePlaceholder(rules, id, chosen) {
-  const p = credentialPlaceholder(presetPart(rules.allow, rules.inject, chosen), id);
+  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id);
   return v.placeholderValid(p) ? p : "";
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
@@ -6476,12 +7006,11 @@ const SETUP_VARIANTS = [
   { everyShell: true, title: "Every shell", hint: "Adds a line to your shell's rc file, for the machine's first token only. Once the token expires or you revoke it, HTTPS from every new shell fails, an agent's own model calls included." },
 ];
 
-// MINTED_VARIANTS leads with Token forwarder as the default primary path and
-// keeps direct env-file / every-shell setup for containers and machines without admin.
-const MINTED_VARIANTS = [
-  { id: "forwarder", everyShell: false, forwarder: true, title: "Token forwarder", hint: "Default on macOS and Linux with admin. Keeps the machine token under its own OS user (_scro or scro) so agents cannot read it." },
-  { id: "env-file", everyShell: false, forwarder: false, title: SETUP_VARIANTS[0].title, hint: `${SETUP_VARIANTS[0].hint} Use for containers or machines without admin.` },
-  { id: "every-shell", everyShell: true, forwarder: false, title: SETUP_VARIANTS[1].title, hint: SETUP_VARIANTS[1].hint },
+// MINTED_WAYS are the commands beside the default, the token forwarder, that
+// take a minted token's setup line, for containers and machines without admin.
+const MINTED_WAYS = [
+  { ...SETUP_VARIANTS[0], hint: `${SETUP_VARIANTS[0].hint} Use for containers or machines without admin.`, command: "scro setup env --connect" },
+  { ...SETUP_VARIANTS[1], hint: `${SETUP_VARIANTS[1].hint} Restart any agent already running there.`, command: "scro setup env --connect --every-shell" },
 ];
 
 // loadHint says how to start an agent with agentId's env file after the env
@@ -6521,6 +7050,27 @@ function setupChoice(name, box, start = false) {
 
 // icon clones one of index.html's icon templates.
 const icon = (id) => $(id).content.firstElementChild.cloneNode(true);
+
+// loader draws the brand's mark for a wait: one of three animations, picked at
+// random (C-brand-loaders). run, the data of a flow, keeps its pick, so the
+// finish is the one its wait began. state "done" plays the finish, and only a
+// view the vault's confirmed answer opened may show it. It plays once: a redraw
+// of that view shows the mark at rest.
+const LOADERS = ["turn", "trace", "relay"];
+const pickLoader = () => LOADERS[Math.floor(Math.random() * LOADERS.length)];
+function loader(run = null, state = "working") {
+  const mark = icon("loader");
+  if (run) run.loader ??= pickLoader();
+  mark.dataset.kind = run ? run.loader : pickLoader();
+  mark.dataset.state = state === "done" && run?.finished ? "rest" : state;
+  if (run && state === "done") run.finished = true;
+  return mark;
+}
+
+// waitLine is a wait's words with a loader beside them. pageWait is the wait of
+// a view with nothing else to show yet: the loader in the middle, over the words.
+const waitLine = (words, run) => h("span", { class: "wait" }, loader(run), h("span", null, words));
+const pageWait = (words, run) => h("p", { class: "hint wait-page", role: "status" }, loader(run), h("span", null, words));
 
 // iconButton is a button that shows an icon, named by label and tip.
 const iconButton = (id, label, tip, onclick, attrs = {}) => h("button", { type: "button", class: "icon-button", "aria-label": label, "data-tip": tip, onclick, ...attrs }, icon(id));
@@ -6642,7 +7192,7 @@ function caSection(agentId = null) {
     if (!ca || !caSha) {
       fill(slot,
         h("p", null, loading
-          ? "Reading and verifying the proxy CA…"
+          ? waitLine("Reading and verifying the proxy CA…")
           : "Could not verify the proxy CA against the active vault fingerprint, so the direct and token forwarder commands are withheld."),
         loading
           ? null
@@ -6689,32 +7239,25 @@ function showChangedLines(t, ids) {
 }
 
 // showMinted shows the token once. Nothing stores it; dismissing drops it.
-// One button copies the setup line, the proxy URL and the SHA-256 of the
-// proxy CA for `scro setup env --connect` (which reads it at a hidden prompt,
-// keeping the token out of argv and shell history); the line folds away with
-// the token marked in it, so the person can tell it from the rest, which holds
-// no secret, and under it the setup command that does the same without the
-// scro CLI. Copy waits for the page's verified read of the proxy CA and active
+// One button copies the one setup line, the proxy URL and the SHA-256 of the
+// proxy CA, which each `scro setup` command reads at a hidden prompt, keeping the
+// token out of argv and shell history (C-one-setup-line). The page names the
+// token forwarder's command; MINTED_WAYS fold away, each with the setup command
+// that does the same without the scro CLI. The line folds away with the token
+// marked in it, so the person can tell it from the rest, which holds no secret.
+// Copy waits for the page's verified read of the proxy CA and active
 // status (fingerprint and subject hash); if verification fails, CA-bearing
 // output is withheld and a retry button is offered. kept is the token "New
 // token like this" was prefilled from when the person kept it.
 function showMinted(res, host, where, ids, kept = null) {
   const box = $("minted");
   const proxy = `https://${res.agent_id}:${res.token}@${host}:${proxyPort()}`;
-  let variant = MINTED_VARIANTS[0];
   let ca = null;
   let caSha = null;
   let freshCaHash = null;
   let caLoaded = false;
-  // line is the setup line pasted at `scro setup env --connect` or
-  // `sudo scro setup forwarder --user NAME`'s hidden prompt, command the
-  // fallback shell command without the CLI; both require a verified CA pair.
   const line = () => `${proxy} ca-sha256=${caSha}`;
-  const connectCommand = () => (variant.forwarder
-    ? "sudo scro setup forwarder --user NAME"
-    : `scro setup env --connect${variant.everyShell ? " --every-shell" : ""}`);
   const lines = () => [`export HTTPS_PROXY=${proxy}`, ...GIT_CREDENTIAL_LINES, ...setupLines(ids, freshCaHash)];
-  const command = () => setupCommand(ca, lines(), res.agent_id, { everyShell: variant.everyShell });
   const needsCa = () => !caSha || !ca || !freshCaHash;
   const copied = () => (needsCa() ? "" : line());
   const marked = (text) => {
@@ -6722,60 +7265,40 @@ function showMinted(res, host, where, ids, kept = null) {
     if (at < 0) return [text];
     return [text.slice(0, at), h("mark", { class: "token" }, res.token), text.slice(at + res.token.length)];
   };
-  const shown = h("pre", { class: "setup-lines", translate: "no" });
-  const runHint = h("p", { id: "minted-run-command", hidden: true });
-  const foldSummary = h("summary", null, "Show the setup line");
-  // The fold stays open across a change of variant; only what it holds is drawn again.
-  const withoutTitle = h("summary", null);
-  const withoutBox = h("div", null);
-  const withoutCLI = h("details", { class: "help", hidden: true }, withoutTitle, withoutBox);
+  const code = (text) => h("code", { translate: "no" }, text);
+  const shown = h("pre", { class: "setup-lines", translate: "no", "aria-label": "Setup line for the machine" });
+  const runHint = h("p", { id: "minted-run-command", hidden: true },
+    "From an admin terminal (not an agent's), run ", code("sudo scro setup forwarder --user NAME"), " and paste the setup line at the prompt.");
+  const ways = MINTED_WAYS.map((way) => ({ ...way, summary: h("summary", null), box: h("div", null) }));
+  const otherWays = h("details", { class: "help setup-fold", id: "minted-ways", hidden: true }, h("summary", null, "Other ways to set it up"),
+    h("p", null, "The setup line stays the same. Run one of these instead, as the user the agents run under, and paste the line at its prompt."),
+    ways.map((way) => h("section", { class: "setup-way", "aria-label": way.title },
+      h("h4", null, way.title),
+      h("p", null, code(way.command)),
+      h("p", { class: "hint" }, way.hint),
+      h("details", { class: "help" }, way.summary, way.box))));
   const [copy, copyState] = copyButton("Copy setup line", copied);
   copy.disabled = true;
   // caMissing offers a retry whenever the verified proxy CA pair is unavailable.
   const caMissing = h("div", null);
-  const drawCaMissing = () => {
-    if (!caLoaded || !needsCa()) {
-      fill(caMissing);
-      return;
-    }
-    fill(caMissing,
-      h("p", null, variant.forwarder
-        ? "Could not verify the proxy CA against the active vault fingerprint. Token forwarder requires the verified CA SHA-256."
-        : "Could not verify the proxy CA against the active vault fingerprint, so CA-bearing setup output is withheld."),
-      h("button", { type: "button", class: "secondary small", onclick: () => loadCA() }, "Retry reading proxy CA"));
-  };
   const draw = () => {
     const missing = needsCa();
-    shown.setAttribute("aria-label", "Setup line for the machine");
-    foldSummary.textContent = "Show the setup line";
     runHint.hidden = missing;
-    if (!missing) {
-      fill(runHint,
-        variant.forwarder ? "From an admin terminal (not an agent's), run " : "Then run ",
-        h("code", { translate: "no" }, connectCommand()),
-        " and paste the setup line at the prompt.");
-    }
-    fill(shown, missing
-      ? (caLoaded
-        ? (variant.forwarder
-          ? "Proxy CA SHA-256 unavailable; retry reading the proxy CA to copy the setup line for Token forwarder."
-          : "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line or command.")
-        : "Reading and verifying the proxy CA…")
-      : marked(copied()));
-    const text = missing ? "" : command();
-    withoutCLI.hidden = missing || variant.forwarder;
-    fill(withoutTitle, text ? `Without the scro CLI, ${text.split("\n").length} lines` : "");
-    fill(withoutBox, !missing && !variant.forwarder ? codeBox("Setup command for the machine", "Copy the command without the scro CLI", marked(text), text) : null);
+    otherWays.hidden = missing;
     copy.disabled = !caLoaded || missing;
-    drawCaMissing();
+    fill(shown, missing
+      ? (caLoaded ? "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line." : waitLine("Reading and verifying the proxy CA…"))
+      : marked(line()));
+    for (const { everyShell, title, summary, box: slot } of ways) {
+      const text = missing ? "" : setupCommand(ca, lines(), res.agent_id, { everyShell });
+      fill(summary, text ? `Without the scro CLI, ${text.split("\n").length} lines` : "");
+      fill(slot, text ? codeBox(`Setup command for the machine: ${title}`, `Copy the command without the scro CLI: ${title}`, marked(text), text) : null);
+    }
+    fill(caMissing, ...(caLoaded && missing ? [
+      h("p", null, "Could not verify the proxy CA against the active vault fingerprint, so the setup line and commands are withheld."),
+      h("button", { type: "button", class: "secondary small", onclick: () => loadCA() }, "Retry reading proxy CA"),
+    ] : []));
   };
-  const variants = h("fieldset", { class: "segmented" }, h("legend", { class: "sr-only" }, "Where scro applies"), h("div", null,
-    MINTED_VARIANTS.map((v) => h("label", null,
-      h("input", { type: "radio", name: "minted-variant", checked: v.id === variant.id, onchange: () => {
-        variant = v;
-        draw();
-      } }),
-      h("span", null, v.title)))));
   // On a touch screen only (style.css): from a phone, the copy reaches a Mac through Universal Clipboard.
   const handoff = aboutHint("About copying to your Mac",
     h("p", null, "Copy here, then paste on your Mac. That works when Handoff is on for both, with the same Apple Account and Bluetooth and Wi-Fi on."),
@@ -6813,17 +7336,18 @@ function showMinted(res, host, where, ids, kept = null) {
     ]),
     h("div", { class: "title-row" }, h("h3", null, "Setup line"),
       aboutHint("About the setup line",
-        h("p", null, "Run ", h("code", { translate: "no" }, "scro setup env --connect"), " on the machine as the user the agents run under, then paste the setup line at the hidden prompt so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process, keeps it only if its SHA-256 is the one in the line, and writes ", envPath(), ", or ", envPath(res.agent_id), " when the first holds another token. Only that user can read it."),
-        h("p", null, "Without the CLI, Show the setup line has a command that does the same in bash or zsh, with the CA in it."),
-        MINTED_VARIANTS.map((v) => h("p", null, h("strong", null, `${v.title}: `), v.hint, v.everyShell ? " Restart any agent already running there." : "")))),
+        h("p", null, "Each scro setup command takes this same line, at a hidden prompt, so the token stays out of the process list and shell history. The CLI reads the proxy CA from the proxy process and keeps it only if its SHA-256 is the one in the line."),
+        h("p", null, h("strong", null, "Token forwarder: "), "the default on macOS and Linux with admin. It keeps the machine token under its own OS user (_scro or scro) so agents cannot read it."),
+        h("p", null, h("strong", null, "Other ways to set it up: "), "for containers or machines without admin. They write the token to ", envPath(), ", or ", envPath(res.agent_id), " when the first holds another token. Only that user can read it."))),
     h("p", { class: "secret-note" }, h("strong", null, "It holds the token. "), "Move it only over SSH or a password manager, never chat or email."),
-    variants,
     caMissing,
     h("p", null, "First, on that machine: ", h("code", { translate: "no" }, "env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke"), ". --no-revoke leaves gh's refresh token valid, so revoke the GitHub CLI grant at GitHub if an agent may have read gh's credentials."),
     runHint,
     h("div", { class: "copy-row" }, copy, handoff),
     copyState,
-    h("details", { class: "help setup-fold" }, foldSummary, shown, withoutCLI, nodeHint()),
+    h("details", { class: "help setup-fold", id: "minted-line" }, h("summary", null, "Show the setup line"), shown),
+    otherWays,
+    nodeHint(),
     h("p", null, "Then delete the real keys from its .env files. Rotate any key an agent could read."),
     old,
     h("div", { class: "row" }, h("button", { type: "button", class: "secondary", onclick: () => {
@@ -7645,57 +8169,114 @@ async function setLabel() {
 // ---- a credential's rules (C205) ----
 
 // rulesCredential is the stored credential the rules dialog changes, with a
-// D154 draft per credential.
+// D154 draft per credential. rulesAsked is the rules request being reviewed,
+// or null when opened directly from Credentials.
 let rulesCredential = null;
+let rulesAsked = null;
 const rulesDraftName = (id) => `credential.rules.${id}`;
 
-function fillRulesDialog(c) {
+function renderRulesProposal(c, asked) {
+  const box = $("rules-proposal");
+  if (!box) return;
+  if (!asked || !asked.rules_proposal) {
+    box.hidden = true;
+    fill(box);
+    return;
+  }
+  const p = asked.rules_proposal;
+  const analysis = rm.analyzeRulesProposal(c, p, {
+    replace: Boolean(p.replace),
+    baseUpdatedAt: p.base_updated_at || null,
+  });
+  const group = (title, items, fmt, prefix, cls = "") => items.length
+    ? h("div", { class: "rules-diff-group" },
+      h("h3", null, title),
+      h("ul", { class: "rules-diff-list" }, items.map((x) => h("li", { class: cls || null, translate: "no" }, `${prefix}${fmt(x)}`))))
+    : null;
+  const groups = [
+    group("Hosts added", analysis.hostsAdded, (x) => x, "+ ", "danger-text"),
+    group("Allow rules added", analysis.allowAdded, ruleText, "+ ", "danger-text"),
+    group("Ask rules removed", analysis.askRemoved, ruleText, "− ", "danger-text"),
+    group("Deny rules removed", analysis.denyRemoved, ruleText, "− ", "danger-text"),
+    group("Allow rules removed", analysis.allowRemoved, ruleText, "− "),
+    group("Ask rules added", analysis.askAdded, ruleText, "+ "),
+    group("Deny rules added", analysis.denyAdded, ruleText, "+ "),
+    group("Injections added", analysis.injectAdded, injectText, "+ "),
+    group("Injections removed", analysis.injectRemoved, injectText, "− "),
+  ].filter(Boolean);
+  fill(box,
+    h("div", { class: "rules-proposal-head" },
+      h("span", null, p.replace ? "Proposed full replacement" : "Proposed diff"),
+      p.replace ? h("span", { class: "badge warn" }, "Replaces all rules") : null),
+    analysis.warnings.map((w) => h("div", { class: `banner ${w.tone === "danger" ? "danger" : "warn"}`, role: "alert" }, h("p", null, w.text))),
+    groups.length ? groups : h("p", { class: "hint" }, "No difference from the credential's current rules."),
+  );
+  box.hidden = false;
+}
+
+function fillRulesDialog(c, asked = null) {
   const form = $("rules-form");
   form.reset();
   rulesCredential = c;
-  const draft = readDraft(rulesDraftName(c.id));
+  rulesAsked = asked;
+  const draft = asked ? null : readDraft(rulesDraftName(c.id));
   // A credential stored before its preset gained a gate opens on the
   // preset's rules, which the change stores with the gate (C366, C368).
-  const skipped = skippedGate(c);
-  const r = skipped ? upgradeRules(skipped, c) : c;
-  form.allow.value = draft ? str(draft.fields.allow) : rulesText(r.allow);
+  const skipped = asked ? null : skippedGate(c);
+  const r = asked && asked.rules_proposal ? asked.rules_proposal : skipped ? upgradeRules(skipped, c) : c;
+  form.allow.value = draft ? str(draft.fields.allow) : rulesText(r.allow || []);
   if (form.ask) form.ask.value = draft && typeof draft.fields.ask === "string" ? draft.fields.ask : rulesText(r.ask || []);
-  form.deny.value = draft ? str(draft.fields.deny) : rulesText(r.deny);
-  form.inject.value = draft ? str(draft.fields.inject) : injectLines(r.inject);
+  form.deny.value = draft ? str(draft.fields.deny) : rulesText(r.deny || []);
+  form.inject.value = draft ? str(draft.fields.inject) : injectLines(r.inject || []);
   for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `rules-${f}-error`, "");
   $("rules-dialog-title").textContent = `Rules of credential ${c.id}`;
-  fill($("rules-lede"), ...(skipped
-    ? ["Adds the gate ", mono(skipped.gate), ". Its secret, placeholder and machines stay as they are."]
-    : ["Its secret, ", c.gate ? ["gate ", mono(c.gate), ", "] : null, "placeholder and machines stay as they are."]));
+  fill($("rules-lede"), ...(asked && asked.rules_proposal
+    ? [`${requesterName(asked)} asks to ${asked.rules_proposal.replace ? "replace all rules" : "change rules"} of `, mono(c.id), ". Review the diff, edit if needed, then save with your passkey."]
+    : skipped
+      ? ["Adds the gate ", mono(skipped.gate), ". Its secret, placeholder and machines stay as they are."]
+      : ["Its secret, ", c.gate ? ["gate ", mono(c.gate), ", "] : null, "placeholder and machines stay as they are."]));
+  renderRulesProposal(c, asked);
   showDraftNote("rules-draft-note", draft, null, () => {
     clearDraft(rulesDraftName(c.id));
     renderDrafts();
-    fillRulesDialog(c);
+    fillRulesDialog(c, null);
     focusOnFine(form.allow);
   });
 }
 
-function openRulesDialog(c) {
-  fillRulesDialog(c);
+function openRulesDialog(c, asked = null) {
+  fillRulesDialog(c, asked);
   showDialog($("rules-dialog"));
   focusOnFine($("rules-form").allow);
+}
+
+// openRulesRequest opens Edit rules of the credential rules request r names,
+// prefilled with the proposed rules and showing the diff and widening warnings.
+// The rules come from the request the proxy process holds, never from a link;
+// the person's credential.set_rules passkey tap decides.
+async function openRulesRequest(r) {
+  const held = await readList("/v1/credentials");
+  if (held === null) return;
+  const c = held.credentials.find((x) => x.id === r.rules_of);
+  if (!c) throw new PageError("not_found", `${r.rules_of} is no longer stored`);
+  openRulesDialog(c, r);
 }
 
 // rulesDiff compares rules with stored's as sets. Hosts and allow rules
 // added and deny rules removed widen which requests get the secret (danger);
 // allow rules removed, deny rules added and changed injections do not (rows).
 // gate is the gate the change adds, "" for none.
-function rulesDiff(stored, rules, gate = "") {
+function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
   const key = (r) => v.canonicalize(r);
   const minus = (a, b) => {
     const keep = new Set(b.map(key));
     return a.filter((r) => !keep.has(key(r)));
   };
   const items = (xs, text, cls = "plain") => h("ul", { class: cls }, xs.map((x) => h("li", null, text(x))));
-  const had = new Set(stored.allow.map((r) => pageHost(r.host)));
-  const hosts = [...new Set(rules.allow.map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const storedAsk = stored.ask || [];
   const nextAsk = rules.ask || [];
+  const had = new Set([...stored.allow, ...storedAsk].map((r) => pageHost(r.host)));
+  const hosts = [...new Set([...rules.allow, ...nextAsk].map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const change = {
     allowAdded: minus(rules.allow, stored.allow),
     askRemoved: minus(storedAsk, nextAsk),
@@ -7706,11 +8287,16 @@ function rulesDiff(stored, rules, gate = "") {
     injectRemoved: minus(stored.inject, rules.inject),
     injectAdded: minus(rules.inject, stored.inject),
   };
+  const authWidening = warnAuthPaths && !gate
+    ? [...change.allowAdded, ...change.askRemoved, ...change.denyRemoved].filter((r) => rm.isAuthBearingPath(r.path))
+    : [];
   const danger = [
     hosts.length ? ["Hosts added", items(hosts, mono, "plain danger")] : null,
+    authWidening.length ? ["Auth-bearing paths", items(authWidening, ruleText, "plain danger")] : null,
     change.allowAdded.length ? ["Allow rules added", items(change.allowAdded, ruleText, "plain danger")] : null,
     change.askRemoved.length ? ["Ask rules removed", items(change.askRemoved, ruleText, "plain danger")] : null,
     change.denyRemoved.length ? ["Deny rules removed", [items(change.denyRemoved, ruleText, "plain danger"), gateDecides(gate)]] : null,
+    ...queryRows(stored, rules.inject, stored.fields),
   ].filter(Boolean);
   const rows = [
     change.allowRemoved.length ? ["Allow rules removed", items(change.allowRemoved, ruleText)] : null,
@@ -7743,19 +8329,21 @@ async function setCredentialRules() {
     };
     if (!rules.allow.length && !ask.length) throw new RulesError("allow", "keep at least one allow rule; to stop every use of the credential, delete it");
     if (!rules.inject.length) throw new RulesError("inject", "say how the secret is sent, one host per line, e.g. api.example.com bearer");
+    const problem = v.checkFields(c.fields || [], rules.inject);
+    if (problem) throw new RulesError("inject", problem);
   } catch (err) {
     if (err instanceof RulesError) {
       markField(form[err.field], `rules-${err.field}-error`, err.message, true);
     }
     throw err;
   }
-  const gate = c.gate ? "" : (rules.allow.map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
+  const gate = c.gate ? "" : (serviceRules(rules.allow.concat(rules.ask || [])).map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
   const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), c.gate || gate);
   if (gateProblem) {
     markField(form.allow, "rules-allow-error", gateProblem, true);
     throw new PageError("gate_required", gateProblem);
   }
-  const diff = rulesDiff(c, rules, gate);
+  const diff = rulesDiff(c, rules, gate, { warnAuthPaths: Boolean(rulesAsked) });
   if (!diff.changed && !gate) throw new PageError("no_change", "the credential already has exactly these rules");
   const action = { kind: "credential.set_rules", id: c.id, ...rules };
   const group = credentialGroup(gate, c);
@@ -7768,6 +8356,7 @@ async function setCredentialRules() {
     danger: grouped.length + diff.danger.length > 0,
   });
   clearDraft(rulesDraftName(c.id));
+  rulesAsked = null;
   $("rules-dialog").close();
   notice(`Rules of credential ${c.label ? `${c.id} (${c.label})` : c.id} changed${gate ? `, with the gate ${gate}` : ""}. Its secret and machines stay as they were.`);
 }
@@ -8252,7 +8841,8 @@ function rowMenu(name, items) {
   const coverPage = () => {
     const mr = menu.getBoundingClientRect();
     const doc = document.documentElement;
-    Object.assign(backdrop.style, { left: `${-mr.left - scrollX}px`, top: `${-mr.top - scrollY}px`, width: `${doc.clientWidth}px`, height: `${Math.max(doc.offsetHeight, innerHeight)}px` });
+    const width = Math.min(doc.clientWidth, doc.getBoundingClientRect().width);
+    Object.assign(backdrop.style, { left: `${-mr.left - scrollX}px`, top: `${-mr.top - scrollY}px`, width: `${width}px`, height: `${Math.max(doc.offsetHeight, innerHeight)}px` });
   };
   const pageResize = new ResizeObserver(coverPage);
   new MutationObserver(() => {
@@ -8494,7 +9084,7 @@ function renderOffers() {
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, h("span", { class: "offer-code" }, h("span", { class: "mono", translate: "no" }, o.code)), " ", h("span", { class: "badge outline" }, o.unwrap_key ? "unlocks" : "approves only")),
       h("p", null, `Add it only if ${o.unwrap_key ? "the scro app shows" : "the offering machine printed"} this code: anyone who reaches this page can offer a passkey.`),
-      uncheckedText(rm.reveal(o.name), "Name scro did not check"),
+      uncheckedText(rm.reveal(o.name), "Unverified name", OFFER_NAME_EXPLANATION),
       h("p", { class: "meta" }, `${ALG_NAMES[String(o.alg)] || o.alg} · open until about ${fmtTime(o.expires_at)}`),
       h("p", { class: "meta mono", translate: "no" }, `id ${o.credential_id.slice(0, 16)}…`)),
     h("div", { class: "item-actions" },
@@ -8599,7 +9189,7 @@ function renderMachineOffers() {
       h("p", { class: "item-title" },
         h("span", { class: "offer-code mono", translate: "no" }, o.code), " ",
         h("span", { class: "badge outline" }, v.keyTierLabel(o.key_tier) || o.key_tier)),
-      uncheckedText(rm.reveal(o.agent_id), "Proposed name scro did not check"),
+      uncheckedText(rm.reveal(o.agent_id), "Unverified proposed name", OFFER_NAME_EXPLANATION),
       h("p", { class: "hint" }, `Enroll only if your terminal shows code ${o.code}. Expires ${fmtTime(o.expires_at)}.`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", disabled: !unlocked, onclick: run(() => openMachineOffer(o), { refreshAfter: false }) }, "Enroll"),
@@ -8747,6 +9337,17 @@ let keyOffers = [];
 // lists, the ones no credential of the asking token answers yet.
 let keyRequests = [];
 
+// offerCodeOf derives an offer's code from what its tap signs: its id and its
+// sealed SHA-256, or for a batch those of its values.
+async function offerCodeOf(o) {
+  const values = [];
+  for (const e of o.batch || []) values[e.value] = e.sealed_sha256;
+  return v.credentialOfferCode(v.fromB64u(o.offer_id), o.batch ? await v.batchSealedSha256(values) : o.sealed_sha256);
+}
+
+// offerNoun names what an offer holds: "OpenAI key", or a batch's "3 credentials".
+const offerNoun = (o) => (o.batch ? o.title : `${o.title} key`);
+
 // loadKeys reads the waiting offers. A proxy process with no agent host takes
 // none, and a locked vault holds none.
 async function loadKeys() {
@@ -8757,7 +9358,7 @@ async function loadKeys() {
       const offered = await readList("/v1/credential-offers");
       const asked = offered && await readList("/v1/credential-requests");
       if (asked) {
-        keyOffers = await Promise.all(offered.offers.map(async (o) => ({ ...o, code: await v.credentialOfferCode(v.fromB64u(o.offer_id), o.sealed_sha256) })));
+        keyOffers = await Promise.all(offered.offers.map(async (o) => ({ ...o, code: await offerCodeOf(o) })));
         keyRequests = asked.requests;
       }
     } catch (err) {
@@ -8788,20 +9389,61 @@ function changeCountWords(add, remove) {
   return parts.join(", ") || "No change";
 }
 
+function rulesRequestSummary(p) {
+  if (!p) return "rules change";
+  if (p.replace) {
+    const parts = [];
+    if ((p.allow || []).length) parts.push(`${p.allow.length} allow`);
+    if ((p.ask || []).length) parts.push(`${p.ask.length} ask`);
+    if ((p.deny || []).length) parts.push(`${p.deny.length} deny`);
+    if ((p.added_hosts || []).length) parts.push(`+${p.added_hosts.length} host${p.added_hosts.length === 1 ? "" : "s"}`);
+    return `replace (${parts.join(", ") || "rules"})`;
+  }
+  const parts = [];
+  if ((p.added_hosts || []).length) parts.push(`+${p.added_hosts.length} host${p.added_hosts.length === 1 ? "" : "s"}`);
+  if ((p.add_allow || []).length) parts.push(`+${p.add_allow.length} allow`);
+  if ((p.add_ask || []).length) parts.push(`+${p.add_ask.length} ask`);
+  if ((p.add_deny || []).length) parts.push(`+${p.add_deny.length} deny`);
+  const removed = (p.remove_allow || []).length + (p.remove_ask || []).length + (p.remove_deny || []).length;
+  if (removed) parts.push(`−${removed} rule${removed === 1 ? "" : "s"}`);
+  return parts.join(", ") || "rules change";
+}
+
+// isChangeRequest reports whether r changes the asking token's credentials: it adds, releases or both.
+const isChangeRequest = (r) => (r.credentials || []).length + (r.release || []).length > 0;
+
 function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
     h("div", { class: "item-main" },
-      h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${o.title} key from ${senderName(o)}`),
+      h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${offerNoun(o)} from ${senderName(o)}`),
       h("p", { class: "meta" }, `${clock(o.sent_at)} · code `, h("span", { class: "mono", translate: "no" }, o.code), o.gate === LLM_GATE ? " · gate llm" : "", ` · waits until ${clock(o.expires_at)}`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", onclick: () => openKey({ offerId: o.offer_id }) }, "Review")))),
-  keyRequests.map((r) => (r.credentials && r.credentials.length) ? h("li", null,
+  keyRequests.map((r) => r.delete_of ? h("li", null,
     h("div", { class: "item-main" },
-      h("p", { class: "item-title" }, `${requesterName(r)} asks to change its credentials`),
-      h("p", { class: "meta" }, `${changeCountWords(r.credentials.length, (r.release || []).length)} · open until ${clock(r.expires_at)}`)),
+      h("p", { class: "item-title" }, `${requesterName(r)} asks to delete ${r.delete_of}`),
+      h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)),
     h("div", { class: "item-actions" },
-      h("button", { type: "button", class: "small", onclick: () => openChangeCredentials(r.request_id) }, "Review"))) : r.names_of ? h("li", null,
+      h("button", { type: "button", class: "small", onclick: run(() => openDeleteRequest(r)) }, "Review"))) : r.custom ? h("li", null,
+    h("div", { class: "item-main" },
+      h("p", { class: "item-title" }, `${requesterName(r)} asks for a custom key for ${r.custom.hosts.join(", ")}`),
+      h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: () => openKey({ requestId: r.request_id }) }, "Review"))) : isChangeRequest(r) ? h("li", null,
+    h("div", { class: "item-main" },
+      ...((r.credentials || []).length === 0
+        ? [h("p", { class: "item-title" }, `${requesterName(r)} asks to release ${(r.release || []).length === 1 ? "a credential" : `${(r.release || []).length} credentials`}`),
+          h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)]
+        : [h("p", { class: "item-title" }, `${requesterName(r)} asks to change its credentials`),
+          h("p", { class: "meta" }, `${changeCountWords(r.credentials.length, (r.release || []).length)} · open until ${clock(r.expires_at)}`)])),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: () => openChangeCredentials(r.request_id) }, "Review"))) : r.rules_of && r.rules_proposal ? h("li", null,
+    h("div", { class: "item-main" },
+      h("p", { class: "item-title" }, `${requesterName(r)} asks to ${r.rules_proposal.replace ? "replace" : "change"} ${r.rules_of}'s rules`),
+      h("p", { class: "meta" }, `${rulesRequestSummary(r.rules_proposal)} · open until ${clock(r.expires_at)}`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: run(() => openRulesRequest(r)) }, "Review"))) : r.names_of ? h("li", null,
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, `${requesterName(r)} asks to rename ${r.names_of}'s names`),
       h("p", { class: "meta" }, `${requestEnv(r).join(", ")} · open until ${clock(r.expires_at)}`)),
@@ -8821,11 +9463,11 @@ let ak = null;
 // "Start again" so an id shown before storing is never silently discarded.
 const offerCredentialIds = new Map();
 
-function credentialIdForKeyRun(source, presetName) {
+function credentialIdForKeyRun(source, presetName, used = []) {
   const key = source.offerId ? `offer:${source.offerId}` : source.requestId ? `request:${source.requestId}` : null;
   const cached = key ? offerCredentialIds.get(key) : null;
-  if (cached && !credentials.some((c) => c.id === cached) && !retiredIds.includes(cached)) return cached;
-  const id = newCredentialId(presetName);
+  if (cached && !credentials.some((c) => c.id === cached) && !retiredIds.includes(cached) && !used.includes(cached)) return cached;
+  const id = newCredentialId(presetName, used);
   if (key) offerCredentialIds.set(key, id);
   return id;
 }
@@ -8910,10 +9552,21 @@ async function readKey(flow) {
       k.request = await api("GET", `/v1/credential-requests/${k.source.requestId}`);
       if (k.request.answered) return live() && sendKey("gone");
       // A change-by-ids request opens the change-credentials view (docs/design/credential-prompts.md §5.2).
-      if (k.request.credentials && k.request.credentials.length) {
+      if (isChangeRequest(k.request)) {
         if (!live()) return;
         closeKeyView({ dismiss: false });
         return openChangeCredentials(k.source.requestId);
+      }
+      if (k.request.delete_of) {
+        if (!live()) return;
+        closeKeyView({ dismiss: false });
+        return openDeleteRequest(k.request).catch(showError);
+      }
+      // A rules request opens Edit rules prefilled with the proposed diff.
+      if (k.request.rules_of && k.request.rules_proposal) {
+        if (!live()) return;
+        closeKeyView({ dismiss: false });
+        return openRulesRequest(k.request).catch(showError);
       }
       // A names request opens Edit placeholders, not the store view.
       if (k.request.names_of) {
@@ -8931,8 +9584,16 @@ async function readKey(flow) {
   }
   if (!live()) return;
   if (!presetCache) await loadPresets();
+  if (o && o.batch) {
+    if (!takeBatch(k, o)) return sendKey("gone");
+    k.offer = { ...o, code: await offerCodeOf(o) };
+    if (live()) sendKey("offer");
+    return;
+  }
   const p = o && o.preset === CUSTOM_PRESET
     ? customPreset(o)
+    : !o && k.request.custom
+      ? customPreset(k.request)
     : o && o.preset === "mcp"
       ? mcpOfferPreset(o)
       : (presetCache || []).find((x) => x.name === (o ? o.preset : k.request.preset));
@@ -8947,6 +9608,7 @@ async function readKey(flow) {
   } else {
     k.id = credentialIdForKeyRun(k.source, p.name);
   }
+  if (!o && k.request.custom) k.label = k.request.custom.label;
   if (o) await takeOffer(k, o);
   else if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
   k.picked = new Set(k.proposed);
@@ -8957,10 +9619,29 @@ async function readKey(flow) {
 // takeOffer makes the offer o the key the run stores, with its proposals.
 // The offer's label wins over one typed while the request waited.
 async function takeOffer(k, o) {
-  k.offer = { ...o, code: await v.credentialOfferCode(v.fromB64u(o.offer_id), o.sealed_sha256) };
+  k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
   if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
+}
+
+// takeBatch makes each entry of the batch offer o a run of its own in k.batch,
+// as the entry proposes it, and reports whether the page knows every preset.
+// missing are the machines an entry names that have no token.
+function takeBatch(k, o) {
+  k.preset = { name: "batch", title: o.title, gate: "", env: [] };
+  const used = [];
+  k.batch = o.batch.map((e, i) => {
+    const preset = e.preset === CUSTOM_PRESET ? customPreset(e) : (presetCache || []).find((p) => p.name === e.preset);
+    const run = newKeyRun({ offerId: `${o.offer_id}:${i}` });
+    if (!preset) return null;
+    const id = credentialIdForKeyRun(run.source, preset.name, used);
+    used.push(id);
+    const machines = setCredentialsOn() ? tokens.filter((t) => e.for.includes(t.agent_id)) : [];
+    return { ...run, preset, offer: e, id, label: e.label, folder: e.folder || "",
+      picked: new Set(machines.map((t) => t.id)), missing: e.for.filter((a) => !machines.some((t) => t.agent_id === a)), check: null };
+  });
+  return !k.batch.includes(null);
 }
 
 // CUSTOM_PRESET is the preset a credential offer for a service with no preset
@@ -8980,8 +9661,16 @@ const mcpOfferPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || 
 // offer's rules are its own.
 function keyRules(k) {
   const p = k.preset;
-  if (p.name === CUSTOM_PRESET || (k.offer && p.name === "mcp")) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
-  const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
+  if (p.name === CUSTOM_PRESET || (k.offer && p.name === "mcp")) {
+    return {
+      allow: k.offer.allow,
+      ...(k.offer.ask && k.offer.ask.length ? { ask: k.offer.ask } : {}),
+      deny: k.offer.deny,
+      inject: k.offer.inject,
+      ...((k.offer.fields || []).length ? { fields: k.offer.fields } : {}),
+    };
+  }
+  const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, ...askMember(p.ask), deny: p.deny, inject: p.inject };
   const key = (r) => v.canonicalize(r);
   const dropped = new Set(k.offer.drop_deny.map(key));
   const have = new Set(base.allow.map(key));
@@ -8999,6 +9688,13 @@ function keyRules(k) {
 const keyEnv = (k) => ((k.offer.env || []).length ? k.offer.env : k.preset.env || []);
 
 function keyAction(k) {
+  if (k.batch) {
+    const credentials = k.batch.map((e) => {
+      const { kind: _kind, offer: _offer, ...item } = keyAction(e);
+      return item;
+    });
+    return { kind: "credential.add_many", offer: k.offer.offer_id, credentials };
+  }
   if (k.replaces) {
     const action = { kind: "credential.replace", id: k.replaces.id, sealed_sha256: k.offer.sealed_sha256 };
     if (!k.offer.sealed) action.offer = k.offer.offer_id;
@@ -9028,8 +9724,11 @@ function widenings(o) {
   if (o.preset === CUSTOM_PRESET || o.preset === "mcp") {
     return [
       ["Hosts", red(o.hosts, mono)],
-      ["Allow rules", red(o.allow, ruleText)],
+      ...(o.allow.length ? [["Allow rules", red(o.allow, ruleText)]] : []),
+      ...((o.ask || []).length ? [["Ask rules", red(o.ask, ruleText)]] : []),
       ...(o.deny.length ? [["Deny rules", red(o.deny, ruleText)]] : []),
+      ...queryRows(null, o.inject, o.fields),
+      ...((o.fields || []).length ? [["Fields", red(o.fields, (f) => mono(v.fieldText(f)))]] : []),
       ["How the key is sent", red(o.inject, injectText)],
       ["Placeholder names", o.env.length ? red(o.env, mono) : h("p", { class: "danger" }, "None")],
     ];
@@ -9049,6 +9748,7 @@ async function prepareKey(k) {
   const action = keyAction(k);
   k.ch = null;
   updateKeyButton(k);
+  if (k.batch && !batchChecked(k)) return;
   if (!k.replaces && findKeyClash(k)) return;
   const ch = await challengeFor(action);
   if (!ak || ak.data !== k || v.canonicalize(keyAction(k)) !== v.canonicalize(action)) return;
@@ -9086,7 +9786,7 @@ function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
-  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace")
+  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
 }
 
@@ -9115,9 +9815,21 @@ function updateKeyClash(k) {
   box.hidden = false;
 }
 
+function enableBatchReject() {
+  for (const id of ["key-reject", "key-reject-confirm", "key-reject-cancel"]) {
+    const el = $(id);
+    if (el) el.disabled = false;
+  }
+}
+
 function updateKeyButton(k) {
   const button = $("key-store");
   if (!button) return;
+  if (k.batch) {
+    button.disabled = !k.ch || (!k.widened && k.batch.some(batchWidens));
+    enableBatchReject();
+    return;
+  }
   if (k.replaces) {
     button.textContent = `Replace ${k.replaces.id} with passkey`;
     button.disabled = !k.ch;
@@ -9126,6 +9838,8 @@ function updateKeyButton(k) {
   }
   button.textContent = storeLabel([...k.picked]);
   button.disabled = !k.ch || !k.label || (widenings(k.offer).length > 0 && !k.widened) || (k.unresolved && k.unresolved.size > 0);
+  const reject = $("key-request-reject");
+  if (reject) reject.disabled = false;
   fill($("key-line"), addIntro(keyAction(k)).split(". ")[0] + ".");
   updateSecondGithubWarning($("key-github-warning"), (k.offer && k.offer.gate) || k.preset.gate, k.picked);
   updateKeyClash(k);
@@ -9166,21 +9880,46 @@ async function renderKeyFold(k) {
   if (ak && ak.data === k) fill($("key-fold-rows"), factList(rows));
 }
 
+function renderKeyChoice(k) {
+  const box = $("key-choice");
+  if (!box) return;
+  const field = storeChoiceField(k.preset.gate, "key-choice", (value) => {
+    k.choice = value;
+  }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask", preset: k.preset.name });
+  fill(box, field).hidden = !field;
+  if (offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+    k.choice = "ask";
+  }
+}
+
 // runKeyCheck verifies the offer or pasted key against its service before the
 // store tap; a failure warns without blocking store.
 async function runKeyCheck(k) {
+  if (k.batch) return runBatchCheck(k);
   const box = $("key-check");
   if (!box) return;
   if (k.preset.name === CUSTOM_PRESET || k.preset.name === "mcp" || (k.offer && k.offer.mcp_oauth)) {
     fill(box, h("p", { class: "hint" }, k.offer && k.offer.mcp_oauth ? "Exchanged with the upstream OAuth server." : "Not checked."));
     return;
   }
-  fill(box, h("p", { class: "hint" }, `Checking key against ${k.offer.title}…`));
+  fill(box, h("p", { class: "hint" }, waitLine(`Checking key against ${k.offer.title}…`)));
   const body = k.offer.sealed
     ? { preset: k.preset.name, id: k.id, sealed: k.offer.sealed, env: keyEnv(k), ...(k.source.requestId ? { request: k.source.requestId } : {}) }
     : { offer: k.offer.offer_id };
   const res = await checkSealedKey(body);
-  if (!ak || ak.data !== k || ak.state !== "ready") return;
+  if (!ak || ak.data !== k) return;
+  const hasCfStoreChoice = offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare";
+  if (hasCfStoreChoice) {
+    k.cfPolicy = res && res.cloudflare_policy ? res.cloudflare_policy : null;
+  }
+  if (ak.state === "done" && hasCfStoreChoice && cloudflarePolicyAllows(k.cfPolicy)) {
+    ADD_KEY_VIEWS.done(k);
+    return;
+  }
+  if (ak.state === "ready" && hasCfStoreChoice) renderKeyChoice(k);
+  // The answer shows in every state that keeps the box, such as at the passkey
+  // prompt: a cancelled prompt runs no new check.
+  if (!box.isConnected) return;
   if (res.status === "ok") fill(box, h("p", { class: "hint ok-text" }, res.summary));
   else if (res.status === "not_checked") fill(box, h("p", { class: "hint" }, res.summary || "Not checked for this service."));
   else fill(box, h("p", { class: "banner warn" }, h("strong", null, "Key check failed. "), res.summary, " You can still store it."));
@@ -9246,7 +9985,158 @@ function safeOAuthReturnHref(raw) {
   return null;
 }
 
+// ---- a batch: every credential in full, one tap for all (C-batch-key-add) ----
+
+// batchChecked reports whether every entry's key passed its service's check,
+// which the proxy process asks before it signs a batch's challenge.
+const batchChecked = (k) => k.batch.every((e) => e.check && e.check.status !== "failed");
+
+// batchWidens reports whether entry e widens its preset, which the person
+// confirms before the tap. Names of its own show in red without that, as on
+// the single key's screen.
+const batchWidens = (e) => widenings(e.offer).length > 0;
+
+// batchMachines names the machines an entry goes to and marks an expired one.
+function batchMachines(e) {
+  const picked = tokens.filter((t) => e.picked.has(t.id));
+  return picked.length
+    ? h("ul", { class: "plain" }, picked.map((t) => h("li", null, tokenTitle(t),
+        expiry(t.expires_at).expired ? [" ", h("span", { class: "badge danger" }, "Expired")] : null)))
+    : "None";
+}
+
+// batchKeyLine names the key an entry stores by its place among the keys the
+// person pasted, and the entries that store the same one.
+function batchKeyLine(k, e) {
+  const others = k.batch.filter((x) => x !== e && x.offer.value === e.offer.value).map((x) => x.label);
+  return `Key ${e.offer.value + 1}, ${e.offer.length} characters${others.length ? `, shared with ${andList(others)}` : ""}`;
+}
+
+function batchEntry(k, e, i) {
+  const o = e.offer;
+  const rules = keyRules(e);
+  const fold = presetFold(rules);
+  const wide = widenings(o);
+  const custom = o.preset === CUSTOM_PRESET;
+  const rule = (key, one, many) => (rules[key] && rules[key].length ? [[one, fold && key !== "ask" ? foldedRules(key, fold) : list(rules[key].map(ruleText))]] : many);
+  const sockets = o.gate === LLM_GATE ? llmWsWarning(llmProviderOfAllow(rules.allow, rules.ask || [])) : null;
+  return h("section", { class: "bulk-item", "aria-labelledby": `batch-${i}-title` },
+    h("h2", { class: "bulk-item-title", id: `batch-${i}-title` }, e.label, h("span", { class: "badge outline" }, custom ? "Custom" : o.title)),
+    factList([
+      ["Key", batchKeyLine(k, e)],
+      ["Key check", h("span", { id: `batch-${i}-check` }, "Checking…")],
+      ["Machines", batchMachines(e)],
+      ...(custom ? wide : [
+        ["Hosts", list([...new Set([...rules.allow, ...(rules.ask || [])].map((r) => r.host))].map(mono))],
+        ["Placeholder names", (o.env || []).length ? h("ul", { class: "plain danger" }, o.env.map((n) => h("li", null, mono(n)))) : envNodes(keyEnv(e))],
+        ...wide,
+        ...rule("allow", "Allows", []),
+        ...rule("ask", "Asks", []),
+        ...rule("deny", "Denies", []),
+      ]),
+      ...(o.gate ? [["Gate", mono(o.gate)]] : []),
+      ...(e.folder ? [["Folder", e.folder]] : []),
+      ["Credential id", mono(e.id)],
+    ]),
+    sockets ? h("p", { class: "banner warn" }, h("strong", null, "WebSockets disabled while gated: "), `${sockets} are refused on gated credentials.`) : null);
+}
+
+function renderBatchReady(k) {
+  const o = k.offer;
+  const n = k.batch.length;
+  $("key-dialog-title").textContent = `Store ${count(n, "credential")}`;
+  const red = k.batch.filter(batchWidens).map((e) => e.label);
+  const missing = setCredentialsOn() ? [...new Set(k.batch.flatMap((e) => e.missing))] : [];
+  const ask = h("div", { id: "key-reject-ask", hidden: true },
+    h("p", null, h("strong", null, `Reject all ${n}?`), " To store them later, send them again from your computer."),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "danger-button", id: "key-reject-confirm", onclick: run(() => rejectBatch(k)) }, `Reject all ${n}`),
+      h("button", { type: "button", class: "secondary", id: "key-reject-cancel", onclick: () => askReject(false) }, "Cancel")));
+  const askReject = (on) => {
+    ask.hidden = !on;
+    $("key-actions").hidden = on;
+    $(on ? "key-reject-cancel" : "key-reject").focus();
+  };
+  const github = h("p", { id: "key-github-warning", class: "banner warn", role: "status", hidden: true });
+  updateSecondGithubWarning(github, "github", k.batch.filter((e) => e.preset.gate === "github").flatMap((e) => [...e.picked]));
+  fill($("key-main"),
+    h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}.`),
+    h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store them only if your terminal shows the same."),
+    h("div", { id: "key-check", role: "status" }),
+    h("div", { class: "bulk-items", id: "batch-entries" }, k.batch.map((e, i) => batchEntry(k, e, i))),
+    setCredentialsOn() ? null : h("p", { class: "hint" }, "Changing a machine's credentials is off on this proxy process, so this stores the keys alone; add a machine for them after."),
+    missing.length ? h("p", { class: "banner warn", id: "batch-missing" },
+      h("strong", null, `No machine is named ${andList(missing)}.`),
+      ` ${andList(k.batch.filter((e) => e.missing.length).map((e) => e.label))} ${k.batch.filter((e) => e.missing.length).length === 1 ? "is" : "are"} stored without ${missing.length === 1 ? "it" : "them"}.`) : null,
+    github,
+    warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
+    red.length ? h("section", { class: "tap-danger", "aria-label": "Changes in red" },
+      h("label", { class: "check confirm" },
+        h("input", { type: "checkbox", id: "key-widen", onchange: (ev) => {
+          k.widened = ev.target.checked;
+          updateKeyButton(k);
+        } }),
+        h("span", null, `I reviewed what is red in ${andList(red)} and want it`))) : null,
+    foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
+    h("div", { class: "key-foot-meta" },
+      h("p", { class: "hint", id: "key-tap-note" }, unlocksPrompt()),
+      h("div", { id: "key-failed", tabindex: "-1", hidden: true })),
+    h("footer", { class: "tap-foot key-foot in-flow" },
+      h("div", { class: "row", id: "key-actions" },
+        h("button", { type: "button", id: "key-store", disabled: true, onclick: run(() => storeKey(k)) }, `Store all ${n} with passkey`),
+        h("button", { type: "button", class: "secondary", id: "key-reject", onclick: () => askReject(true) }, `Reject all ${n}`)),
+      ask));
+  updateKeyButton(k);
+  renderKeyFold(k).catch(showError);
+  runBatchCheck(k).catch(showError);
+}
+
+// runBatchCheck checks every key of the batch and then gets the challenge. A
+// key its service refuses holds the whole batch: the proxy process stores all
+// of it or nothing.
+async function runBatchCheck(k) {
+  const box = $("key-check");
+  const keys = count(new Set(k.batch.map((e) => e.offer.value)).size, "key");
+  const again = $("batch-recheck");
+  if (again) {
+    again.disabled = true;
+    again.textContent = "Checking…";
+    k.batch.forEach((_, i) => fill($(`batch-${i}-check`), "Checking…"));
+  } else fill(box, h("p", { class: "hint" }, waitLine(`Checking ${keys}…`)));
+  let entries;
+  try {
+    ({ entries } = await api("POST", "/v1/check-key", { offer: k.offer.offer_id }));
+  } catch (err) {
+    const failed = { status: "failed", summary: err instanceof PageError ? err.message : "Could not check the key." };
+    entries = k.batch.map(() => failed);
+  }
+  if (!ak || ak.data !== k || ak.state !== "ready") return;
+  k.batch.forEach((e, i) => {
+    e.check = entries[i];
+    fill($(`batch-${i}-check`), e.check.status === "ok" ? h("span", { class: "ok-text" }, e.check.summary)
+      : e.check.status === "failed" ? h("span", { class: "danger-text" }, e.check.summary)
+        : e.check.summary || "Not checked for this service.");
+  });
+  const failed = k.batch.filter((e) => e.check.status === "failed").map((e) => e.label);
+  if (!failed.length) {
+    fill(box, h("p", { class: "hint" }, `Checked ${keys}.`));
+    return prepareKey(k);
+  }
+  fill(box, h("div", { class: "banner danger" },
+    h("p", null, h("strong", null, "Key check failed "), `for ${andList(failed)}, so none can be stored. Check again, or reject all and send them again.`),
+    h("div", { class: "row" }, h("button", { type: "button", class: "small secondary", id: "batch-recheck", onclick: run(() => runBatchCheck(k)) }, "Check again"))));
+}
+
+// rejectBatch drops the batch: nothing of it can be stored any more. It needs
+// no passkey, since it only takes away what waits.
+async function rejectBatch(k) {
+  await api("DELETE", `/v1/credential-offers/${k.offer.offer_id}`);
+  clearTimeout(keyChallengeTimer);
+  sendKey("reject");
+}
+
 function renderKeyReady(k) {
+  if (k.batch) return renderBatchReady(k);
   const o = k.offer;
   if (k.replaces) {
     const stored = k.replaces;
@@ -9355,6 +10245,8 @@ function renderKeyReady(k) {
     h("div", { id: "key-check", role: "status" }),
     rootPreset(k.preset)?.field === "google_root" ? factList(googleOfferFacts(o)) : null,
     k.preset.name === "azure" ? [factList(azureOfferFacts(o)), h("p", { class: "hint" }, AZURE_ROLE_ADVICE)] : null,
+    anyHost(k.preset) ? factList([["Admin host", mono(o.regions[0] || "")]]) : null,
+    oneValueParam(k.preset) === ACCOUNT ? factList([["Account ID", mono(o.regions[0] || "")]]) : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
       ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
           h("strong", null, "Cross-site token endpoint. "),
@@ -9388,9 +10280,10 @@ function renderKeyReady(k) {
       : h("p", { class: "hint" }, setCredentialsOn() ? "No machines yet: store the key, then add a machine for it." : "Changing a machine's credentials is off on this proxy process, so this stores the key alone; add a machine for it after."),
     h("div", { class: "field" }, h("label", { for: "key-label" }, "Label"), label,
       h("p", { class: "hint", id: "key-label-hint" }, "Shown beside the credential id, ", mono(k.id), ", on this page.")),
-    storeChoiceField(k.preset.gate, "key-choice", (value) => {
-      k.choice = value;
-    }),
+    h("div", { id: "key-choice", hidden: !offersStoreChoice(k.preset.gate, k.preset.name) || !status || !status.ui_origin },
+      storeChoiceField(k.preset.gate, "key-choice", (value) => {
+        k.choice = value;
+      }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask", preset: k.preset.name })),
     h("details", { class: "more", open: Boolean(k.folder) }, h("summary", null, "More: folder"),
       h("div", { class: "field" }, h("label", { for: "key-folder" }, "Folder"), folder)),
     foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
@@ -9400,7 +10293,7 @@ function renderKeyReady(k) {
       h("p", { class: "hint", id: "key-tap-note" }, unlocksPrompt()),
       h("div", { id: "key-failed", hidden: true })),
     h("footer", { class: "tap-foot key-foot" },
-      h("div", { class: "row" }, store)));
+      h("div", { class: "row" }, store, k.request && k.request.custom ? keyRequestReject(k) : null)));
   updateKeyButton(k);
   prepareKey(k).catch(showError);
   renderKeyFold(k).catch(showError);
@@ -9424,7 +10317,9 @@ async function storeKey(k) {
   }
   sendKey("signed");
   try {
-    k.res = await api("POST", "/v1/actions", { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred), ...sealed });
+    const payload = { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred), ...sealed, ...(k.request && k.request.custom ? { request: k.request.request_id } : {}) };
+    await attachActionDeviceProof(ch.action, ch.nonce, payload);
+    k.res = await api("POST", "/v1/actions", payload);
   } catch (err) {
     k.error = err;
     return sendKey("refused");
@@ -9434,18 +10329,62 @@ async function storeKey(k) {
 }
 
 function showKeyBusy(k, on, note) {
-  if (on) $("key-store").disabled = true;
+  if (on) for (const button of $("key-main").querySelectorAll(".key-foot button")) button.disabled = true;
   else updateKeyButton(k);
-  $("key-tap-note").textContent = note;
+  fill($("key-tap-note"), note || null);
+}
+
+// isRejectedSealedOffer reports whether a failed key-store run came from an
+// immutable CLI-sealed offer whose secret failed validation (bad_request), so
+// re-reading the same offer would loop on the exact same rejected secret.
+function isRejectedSealedOffer(k) {
+  return Boolean(k && k.offer && !k.offer.sealed && k.error instanceof PageError && k.error.code === "bad_request");
+}
+
+// openManualKeyEntry closes the rejected CLI offer view and opens the manual
+// replace or add credential form with the offer's target/preset metadata.
+// New MCP adds (OAuth or non-OAuth) cannot be entered via the manual custom
+// form because that would strip gate "mcp".
+function openManualKeyEntry(k) {
+  if (!k.replaces && ((k.offer && k.offer.mcp_oauth) || (k.preset && k.preset.name === "mcp"))) return;
+  closeKeyView({ dismiss: false });
+  if (k.replaces) {
+    openCredentialDialog(k.replaces);
+    return;
+  }
+  const preset = k.preset && k.preset.name !== CUSTOM_PRESET && k.preset.name !== "mcp"
+    ? (presetCache || []).find((x) => x.name === k.preset.name) || null
+    : null;
+  fillCredentialDialog(null);
+  chooseCredential(preset);
+  const form = $("credential-form");
+  form.credential_id.value = assignedIdOf(k.id, credentialChoice);
+  if (k.label) form.label.value = k.label;
+  if (preset && hasTemplates(preset) && (k.offer.regions || []).length) {
+    showTemplateFields(preset, { [offerParam(preset)]: k.offer.regions });
+  }
+  writeRules(form, keyRules(k));
+  form.env.value = keyEnv(k).join(" ");
+  if (k.offer.gate === LLM_GATE && form.llm_gate) {
+    form.llm_gate.checked = true;
+    setGate(LLM_GATE);
+    syncLlmOptin();
+  }
+  if (!preset || widenings(k.offer).length > 0) $("rules-details").open = true;
+  showAgents(null, [...k.picked]);
+  updateRulesSummary();
+  saveCredentialDraft();
+  showDialog($("credential-dialog"));
+  focusCredentialDialog(null);
 }
 
 // One view per state of addKeyFlow. reading, done and gone fill the dialog
 // whole, so nothing of the state before stays (R1); the prompt's states only
 // change the foot under the button the person pressed.
 const ADD_KEY_VIEWS = {
-  reading: () => {
+  reading: (k) => {
     $("key-dialog-title").textContent = "Store a key";
-    fill($("key-main"), h("p", { class: "hint" }, "Reading the key…"));
+    fill($("key-main"), pageWait("Reading the key…", k));
   },
   // The read tap first (C302); once read, the run reads again.
   readFirst: (k) => {
@@ -9463,16 +10402,28 @@ const ADD_KEY_VIEWS = {
   handedToEdit: handToEdit,
   ready: (k, from) => {
     if (from === "reading" || from === "waitingForKey") renderKeyReady(k);
-    else if (from === "prompting") showKeyBusy(k, false, unlocksPrompt());
+    else if (from === "prompting") {
+      showKeyBusy(k, false, unlocksPrompt());
+      if (offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare") renderKeyChoice(k);
+    }
   },
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
-  storing: (k) => showKeyBusy(k, true, "Storing…"),
+  storing: (k) => showKeyBusy(k, true, waitLine("Storing…", k)),
   done: (k) => {
+    if (k.batch) {
+      $("key-dialog-title").textContent = `Stored ${count(k.batch.length, "credential")}`;
+      fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
+        h("ul", { class: "plain" }, k.res.credentials.map((c, i) => h("li", null, mono(c.id), ` (${k.batch[i].label}). `,
+          c.tokens.length ? pickUp(c.tokens, keyEnv(k.batch[i])) : "No machine uses it yet."))),
+        h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+      $("key-done").focus();
+      return;
+    }
     const id = k.res.id;
     if (k.replaces) {
       const agents = [...new Set((k.res.tokens || []).map((t) => t.agent_id))];
       fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-        h("p", null, h("strong", null, `Replaced ${id}.`)),
+        h("p", { class: "done-line" }, loader(k, "done"), h("strong", null, `Replaced ${id}.`)),
         h("p", null, agents.length
           ? `Used by ${agents.join(", ")}. Its id, rules and placeholders stayed, so nothing changes on those machines.`
           : "No machine uses it yet."),
@@ -9481,12 +10432,16 @@ const ADD_KEY_VIEWS = {
       return;
     }
     const env = keyAction(k).env;
-    const next = k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const choiceAllowed = offersStoreChoice(k.preset.gate, k.preset.name);
+    const alreadyAllows = choiceAllowed && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy);
+    const next = !alreadyAllows && choiceAllowed && k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const alreadyAllowsNote = alreadyAllows ? cloudflarePolicyStatusText(k.cfPolicy) : null;
     const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-      h("p", null, h("strong", null, `Stored as ${id}.`)),
+      h("p", { class: "done-line" }, loader(k, "done"), h("strong", null, `Stored as ${id}.`)),
       h("p", null, k.res.tokens.length ? pickUp(k.res.tokens, env) : "No machine uses it yet."),
-      next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
+      alreadyAllowsNote ? h("p", null, alreadyAllowsNote)
+        : next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
       h("div", { class: "row" },
         oauthReturn ? h("a", { class: "button", id: "key-oauth-return", href: oauthReturn, rel: "noreferrer" }, "Return to app") : null,
         next,
@@ -9496,9 +10451,9 @@ const ADD_KEY_VIEWS = {
         } }, "Let a machine use it"),
         h("button", { type: "button", "data-close": "" }, "Done"))));
     $("key-done").focus();
-    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.replace === "function") {
       try {
-        window.location.assign(oauthReturn);
+        window.location.replace(oauthReturn);
       } catch {}
     }
   },
@@ -9507,6 +10462,31 @@ const ADD_KEY_VIEWS = {
     const err = k.error;
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
+    if (k.batch) enableBatchReject();
+    else {
+      const reject = $("key-request-reject");
+      if (reject) reject.disabled = false;
+    }
+    if (!k.batch && isRejectedSealedOffer(k)) {
+      const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${(k.preset && k.preset.name) || "custom"}`;
+      if (k.offer.mcp_oauth || (!k.replaces && k.preset && k.preset.name === "mcp")) {
+        fill(box,
+          h("p", { class: "danger-text" }, `Not stored: ${text}`),
+          h("p", { class: "hint" }, "This offer's sealed secret cannot be changed. Run ", h("code", { translate: "no" }, cliCmd), " again."),
+          h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")),
+          h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err.code))));
+      } else {
+        fill(box,
+          h("p", { class: "danger-text" }, `Not stored: ${text}`),
+          h("p", { class: "hint" }, "This offer's sealed secret cannot be changed. Enter a valid key here, or run ", h("code", { translate: "no" }, cliCmd), " again."),
+          h("div", { class: "row" },
+            h("button", { type: "button", id: "key-enter-manual", onclick: () => openManualKeyEntry(k) }, k.replaces ? "Enter new secret manually" : "Enter key manually"),
+            h("button", { type: "button", class: "secondary", "data-close": "" }, "Back to credentials")),
+          h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err.code))));
+      }
+      box.hidden = false;
+      return;
+    }
     fill(box,
       h("p", { class: "danger-text" }, `Not stored: ${text}`),
       h("p", null, h("button", { type: "button", onclick: () => {
@@ -9516,15 +10496,27 @@ const ADD_KEY_VIEWS = {
       } }, "Start again")),
       h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err instanceof PageError ? err.code : "error"))));
     box.hidden = false;
+    if (k.batch) box.focus();
+  },
+  rejected: (k) => {
+    stopKeyPoll();
+    $("key-dialog-title").textContent = k.batch ? `Rejected ${count(k.batch.length, "credential")}` : "Rejected";
+    fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
+      h("p", null, "Nothing was stored."),
+      h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+    $("key-done").focus();
+    loadKeys().catch(showError);
   },
   gone: (k) => {
     stopKeyPoll();
     $("key-dialog-title").textContent = "Store a key";
     const r = k.request;
     fill($("key-main"),
-      h("p", null, r
-        ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
-        : "This key no longer waits: it was stored, it was not stored within 10 minutes of sending, or the vault locked."),
+      h("p", null, r && r.delete_of
+        ? `This request is closed: ${r.delete_of} was deleted, it was rejected, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
+        : r
+        ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was rejected, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
+        : "This offer no longer waits: it was stored or rejected, it was not stored within 10 minutes of sending, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
   dismissed: (k) => {
@@ -9532,7 +10524,7 @@ const ADD_KEY_VIEWS = {
     renderKeysWaiting();
     if (k.offer && !k.offer.sealed) {
       const o = k.offer;
-      notice(`The ${o.title} key from ${senderName(o)} waits until ${clock(o.expires_at)}, or until you lock the vault. Review it under Waiting.`);
+      notice(`The ${offerNoun(o)} from ${senderName(o)} ${o.batch ? "wait" : "waits"} until ${clock(o.expires_at)}, or until you lock the vault. Review ${o.batch ? "them" : "it"} under Waiting.`);
     } else if (k.request) {
       notice(`${requesterName(k.request)}'s request for ${v.withArticle(k.request.title)} key stays open until ${clock(k.request.expires_at)}, or until you lock the vault.`);
     }
@@ -9609,7 +10601,7 @@ function changeCredsAction(c) {
   const stored = c.token.credentials;
   const picked = [...c.picked];
   const ids = [...stored.filter((id) => picked.includes(id)), ...picked.filter((id) => !stored.includes(id))];
-  return { kind: "token.set_credentials", id: c.token.id, credentials: ids, request: c.requestId };
+  return { kind: "token.set_credentials", id: c.token.id, credentials: ids, request: c.requestId, stamp: c.token.stamp };
 }
 
 function changeCredsDiff(c) {
@@ -9624,7 +10616,7 @@ function changeCredsLine(c) {
   if (!added.length && !removed.length) return `No change to ${machineName(c.token)}'s credentials.`;
   if (added.length && removed.length) return `Lets ${machineName(c.token)} use ${added.length} more and stop using ${removed.length}.`;
   if (added.length) return `Lets ${machineName(c.token)} use ${added.length} more.`;
-  return `Stops ${machineName(c.token)} from using ${removed.length}.`;
+  return `${machineName(c.token)} stops using ${andList(removed.map((id) => rm.reveal(credLabelOrId(id))))}. The vault keeps ${removed.length === 1 ? "it" : "them"}.`;
 }
 
 function changeCredsButtonLabel(c) {
@@ -9680,8 +10672,10 @@ function updateChangeCredsFooter(c) {
 function showChangeCredsBusy(c, on, note) {
   const btn = $("cc-save");
   const el = $("cc-tap-note");
+  const reject = $("cc-reject");
   if (btn) btn.disabled = on || !c.ch;
-  if (el) el.textContent = note;
+  if (reject) reject.disabled = on && cc.state !== "failed";
+  if (el) fill(el, note || null);
   if (!on) updateChangeCredsFooter(c);
 }
 
@@ -9713,13 +10707,15 @@ async function readChangeCreds(flow) {
   sendChangeCreds("ready");
 }
 
-function renderChangeCredsRow(c, id, onToggle) {
+// renderChangeCredsRow is a credential's box: ticked, the machine uses it. With
+// removes, in a request that only releases, ticked takes it away.
+function renderChangeCredsRow(c, id, onToggle, removes = false) {
   const cred = credentials.find((x) => x.id === id);
   const input = h("input", {
     type: "checkbox",
-    checked: c.picked.has(id),
+    checked: c.picked.has(id) !== removes,
     onchange: () => {
-      if (input.checked) c.picked.add(id);
+      if (input.checked !== removes) c.picked.add(id);
       else c.picked.delete(id);
       sendChangeCreds("change");
       onToggle();
@@ -9734,9 +10730,10 @@ function renderChangeCredsRow(c, id, onToggle) {
 function renderChangeCredsReady(c) {
   const r = c.request;
   const t = c.token;
-  $("change-creds-title").textContent = `Change ${machineName(t)}'s credentials`;
   const addIds = r.credentials || [];
   const removeIds = r.release || [];
+  const releaseOnly = !addIds.length;
+  $("change-creds-title").textContent = releaseOnly ? `Remove credentials from ${machineName(t)}` : `Change ${machineName(t)}'s credentials`;
   const named = new Set([...addIds, ...removeIds]);
   const otherCreds = credentials.filter((x) => !named.has(x.id));
   const otherSummary = h("summary", null, "");
@@ -9759,7 +10756,7 @@ function renderChangeCredsReady(c) {
   fill($("change-creds-main"),
     h("p", { class: "meta" }, `${machineName(t)} asked at ${clock(r.asked_at)}.`),
     addIds.length ? h("fieldset", null, h("legend", null, "Add"), h("div", { class: "checks" }, addIds.map((id) => renderChangeCredsRow(c, id, onToggle)))) : null,
-    removeIds.length ? h("fieldset", null, h("legend", null, "Remove"), h("div", { class: "checks" }, removeIds.map((id) => renderChangeCredsRow(c, id, onToggle)))) : null,
+    removeIds.length ? h("fieldset", null, h("legend", null, "Remove"), h("div", { class: "checks" }, removeIds.map((id) => renderChangeCredsRow(c, id, onToggle, releaseOnly)))) : null,
     otherCreds.length ? h("details", { class: "fold" }, otherSummary, h("div", { class: "checks" }, otherCreds.map((x) => renderChangeCredsRow(c, x.id, onToggle)))) : null,
     foldDialog("cc-signed", "Everything the passkey signs", h("div", { id: "cc-fold-rows" })),
     h("div", { class: "key-foot-meta" },
@@ -9767,7 +10764,11 @@ function renderChangeCredsReady(c) {
       h("p", { class: "hint", id: "cc-tap-note" }),
       h("div", { id: "cc-failed", hidden: true })),
     h("footer", { class: "tap-foot key-foot" },
-      h("div", { class: "row" }, save)));
+      h("div", { class: "row" }, save,
+        h("button", { type: "button", class: "secondary", id: "cc-reject", onclick: run(async () => {
+          await rejectKeyRequest(c.requestId);
+          if (cc && cc.data === c) sendChangeCreds("reject");
+        }) }, "Reject"))));
   updateChangeCredsFooter(c);
   prepareChangeCreds(c).catch(showError);
   renderChangeCredsFold(c).catch(showError);
@@ -9788,7 +10789,9 @@ async function saveChangeCreds(c) {
   }
   sendChangeCreds("signed");
   try {
-    c.res = await api("POST", "/v1/actions", { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred) });
+    const payload = { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred) };
+    await attachActionDeviceProof(ch.action, ch.nonce, payload);
+    c.res = await api("POST", "/v1/actions", payload);
   } catch (err) {
     c.error = err;
     return sendChangeCreds("refused");
@@ -9812,9 +10815,9 @@ function summarizeUsed(ids, requestedAdd) {
 }
 
 const CHANGE_CREDS_VIEWS = {
-  reading: () => {
+  reading: (c) => {
     $("change-creds-title").textContent = "Change credentials";
-    fill($("change-creds-main"), h("p", { class: "hint" }, "Reading the request…"));
+    fill($("change-creds-main"), pageWait("Reading the request…", c));
   },
   readFirst: (c) => {
     const flow = cc;
@@ -9832,11 +10835,12 @@ const CHANGE_CREDS_VIEWS = {
     else if (from === "prompting") showChangeCredsBusy(c, false, changeCredsPrompt(c));
   },
   prompting: (c) => showChangeCredsBusy(c, true, "Follow your device's passkey prompt."),
-  saving: (c) => showChangeCredsBusy(c, true, "Saving…"),
+  saving: (c) => showChangeCredsBusy(c, true, waitLine("Saving…", c)),
   done: (c) => {
     const list = (c.res && c.res.credentials) || [];
     fill($("change-creds-main"), h("div", { id: "cc-done", tabindex: "-1" },
-      h("p", null, `${machineName(c.token)} now uses ${summarizeUsed(list, (c.request && c.request.credentials) || [])}. It picks up the names at its next scro run.`),
+      h("p", { class: "done-line" }, loader(c, "done"),
+        h("span", null, `${machineName(c.token)} now uses ${summarizeUsed(list, (c.request && c.request.credentials) || [])}. It picks up the names at its next scro run.`)),
       h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
     $("cc-done").focus();
   },
@@ -9855,13 +10859,22 @@ const CHANGE_CREDS_VIEWS = {
       h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err instanceof PageError ? err.code : "error"))));
     box.hidden = false;
   },
+  rejected: (c) => {
+    clearTimeout(ccChallengeTimer);
+    $("change-creds-title").textContent = "Rejected";
+    fill($("change-creds-main"), h("div", { id: "cc-done", tabindex: "-1" },
+      h("p", null, `${machineName(c.token)} keeps the credentials it has.`),
+      h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+    $("cc-done").focus();
+    loadKeys().catch(showError);
+  },
   gone: (c) => {
     clearTimeout(ccChallengeTimer);
     $("change-creds-title").textContent = "Change credentials";
     const r = c.request;
     fill($("change-creds-main"),
       h("p", null, r
-        ? `This request is closed: ${requesterName(r)}'s list already matches it, it was not decided by ${clock(r.expires_at)}, or the vault locked.`
+        ? `This request is closed: ${requesterName(r)}'s list already matches it, it was rejected, it was not decided by ${clock(r.expires_at)}, or the vault locked.`
         : "This request is closed: it was not decided within an hour, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
@@ -9902,9 +10915,9 @@ async function answeringOffer(requestId) {
 // templates.
 function storedOfPreset(p, r, token) {
   if (hasTemplates(p)) return null;
-  const hosts = new Set(p.allow.map((x) => x.host));
+  const hosts = new Set(allowAndAsk(p).map((x) => x.host));
   const env = requestEnv(r);
-  return credentials.find((c) => c.allow.some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
+  return credentials.find((c) => allowAndAsk(c).some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
     && env.every((n) => (c.env || []).includes(n))) || null;
 }
 
@@ -9952,6 +10965,9 @@ function flyToken(secret) {
   return s;
 }
 
+// customOffer is what a custom request proposes, in the members a custom credential offer has.
+const customOffer = (c) => ({ preset: CUSTOM_PRESET, hosts: c.hosts, allow: c.allow, ask: c.ask, deny: c.deny, inject: c.inject, fields: [] });
+
 // pasteKey seals a key pasted on this page to the seal key for the run's
 // credential id: the store screen then signs a credential.add with it.
 async function pasteKey(k, field) {
@@ -9965,7 +10981,8 @@ async function pasteKey(k, field) {
   field._resetSecretMask?.();
   const r = k.request;
   k.offer = { pasted: true, sealed: { enc: v.b64u(enc), ciphertext: v.b64u(ciphertext) }, sealed_sha256: await v.sealedSha256(enc, ciphertext),
-    length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id] };
+    length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id],
+    ...(r.custom ? customOffer(r.custom) : {}) };
   if (ak && ak.data === k && ak.state === "waitingForKey") sendKey("pasted");
 }
 
@@ -9991,9 +11008,71 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+
+// rejectKeyRequest ends a change, custom or delete request. It needs no tap: nothing changes.
+const rejectKeyRequest = (id) => api("DELETE", `/v1/credential-requests/${id}`);
+
+// renderCustomWaiting is the screen of a custom request: everything the agent
+// proposes in red, then the field the person pastes the key into. The store
+// screen shows the same again, with the confirmation the tap needs.
+function renderCustomWaiting(k) {
+  const r = k.request;
+  $("key-dialog-title").textContent = "Add a custom key";
+  const field = h("input", { id: "key-paste", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
+  fill($("key-main"),
+    h("p", null, `${requesterName(r)} proposed all of this at ${clock(r.asked_at)}.`),
+    uncheckedText(rm.reveal(r.custom.label), "Label from the agent"),
+    h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
+      h("h2", { id: "key-danger-title" }, "Everything this key reaches"),
+      factList(widenings({ ...customOffer(r.custom), env: requestEnv(r) }))),
+    h("div", { class: "field" }, h("label", { for: "key-paste" }, "Paste the key"),
+      h("div", { class: "control-row" },
+        h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
+        h("button", { type: "button", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
+    h("footer", { class: "tap-foot key-foot" }, h("div", { class: "row" }, keyRequestReject(k))));
+}
+
+// keyRequestReject is the No of a custom request, on both of its screens.
+const keyRequestReject = (k) => h("button", { type: "button", class: "secondary", id: "key-request-reject", onclick: run(async () => {
+  if (!ak || ak.data !== k || !["waitingForKey", "ready", "failed"].includes(ak.state)) return;
+  await rejectKeyRequest(k.request.request_id);
+  if (ak && ak.data === k) sendKey("reject");
+}) }, "Reject");
+
+// openDeleteRequest shows the tap that deletes the credential an agent asked
+// to delete, with why it asks and each machine that loses it, or Reject.
+async function openDeleteRequest(r) {
+  const lists = await Promise.all([readList("/v1/tokens"), readList("/v1/credentials"), readList("/v1/jwt-trusts")]);
+  if (lists.includes(null)) return;
+  tokens = lists[0].tokens;
+  credentials = lists[1].credentials;
+  jwtTrusts = lists[2].jwt_trusts || [];
+  const c = credentials.find((x) => x.id === r.delete_of);
+  if (!c) throw new PageError("not_found", `${r.delete_of} is already deleted`);
+  try {
+    await deleteCredential(c.id, {
+      decline: "Reject",
+      request: r.request_id,
+      title: `Delete ${c.label ? rm.reveal(c.label) : c.id}?`,
+      rows: [
+        ["Asked by", mono(requesterName(r))],
+        ["Reason", uncheckedText(rm.reveal(r.reason))],
+      ],
+    });
+  } catch (err) {
+    if (!(err instanceof Declined)) throw err;
+    await rejectKeyRequest(r.request_id);
+    notice(`Rejected. ${c.id} stays.`);
+  }
+  await loadKeys();
+}
 
 function renderKeyWaiting(k) {
+  if (k.request.custom) {
+    renderCustomWaiting(k);
+    return pollWhileWaiting();
+  }
   const r = k.request;
   const p = k.preset;
   $("key-dialog-title").textContent = `Add ${v.withArticle(r.title)} key`;
@@ -10030,6 +11109,10 @@ function renderKeyWaiting(k) {
         k.stored = stored;
         sendKey("useStored");
       } }, "Let it use this")) : null);
+  pollWhileWaiting();
+}
+
+function pollWhileWaiting() {
   stopKeyPoll();
   const flow = ak;
   keyPollTimer = setInterval(() => pollKeyRequest(flow), 2000);
@@ -10084,7 +11167,7 @@ const changeWhat = (c) => ({
   "passkey.recovery_enable": `setting up ${c.target_name} as a recovery passkey`,
   "passkey.recovery_disable": `turning off the recovery role for ${c.target_name}`,
 })[c.kind];
-const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note) : null);
+const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note, PASSKEY_NAME_EXPLANATION) : null);
 
 // renderSecurityChanges shows each passkey change that waits: who started
 // it, what it does and when it can finish, with Cancel, which any passkey
@@ -10100,14 +11183,14 @@ function renderSecurityChanges(s) {
       h("p", null, h("strong", null, `${c.signer_name} started ${changeWhat(c)}`), ` at ${fmtTime(c.started_at)}. `,
         due ? `It can finish until ${fmtTime(c.latest_finish_at)}.` : `It can finish after ${fmtTime(c.earliest_finish_at)}, in ${roundedLeft(c.earliest_finish_at)}.`,
         " Not you? Cancel it."),
-      addedName(c, "Name scro did not check"),
+      addedName(c, "Unverified name"),
       h("div", { class: "row" },
         h("button", { type: "button", class: "secondary small", onclick: run(() => cancelChange(c)) }, "Cancel"),
         h("button", { type: "button", class: "secondary small", disabled: !unlocked || !due, onclick: run(() => finishChange(c)) }, "Finish")));
   }));
 }
 
-const changeRows = (c) => [["Change", `${c.signer_name} ${changeWhat(c)}`], ...(c.kind === "passkey.add" ? [["Passkey name", addedName(c)]] : []), ["Started", fmtTime(c.started_at)]];
+const changeRows = (c) => [["Change", `${c.signer_name} ${changeWhat(c)}`], ...(c.kind === "passkey.add" ? [["Passkey name", addedName(c, "Unverified name")]] : []), ["Started", fmtTime(c.started_at)]];
 
 async function cancelChange(c) {
   await signed({ kind: "security.cancel", id: c.id }, { contextRows: changeRows(c) });
@@ -10171,6 +11254,11 @@ const CEREMONY_TEXT = {
     lede: "",
     approve: "Activate grants with passkey",
   },
+  "bundle.remove": {
+    title: "Remove bundle template",
+    lede: "",
+    approve: "Remove template with passkey",
+  },
   "ui.session": {
     title: "Sign in to scro",
     lede: "Signing in lets this browser read and narrow access on scro's UI. Every approval still takes its own tap.",
@@ -10190,6 +11278,7 @@ const AFTER_UNLOCK = {
   "audit.export": "approve this audit export",
   "bundle.template": "sign this bundle template",
   "bundle.activate": "activate this bundle",
+  "bundle.remove": "remove this bundle template",
   "ui.session": "sign in",
 };
 
@@ -10206,6 +11295,7 @@ const DONE_TEXT = {
     const n = res.grant_ids.length;
     return `Activated ${n} ${n === 1 ? "grant" : "grants"}.`;
   },
+  "bundle-remove": (c, res) => `Removed template ${rm.reveal(res.name)} v${res.version}${res.ended === 0 ? "" : ` and ended ${res.ended} active ${res.ended === 1 ? "bundle" : "bundles"}`}.`,
   signin: () => "Signed in. Going back to scro…",
 };
 
@@ -10316,9 +11406,18 @@ const AGENT_PREVIEW_LIMIT = 110;
 const AGENT_SECTION_HINT = "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.";
 const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-const agentSectionHint = () => h("details", { class: "agent-section-hint" },
-  h("summary", { class: "agent-section-hint-btn" }, "⚠ Request payload"),
-  h("p", { class: "agent-section-hint-body" }, AGENT_SECTION_HINT));
+const isAgentTextRef = (ref) => typeof ref === "string" && /^\/agentText\/\d+(?:\/|$)/.test(ref);
+
+const agentSectionHint = (label = "Request payload", explanation = AGENT_SECTION_HINT) => h("details", { class: "agent-section-hint" },
+  h("summary", { class: "agent-section-hint-btn", "aria-label": `${label} info` },
+    h("span", null, label),
+    h("span", { class: "agent-hint-icon", "aria-hidden": "true" }, "i")),
+  h("p", { class: "agent-section-hint-body" }, explanation));
+
+const agentInfoHint = (ariaLabel, explanation = AGENT_SECTION_HINT) => h("details", { class: "agent-info-hint" },
+  h("summary", { class: "agent-info-hint-btn", "aria-label": ariaLabel },
+    h("span", { class: "agent-hint-icon", "aria-hidden": "true" }, "i")),
+  h("p", { class: "agent-section-hint-body" }, explanation));
 
 // formatAgentPayload collapses long or multiline untrusted (`style: "agent"`)
 // values behind a <details> disclosure with shape, char count, and a revealed
@@ -10355,11 +11454,18 @@ function formatAgentPayload(rawText) {
   return { meta, truncated, preview, expanded };
 }
 
-// uncheckedText shows revealed text that scro did not write or check, such as
+const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";
+const OFFER_NAME_EXPLANATION = "Supplied with the offer. scro did not verify this name — it can say anything.";
+const PASSKEY_NAME_EXPLANATION = "Entered when this passkey add started. scro did not verify this name — it can say anything.";
+
+// uncheckedText shows revealed text that scro did not write or verify, such as
 // an agent's, so the person never reads it as scro's own words.
-const uncheckedText = (text, note = "Text scro did not check") => h("div", { class: "agent-text" },
+const uncheckedText = (text, note = "From the agent", explanation = AGENT_TEXT_EXPLANATION) => h(
+  "div",
+  explanation ? { class: "agent-text", title: explanation } : { class: "agent-text" },
   h("p", { class: "agent-text-note" }, note),
-  h("p", { class: "agent-text-body" }, text));
+  h("p", { class: "agent-text-body" }, text),
+);
 
 const LLM_PROSE_LABELS = new Set([
   "Inference settings",
@@ -10371,12 +11477,15 @@ const LLM_PROSE_LABELS = new Set([
   "Conversation messages",
 ]);
 const isLlmLabel = (label) => typeof label === "string" && (LLM_PROSE_LABELS.has(label) || label.startsWith("Latest turn ("));
+const isOutboundContentRow = (row) => isAgentTextRef(row?.ref) || isLlmLabel(row?.label);
 
-function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "" } = {}) {
+function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "", isAgentText = false } = {}) {
+  const noteLabel = isAgentText ? "From the agent" : "Request payload";
+  const explanation = isAgentText ? AGENT_TEXT_EXPLANATION : AGENT_SECTION_HINT;
   const isShortSingleLine = (rawLength ?? text.length) <= AGENT_INLINE_CHIP_LIMIT && !(rawHasNewline ?? text.includes("\n"));
   if (inlineChip && withNote && isShortSingleLine) {
-    return h("span", { class: "agent-text-inline", title: "From the agent — scro did not check this value" },
-      h("span", { class: "sr-only" }, "Text scro did not check: "),
+    return h("span", { class: "agent-text-inline", title: explanation },
+      h("span", { class: "sr-only" }, `${noteLabel}: `),
       rm.reveal(text));
   }
   const proseLlm = isLlmLabel(label) && !String(text).trim().startsWith("{") && !String(text).trim().startsWith("[");
@@ -10390,11 +11499,13 @@ function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = 
         h(proseLlm ? "span" : "code", { class: proseLlm ? "agent-payload-preview llm-prose-preview" : "agent-payload-preview", translate: proseLlm ? null : "no" }, collapsed.preview)),
       h("pre", { class: proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
     return withNote
-      ? h("div", { class: "agent-text" }, h("p", { class: "agent-text-note" }, "Text scro did not check"), disclosure)
+      ? h("div", { class: "agent-text", title: explanation },
+          h("p", { class: "agent-text-note" }, noteLabel),
+          disclosure)
       : disclosure;
   }
   if (proseLlm && !withNote) return h("span", { class: "llm-prose-inline" }, text);
-  return withNote ? uncheckedText(text) : h("span", { class: "agent-text-value" }, text);
+  return withNote ? uncheckedText(text, noteLabel, explanation) : h("span", { class: "agent-text-value" }, text);
 }
 
 // rowValue shows one row's value in its style; the value is already revealed.
@@ -10403,7 +11514,7 @@ function rowValue(row, documentsOpen, { withAgentNote = true, inlineChip = false
     case "code":
       return h("code", { translate: "no" }, breakable(row.value));
     case "agent":
-      return agentRowValue(row.value, { withNote: withAgentNote, inlineChip, rawLength, rawHasNewline, label: row.label });
+      return agentRowValue(row.value, { withNote: withAgentNote, inlineChip, rawLength, rawHasNewline, label: row.label, isAgentText: isAgentTextRef(row.ref) });
     case "time":
       return h("time", { datetime: row.value }, row.value);
     case "document":
@@ -10469,12 +11580,17 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
     }
     if (!visibleEntries.length) return [];
     const allAgent = !g.also && visibleEntries.every(({ row }) => row.style === "agent");
+    const allAgentText = allAgent && visibleEntries.every(({ row }) => isAgentTextRef(row.ref));
     const visible = visibleEntries.map(({ row, above }) => renderSignedFact(row, above, g.also, documentsOpen, !allAgent));
     return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : allAgent ? "signed-section agent-section" : "signed-section" },
       g.also
         ? h("summary", null, rm.ALSO_SIGNED)
         : allAgent
-          ? h("div", { class: "agent-section-head" }, h(level, null, rm.reveal(g.title)), agentSectionHint())
+          ? h("div", { class: "agent-section-head" },
+            h(level, null, rm.reveal(g.title)),
+            allAgentText
+              ? agentSectionHint("From the agent", AGENT_TEXT_EXPLANATION)
+              : agentSectionHint("Request payload", AGENT_SECTION_HINT))
           : h(level, null, rm.reveal(g.title)),
       h("dl", { class: "facts-dl" }, visible))];
   });
@@ -10496,12 +11612,24 @@ const isPolicyRedactedLine = (c) => /^Earlier turns withheld\b|^Withheld by poli
 const isTruncatedLine = (c) => /^Truncated \(first [\d,]+ chars shown\)/.test(c.label);
 const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
+const isElevatedGroupedLabel = (label) =>
+  label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
+const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const isVerifiedUploadCut = (c) =>
+  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+const isGroupedBindingLine = (c) =>
+  c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
 // gateLines is an approval's first-screen part of gateBox: the gate's lines
-// that warn (plus policy-redacted payload caveats so they always stay above
-// the passkey tap on Vault); null when none does (D1).
+// that warn, plus policy-redacted caveats and grouped binding summaries
+// (including calm `info` Stores, and elevated labels even if malformed as info)
+// so they stay above the passkey tap on Vault.
 const approvalWarnings = (model) =>
-  model.context.filter((c) => c.tone === "warning" || c.tone === "danger" || isPolicyRedactedLine(c));
+  model.context.filter((c) =>
+    isWarnOrDanger(c)
+    || isPolicyRedactedLine(c)
+    || c.label === "Stores"
+    || isElevatedGroupedLabel(c.label));
 
 // rewriteRawBodyHmac hides raw 64-hex Body HMAC diffs in unsigned context
 // lines while keeping the exact signed HMAC under Technical details.
@@ -10512,6 +11640,19 @@ function sanitizeContextLine(c) {
   return c;
 }
 
+function gateLineRow(c) {
+  const rawTone = c.tone === "danger" ? "danger" : c.tone === "warning" ? "warning" : "info";
+  const tone = isElevatedGroupedLabel(c.label) && rawTone === "info" ? "warning" : rawTone;
+  const marker = tone === "info"
+    ? h("span", { class: "gate-line-dot info", "aria-hidden": "true" })
+    : h("span", { class: `gate-line-icon ${tone}`, "aria-hidden": "true" }, "⚠");
+  return h("li", { class: `fact gate-line tone-${tone}`, role: tone === "danger" ? "alert" : null },
+    marker,
+    h("span", { class: "gate-line-body" },
+      h("span", { class: `gate-line-label tone-${tone}` }, rm.reveal(c.label)),
+      h("span", { class: `gate-line-text tone-${tone}` }, breakable(rm.reveal(c.text)))));
+}
+
 function gateLines(lines, of = "") {
   if (!lines.length) return null;
   const cleaned = lines.map(sanitizeContextLine);
@@ -10520,16 +11661,11 @@ function gateLines(lines, of = "") {
   const rest = changedSince && changedDetails.length
     ? cleaned.filter((c) => !c.label.startsWith("Changed: "))
     : cleaned;
-  const formatLineText = (c) => {
-    const text = rm.reveal(c.text);
-    if ((isPolicyRedactedLine(c) || isTruncatedLine(c)) && !text.startsWith("⚠")) return `⚠ ${text}`;
-    return text;
-  };
+  const hasWarnOrDanger = rest.some((c) => isWarnOrDanger(c) || isElevatedGroupedLabel(c.label));
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
-  return h("section", { class: "gate-box gate-lines", role: "alert", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
-    h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠"),
+  return h("section", { class: "gate-box gate-lines", "aria-label": `${hasWarnOrDanger ? "Warnings" : "Notes"} ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
-    h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(formatLineText(c)))))),
+    h("ul", { class: "plain gate-lines-list" }, rest.map((c) => gateLineRow(c))),
     changedSince && changedDetails.length
       ? h("details", { class: "diff-details" },
         h("summary", null, "Diff details"),
@@ -10632,14 +11768,24 @@ function recordFacts(record) {
 
 // ---- the grant control ----
 
-// grantDurations: 15 min, 1 h, 4 h, 8 h and 24 h under the cap, and the cap
-// itself (approval-options §6.3). The uses are the cap's, a runaway bound.
-function grantDurations(cap) {
-  return [...[15, 60, 240, 480, 1440].filter((m) => m < cap), cap];
+// grantDurations: the durations the signed policy sets, or 15 min, 1 h, 4 h,
+// 8 h and 24 h when the offer names none, under the cap; the cap itself; and
+// the time picked on the approval page (approval-options §6.3,
+// C-policy-grant-durations).
+const DEFAULT_GRANT_DURATIONS = [15, 60, 240, 480, 1440];
+function grantDurations(offer, cap, picked) {
+  const listed = (offer.durations ?? DEFAULT_GRANT_DURATIONS).filter((m) => m < cap);
+  return [...new Set([...listed, cap, picked])].sort((a, b) => a - b);
+}
+
+// grantAllowsCustom: a policy's own list may hold nothing under a short cap, so a typed time is there beside it at every cap over 1 min.
+function grantAllowsCustom(offer, cap) {
+  return offer.durations === undefined ? durationAllowsCustom(GRANT_QUICK_PRESETS, cap) : cap > 1;
 }
 
 function fmtMinutes(m) {
-  return m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+  if (m < 60) return `${m} min`;
+  return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 // chosenGrant is the grant the person picked on the approval page, the
@@ -10652,40 +11798,64 @@ function chosenGrant(c) {
   const offer = c.model.grant;
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
+  if (!choice) return null;
+  const cap = rm.choiceCap(c.model, choice);
+  if (offer.chosen.minutes > cap.minutes) return null;
+  if (offer.chosen.uses !== undefined && offer.chosen.uses > cap.uses) return null;
   const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
-  const prefillUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
-    ? Math.min(c.handoff.uses, offer.cap.uses)
-    : offer.cap.uses;
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
+  const handoffUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
+    ? Math.min(c.handoff.uses, cap.uses)
+    : undefined;
+  const prefillUses = offer.chosen.uses !== undefined
+    ? Math.min(offer.chosen.uses, cap.uses)
+    : (handoffUses ?? cap.uses);
+  return { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience };
 }
 
 // grantControl shows the chosen grant: the sentence says its reach, and the
-// time in it is a word the person changes with the device's own picker, up to
-// the cap (approval-options §6.2). The button names the end. Under the
-// sentence, one line each, the yeses it ends and the denies it leaves
-// (in-force-now §4.2, §4.3). The grant's signed rows go in the fold under the
-// button with the rest of what the passkey signs (D1).
+// time and use count in it are words the person changes with the device's own
+// pickers, up to the choice's cap (approval-options §6.2). The button names
+// the end. Under the sentence, one line each, the yeses it ends and the denies
+// it leaves (in-force-now §4.2, §4.3). The grant's signed rows go in the fold
+// under the button with the rest of what the passkey signs (D1).
 const GRANT_QUICK_PRESETS = [15, 60, 240];
+const GRANT_USE_STEPS = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000];
+function grantUseCounts(cap, chosen) {
+  return [...new Set([...GRANT_USE_STEPS.filter((n) => n < cap), cap, chosen])].sort((a, b) => a - b);
+}
+
 function grantControl(c, chosen, granted, sentence) {
   const offer = c.model.grant;
-  const cap = offer.cap.minutes;
-  const durations = grantDurations(cap);
-  if (!durations.includes(chosen.minutes)) durations.push(chosen.minutes);
-  durations.sort((a, b) => a - b);
-  const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
+  const activeCap = rm.choiceCap(c.model, chosen.choice);
+  const cap = activeCap.minutes;
+  const usesCap = activeCap.uses;
+  const durations = grantDurations(offer, cap, chosen.minutes);
+  const allowCustom = grantAllowsCustom(offer, cap);
   let activeMinutes = chosen.minutes;
+  let activeUses = chosen.uses;
   const select = h("select", { id: "grant-minutes", "aria-label": `How long, at most ${fmtMinutes(cap)}` },
     durations.map((m) => h("option", { value: m, selected: m === chosen.minutes }, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))),
     allowCustom ? h("option", { value: CUSTOM }, "another time…") : null);
   const until = h("strong");
+  const usesCounts = grantUseCounts(usesCap, chosen.uses);
+  const allowCustomUses = usesCap > 1 && usesCounts.length < usesCap;
+  const usesStrong = h("strong", null, count(activeUses, "time"));
+  const usesSelect = usesCap > 1
+    ? h("select", { id: "grant-uses", "aria-label": `How many uses, at most ${count(usesCap, "time")}` },
+      usesCounts.map((n) => h("option", { value: n, selected: n === chosen.uses }, n === usesCap ? `${count(n, "time")} (maximum)` : count(n, "time"))),
+      allowCustomUses ? h("option", { value: CUSTOM }, "another count…") : null)
+    : null;
+  const usesWord = usesSelect
+    ? h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, usesStrong, h("span", { class: "time-word-caret" }, "▾")), usesSelect)
+    : said(count(activeUses, "time"));
   const agent = rm.reveal(String(c.v.change.agentId));
   const who = offer.group
     ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
     : agent;
-  // Written once: a change of time rewrites the word only, so the picker keeps the focus.
+  // Written once: a change of time or uses rewrites the word only, so the picker keeps the focus.
   fill(sentence, ["Let ", said(who), " ", granted.words, " until ",
     h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, until, h("span", { class: "time-word-caret" }, "▾")), select),
-    " up to ", said(count(chosen.uses, "time"))]);
+    " up to ", usesWord]);
   const customInput = h("input", {
     id: "grant-minutes-custom",
     type: "text",
@@ -10708,6 +11878,29 @@ function grantControl(c, chosen, granted, sentence) {
     customError.textContent = words;
     customError.hidden = words === "";
   };
+  const customUsesInput = h("input", {
+    id: "grant-uses-custom",
+    type: "text",
+    inputmode: "numeric",
+    class: "mono",
+    autocomplete: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    enterkeyhint: "done",
+    placeholder: `1–${usesCap}`,
+    "aria-label": `Custom number of uses, at most ${usesCap}`,
+    "aria-describedby": "grant-uses-error",
+  });
+  const customUsesError = h("p", { class: "field-error", id: "grant-uses-error", "aria-live": "polite", hidden: true });
+  const customUsesWrap = h("div", { class: "custom-duration", hidden: true },
+    h("label", { for: customUsesInput.id }, `Custom uses (1 to ${usesCap})`),
+    customUsesInput,
+    customUsesError);
+  const usesProblem = (words) => {
+    customUsesInput.setAttribute("aria-invalid", String(words !== ""));
+    customUsesError.textContent = words;
+    customUsesError.hidden = words === "";
+  };
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
     ? h("ul", { class: "plain grant-lines", id: "grant-lines" },
@@ -10718,15 +11911,22 @@ function grantControl(c, chosen, granted, sentence) {
   c.grantRows = rows;
   const update = () => {
     const minutes = activeMinutes;
+    const uses = activeUses;
     const end = Date.now() + minutes * 60_000;
-    c.picked = { choice: chosen.choice, minutes, until: end };
+    c.picked = { choice: chosen.choice, minutes, uses, until: end };
     until.textContent = clock(end);
+    usesStrong.textContent = count(uses, "time");
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
+    pickGrant(c, chosen.choice, minutes, uses, rows, targets, chosen.audience);
   };
   const choose = (minutes) => {
     activeMinutes = minutes;
+    sendHandoff("choose");
+    update();
+  };
+  const chooseUses = (uses) => {
+    activeUses = uses;
     sendHandoff("choose");
     update();
   };
@@ -10754,11 +11954,40 @@ function grantControl(c, chosen, granted, sentence) {
   };
   customInput.addEventListener("input", () => applyCustom(false));
   customInput.addEventListener("change", () => applyCustom(true));
+  if (usesSelect) {
+    usesSelect.addEventListener("change", () => {
+      const typing = usesSelect.value === CUSTOM;
+      customUsesWrap.hidden = !typing;
+      customUsesInput.value = "";
+      usesProblem("");
+      if (typing) customUsesInput.focus();
+      else chooseUses(Number(usesSelect.value));
+    });
+    const applyCustomUses = (strict) => {
+      const raw = customUsesInput.value.trim();
+      if (!raw) return usesProblem("");
+      if (!/^[0-9]+$/.test(raw)) {
+        if (strict || /[^0-9]/.test(raw)) usesProblem(`Enter a whole number from 1 to ${usesCap}.`);
+        return undefined;
+      }
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n) || n < 1) return usesProblem("At least 1 use.");
+      if (n > usesCap) return usesProblem(`At most ${count(usesCap, "time")}. Current pick unchanged.`);
+      usesProblem("");
+      return chooseUses(n);
+    };
+    customUsesInput.addEventListener("input", () => applyCustomUses(false));
+    customUsesInput.addEventListener("change", () => applyCustomUses(true));
+  }
   c.updateGrant = update;
-  return [allowCustom ? customWrap : null,
-    h("div", { id: "grant-reach" }, granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
+  return {
+    custom: [allowCustom ? customWrap : null, allowCustomUses ? customUsesWrap : null],
+    subtitle: h("div", { id: "grant-reach" },
+      granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
       h("p", { class: "grant-scope" }, "Approves this request now and creates the grant.")),
-    targets, below];
+    targets,
+    below,
+  };
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -10860,9 +12089,9 @@ const TAP_NOTE = "";
 // prompt's states only change the tap's foot, under the button the person
 // pressed.
 const HANDOFF_VIEWS = {
-  reading: () => {
+  reading: (c) => {
     ceremonyHeading("Vault");
-    fill($("ceremony-main"), h("p", { class: "hint" }, "Loading the vault…"));
+    fill($("ceremony-main"), pageWait("Loading the vault…", c));
   },
   readFirst: renderHandoffSignIn,
   unlockFirst: (c, from) => (from === "unlockFirst" ? showUnlockError(c) : renderUnlockStep(c)),
@@ -10875,7 +12104,7 @@ const HANDOFF_VIEWS = {
     else if (from === "prompting") showTapState(c, false);
   },
   prompting: (c) => showTapState(c, true, "Follow your device's passkey prompt."),
-  finishing: (c) => showTapState(c, true, "Signing…"),
+  finishing: (c) => showTapState(c, true, waitLine("Signing…", c)),
   done: renderHandoffDone,
   failed: renderFailed,
   refused: renderRefused,
@@ -10989,7 +12218,33 @@ async function beginHandoff(flow) {
       if (c.refusals.length) return sendHandoff("refused");
       return sendHandoff("begun");
     }
-    const begun = rm.beginAnswer(await relayCall(ho0.begin, ho0.body));
+    let rawBegin;
+    if (ho0.ceremony === "approval") {
+      try {
+        rawBegin = await relayCall(ho0.begin, {
+          ...ho0.body,
+          supports_choice_cap: true,
+          client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"],
+        });
+      } catch (err) {
+        if (err instanceof Refusal && err.code === "bad_request") {
+          try {
+            rawBegin = await relayCall(ho0.begin, { ...ho0.body, supports_choice_cap: true });
+          } catch (err2) {
+            if (err2 instanceof Refusal && err2.code === "bad_request") {
+              rawBegin = await relayCall(ho0.begin, ho0.body);
+            } else {
+              throw err2;
+            }
+          }
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      rawBegin = await relayCall(ho0.begin, ho0.body);
+    }
+    const begun = rm.beginAnswer(rawBegin);
     if (!live()) return;
     c.id = begun.ceremony_id;
     c.model = begun.model;
@@ -11173,6 +12428,8 @@ async function bundleTemplateChecks(c) {
   }
 }
 
+// bundleTargetSummary is what a bundle member's signed scope reaches. A member
+// of the scope with no words of its own shows by its name, so none is signed unseen.
 function bundleTargetSummary(scope) {
   if (!scope || typeof scope !== "object") return "";
   const formatVal = (val) => {
@@ -11188,13 +12445,27 @@ function bundleTargetSummary(scope) {
   if (scope.targets && typeof scope.targets === "object") {
     for (const [k, val] of Object.entries(scope.targets)) {
       if (val === undefined || val === null || val === "") continue;
-      parts.push(`${k}: ${formatVal(val)}`);
+      if (scope.action === "worker.route_write" && k === "zone" && val === "(unknown)") {
+        parts.push("zone: (unknown — on any zone)");
+      } else if (scope.action === "access.app_write" && k === "resource" && typeof val === "string" && val.startsWith("access/")) {
+        parts.push(`resource: ${formatVal(val)} (on any domain)`);
+      } else {
+        parts.push(`${k}: ${formatVal(val)}`);
+      }
     }
   }
   if (scope.credential) parts.push(`credential: ${scope.credential}`);
   if (scope.target) parts.push(`target: ${scope.target}`);
   if (scope.server) parts.push(`server: ${scope.server}`);
   if (scope.resource) parts.push(`resource: ${scope.resource}`);
+  if (Array.isArray(scope.resources)) parts.push(`resources: ${scope.resources.map(formatVal).join(", ")}`);
+  // The member's heading and its limit line say the action and the limit; a grant's machine is in the page's heading.
+  const said = new Set(["action", "agentId", "groupId", "limit", "repo", "width", "targets", "credential", "target", "server", "resource"]);
+  if (Array.isArray(scope.resources)) said.add("resources");
+  for (const [k, val] of Object.entries(scope)) {
+    if (said.has(k) || val === undefined || (k === "wholeRepo" && val === false)) continue;
+    parts.push(`${k}: ${formatVal(val)}`);
+  }
   return parts.join(" · ");
 }
 
@@ -11241,6 +12512,34 @@ function renderBundleTemplate(c, unlocked, rows) {
       h("button", { type: "button", id: "ceremony-approve", onclick: run(tapCeremony) }, "Sign template with passkey")),
     h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
     h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
+}
+
+// renderBundleRemove shows an agent's request to remove a bundle template: who
+// asks and why, then in red what the gate says the removal ends. The person
+// keeps the template on scro's Now page.
+function renderBundleRemove(c, unlocked, rows) {
+  const ch = c.v.change;
+  ceremonyHeading(
+    `Remove bundle template: ${rm.reveal(ch.templateName)}`,
+    `v${ch.templateVersion} · asked by ${rm.reveal(ch.agentId)}`,
+  );
+  c.confirmNeeded = false;
+  c.highImpactNeeded = false;
+  const keepHref = rm.returnHref(status && status.ui_origin, "/approvals");
+  fill($("ceremony-main"),
+    unlocked,
+    uncheckedText(breakable(rm.reveal(ch.reason))),
+    h("section", { class: "tap-danger", "aria-labelledby": "bundle-remove-title" },
+      h("h2", { id: "bundle-remove-title" }, "This removes the template for good")),
+    gateBox(c.model),
+    foldDialog("ceremony-signed", "Everything the passkey signs",
+      h("div", { class: "signed-box" }, signedRows(rows))),
+    h("div", { class: "ceremony-foot" },
+      h("div", { class: "row" },
+        h("button", { type: "button", id: "ceremony-approve", class: "deletes", onclick: run(tapCeremony) }, "Remove template with passkey"),
+        keepHref ? h("a", { class: "deny-escape", href: keepHref, rel: "noreferrer" }, "Keep template on scro") : null),
+      h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
+      h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true })));
 }
 
 function renderBundleActivate(c, unlocked, rows) {
@@ -11476,118 +12775,55 @@ function documentKindGist(value) {
   return "Signed document";
 }
 
-function loopholeConsequenceGist(text) {
-  const s = String(text ?? "");
-  if (/names \* or another account|outside the credential's account/i.test(s)) return "public / other-account access";
-  if (/mint(?:s|ing)?\s+(?:new\s+)?(?:tokens|credentials|keys)/i.test(s)) return "mints credentials outside scro";
-  if (/never pass(?:es)? scro|without scro|outside scro|bypass(?:es)? scro/i.test(s)) return "bypasses scro";
-  if (/every secret of the app/i.test(s)) return "exposes app secrets";
-  if (/executes? arbitrary|runs? arbitrary|remote code|shell command/i.test(s)) return "runs arbitrary code";
-  if (/public(?:ly)? (?:readable|accessible|reachable|internet)|anyone can read|from the internet/i.test(s)) return "public access";
-  return null;
+const FINDING_TONE_RANK = { info: 1, warning: 2, danger: 3 };
+
+function lookupContextTone(row, context, revealFn = rm.reveal) {
+  const normLabel = normalizeFindingText(row?.label, revealFn);
+  const normValue = normalizeFindingText(row?.value, revealFn);
+  let matched = null;
+  for (const c of context) {
+    if (normalizeFindingText(c?.label, revealFn) !== normLabel) continue;
+    const cText = normalizeFindingText(c?.text, revealFn);
+    const exact = cText === normValue;
+    const prefix = cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1));
+    if (exact || prefix) {
+      const tone = c?.tone === "danger" || c?.tone === "warning" || c?.tone === "info" ? c.tone : null;
+      if (tone !== null && (matched === null || FINDING_TONE_RANK[tone] > FINDING_TONE_RANK[matched])) {
+        matched = tone;
+      }
+    }
+  }
+  return matched;
 }
 
-// Derive a compact structured finding chip strictly in code (never prose
-// truncation). Any finding or loophole warning whose structured summary or
-// consequence gist cannot be cleanly derived fails open to expanded prose.
-function deriveFindingChip(row, { contextTone = null } = {}) {
+// Build a finding row directly from the structured RenderModel row and its
+// matching context tone — zero hardcoded label allowlist. Missing or
+// unrecognized context tones fail closed to "warn"; calm "info" requires an
+// explicit contextTone === "info".
+function buildFindingItem(row, { contextTone = null } = {}) {
   const label = String(row?.label ?? "");
   const body = String(row?.value ?? "");
-  const toneTier = contextTone === "danger" ? "danger" : contextTone === "warning" ? "warn" : "info";
-  const singleTokenOk = (s) => Boolean(s) && s.length <= 64 && !s.includes("\n") && !/[.!?]\s/.test(s);
-
+  const toneTier = contextTone === "danger" ? "danger" : contextTone === "info" ? "info" : "warn";
   if (label.startsWith("Loophole warning: ")) {
-    const action = label.slice("Loophole warning: ".length).trim();
-    const gist = loopholeConsequenceGist(body);
-    if (!action || !gist) {
-      return { mode: "expanded", tier: toneTier === "danger" ? "danger" : "warn", title: label, value: null, label, body };
-    }
-    return { mode: "chip", tier: toneTier === "danger" ? "danger" : "warn", title: `Loophole: ${action}`, value: gist, label, body };
+    return { tier: toneTier === "danger" ? "danger" : "warn", title: label, label, body };
   }
-
   const rest = label.startsWith("Finding: ") ? label.slice("Finding: ".length).trim() : label;
-  if (rest === "High-risk model tools") {
-    const colonIdx = body.lastIndexOf(":");
-    const extracted = colonIdx >= 0 ? body.slice(colonIdx + 1).trim().replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "danger", title: "High-risk model tools", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "High-risk model tools", value: null, label, body };
-  }
-  if (rest === "Another account") {
-    const acctMatch = /\b(\d{12})\b/.exec(body);
-    const principalMatch = /principal\s+([^\s,;]+)/i.exec(body);
-    const extracted = acctMatch ? acctMatch[1] : principalMatch ? principalMatch[1].replace(/[."']+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "warn", title: "Another account", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Another account", value: null, label, body };
-  }
-  if (rest === "No bucket owner") {
-    const bucketMatch = /"([^"]+)"/.exec(body);
-    const extracted = bucketMatch ? bucketMatch[1] : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "info", title: "No bucket owner", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "info", title: "No bucket owner", value: null, label, body };
-  }
-  if (rest === "External principal") {
-    const pMatch = /\b((?:user|serviceAccount|group|domain):[^\s,;]+|[^\s,;]+@[^\s,;]+)/i.exec(body);
-    const extracted = pMatch ? pMatch[1].replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "danger", title: "External principal", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "External principal", value: null, label, body };
-  }
-  if (rest === "Bypasses governance retention") {
-    return { mode: "chip", tier: "danger", title: "Bypasses governance retention", value: null, label, body };
-  }
-  if (rest === "Public bucket") {
-    return { mode: "chip", tier: "warn", title: "Public bucket", value: /anyone can read/i.test(body) ? "anyone can read" : null, label, body };
-  }
-  if (rest === "Public workers.dev") {
-    return { mode: "chip", tier: "warn", title: "Public workers.dev", value: "publicly reachable", label, body };
-  }
-  if (rest === "Public document") {
-    return { mode: "chip", tier: "warn", title: "Public document", value: /All accounts/i.test(body) ? "All accounts" : null, label, body };
-  }
-  if (rest === "Public grant") {
-    const granteeMatch = /"([^"]+)"/.exec(body);
-    if (granteeMatch && singleTokenOk(granteeMatch[1])) {
-      return { mode: "chip", tier: "warn", title: "Public grant", value: granteeMatch[1], label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public grant", value: null, label, body };
-  }
-  if (rest === "Public access block off") {
-    const flagsMatch = /turns off\s+(.+)$/i.exec(body);
-    const extracted = flagsMatch ? flagsMatch[1].trim().replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "warn", title: "Public access block off", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public access block off", value: null, label, body };
-  }
-  if (rest === "Public address") {
-    const typeMatch = /\bpublic\s+(ipv4|ipv6|shared|dedicated)\b/i.exec(body);
-    if (typeMatch) {
-      return { mode: "chip", tier: "warn", title: "Public address", value: typeMatch[1].toLowerCase(), label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public address", value: null, label, body };
-  }
-  if (rest === "Public") {
-    const tokMatch = /\b(allUsers|allAuthenticatedUsers)\b/.exec(body);
-    if (tokMatch) {
-      return { mode: "chip", tier: "danger", title: "Public access", value: tokMatch[1], label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "Public access", value: null, label, body };
-  }
-  return { mode: "expanded", tier: toneTier, title: rest || label, value: null, label, body };
+  return { tier: toneTier, title: rest || label, label, body };
 }
+
+const isStoreBindingLabel = (label) =>
+  label === "Finding: Store binding" || label === "Finding: Kept store binding";
+const isSecretBindingLabel = (label) =>
+  label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
+const isUploadCutFindingLabel = (label) =>
+  label === "Finding: Bindings not read";
 
 // Partition lead rows into the 3-slot visual budget:
 // Slot 1: primary rows + explicit-allowlist More fields overflow
-// Slot 2: Finding / Loophole warning rows (compact chips or expanded fallback)
+// Slot 2: Finding / legacy loophole rows rendered directly from RenderModel
 // Slot 3: style: "document" rows as 1-line disclosures
-function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts = [], revealFn = rm.reveal } = {}) {
+function partitionLeadRows(rows, { primarySection = null, warnings = [], context = null, gate = null, alerts = [], revealFn = rm.reveal } = {}) {
+  const allContext = Array.isArray(context) ? context : warnings;
   const firstSection = primarySection ?? (rows.find((r) => typeof r.section === "string")?.section ?? null);
   const sectionCounts = new Map();
   const sectionAllAgent = new Map();
@@ -11607,11 +12843,19 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     hasCrossAlert && (row.label === "Account" || row.label === "Credential's account" || / account$/i.test(row.label)
       || row.label === "Region" || / region$/i.test(row.label));
 
-  const warningToneByPair = new Map();
-  for (const w of warnings) {
-    const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
-    warningToneByPair.set(key, w.tone);
-  }
+  const isCloudflare = gate === "cloudflare";
+  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
+  const hasIndividualFallback = (row) => {
+    const normLabel = normalizeFindingText(row.label, revealFn);
+    const normValue = normalizeFindingText(row.value, revealFn);
+    return allContext.some((c) => {
+      if (normalizeFindingText(c?.label, revealFn) !== normLabel) return false;
+      const cText = normalizeFindingText(c?.text, revealFn);
+      return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
+    });
+  };
 
   const slot1Candidates = [];
   const findingRows = [];
@@ -11621,8 +12865,15 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      const pairKey = `${normalizeFindingText(row.label, revealFn)}\0${normalizeFindingText(row.value, revealFn)}`;
-      findingRows.push(deriveFindingChip(row, { contextTone: warningToneByPair.get(pairKey) ?? null }));
+      if (((hasGroupedStores && isStoreBindingLabel(row.label))
+        || (hasGroupedSecrets && isSecretBindingLabel(row.label))
+        || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
+        && !hasIndividualFallback(row)) {
+        // Grouped summary line renders in gateLines above the tap; every
+        // individual signed row stays inside "Everything the passkey signs".
+        continue;
+      }
+      findingRows.push(buildFindingItem(row, { contextTone: lookupContextTone(row, allContext, revealFn) }));
     } else if (inGroupedAgentSection(row)) {
       groupedAgentRows.push(row);
     } else {
@@ -11646,9 +12897,9 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
   return { primaryRows, moreFields, findingRows, documentRows, groupedAgentRows };
 }
 
-// Suppress an unsigned gateLines warning only when both its normalized title
-// and normalized body exactly match a visibly rendered signed finding in
-// .lead-findings. Near-matches and gate-only findings remain visible.
+// Suppress an unsigned gateLines warning or notes item only when both its
+// normalized title and normalized body exactly match a visibly rendered signed
+// finding in .lead-findings. Near-matches and gate-only findings remain visible.
 function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn = rm.reveal) {
   if (!tier1Warnings.length || !visibleSignedFindings.length) return tier1Warnings;
   const signedPairs = new Set(
@@ -11661,28 +12912,32 @@ function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn =
   });
 }
 
-function renderFindingRows(findingChips) {
-  if (!findingChips.length) return null;
-  return h("div", { class: "lead-findings", "aria-label": "Findings" }, findingChips.map((chip) => {
-    const tierClass = chip.tier === "danger" ? "tier-danger" : chip.tier === "warn" ? "tier-warn" : "tier-info";
-    const isTier1 = chip.tier === "danger" || chip.tier === "warn";
-    const marker = isTier1
-      ? h("span", { class: `lead-finding-glyph ${chip.tier}`, "aria-hidden": "true" }, "⚠")
+function dedupeUnsignedNotes(unsignedNotes, visibleSignedFindings, revealFn = rm.reveal) {
+  if (!unsignedNotes.length || !visibleSignedFindings.length) return unsignedNotes;
+  const signedPairs = new Set(
+    visibleSignedFindings.map((f) =>
+      `${normalizeFindingText(f.label, revealFn)}\0${normalizeFindingText(f.body, revealFn)}`),
+  );
+  return unsignedNotes.filter((n) => {
+    const key = `${normalizeFindingText(n.fullLabel, revealFn)}\0${normalizeFindingText(n.fullText, revealFn)}`;
+    return !signedPairs.has(key);
+  });
+}
+
+function renderFindingRows(items) {
+  if (!items.length) return null;
+  return h("div", { class: "lead-findings", "aria-label": "Findings" }, items.map((item) => {
+    const tierClass = item.tier === "danger" ? "tier-danger" : item.tier === "warn" ? "tier-warn" : "tier-info";
+    const isDanger = item.tier === "danger";
+    const isWarn = item.tier === "warn";
+    const marker = isDanger || isWarn
+      ? h("span", { class: `lead-finding-glyph ${item.tier}`, "aria-hidden": "true" }, "⚠")
       : h("span", { class: "lead-finding-dot info", "aria-hidden": "true" });
-    if (chip.mode === "expanded") {
-      return h("div", { class: `lead-finding-row lead-finding-expanded ${tierClass}`, role: isTier1 ? "alert" : null },
-        h("div", { class: "lead-finding-expanded-head" },
-          marker,
-          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title))),
-        h("p", { class: "lead-finding-expanded-body" }, breakable(rm.reveal(chip.body))));
-    }
-    return h("details", { class: `lead-finding-row ${tierClass}` },
-      h("summary", null,
+    return h("div", { class: `lead-finding-row lead-finding-expanded ${tierClass}`, role: isDanger ? "alert" : null },
+      h("div", { class: "lead-finding-expanded-head" },
         marker,
-        h("span", { class: "lead-finding-content", role: isTier1 ? "alert" : null },
-          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title)),
-          chip.value ? h("span", { class: "lead-finding-val" }, rm.reveal(chip.value)) : null)),
-      h("div", { class: "lead-finding-body" }, breakable(rm.reveal(chip.body))));
+        h("span", { class: isDanger || isWarn ? `lead-finding-title ${item.tier}` : "lead-finding-title" }, rm.reveal(item.title))),
+      h("p", { class: "lead-finding-expanded-body" }, breakable(rm.reveal(item.body))));
   }));
 }
 
@@ -11709,7 +12964,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -11722,7 +12977,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  if (truncated) {
+  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
+  if (truncated && !hasVerifiedUploadCut) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -11733,7 +12989,7 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   }
 
   for (const c of warnings) {
-    if (isPolicyRedactedLine(c) || isChangedSinceLine(c)) {
+    if (isPolicyRedactedLine(c) || isChangedSinceLine(c) || isGroupedBindingLine(c) || isElevatedGroupedLabel(c.label)) {
       tier1Warnings.push(c);
       continue;
     }
@@ -11815,28 +13071,8 @@ function buildCeremonyNotesBar(classified, of = "") {
     h("summary", null,
       classified.proxyNotes.some((n) => n.isAlert) ? h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠") : null,
       h("span", { class: "ceremony-notes-title" }, count(total, "note")),
-      h("span", { class: "ceremony-notes-vp" },
-        h("span", { class: "ceremony-notes-track" }, summaryText))),
+      h("span", { class: "ceremony-notes-summary" }, summaryText)),
     h("div", { class: "ceremony-notes-list" }, proxyItems, unsignedBlock));
-}
-
-function updateNotesMarquee(root) {
-  if (!root || typeof window === "undefined") return;
-  for (const details of root.querySelectorAll("details.ceremony-notes")) {
-    const vp = details.querySelector(".ceremony-notes-vp");
-    const track = details.querySelector(".ceremony-notes-track");
-    if (!vp || !track) continue;
-    track.classList.remove("marquee-sm", "marquee-md", "marquee-lg");
-    if (details.open) continue;
-    const overflow = track.scrollWidth - vp.clientWidth;
-    if (overflow <= 2) continue;
-    if (overflow <= 120) track.classList.add("marquee-sm");
-    else if (overflow <= 280) track.classList.add("marquee-md");
-    else track.classList.add("marquee-lg");
-  }
-}
-if (typeof window !== "undefined") {
-  window.addEventListener("resize", () => updateNotesMarquee($("ceremony-main")));
 }
 
 function includeRequestDestination(facts, change) {
@@ -11875,7 +13111,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
@@ -11886,14 +13122,17 @@ function requestReview(c, rows) {
 // same list as the gate app's (gate/packages/core/src/sentence.ts); a gate
 // test compares the two.
 const SENTENCE_VERBS = new Set((
-  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
-  "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
-  "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
-  "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-  "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
-  "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
-  "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
-  "unsubscribe update upgrade upload use validate verify watch withdraw write"
+  "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
+  "bundle buy cancel change charge clear close comment commit complete configure confirm control converse convert copy count create " +
+  "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate dispatch " +
+  "dismiss download edit embed enable encrypt enroll execute expire export extend expose fetch finish fork generate get give import insert " +
+  "install invalidate invite invoke issue join kick label leave list lock make manage mark merge mint modify monitor move open organize pass " +
+  "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
+  "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
+  "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
+  "tag tail take terminate transfer trash trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+  "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
+  "write"
 ).split(" "));
 
 const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
@@ -11909,9 +13148,20 @@ function titleWords(title) {
 // signedWords says what an action on its signed targets does, for the GitHub
 // actions with words of their own and for the route gate; null for any other.
 // targets is a request's or a grant's, and a target a grant leaves out is any.
-function signedWords(gate, action, targets, { wholeRepo = false, pulls = null } = {}) {
+function signedWords(gate, action, targets, { wholeRepo = false, pulls = null, facts = null } = {}) {
   if (gate === "route" && action === "route.call" && typeof targets.host === "string" && typeof targets.method === "string") {
-    return ["send a ", said(targets.method), " request to ", said(targets.host)];
+    const summaryFact = Array.isArray(facts)
+      ? facts.find((f) => f && f.key === "route:summary" && typeof f.value === "string" && f.value.trim() !== "")
+      : null;
+    const summary = summaryFact ? summaryFact.value.trim() : null;
+    const path = typeof targets.path === "string" && targets.path !== "" ? targets.path : null;
+    const genericSummary = path ? `${targets.method} ${targets.host}${path}` : `${targets.method} ${targets.host}`;
+    if (summary && summary !== genericSummary) {
+      const [first] = summary.split(/[\s,]/, 1);
+      if (SENTENCE_VERBS.has(first.toLowerCase())) return [said(lowerFirst(summary))];
+    }
+    const target = path ? `${targets.host}${path}` : targets.host;
+    return ["send a ", said(targets.method), " request to ", said(target)];
   }
   if (gate !== "github" || typeof targets.repo !== "string") return null;
   const repo = said(targets.repo);
@@ -11921,7 +13171,7 @@ function signedWords(gate, action, targets, { wholeRepo = false, pulls = null } 
     return [action === "pr.merge" ? "merge " : "turn on auto-merge for ", pr, " into ", said(targets.base ?? "any branch"), " of ", repo];
   }
   if (action === "git.push") {
-    return ["push to ", said(wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch), " of ", repo];
+    return ["push to ", said(wholeRepo || targets.branch === undefined ? "any branch but the default branch or release/*" : targets.branch), " of ", repo];
   }
   return null;
 }
@@ -11933,7 +13183,7 @@ function requestWords(c, review, pulls = null) {
   const [action] = change.actions;
   const targets = action?.targets ?? {};
   const plain = change.actions.length === 1 && targets.command === undefined && targets.bot === undefined;
-  const words = plain ? signedWords(c.model.gate, action.action, targets, { pulls }) : null;
+  const words = plain ? signedWords(c.model.gate, action.action, targets, { pulls, facts: change.facts }) : null;
   return words ?? titleOnly(c, review);
 }
 
@@ -12043,6 +13293,101 @@ function pullLink(c, change) {
     `Open pull request ${targets.pr} on GitHub`);
 }
 
+// routeEditRulesLink opens the credential on the vault page to edit ask rules; null for any other gate.
+function routeEditRulesLink(c, change) {
+  if (c.model.gate !== "route") return null;
+  const id = typeof change.credential?.id === "string" ? change.credential.id : "";
+  if (!v.CREDENTIAL_ID.test(id)) return null;
+  return h("a", {
+    class: "pull-link",
+    href: `#credential=${encodeURIComponent(id)}`,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    "aria-label": `Edit rules for ${rm.reveal(id)}`,
+  }, "Edit rules");
+}
+
+const GATE_SURFACE_LABELS = {
+  github: "GitHub",
+  aws: "AWS",
+  gcp: "Google Cloud",
+  googleworkspace: "Google Workspace",
+  azure: "Azure",
+  cloudflare: "Cloudflare",
+  railway: "Railway",
+  fly: "Fly.io",
+  hetzner: "Hetzner Cloud",
+  slack: "Slack",
+  ssbroker: "Session Syncer broker",
+  polar: "Polar",
+  llm: "Direct LLM",
+  mcp: "MCP",
+  pg: "PostgreSQL",
+  route: "API key",
+};
+const GATE_SURFACE_ICONS = {
+  github: "icon-gate-github",
+  aws: "icon-gate-aws",
+  gcp: "icon-gate-gcp",
+  googleworkspace: "icon-gate-googleworkspace",
+  azure: "icon-gate-azure",
+  cloudflare: "icon-gate-cloudflare",
+  railway: "icon-gate-railway",
+  fly: "icon-gate-fly",
+  hetzner: "icon-gate-hetzner",
+  slack: "icon-gate-slack",
+  ssbroker: "icon-gate-ssbroker",
+  polar: "icon-gate-polar",
+  pg: "icon-gate-pg",
+};
+const LLM_HOST_PROVIDERS = {
+  "api.openai.com": "OpenAI",
+  "api.anthropic.com": "Anthropic",
+  "generativelanguage.googleapis.com": "Google",
+  "openrouter.ai": "OpenRouter",
+};
+
+function verifiedLlmProvider(record, change) {
+  const raw = (record && typeof record.url === "string" && record.url) || (change && change.request && typeof change.request.sentUrl === "string" && change.request.sentUrl) || "";
+  if (!raw) return "";
+  const match = /^https:\/\/([^/?#:@]+)(?::443)?(?:[/?#]|$)/i.exec(raw);
+  if (!match) return "";
+  const host = match[1].toLowerCase();
+  return Object.hasOwn(LLM_HOST_PROVIDERS, host) ? LLM_HOST_PROVIDERS[host] : "";
+}
+
+function callerSurfaceOf(gate, record, change) {
+  if (gate === "route") return { kind: "api-key", label: "API key", badge: "KEY", iconId: "icon-key" };
+  if (gate === "llm") {
+    const provider = verifiedLlmProvider(record, change);
+    return { kind: "api-key", label: provider ? `${provider} · API key` : "Direct LLM · API key", badge: "KEY", iconId: "icon-key" };
+  }
+  if (gate === "mcp") return { kind: "mcp", label: "MCP server", badge: "MCP", iconId: null };
+  if (gate === "pg") return { kind: "mcp", label: "PostgreSQL · MCP", badge: null, iconId: "icon-gate-pg" };
+  const label = Object.hasOwn(GATE_SURFACE_LABELS, gate) ? GATE_SURFACE_LABELS[gate] : (gate || "");
+  const iconId = Object.hasOwn(GATE_SURFACE_ICONS, gate) ? GATE_SURFACE_ICONS[gate] : null;
+  return { kind: "service", label, badge: null, iconId };
+}
+
+function surfaceIcon(iconId) {
+  if (!iconId) return null;
+  const tpl = typeof document !== "undefined" ? document.getElementById(iconId) : null;
+  return tpl && tpl.content && tpl.content.firstElementChild ? tpl.content.firstElementChild.cloneNode(true) : null;
+}
+
+function callerSurfacePrefix(gate, record, change) {
+  if (!gate) return null;
+  const s = callerSurfaceOf(gate, record, change);
+  if (s.badge === "MCP") {
+    return h("span", { class: "sign-surface" },
+      h("span", { class: "surface-tag", "aria-hidden": "true" }, "MCP"),
+      h("span", null, rm.reveal(s.label)));
+  }
+  return h("span", { class: "sign-surface" },
+    s.iconId ? h("span", { class: "surface-mark", "aria-hidden": "true" }, surfaceIcon(s.iconId)) : null,
+    h("span", null, rm.reveal(s.label)));
+}
+
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
 
 const requestFactSources = new Map([["GitHub lookups", "from GitHub"], ["From the request", "from the request"]]);
@@ -12089,13 +13434,22 @@ function requestFacts(rows, { inlineAgent = false, change = null, primarySection
       }
       const run = [];
       while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
-      blocks.push(h("details", { class: "agent-review-group" },
-        h("summary", { class: "agent-review-summary" },
-          h("span", { class: "agent-review-title" }, rm.reveal(sec)),
-          h("span", { class: "agent-review-count" }, count(run.length, "field"))),
-        h("div", { class: "agent-review-body" },
-          h("p", { class: "agent-review-note" }, AGENT_SECTION_HINT),
-          h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false))))));
+      const allAgentText = run.every((row) => isAgentTextRef(row.ref));
+      const hasOutboundContent = run.some(isOutboundContentRow);
+      const groupTitle = allAgentText ? rm.reveal(sec) : "Request payload";
+      const noteText = allAgentText ? AGENT_TEXT_EXPLANATION : AGENT_SECTION_HINT;
+      const hintLabel = allAgentText ? `${groupTitle} info` : "Request payload info";
+      const showOrigin = !allAgentText && sec !== "Request payload";
+      blocks.push(h("div", { class: "agent-review-wrap" },
+        h("details", { class: "agent-review-group", open: hasOutboundContent },
+          h("summary", { class: "agent-review-summary" },
+            h("span", { class: "agent-review-title" }, `${groupTitle} (${count(run.length, "field")})`),
+            h("span", { class: "agent-review-hint-spacer", "aria-hidden": "true" })),
+          h("div", { class: "agent-review-body" },
+            showOrigin ? h("p", { class: "agent-review-origin" }, rm.reveal(sec)) : null,
+            h("p", { class: "agent-review-note" }, noteText),
+            h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false))))),
+        agentInfoHint(hintLabel, noteText)));
     } else {
       pending.push(renderRow(rows[i++], true));
     }
@@ -12206,6 +13560,7 @@ function renderReady(c) {
     const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
     const foot = tapFoot(c, { denyHref });
     const pull = pullLink(c, review.change);
+    const editRules = routeEditRulesLink(c, review.change);
     // The link names the pull request, so its row would say it again.
     const unsaid = review.facts.filter((f) => f.ref !== sensitive?.ref && !(pull && f.ref === `${review.prefix}/targets/pr`) && !saidRow(c, review, f, words));
     const rawFacts = c.model.gate === "github"
@@ -12222,6 +13577,8 @@ function renderReady(c) {
     const partitioned = partitionLeadRows(facts, {
       primarySection: review.primarySection,
       warnings: review.warnings,
+      context: c.model.context,
+      gate: c.model.gate,
       alerts,
     });
     const metaGrid = metaItems.length
@@ -12236,28 +13593,34 @@ function renderReady(c) {
     const docsStack = renderLeadDocuments(partitioned.documentRows);
     const moreFieldsRow = renderMoreFields(partitioned.moreFields, { change: review.change });
     const dedupedTier1Warnings = dedupeUnsignedWarnings(review.notes.tier1Warnings, partitioned.findingRows);
-    const notesBar = buildCeremonyNotesBar(review.notes);
+    const notesBar = buildCeremonyNotesBar({
+      ...review.notes,
+      unsignedNotes: dedupeUnsignedNotes(review.notes.unsignedNotes, partitioned.findingRows),
+    });
     fill($("ceremony-main"),
       changed,
       unlocked,
       h("section", { class: "lead-box", "aria-label": "What the request does" },
         sentence,
+        reach ? reach.custom : null,
+        reach ? reach.subtitle : null,
         sensitiveNotice(sensitive ? [sensitive] : [], { widened }),
         ...alertBanners,
-        h("p", { class: "meta sign-meta" }, granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
+        h("p", { class: "meta sign-meta" }, callerSurfacePrefix(c.model.gate, c.record, review.change), granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
         requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
         findingsStack,
         docsStack,
         moreFieldsRow,
         requestFacts(partitioned.groupedAgentRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection }),
         pull,
+        editRules,
         checksFold(c)),
       gateLines(dedupedTier1Warnings),
       notesBar,
-      reach,
+      reach ? reach.targets : null,
+      reach ? reach.below : null,
       requestDetails(c, review, "ceremony-signed", "Everything the passkey signs", { withGrant: chosen !== null }),
       foot);
-    if (notesBar) requestAnimationFrame(() => updateNotesMarquee($("ceremony-main")));
   } else if (kind === "policy.version") {
     renderPolicy(c, unlocked, rows);
   } else if (kind === "audit.export") {
@@ -12266,6 +13629,8 @@ function renderReady(c) {
     renderBundleTemplate(c, unlocked, rows);
   } else if (kind === "bundle.activate") {
     renderBundleActivate(c, unlocked, rows);
+  } else if (kind === "bundle.remove") {
+    renderBundleRemove(c, unlocked, rows);
   } else {
     const signedBox = h("section", { class: "signed-box", "aria-labelledby": "signed-title" },
       h("h2", { id: "signed-title" }, "What the passkey signs"),
@@ -12324,15 +13689,17 @@ function renderGroup(c, notices) {
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
-      h("div", { class: "member-links" }, pullLink(m, m.v.change),
+      h("div", { class: "member-links" }, pullLink(m, m.v.change), routeEditRulesLink(m, m.v.change),
         requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
+  const groupGate = c.members[0]?.model?.gate;
+  const homogeneousGate = Boolean(groupGate) && c.members.every((m) => m?.model?.gate === groupGate);
   fill($("ceremony-main"), notices,
     h("section", { class: "group-summary", "aria-label": "Shared request facts" },
       sentence,
       sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
-      h("p", { class: "meta sign-meta" }, requestAction(first.actionId)),
+      h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
       requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),
@@ -12358,7 +13725,7 @@ function updateTap(c) {
 function showTapState(c, running, note = TAP_NOTE) {
   const b = $("ceremony-approve");
   if (b) b.disabled = running || !tapReady(c);
-  $("ceremony-note").textContent = note;
+  fill($("ceremony-note"), note || null);
   const box = $("ceremony-error");
   box.hidden = running || !c.error;
   if (box.hidden) return;
@@ -12401,7 +13768,7 @@ async function renderAuditExport(c, unlocked, rows) {
   let updating = false;
   const warnBox = h("div", { class: "banner warn", id: "audit-export-warn", role: "status", hidden: true });
   const summaryLine = h("p", { class: "audit-export-summary", id: "audit-export-summary" });
-  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, "Updating signed scope…");
+  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, waitLine("Updating signed scope…"));
 
   const isWidened = (scope) => scope.agents === "all" || scope.agents.some((a) => a !== reqAgent);
   const describeScope = (scope) => {
@@ -12456,8 +13823,8 @@ async function renderAuditExport(c, unlocked, rows) {
     ch.requestingInstanceId
       ? h("p", null, "Session: ", h("code", { translate: "no" }, rm.reveal(ch.requestingInstanceId)))
       : null,
-    meta.display_hint ? uncheckedText(rm.reveal(meta.display_hint), "Session label (untrusted text scro did not check)") : null,
-    meta.reason ? uncheckedText(rm.reveal(meta.reason), "Reason given (untrusted text scro did not check)") : null,
+    meta.display_hint ? uncheckedText(rm.reveal(meta.display_hint), "Session label — from the agent") : null,
+    meta.reason ? uncheckedText(rm.reveal(meta.reason), "Reason given — from the agent") : null,
   ].filter(Boolean);
   const whoBox = h("section", { class: "lead-box", "aria-label": "Requester" },
     h("h2", null, "Who asked"),
@@ -12555,7 +13922,7 @@ async function tapCeremony() {
   const live = () => ho === flow && flow.data === c;
   if (!tapReady(c)) return;
   const ho0 = c.handoff;
-  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export" || ho0.kind === "bundle-template" || ho0.kind === "bundle-activate") && !hasReadStatus(status)) {
+  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export" || ho0.kind === "bundle-template" || ho0.kind === "bundle-activate" || ho0.kind === "bundle-remove") && !hasReadStatus(status)) {
     sendHandoff("unread", { ...newCeremony(ho0), signInNotice: expiredSignIn(ho0) });
     return;
   }
@@ -12705,7 +14072,7 @@ function renderHandoffDone(c) {
         skipStatus)
     : null;
   fill($("ceremony-main"), h("div", { class: "banner ok", role: "status", tabindex: "-1", id: "ceremony-done" },
-    h("p", null, DONE_TEXT[c.handoff.kind](c, c.res)),
+    h("p", { class: "done-line" }, loader(c, "done"), h("span", null, DONE_TEXT[c.handoff.kind](c, c.res))),
     back ? h("a", { class: "button", href: back, rel: "noreferrer", onclick: async (ev) => {
       ev.preventDefault();
       if (savingSkip) await savingSkip;
@@ -13184,6 +14551,7 @@ function updateCidrWarning(field = $("token-form").cidrs, warning = $("cidr-warn
 function updateRulesSummary() {
   const form = $("credential-form");
   const el = $("rules-summary");
+  syncFields();
   updateGateRefused();
   if (![form.allow, form.ask, form.deny, form.inject].some((f) => f && f.value.trim())) {
     el.className = "rules-summary empty";
@@ -13244,6 +14612,7 @@ function setGate(gate) {
   note.hidden = !gate || configured;
   note.textContent = gate && !configured ? `This proxy process has no gate process configured for the ${gate} gate, so it refuses each request that would use this credential until one is.` : "";
   updateGateRefused();
+  syncFields();
   renderGateHelp();
   showGroup();
 }
@@ -13317,19 +14686,20 @@ function credentialGroup(gate, stored) {
   return groups.length === 1 ? groups[0] : gate;
 }
 
-// placeholderGates are the gates whose credential the proxy process picks by
-// the placeholder a request carries, so a credential group changes nothing
-// for them (presets.GatePicks).
-const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack"]);
+// groupPickedGates are the gates whose gate process selects among several
+// credentials in one credential group (only GitHub, by repository owner).
+// Every other gate selects in the proxy process (by placeholder or PG target
+// contract), so a credential group changes nothing for them (presets.GatePicks).
+const groupPickedGates = new Set(["github"]);
 
 // showGroup shows the group the open credential form stores, and names the
-// stored credentials with the same gate outside it: a token that holds one of
-// them and this one is refused, since several credentials match (D106),
-// except on a gate of placeholderGates.
+// stored credentials with the same gate outside it when the gate picks inside
+// a credential group: a token that holds one of them and this one is refused,
+// since several credentials match (D106).
 function showGroup() {
   const group = credentialGroup(credentialGate, credentialReplacing);
   fill($("cred-group"), group ? h("span", { class: "mono", translate: "no" }, group) : "none");
-  const outside = group && !placeholderGates.has(credentialGate) ? credentials.filter((c) => c.gate === credentialGate && c.group !== group && (!credentialReplacing || c.id !== credentialReplacing.id)) : [];
+  const outside = group && groupPickedGates.has(credentialGate) ? credentials.filter((c) => c.gate === credentialGate && c.group !== group && (!credentialReplacing || c.id !== credentialReplacing.id)) : [];
   const note = $("cred-group-note");
   note.hidden = !outside.length;
   fill(note, ...(outside.length ? [
@@ -13923,6 +15293,7 @@ function credentialInfo(c) {
     h("h3", null, "Allow"), list(c.allow.map(ruleText)),
     c.ask && c.ask.length ? [h("h3", null, "Ask"), list(c.ask.map(ruleText))] : null,
     h("h3", null, "Deny"), list(c.deny.map(ruleText)),
+    c.fields && c.fields.length ? [h("h3", null, "Fields"), list(c.fields.map((f) => mono(v.fieldText(f))))] : null,
     h("h3", null, "Injections"), list(c.inject.map(injectText)));
 }
 
@@ -13964,7 +15335,7 @@ function renderCredentialList({ announce = false } = {}) {
           ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
           [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
           ["Edit rules", () => openRulesDialog(c)],
-          ["Edit placeholders", () => openEnvDialog(c)],
+          ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
           ["Edit secret", () => openCredentialDialog(c)],
           ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
         ]),
@@ -14148,6 +15519,7 @@ const AUDIT_LABELS = {
   "ca.replace": "Proxy CA replaced",
   "credential.put": "Credential stored",
   "credential.add": "Credential stored",
+  "credential.add_many": "Credentials stored",
   "credential.replace": "Credential replaced",
   "credential.put_many": "Credentials stored",
   "credential.delete": "Credential deleted",
@@ -14218,7 +15590,7 @@ function auditRow(r, names) {
   if (r.kind === "jwt_trust.exchange" && r.action) {
     detail.push(r.action.trust_id, r.action.instance_id, r.action.result || "ok");
   }
-  if (r.kind === "credential.put_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
+  if (r.kind === "credential.put_many" || r.kind === "credential.add_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
   if (r.kind === "token.set_credentials") detail.push(`now ${r.action.credentials.join(", ") || "none"}`);
   if (r.kind === "credential.set_folder") detail.push(`${r.action.ids.join(", ")} ${r.action.folder ? `to ${r.action.folder}` : "out of every folder"}`);
   if (r.kind === "token.set_label" || r.kind === "credential.set_label") detail.push(r.action.label ? `label ${r.action.label}` : "label cleared");
@@ -14244,7 +15616,7 @@ function auditRow(r, names) {
   const startedAdd = r.kind === "security.start" && r.action && r.action.name;
   if (r.action && r.action.name && !startedAdd) detail.push(r.action.name);
   if (r.kind === "passkey.remove") detail.push(names.get(r.action.credential_id) || `passkey ${r.action.credential_id.slice(0, 12)}…`);
-  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Name scro did not check") : null);
+  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Unverified name", PASSKEY_NAME_EXPLANATION) : null);
 }
 
 function renderAuditFooter() {
@@ -14368,7 +15740,8 @@ async function readVault() {
     }
     throw err;
   }
-  if (await refreshAfterAction({ runOpenLinked: true })) openLinked();
+  if (linked) linkWaits = true;
+  else await refreshAfterAction();
 }
 
 // listsWaiting: the views' lists were left out of the first refresh while a
@@ -14441,12 +15814,12 @@ async function refresh() {
 // refreshAfterAction runs read inside a flow whose action is done, for what the
 // flow shows next. A read that fails is the page's to report, never the
 // action's failure, and this returns false.
-async function refreshAfterAction({ read = refresh, runOpenLinked = false } = {}) {
+async function refreshAfterAction({ read = refresh } = {}) {
   try {
     await read();
     return true;
   } catch (err) {
-    showDashboardError(err, { runOpenLinked, acted: true });
+    showDashboardError(err, { acted: true });
     return false;
   }
 }
@@ -14536,7 +15909,25 @@ function layerClosed(el) {
   queueSync();
 }
 
+// closeLayers leaves each layer above depth, as Escape would; a layer a flow
+// keeps stays.
+function closeLayers(depth) {
+  while (layers.length > depth) {
+    const top = layers.pop();
+    if (!top.cancel()) {
+      layers.push(top);
+      break;
+    }
+  }
+}
+
+// arrivedLink is a link popstate took, for the hashchange that follows it.
+let arrivedLink = null;
+
 addEventListener("popstate", () => {
+  // A new fragment fires popstate, then hashchange. The link is taken first:
+  // the entry of a layer a flow keeps open would copy its fragment.
+  arrivedLink = takeLink() ?? arrivedLink;
   // A traversal that closes a dialog leaves the page where it is: restoring the
   // scroll, Chrome would scroll to the view the URL's fragment names and drop
   // the focus the dialog gave back. Chrome reads the mode after popstate.
@@ -14546,16 +15937,8 @@ addEventListener("popstate", () => {
     syncHistory();
     return;
   }
-  // The person went back: leave each layer above the entry they reached,
-  // as Escape would; a layer a flow keeps stays.
-  const depth = depthOf(history.state);
-  while (layers.length > depth) {
-    const top = layers.pop();
-    if (!top.cancel()) {
-      layers.push(top);
-      break;
-    }
-  }
+  // The person went back: leave each layer above the entry they reached.
+  closeLayers(depthOf(history.state));
   queueSync();
 });
 
@@ -14692,7 +16075,7 @@ function openInfo(title, ...nodes) {
 // serviceOf names what a credential is for: its preset, else its first host.
 function serviceOf(c) {
   const p = presetsOf(c)[0];
-  return p ? presetTitle(p) : (c.allow[0] && c.allow[0].host) || "";
+  return p ? presetTitle(p) : (allowAndAsk(c)[0] || { host: "" }).host;
 }
 
 // providerIdName names the provider id of a credential's key hint (C472).
@@ -15227,7 +16610,7 @@ async function claimConfirmedAttempt() {
     const ceremony = res.data.ceremony_id ? `&ceremony=${res.data.ceremony_id}` : "";
     const ret = validateUiOriginHref(`${status.ui_origin}/signin#code=${res.data.code}${ceremony}`, status.ui_origin);
     if (ret) {
-      location.assign(ret);
+      location.replace(ret);
       return;
     }
   }
@@ -15276,7 +16659,7 @@ async function recoverWithC268Passkey() {
       const ceremony = out.ceremony_id ? `&ceremony=${out.ceremony_id}` : "";
       const ret = validateUiOriginHref(`${status.ui_origin}/signin#code=${out.code}${ceremony}`, status.ui_origin);
       if (ret) {
-        location.assign(ret);
+        location.replace(ret);
         return;
       }
     }
@@ -15300,7 +16683,7 @@ function renderDeviceEnroll(stateChanged = false) {
   const main = $("device-enroll-main");
   if (state === "checking") {
     title.textContent = "Checking this browser…";
-    fill(main, h("p", { class: "hint" }, "Checking whether this browser is already recognized."));
+    fill(main, pageWait("Checking whether this browser is already recognized."));
     return;
   }
   if (state === "start" || state === "prompting") {
@@ -15898,7 +17281,7 @@ function renderDeviceReview() {
 
   if (state === "loading") {
     title.textContent = "Loading sign-in review…";
-    fill(main, h("p", { class: "hint" }, "Checking the pending sign-in attempt."));
+    fill(main, pageWait("Checking the pending sign-in attempt."));
     return;
   }
   if (state === "reviewing" || state === "mismatch" || state === "confirming") {
@@ -16577,7 +17960,7 @@ function init() {
     setGate(checked ? LLM_GATE : baseGate);
     syncLlmOptin();
   });
-  for (const f of ["allow", "ask", "deny", "inject"]) {
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) {
     const field = $("credential-form")[f];
     if (!field) continue;
     field.addEventListener("input", () => {
@@ -16589,7 +17972,7 @@ function init() {
     const field = $("rules-form")[f];
     if (field) field.addEventListener("input", () => markField(field, `rules-${f}-error`, ""));
   }
-  for (const f of ["regions", "buckets", "locations", "vaults"]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
+  for (const f of ["regions", "buckets", "locations", "vaults", ...Object.values(ONE_VALUE).map((o) => o.field)]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
   // Two presets share the Google root's field, so the chosen preset checks it.
   for (const { field: name, el } of [GOOGLE_ROOT, ROOT_PRESETS.azure]) {
     const field = $("credential-form")[name];
@@ -16612,18 +17995,27 @@ function init() {
   });
   $("cred-agents-list").addEventListener("change", () => updateSecondGithubWarning($("cred-github-warning"), credentialReplacing ? "" : credentialGate, agentsPicked($("cred-agents-list"))));
   $("credential-form").key_id.addEventListener("input", () => checkKeyID(false));
-  $("credential-form").secret.addEventListener("input", () => markField($("credential-form").secret, "cred-secret-error", ""));
+  $("credential-form").secret.addEventListener("input", () => {
+    markField($("credential-form").secret, "cred-secret-error", "");
+    if (credentialChoice === "cloudflare" && !credentialReplacing) {
+      credChoiceCheckSeq++;
+      if (credChoicePolicy !== null) showStoreChoice("cloudflare", null);
+    }
+  });
+  $("credential-form").secret.addEventListener("change", () => {
+    checkManualCloudflarePolicy().catch(() => {});
+  });
   $("credential-form").secret_key.addEventListener("input", () => markField($("credential-form").secret_key, "cred-secret-key-error", ""));
   $("token-add").addEventListener("click", openTokenDialog);
   $("passkey-add").addEventListener("click", openPasskeyDialog);
   $("app-pair").addEventListener("click", openAppDialog);
   // Every edit saves the form's draft. The secret is not part of it.
-  const SECRET_FIELDS = new Set(["secret", "key_id", "secret_key", "google_root", "azure_root"]);
+  const SECRET_FIELDS = new Set(["field_secret", "secret", "key_id", "secret_key", "google_root", "azure_root"]);
   const saveLabelDraft = () => labelTarget && writeDraft(LABEL_KINDS[labelTarget.kind].draft(labelTarget.item.id), { label: $("label-form").label.value });
   const saveCidrsDraft = () => cidrsToken && writeDraft(cidrsDraftName(cidrsToken.id), { cidr_mode: cidrMode($("cidrs-form")), cidrs: $("cidrs-form").cidrs.value });
   const saveRulesDraft = () => {
     const f = $("rules-form");
-    if (rulesCredential) writeDraft(rulesDraftName(rulesCredential.id), { allow: f.allow.value, ask: f.ask ? f.ask.value : "", deny: f.deny.value, inject: f.inject.value });
+    if (rulesCredential && !rulesAsked) writeDraft(rulesDraftName(rulesCredential.id), { allow: f.allow.value, ask: f.ask ? f.ask.value : "", deny: f.deny.value, inject: f.inject.value });
   };
   for (const [form, save] of [["credential-form", saveCredentialDraft], ["token-form", saveTokenDraft], ["passkey-form", savePasskeyDraft],
     ["label-form", saveLabelDraft], ["cidrs-form", saveCidrsDraft], ["folder-form", saveFolderDraft], ["rules-form", saveRulesDraft],
@@ -16733,22 +18125,20 @@ function init() {
     }
     selectTab(hash);
   });
+  const loadView = () => {
+    readHandoff();
+    followLinked();
+  };
   window.addEventListener("hashchange", () => {
     $("notice").hidden = true;
-    // A notice's link may land in a page already open.
-    const l = v.parseLinkFragment(location.hash);
-    if (l?.kind === "setup") {
-      history.replaceState(null, "", location.pathname + location.search);
+    // A link may land in a page already open. It is read as a page load reads
+    // it: the lists are read again first, since a list this page drew earlier
+    // may lack the machine or credential the link names.
+    const l = arrivedLink ?? takeLink();
+    arrivedLink = null;
+    if (l) {
       linked = l;
-      refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
-      return;
-    }
-    if (l && (l.kind === "machine" || l.kind === "machine-offer" || l.kind === "pg-target" || LINKED_VIEW[l.kind] === "#credentials")) {
-      history.replaceState(null, "", LINKED_VIEW[l.kind]);
-      linked = l;
-      readHandoff();
-      if (listsWaiting) refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
-      else openLinked();
+      loadView();
       return;
     }
     if (ak) closeKeyView();
@@ -16758,8 +18148,7 @@ function init() {
     window.scrollTo(0, 0);
   });
   updateRulesSummary();
-  readHandoff();
-  refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
+  loadView();
   setInterval(() => {
     if (document.hidden) return;
     if (busy) {

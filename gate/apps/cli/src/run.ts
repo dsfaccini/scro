@@ -795,6 +795,10 @@ export const withEnvFileLoaded = <E, R>(
 const proxyCalls = new Set([
   "whoami",
   "approval",
+  "audit",
+  "bundle",
+  "grant",
+  "block",
   "vault",
   "policy",
   "branch",

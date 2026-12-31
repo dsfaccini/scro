@@ -2,7 +2,7 @@
 // Slack's SDKs read, a held post approved with a grant,
 // and what stops that grant and a "from now on" rule. Then the read-through
 // lookups' reuse.
-import type { AuthorizeRequest, AuthorizeResponse } from "@scro/core"
+import { type AuthorizeRequest, type AuthorizeResponse, sentenceText } from "@scro/core"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Duration, Effect, Fiber, Redacted, Schema } from "effect"
 import { TestClock } from "effect/testing"
@@ -162,9 +162,75 @@ describe("the Slack gate", () => {
       assert.strictEqual(answer.error, "scro_approval_pending")
       assert.include(answer.message, "scro could not read who sees this: the Slack app lacks the scope channels:read.")
       const [id = ""] = yield* pendingApprovals(browser)
-      const { options } = yield* approvalDetail(browser, id)
-      assert.isNull(options)
+      const detail = yield* approvalDetail(browser, id)
+      assert.isNull(detail.options)
+      assert.include(detail.noGrant ?? "", "api.slack.com/apps")
+      assert.isTrue(detail.targetChips?.some((c) => c.label === "Who sees it" && c.text === "Audience unread" && c.tone === "warning"))
       assert.strictEqual((yield* queue(browser)).agents.length, 1)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("formats DM sentences/chips with display name, preserves non-post verbs, place axis in Once, channel.write chip, and message.search StopAsking", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+
+      // 1. DM approval uses "to Sam Lee" and display name in placeChips.
+      yield* refused(post("D0DIRECT01", "hi"))
+      const [dmId = ""] = yield* pendingApprovals(browser)
+      const dmDetail = yield* approvalDetail(browser, dmId)
+      assert.strictEqual(sentenceText(dmDetail.parts ?? []), "post this message to Sam Lee")
+      assert.isTrue(dmDetail.targetChips?.some((c) => c.label === "Conversation" && c.text === "Sam Lee"))
+      assert.strictEqual(
+        sentenceText(dmDetail.options?.forAWhile?.widths.find((w) => w.key === "conversation")?.parts ?? []),
+        "post messages and files to Sam Lee",
+      )
+      const dmStop = dmDetail.options?.stopAsking?.reaches.find((r) => r.reach === "conversation")
+      assert.isTrue(dmStop?.parts?.some((p) => p.axis === "place" && p.text === "Sam Lee"))
+
+      // 2. Distinct verbs for file upload / schedule / ephemeral / stream.
+      const cases: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+        ["files.completeUploadExternal", { channel_id: "C0RELEASE1", files: [{ id: "F0PUBLIC01" }] }, "share this file in #release-notes"],
+        ["chat.scheduleMessage", { channel: "C0RELEASE1", text: "later", post_at: 1798966800 }, "schedule this message to #release-notes"],
+        ["chat.postEphemeral", { channel: "C0RELEASE1", user: "U0PERSON01", text: "psst" }, "show a message to one person in #release-notes"],
+        ["chat.startStream", { channel: "C0RELEASE1", text: "streaming" }, "start a live message in #release-notes"],
+      ]
+      for (const [method, body, expected] of cases) {
+        yield* refused(slackCall(method, body))
+        const ids = yield* pendingApprovals(browser)
+        const latest = ids[ids.length - 1] ?? ""
+        const detail = yield* approvalDetail(browser, latest)
+        assert.strictEqual(sentenceText(detail.parts ?? []), expected, method)
+      }
+
+      // 3. message.edit and message.delete keep the place axis in Once.
+      for (const [method, body, expected] of [
+        ["chat.update", { channel: "C0RELEASE1", ts: "1798966800.000100", text: "edited" }, "edit this message in #release-notes"],
+        ["chat.delete", { channel: "C0RELEASE1", ts: "1798966800.000100" }, "delete this message in #release-notes"],
+      ] as const) {
+        yield* refused(slackCall(method, body))
+        const ids = yield* pendingApprovals(browser)
+        const detail = yield* approvalDetail(browser, ids[ids.length - 1] ?? "")
+        assert.strictEqual(sentenceText(detail.parts ?? []), expected, method)
+        assert.isTrue(detail.parts?.some((p) => p.axis === "place" && p.text === "#release-notes"), method)
+      }
+
+      // 4. channel.write method chip names the pinned conversation instead of "Any conversations.setTopic".
+      yield* refused(slackCall("conversations.setTopic", { channel: "C0RELEASE1", topic: "New topic" }))
+      const topicIds = yield* pendingApprovals(browser)
+      const topicDetail = yield* approvalDetail(browser, topicIds[topicIds.length - 1] ?? "")
+      assert.deepStrictEqual(
+        topicDetail.options?.forAWhile?.widths.map((w) => [w.key, w.chip]),
+        [["method", "conversations.setTopic in #release-notes"]],
+      )
+
+      // 5. message.search offers high-impact workspace StopAsking.
+      yield* refused(slackCall("search.messages", "query=secret", { contentType: "application/x-www-form-urlencoded" }))
+      const searchIds = yield* pendingApprovals(browser)
+      const searchDetail = yield* approvalDetail(browser, searchIds[searchIds.length - 1] ?? "")
+      assert.deepStrictEqual(
+        searchDetail.options?.stopAsking?.reaches.map((r) => [r.reach, r.chip, r.highImpact]),
+        [["workspace", "This workspace", true]],
+      )
     }).pipe(Effect.provide(layer())),
   )
 })

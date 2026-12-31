@@ -27,6 +27,9 @@ import {
   railwaySignedAction,
   railwayStandingDenyKey,
   railwayTargetKinds,
+  railwayGrantCapFor,
+  railwayTeardownCreate,
+  railwayTeardownTarget,
 } from "@scro/core/railway"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -89,12 +92,18 @@ export const railwayGate: ServedGate<RailwayGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: railwayModule.holdMillis,
         summary: railwayIntentSummary(record.intent),
         view: railwayPresenter.approval(record.intent),
       })
     }),
   // The Railway gate freezes nothing: an `allow` goes out as it is.
   holdBack: () => Effect.succeed(Result.succeed(Effect.void)),
+  teardown: {
+    created: railwayTeardownCreate,
+    target: railwayTeardownTarget,
+    cap: (policy, { action }) => railwayGrantCapFor(policy, action),
+  },
   pages: railwayApprovalPages,
   policyPages: railwayPolicyPages,
 }

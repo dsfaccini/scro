@@ -21,9 +21,10 @@ import {
   ruleDraftsWith,
   type StopAskingMachineReach,
 } from "../stop-asking"
-import { coveringRailwayGrants, type RailwayGrant } from "./grant"
+import { teardownEnds } from "../teardown"
+import { coveringRailwayGrants, type RailwayGrant, railwayTeardownMode } from "./grant"
 import { type RailwayIntent, railwayIntentActions } from "./intent"
-import { evaluateRailway, railwayOtherAction, RailwayPolicy, railwayPolicyRules, type RailwayRule, ruleFacts } from "./policy"
+import { evaluateRailway, railwayGrantCapFor, railwayOtherAction, RailwayPolicy, railwayPolicyRules, type RailwayRule, ruleFacts } from "./policy"
 import { railwayAskedAction } from "./present"
 
 /** Where a Railway "from now on" rule reaches: the request's service in its environment, its environment, or its project. */
@@ -63,12 +64,20 @@ export const railwayStopAskingDrafts = (
   return ruleDraftsWith(railwayPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
-/** What a draft's rule lets every agent do, after "may": `do service.deploy on service 0b1c… in environment 0b1c… of project 0b1c…`. */
-export const railwayRuleReach = (rule: RailwayRule): string => {
+const namedOrId = (idValue: string, name: string | undefined): string =>
+  name === undefined ? idValue : JSON.stringify(revealInvisible(name))
+
+/** What a draft's rule lets every agent do, after "may": `do service.deploy on service 0b1c… in environment 0b1c… of project 0b1c…`, or with quoted human names when `named` is supplied. */
+export const railwayRuleReach = (
+  rule: RailwayRule,
+  named?: { readonly project?: string; readonly environment?: string; readonly service?: string },
+): string => {
   const where = [
-    ...(rule.service === undefined ? [] : [`on service ${rule.service}`]),
-    ...(rule.environment === undefined ? [] : [`in environment ${rule.environment}`]),
-    ...(rule.project === undefined ? [] : [`${rule.environment === undefined && rule.service === undefined ? "in" : "of"} project ${rule.project}`]),
+    ...(rule.service === undefined ? [] : [`on service ${namedOrId(rule.service, named?.service)}`]),
+    ...(rule.environment === undefined ? [] : [`in environment ${namedOrId(rule.environment, named?.environment)}`]),
+    ...(rule.project === undefined
+      ? []
+      : [`${rule.environment === undefined && rule.service === undefined ? "in" : "of"} project ${namedOrId(rule.project, named?.project)}`]),
   ]
   return revealInvisible(`do ${rule.action}${where.length === 0 ? " anywhere" : ` ${where.join(" ")}`}`)
 }
@@ -84,5 +93,10 @@ export const railwayLetsThrough = (policy: RailwayPolicy, intent: RailwayIntent,
 /** What `policy` does to a yes made for the stored request (C246): `grant` is `null` for an approved request. */
 export const railwayPolicyEnds = (policy: RailwayPolicy, intent: RailwayIntent, grant: RailwayGrant | null, now: number): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
+  if (grant !== null && grant.scope.deletes !== undefined) {
+    const [create] = railwayIntentActions(intent)
+    const deleteMode = create === undefined ? "deny" : railwayTeardownMode(policy, intent.agentId, create)
+    return teardownEnds(decision.mode, deleteMode, grant.scope.limit, railwayGrantCapFor(policy, grant.scope.deletes))
+  }
   return policyEndsWith(decision.mode, grant === null ? null : () => coveringRailwayGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }

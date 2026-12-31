@@ -1,0 +1,6 @@
+# The context of railway/caddy.Dockerfile. Only the files it copies enter, so
+# deploy/.env never does. caddy-dns/Dockerfile's context is caddy-dns/, and it
+# copies nothing from it.
+*
+!Caddyfile
+!caddy-dns/Caddyfile

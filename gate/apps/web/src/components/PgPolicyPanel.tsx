@@ -4,7 +4,9 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useState } from "react"
 import { DraftCreated, policyInForceOf } from "../lib/api"
 import { errorMessage, getJson, postJson } from "../lib/client"
-import { Button, Card, ErrorBanner, Hint, Loading } from "./ui"
+import { CopyPolicyButton } from "./CopyPolicyButton"
+import { Loading } from "./Loader"
+import { Button, Card, ErrorBanner, Hint } from "./ui"
 
 const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 
@@ -122,6 +124,7 @@ export function PgPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) {
         <Hint label="About PostgreSQL policy">
           Pin enrolled targets from the vault. Mutations require one passkey tap per execution and cannot create grants.
         </Hint>
+        {policyQuery.data !== undefined && <CopyPolicyButton inForce={policyQuery.data} />}
       </div>
       {(error ?? loadError) !== null && <ErrorBanner>{error ?? loadError}</ErrorBanner>}
       {drafted !== null && <p className="notice">Draft created ({drafted}). Sign it on the vault page.</p>}

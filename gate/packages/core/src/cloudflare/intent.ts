@@ -7,8 +7,7 @@
  * - each action's account, zone, resource, the DNS record after (the body)
  *   and before (the lookup), the Worker code's bindings and what it keeps
  *   of the live Worker, the KV keys, and the kinds it leaves unknown;
- * - `facts`: the operation, each finding of §8.6 and each loophole warning
- *   of an action the request carries.
+ * - `facts`: the operation and each finding of §8.6.
  *
  * No secret reaches the intent: the classifier reads names, types, record
  * contents and destinations' hosts, never a secret's value, and the body
@@ -20,17 +19,23 @@
  * upload less `assets.jwt`, the asset upload's completion token, fresh on
  * every run. A body past 64 KiB keeps `body_sha256`.
  */
-import { Effect, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
-import type { AuthorizeRequest } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
-import { type Unshown, unshownFact, unshownMembers, wholeBody } from "../unshown"
+import { boundText } from "../render-model"
+import { shownName } from "../sentence"
+import { type Unshown, truncatedAndUnshownFacts, unshownMembers, wholeBody } from "../unshown"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
 import {
   type CloudflareBinding,
@@ -42,7 +47,7 @@ import {
   cloudflareStoreBindingTypes,
   cloudflareTargetKinds,
 } from "./classify"
-import type { CloudflareCallAction } from "./lookup"
+import { type CloudflareCallAction, CloudflareResolver, resolveCloudflareD1Name } from "./lookup"
 import { CloudflareActionNameSchema, CloudflareCredential, type CloudflareDecision } from "./policy"
 import { caught, readForm, readRequest } from "./read"
 import { cloudflareResourceText, type CloudflareSignedAction, cloudflareSignedAction } from "./recheck"
@@ -79,6 +84,8 @@ export const CloudflareIntentAction = Schema.Struct({
   /** `{kind}/{name}`; absent: unknown; `""`: the operation names none. */
   resource: Schema.optionalKey(Schema.String),
   object: Schema.optionalKey(Schema.String),
+  /** An R2 multipart upload's id. */
+  upload: Schema.optionalKey(Schema.String),
   key: Schema.optionalKey(Schema.String),
   keys: Schema.optionalKey(Schema.Struct({ count: Schema.Int, first: Schema.Array(Schema.String) })),
   /** A DNS record as the body sets it. */
@@ -169,52 +176,91 @@ export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest | u
 
 const named = (name: string | undefined) => (name === undefined ? "" : ` ${quoteSuppliedText(name)}`)
 
-export const findingText = (finding: CloudflareFinding): { readonly label: string; readonly text: string } => {
+/** Human-readable labels for known Cloudflare binding types. Unknown types show quoted as sent. */
+export const cloudflareBindingTypeLabels: Readonly<Record<string, string>> = {
+  kv_namespace: "KV",
+  durable_object_namespace: "Durable Object",
+  r2_bucket: "R2",
+  d1: "D1",
+  queue: "Queue",
+  agent_memory: "Agent Memory",
+  ai_search: "AI Search",
+  ai_search_namespace: "AI Search namespace",
+  analytics: "Analytics",
+  analytics_engine: "Analytics Engine",
+  artifacts: "Artifacts",
+  hyperdrive: "Hyperdrive",
+  images: "Images",
+  k2: "K2",
+  media: "Media",
+  pipelines: "Pipelines",
+  stream: "Stream",
+  vectorize: "Vectorize",
+  workflow: "Workflow",
+  secret_text: "secret",
+  secret_key: "secret key",
+  secrets_store_secret: "Secrets Store secret",
+  mtls_certificate: "mTLS certificate",
+  oidc_token: "OIDC token",
+}
+
+/** Human label for a binding type, or the supplied type quoted with invisible characters revealed when unknown. */
+export const cloudflareBindingTypeLabel = (type: string): string => {
+  const mapped = Object.hasOwn(cloudflareBindingTypeLabels, type) ? cloudflareBindingTypeLabels[type] : undefined
+  return mapped ?? quoteSuppliedText(type)
+}
+
+export const findingText = (
+  finding: CloudflareFinding,
+  previewLimit: number = bodyPreviewLimitOf("cloudflare"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
-    case "body-not-read":
-      return { label: "Body not read past 64 KiB", text: "the body is longer than the 64 KiB scro reads, so what it names past the cut is unseen" }
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
+      return { label: `Body not read past ${cap}`, text: `The body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
+    }
     case "bindings-not-read":
-      return { label: "Bindings not read", text: "scro could not read the Worker's metadata whole, so the code may read secrets and stores scro does not list" }
+      return { label: "Bindings not read", text: "The Worker's metadata could not be read whole, so the code may read secrets and stores scro does not list" }
     case "secret-binding":
-      return { label: "Secret binding", text: `the code can read the ${quoteSuppliedText(finding.type)} ${quoteSuppliedText(finding.name)}` }
+      return { label: "Secret binding", text: `The code can read the ${cloudflareBindingTypeLabel(finding.type)} ${quoteSuppliedText(finding.name)}` }
     case "store-binding":
-      return { label: "Store binding", text: `the code can reach the ${quoteSuppliedText(finding.type)} ${quoteSuppliedText(finding.name)}` }
+      return { label: "Store binding", text: `The code can reach the ${cloudflareBindingTypeLabel(finding.type)} ${quoteSuppliedText(finding.name)}` }
     case "dns-record-type":
       return {
         label: `${finding.type} record`,
         text:
           finding.type === "NS"
-            ? `hands${named(finding.name)} to other nameservers`
+            ? `Hands${named(finding.name)} to other nameservers`
             : finding.type === "MX"
-              ? `receives the mail of${named(finding.name) || " the domain"}`
-              : `decides who may issue certificates for${named(finding.name) || " the domain"}`,
+              ? `Receives the mail of${named(finding.name) || " the domain"}`
+              : `Decides who may issue certificates for${named(finding.name) || " the domain"}`,
       }
     case "dns-apex":
-      return { label: "Zone apex", text: "the record is the zone's own name" }
+      return { label: "Zone apex", text: "The record is the zone's own name" }
     case "dns-wildcard":
       return { label: "Wildcard record", text: `${quoteSuppliedText(finding.name)} answers for every name under it` }
     case "dns-unproxied":
-      return { label: "Not proxied", text: `${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} shows the origin's address` }
+      return { label: "Not proxied", text: `${finding.name === undefined ? "The record" : quoteSuppliedText(finding.name)} shows the origin's address` }
     case "dns-traffic":
-      return { label: "Traffic", text: `traffic for ${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} goes to ${quoteSuppliedText(finding.content)}` }
+      return { label: "Traffic", text: `Traffic for ${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} goes to ${quoteSuppliedText(finding.content)}` }
     case "r2-lifecycle-delete":
-      return { label: "Lifecycle deletes objects", text: `the lifecycle rule${named(finding.rule)} deletes objects` }
+      return { label: "Lifecycle deletes objects", text: `The lifecycle rule${named(finding.rule)} deletes objects` }
     case "r2-public":
-      return { label: "Public bucket", text: "anyone can read the bucket" }
+      return { label: "Public bucket", text: "Anyone can read the bucket" }
     case "d1-restore":
-      return { label: "Restore overwrites", text: "the restore overwrites the database" }
+      return { label: "Restore overwrites", text: "The restore overwrites the database" }
     case "access-include":
-      return { label: "Broad Access include", text: `a policy includes ${quoteSuppliedText(finding.include)}, which lets many in` }
+      return { label: "Broad Access include", text: `A policy includes ${quoteSuppliedText(finding.include)}, which lets many in` }
     case "twofactor-off":
-      return { label: "Two-factor off", text: "the account stops requiring two-factor authentication" }
+      return { label: "Two-factor off", text: "The account stops requiring two-factor authentication" }
     case "logpush-destination":
-      return { label: "Logpush destination", text: `request logs go to ${quoteSuppliedText(`${finding.scheme}://${finding.host}`)}` }
+      return { label: "Logpush destination", text: `Request logs go to ${quoteSuppliedText(`${finding.scheme}://${finding.host}`)}` }
     case "email-forward":
-      return { label: "Email forward", text: `mail goes to ${quoteSuppliedText(finding.address)}` }
+      return { label: "Email forward", text: `Mail goes to ${quoteSuppliedText(finding.address)}` }
     case "tunnel-ingress":
-      return { label: "Tunnel ingress", text: `${finding.hostname === undefined ? "a hostname" : quoteSuppliedText(finding.hostname)} reaches ${quoteSuppliedText(finding.service)}` }
+      return { label: "Tunnel ingress", text: `${finding.hostname === undefined ? "A hostname" : quoteSuppliedText(finding.hostname)} reaches ${quoteSuppliedText(finding.service)}` }
     case "route-whole-zone":
-      return { label: "Route takes the zone", text: `the pattern ${quoteSuppliedText(finding.pattern)} takes the whole zone` }
+      return { label: "Route takes the zone", text: `The pattern ${quoteSuppliedText(finding.pattern)} takes the whole zone` }
   }
 }
 
@@ -222,9 +268,9 @@ export const findingText = (finding: CloudflareFinding): { readonly label: strin
 const keptFindings = (kept: ReadonlyArray<CloudflareBinding>): ReadonlyArray<{ readonly label: string; readonly text: string }> =>
   kept.flatMap((b) =>
     cloudflareSecretBindingTypes.has(b.type)
-      ? [{ label: "Kept secret binding", text: `the code keeps the live Worker's ${quoteSuppliedText(b.type)} ${quoteSuppliedText(b.name)}` }]
+      ? [{ label: "Kept secret binding", text: `The code keeps the live Worker's ${cloudflareBindingTypeLabel(b.type)} ${quoteSuppliedText(b.name)}` }]
       : cloudflareStoreBindingTypes.has(b.type)
-        ? [{ label: "Kept store binding", text: `the code keeps the live Worker's ${quoteSuppliedText(b.type)} ${quoteSuppliedText(b.name)}` }]
+        ? [{ label: "Kept store binding", text: `The code keeps the live Worker's ${cloudflareBindingTypeLabel(b.type)} ${quoteSuppliedText(b.name)}` }]
         : [],
   )
 
@@ -234,21 +280,214 @@ export const triggeredLoopholes = (actions: ReadonlyArray<CloudflareActionName>)
 
 // ---------------------------------------------------------------- gather and build
 
-/** The facts a Cloudflare approval signs, from the call classified again and what the lookups read. */
-export const cloudflareFacts = (classification: CloudflareClassification, actions: ReadonlyArray<CloudflareCallAction>): ReadonlyArray<IntentFact> => [
-  { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
-  ...[...classification.findings.map(findingText), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
-    ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
-  ),
-  ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = cloudflareActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
+/** Maximum characters shown for one untrusted body preview fact. */
+export const maxCloudflarePreviewText = 4096
+const maxPreviewItems = 10
+
+interface BodyPreview {
+  readonly facts: ReadonlyArray<IntentFact>
+  readonly shown: ReadonlyArray<string>
+  readonly extraUnshown: ReadonlyArray<string>
+  readonly truncated: ReadonlyArray<string>
+}
+
+const emptyPreview: BodyPreview = { facts: [], shown: [], extraUnshown: [], truncated: [] }
+
+const d1QueryTemplate = /^\/accounts\/\{account_id\}\/d1\/database\/\{database_id\}\/(query|raw)$/
+const rulesetTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/rulesets(?:\/phases\/\{ruleset_phase\}\/entrypoint|\/\{ruleset_id\})?$/
+const rulesetRuleTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/rulesets\/\{ruleset_id\}\/rules(?:\/\{rule_id\})?$/
+const gatewayRuleTemplate = /^\/accounts\/\{account_id\}\/gateway\/rules(?:\/\{rule_id\})?$/
+const accessAppTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/access\/apps(?:\/\{app_id\})?$/
+const kvBulkTemplate = /^\/accounts\/\{account_id\}\/storage\/kv\/namespaces\/\{namespace_id\}\/bulk(\/get|\/delete)?$/
+
+const rulesetRulePreviewFields: ReadonlySet<string> = new Set(["action", "expression", "description", "enabled"])
+
+const previewString = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  options: { readonly code: boolean; readonly nonEmpty?: boolean },
+  out: { facts: Array<IntentFact>; shown: Array<string>; truncated: Array<string> },
+): void => {
+  const raw = value[field]
+  if (typeof raw !== "string") return
+  if (options.nonEmpty === true && raw === "") return
+  out.shown.push(field)
+  if (raw.length > maxCloudflarePreviewText) out.truncated.push(field)
+  out.facts.push({ key, label, value: boundText(raw, maxCloudflarePreviewText), code: options.code })
+}
+
+const previewBoolean = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  out: { facts: Array<IntentFact>; shown: Array<string> },
+): void => {
+  const raw = value[field]
+  if (typeof raw !== "boolean") return
+  out.shown.push(field)
+  out.facts.push({ key, label, value: String(raw), code: false })
+}
+
+const previewStringList = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  out: { facts: Array<IntentFact>; shown: Array<string>; truncated: Array<string> },
+): void => {
+  const raw = value[field]
+  if (!Array.isArray(raw) || !raw.every((item): item is string => typeof item === "string")) return
+  out.shown.push(field)
+  const text = raw.length === 0 ? "(none)" : raw.join(", ")
+  if (text.length > maxCloudflarePreviewText) out.truncated.push(field)
+  out.facts.push({ key, label, value: boundText(text, maxCloudflarePreviewText), code: false })
+}
+
+const formatRulesetRule = (item: JsonValue, index: number): { readonly line: string; readonly unshown: ReadonlyArray<string> } => {
+  if (!isJsonObject(item)) return { line: `${index + 1}. (non-object rule)`, unshown: [`rules[${index + 1}]`] }
+  const extra: Array<string> = []
+  for (const field of Object.keys(item).sort()) {
+    if (!rulesetRulePreviewFields.has(field)) {
+      extra.push(`rules[${index + 1}].${field}`)
+      continue
+    }
+    const v = item[field]
+    const valid = field === "enabled" ? typeof v === "boolean" : typeof v === "string"
+    if (!valid) extra.push(`rules[${index + 1}].${field}`)
+  }
+  const action = typeof item["action"] === "string" && item["action"] !== "" ? item["action"] : "(no action)"
+  const disabled = item["enabled"] === false ? " [disabled]" : ""
+  const desc = typeof item["description"] === "string" && item["description"] !== "" ? ` — ${item["description"]}` : ""
+  const expr = typeof item["expression"] === "string" && item["expression"] !== "" ? `: ${item["expression"]}` : ""
+  return { line: `${index + 1}. ${action}${disabled}${desc}${expr}`, unshown: extra }
+}
+
+const previewBody = (call: AuthorizeRequest): BodyPreview => {
+  const read = caught(() => readRequest(call))
+  if (Result.isFailure(read)) return emptyPreview
+  const { body, match } = read.success
+  if (body._tag !== "Json" || !isJsonObject(body.value)) return emptyPreview
+  const value = body.value
+  const { method, template } = match.operation
+  if (method === "GET" || method === "DELETE") return emptyPreview
+  const facts: Array<IntentFact> = []
+  const shown: Array<string> = []
+  const extraUnshown: Array<string> = []
+  const truncated: Array<string> = []
+  const out = { facts, shown, extraUnshown, truncated }
+
+  if (d1QueryTemplate.test(template)) {
+    previewString(value, "sql", "cloudflare:preview:sql", "SQL", { code: true }, out)
+    const batch = value["batch"]
+    if (Array.isArray(batch)) {
+      const lines: Array<string> = []
+      let allSimple = true
+      for (const [i, item] of batch.entries()) {
+        if (!isJsonObject(item) || typeof item["sql"] !== "string" || Object.keys(item).some((k) => k !== "sql")) {
+          allSimple = false
+        }
+        if (i < maxPreviewItems && isJsonObject(item) && typeof item["sql"] === "string") {
+          lines.push(`${i + 1}. ${item["sql"]}`)
+        }
+      }
+      if (batch.length > maxPreviewItems) lines.push(`(+${batch.length - maxPreviewItems} more)`)
+      if (lines.length > 0) {
+        const text = lines.join("\n")
+        if (allSimple) out.shown.push("batch")
+        if (batch.length > maxPreviewItems || text.length > maxCloudflarePreviewText) out.truncated.push("batch")
+        out.facts.push({ key: "cloudflare:preview:batch", label: "SQL batch", value: boundText(text, maxCloudflarePreviewText), code: true })
+      }
+    }
+    return out
+  }
+
+  if (rulesetTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "Ruleset name", { code: false, nonEmpty: true }, out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    const rules = value["rules"]
+    if (Array.isArray(rules)) {
+      out.shown.push("rules")
+      if (rules.length === 0) {
+        out.facts.push({ key: "cloudflare:preview:rules", label: "Rules", value: "None (0 rules)", code: false })
+      } else {
+        const lines: Array<string> = []
+        for (const [i, item] of rules.entries()) {
+          const formatted = formatRulesetRule(item, i)
+          out.extraUnshown.push(...formatted.unshown)
+          if (i < maxPreviewItems) lines.push(formatted.line)
+        }
+        if (rules.length > maxPreviewItems) lines.push(`(+${rules.length - maxPreviewItems} more)`)
+        const text = lines.join("\n")
+        if (rules.length > maxPreviewItems || text.length > maxCloudflarePreviewText) out.truncated.push("rules")
+        out.facts.push({ key: "cloudflare:preview:rules", label: "Rules", value: boundText(text, maxCloudflarePreviewText), code: true })
+      }
+    }
+    return out
+  }
+
+  if (rulesetRuleTemplate.test(template)) {
+    previewString(value, "action", "cloudflare:preview:action", "Rule action", { code: true }, out)
+    previewBoolean(value, "enabled", "cloudflare:preview:enabled", "Enabled", out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    previewString(value, "expression", "cloudflare:preview:expression", "Expression", { code: true }, out)
+    return out
+  }
+
+  if (gatewayRuleTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "Rule name", { code: false }, out)
+    previewString(value, "action", "cloudflare:preview:action", "Rule action", { code: true }, out)
+    previewBoolean(value, "enabled", "cloudflare:preview:enabled", "Enabled", out)
+    previewStringList(value, "filters", "cloudflare:preview:filters", "Filters", out)
+    previewString(value, "traffic", "cloudflare:preview:traffic", "Traffic expression", { code: true }, out)
+    previewString(value, "identity", "cloudflare:preview:identity", "Identity expression", { code: true, nonEmpty: true }, out)
+    previewString(value, "device_posture", "cloudflare:preview:device-posture", "Device posture expression", { code: true, nonEmpty: true }, out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    return out
+  }
+
+  if (accessAppTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "App name", { code: false }, out)
+    previewString(value, "domain", "cloudflare:preview:domain", "App domain", { code: true }, out)
+    previewString(value, "type", "cloudflare:preview:type", "App type", { code: true }, out)
+    return out
+  }
+
+  return emptyPreview
+}
+
+/**
+ * The part and the SHA-256 of a call on an R2 S3 host. The digest stands for
+ * a streamed body, which the gate never reads: the body HMAC covers none.
+ */
+const uploadFacts = ({ upload }: CloudflareClassification): ReadonlyArray<IntentFact> => [
+  ...(upload?.part === undefined ? [] : [{ key: "cloudflare:preview:part", label: "Part", value: upload.part, code: false }]),
+  ...(upload?.sha256 === undefined ? [] : [{ key: "cloudflare:preview:sha256", label: "SHA-256", value: upload.sha256, code: true }]),
 ]
+
+/** The facts a Cloudflare approval signs, from the call classified again and what the lookups read. */
+export const cloudflareFacts = (
+  classification: CloudflareClassification,
+  actions: ReadonlyArray<CloudflareCallAction>,
+  call?: AuthorizeRequest,
+): ReadonlyArray<IntentFact> => {
+  const previewLimit = call === undefined ? bodyPreviewLimitOf("cloudflare") : effectiveBodyPreviewLimit(call)
+  return [
+    { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
+    ...uploadFacts(classification),
+    ...(call === undefined ? [] : previewBody(call).facts),
+    ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
+      ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
+    ),
+  ]
+}
 
 const recordFields = ["name", "type", "content", "proxied"]
 
-const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassification): Unshown => {
+const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassification, preview: BodyPreview): Unshown => {
+  if (classification.upload !== undefined) return classification.upload.body === "none" ? [] : wholeBody
   const read = caught(() => readRequest(call))
   if (Result.isFailure(read)) return wholeBody
   const { body, match } = read.success
@@ -257,7 +496,28 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
     const form = caught(() => readForm(body))
     return Result.isFailure(form) || form.success.cut ? wholeBody : [...new Set(form.success.parts.map((part) => part.name))].sort()
   }
-  if (body._tag !== "Json" || !isJsonObject(body.value)) return wholeBody
+  if (body._tag !== "Json") return wholeBody
+  if (kvBulkTemplate.test(match.operation.template)) {
+    if (match.operation.template.endsWith("/bulk/get")) {
+      if (!isJsonObject(body.value)) return wholeBody
+      const keys = body.value["keys"]
+      const overflow = Array.isArray(keys) && keys.length > 10 ? [`keys[11..${keys.length}]`] : []
+      return [...overflow, ...unshownMembers(body.value, Array.isArray(keys) ? ["keys"] : [])].sort()
+    }
+    if (!Array.isArray(body.value)) return wholeBody
+    const overflow = body.value.length > 10 ? [`keys[11..${body.value.length}]`] : []
+    if (match.operation.method === "PUT") {
+      const fields = new Set<string>()
+      for (const item of body.value) {
+        if (!isJsonObject(item)) return wholeBody
+        for (const k of Object.keys(item)) if (k !== "key") fields.add(k)
+      }
+      return [...overflow, ...fields].sort()
+    }
+    if (!body.value.every((item) => typeof item === "string")) return wholeBody
+    return overflow
+  }
+  if (!isJsonObject(body.value)) return wholeBody
   const value = body.value
   const dns = match.operation.template.startsWith("/zones/{zone_id}/dns_records")
   if (!dns) {
@@ -276,7 +536,7 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
     if (match.operation.template === "/accounts/{account_id}/workflows/{workflow_name}" && typeof value["script_name"] === "string" && resource === `worker/${value["script_name"]}`) {
       return unshownMembers(value, ["script_name"])
     }
-    return unshownMembers(value, [])
+    return [...unshownMembers(value, preview.shown), ...preview.extraUnshown].sort()
   }
   if (match.operation.template.endsWith("/batch") || match.operation.template.endsWith("/scan/review")) {
     return Object.entries(value).flatMap(([name, list]) => {
@@ -291,15 +551,46 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
   return unshownMembers(value, record === undefined ? [] : recordFields.filter((field) => Object.hasOwn(record, field)))
 }
 
+/** Signed advisory fact key holding the D1 database display name from Cloudflare. */
+export const cloudflareD1NameFactKey = "cloudflare:d1-name"
+
+/** Advisory D1 display name stored on `intent.facts`, if present and safe. */
+export const cloudflareD1NameOf = (intent: Pick<CloudflareIntent, "facts">): string | undefined => {
+  const value = intent.facts.find((f) => f.key === cloudflareD1NameFactKey)?.value
+  return value !== undefined && value !== "" ? value : undefined
+}
+
+const isD1Action = (action: CloudflareActionName): boolean =>
+  action === "d1.query" || action === "d1.write" || action === "d1.delete"
+
 export const gatherCloudflareIntent = (call: AuthorizeRequest, decision: CloudflareDecision): Effect.Effect<GatheredIntent> =>
-  Effect.sync((): GatheredIntent => {
+  Effect.gen(function* () {
     const classified = classifyCloudflareCall(call)
     if (Result.isFailure(classified)) {
       return { facts: [], agentText: [], unreviewable: [`scro: could not classify the request again: ${classified.failure.message}`] }
     }
     const asked = decision.actions.filter((d) => d.mode === "ask")
+    const preview = previewBody(call)
+    let d1NameFact: ReadonlyArray<IntentFact> = []
+    if (decision.mode === "ask" && asked.length === 1 && call.credential_ids.length === 1) {
+      const only = asked[0]?.action
+      if (only !== undefined && isD1Action(only.action) && only.resource?.startsWith("d1/") === true) {
+        const databaseId = only.resource.slice("d1/".length)
+        const resolverOpt = yield* Effect.serviceOption(CloudflareResolver)
+        if (Option.isSome(resolverOpt)) {
+          const name = yield* Effect.provideService(resolveCloudflareD1Name(call, only.account, databaseId), CloudflareResolver, resolverOpt.value)
+          if (name !== undefined) {
+            d1NameFact = [{ key: cloudflareD1NameFactKey, label: "Name from Cloudflare", value: boundText(name, 128), code: true }]
+          }
+        }
+      }
+    }
     return {
-      facts: [...cloudflareFacts(classified.success, decision.actions.map((d) => d.action)), ...unshownFact(unshownBody(call, classified.success))],
+      facts: [
+        ...cloudflareFacts(classified.success, decision.actions.map((d) => d.action), call),
+        ...d1NameFact,
+        ...truncatedAndUnshownFacts(unshownBody(call, classified.success, preview), preview.truncated, maxCloudflarePreviewText),
+      ],
       agentText: [],
       // A lookup that failed leaves the approval without what the request changes (§8.4).
       unreviewable: asked.flatMap((d) => (d.action.lookupFailed === undefined ? [] : [d.action.lookupFailed])),
@@ -328,6 +619,7 @@ export const cloudflareIntentActionOf = (action: CloudflareCallAction, mode: Mod
     ...(action.zone === undefined ? {} : { zone: action.zone }),
     ...(action.resource === undefined ? {} : { resource: action.resource }),
     ...(action.object === undefined ? {} : { object: action.object }),
+    ...(action.upload === undefined ? {} : { upload: action.upload }),
     ...(action.key === undefined ? {} : { key: action.key }),
     ...(action.keys === undefined ? {} : { keys: action.keys }),
     ...(action.record === undefined ? {} : { record: recordShown(action.record) }),
@@ -395,6 +687,7 @@ export const cloudflareIntentAction = (intent: CloudflareIntent, index: number):
     zone: a.zone,
     resource: a.resource,
     ...(a.object === undefined ? {} : { object: a.object }),
+    ...(a.upload === undefined ? {} : { upload: a.upload }),
     ...(a.key === undefined ? {} : { key: a.key }),
     ...(a.keys === undefined ? {} : { keys: a.keys }),
     ...(a.record === undefined ? {} : { record: a.record }),
@@ -431,15 +724,39 @@ export const cloudflareActionWhere = (action: {
   readonly account?: string | undefined
   readonly zone?: string | undefined
   readonly resource?: string | undefined
+  readonly resourceName?: string | undefined
+  readonly object?: string | undefined
+  readonly key?: string | undefined
+  readonly unknown?: ReadonlyArray<string> | undefined
 }): string => {
-  const resource = action.resource === undefined || action.resource === "" ? undefined : cloudflareResourceText(action.resource)
+  const displayResource =
+    action.resource !== undefined &&
+    action.resource.startsWith("d1/") &&
+    action.resourceName !== undefined &&
+    action.resourceName !== ""
+      ? `d1/${action.resourceName}`
+      : action.resource
+  const resource = displayResource === undefined || displayResource === "" ? undefined : cloudflareResourceText(displayResource)
+  const unverifiedZone = action.zone !== undefined && action.unknown?.includes("zone") === true
+  const item =
+    action.object !== undefined && action.object !== ""
+      ? `object ${shownName(action.object)}`
+      : action.key !== undefined && action.key !== ""
+        ? `key ${shownName(action.key)}`
+        : undefined
+  const qualifiers = [
+    ...(item === undefined ? [] : [item]),
+    ...(action.zone === undefined ? [] : [unverifiedZone ? `${action.zone}, unverified` : action.zone]),
+  ]
   const where =
     resource !== undefined
-      ? action.zone === undefined
+      ? qualifiers.length === 0
         ? resource
-        : `${resource} (${action.zone})`
+        : `${resource} (${qualifiers.join(", ")})`
       : action.zone !== undefined
-        ? `zone ${action.zone}`
+        ? unverifiedZone
+          ? `unverified zone ${action.zone}`
+          : `zone ${action.zone}`
         : action.account !== undefined
           ? `account ${action.account}`
           : ""
@@ -450,7 +767,8 @@ export const cloudflareIntentSummary = (intent: CloudflareIntent): string => {
   const asked = intent.actions.filter((a) => a.mode === "ask")
   const [first, ...rest] = asked.length > 0 ? asked : intent.actions
   if (first === undefined) return `${intent.request.operationId} ${intent.request.url}`
-  const line = cloudflareActionWhere(first)
+  const d1Name = asked.length === 1 && first.resource?.startsWith("d1/") === true ? cloudflareD1NameOf(intent) : undefined
+  const line = cloudflareActionWhere(d1Name === undefined ? first : { ...first, resourceName: d1Name })
   return rest.length === 0 ? line : `${line} (+${rest.length} more)`
 }
 

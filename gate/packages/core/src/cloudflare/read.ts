@@ -72,6 +72,8 @@ export type CloudflareCode =
   | "multipart"
   /** A GraphQL document that does not parse, has no operation, or holds a mutation or subscription. */
   | "graphql"
+  /** A streamed body where the gate takes none, or without its SHA-256 (§7.8). */
+  | "streamed"
   /** More records by id than the gate looks up for one call (§8.4). */
   | "too-many-lookups"
 
@@ -100,7 +102,10 @@ export const caught = <A>(f: () => A): Result.Result<A, Unclassified> => {
 }
 
 /** What the classifier reads of an authorize call. */
-export type CloudflareCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated">
+export type CloudflareCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_streamed" | "body_preview_limit"
+>
 
 // ---------------------------------------------------------------- headers
 
@@ -253,12 +258,21 @@ const undocumentedBodies: Readonly<Record<string, Pick<CloudflareOperation, "req
 
 /**
  * Operations whose JSON body is a model's input, read with no member check.
- * Each Workers AI model takes its own inputs, and the OpenAPI lists the union
- * of some models' inputs only (Clef's `state` and `questions` are missing).
- * The action and the target come from the path, and no member changes them
- * (C388).
+ * Each Workers AI model and OpenAI/Anthropic-compatible endpoint takes model-
+ * or SDK-specific parameters that Cloudflare's OpenAPI omits (such as `tools`,
+ * `response_format`, `reasoning_effort`, or model-specific inputs like Clef's
+ * `state` and `questions`). For `/ai/run/{model}`, the target comes from the
+ * path (C388); for `/ai/v1/*`, `aiBodyModel` still reads and validates
+ * `body.model` (including case-variant rejection) and fails closed on cut,
+ * missing, or invalid models.
  */
-const modelInputBodies: ReadonlySet<string> = new Set(["workers-ai-post-run-model"])
+const modelInputBodies: ReadonlySet<string> = new Set([
+  "workers-ai-post-run-model",
+  "workers-ai-post-openai-chat",
+  "workers-ai-post-openai-embeddings",
+  "workers-ai-post-anthropic-messages",
+  "workers-ai-post-openai-response",
+])
 
 const readBody = (call: CloudflareCall, op: CloudflareOperation, headers: ReadonlyMap<string, string>): CloudflareBody => {
   const bytes = authorizeRequestBody(call)
@@ -439,6 +453,7 @@ export interface CloudflareRequest {
 export const readRequest = (call: CloudflareCall): CloudflareRequest => {
   const { host, path, query } = parseCallUrl(call.url)
   if (host !== cloudflareHost) refuse("host", `${host} is not api.cloudflare.com`)
+  if (call.body_streamed === true) refuse("streamed", "a streamed body on api.cloudflare.com")
   const matched = matchCloudflarePath(call.method, path)
   if (Result.isFailure(matched)) throw new CloudflareRefusal(matched.failure.code, matched.failure.message)
   const match = matched.success

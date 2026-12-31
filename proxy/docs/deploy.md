@@ -66,23 +66,25 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_VAULT_PLAINTEXT` | unset | `private-network` allows a plain-HTTP vault listener on a non-loopback address, for a reverse proxy on a compose network; it still answers only private peers |
 | `SCRO_PROXY_MAX_WINDOW` | `168h` | longest unlock window; the vault page starts its unlock and Extend at 24 h, or at the cap below it |
 | `SCRO_PROXY_MAX_TOKEN_TTL` | `720h` | longest machine token lifetime, when you add a machine or renew its token |
-| `SCRO_PROXY_TOKEN_SET_CREDENTIALS` | `on` | `off` refuses `token.set_credentials`, `credential.set_tokens` and a `credential.add` that names tokens, so a machine's credentials stay as they are and adding a key means a new token; any value other than `on` or `off` stops `serve` (D135) |
+| `SCRO_PROXY_TOKEN_SET_CREDENTIALS` | `on` | `off` refuses `token.set_credentials`, `credential.set_tokens` and a `credential.add` or `credential.add_many` that names tokens, so a machine's credentials stay as they are and adding a key means a new token; any value other than `on` or `off` stops `serve` (D135) |
 | `SCRO_PROXY_PASSKEY_OFFERS` | `off` | `on` takes passkey offers on the vault listener: whoever reaches it can offer a passkey that approves only, which one tap on the vault page adds (`docs/design/ui-merge.md` §8). For the canary box only; **a production deployment never sets it**. With `on`, `serve` logs a warning at start and `GET /v1/status` reports `passkey_offers: true`, which the vault page shows. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_BREACH_CANARIES` | `off` | `on` enables calibrated CONNECT anomaly incidents, opt-in breach-detection canaries, `GET /v1/canaries`, `/v1/forwarder/canary-*`, and the Vault page's Breach detection and Security incidents UI. When `off` (the default), `serve` creates no `canary-meta.key`, `canaries.json`, or `security-incidents.json`, returns `404 breach_canaries_disabled` on canary routes and signed actions, returns `200 {"events":[]}` on `GET /v1/canary-events`, and hides canary UI. Authenticated `GET /v1/status` reports `breach_canaries_enabled`. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_GATE_TIMEOUT` | `120s` | how long the proxy waits for an authorize answer or an agent host answer |
+| `SCRO_PROXY_BODY_PREVIEW_LIMIT` | `64KiB` (`1MiB` for `github`, `azure` and `ssbroker`) | proxy-wide default request-body preview cap sent on `/v1/authorize`, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Keeps `github`, `azure` and `ssbroker` at `max(value, 1MiB)` unless overridden per gate (C-configurable-body-preview-cap) |
 | `SCRO_PROXY_GATE_URL` | unset | the gate process's base URL, the one gate process every gate runs in; `http` only for loopback, private or single-label hosts, or a name under `.internal`, such as `gate.railway.internal`. Unset: no gate process, and a request that would use a credential with a gate gets `503` |
 | `SCRO_PROXY_SEAM_SECRET` | unset | The seam secret, at least 32 bytes. Set exactly one seam secret source with `SCRO_PROXY_GATE_URL`. |
 | `SCRO_PROXY_SEAM_SECRET_FILE` | unset | Absolute path to a regular mode-`0600` file containing the seam secret. See [Read the seam secret from a file](#read-the-seam-secret-from-a-file). |
 | `SCRO_PROXY_AGENT_HOST` | unset | the agent host, e.g. `scro.agent`: the host agents use to reach the gate process's `/v1/agent/` endpoints; only with `SCRO_PROXY_GATE_URL` |
-| `SCRO_PROXY_GATES_FILE` | unset | absolute path to an env-style file holding the `SCRO_PROXY_GATE_*` fetch lists below; mutually exclusive with `SCRO_PROXY_GATE_*` in the environment. `SIGHUP` reloads it live without restarting the proxy process, keeping the previous lists if the file does not parse (C484) |
-| `SCRO_PROXY_GATE_{ID}_FETCH_PATHS` | empty (`hetzner`: `/v1/servers/*`; `route`: `/api/v2/device/*,/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`; a value you set replaces them all; `azure`: the lookups its decisions need; never set for `slack`) | path globs the gate `{ID}` may `GET` through fetch; for `aws` each is `{service model}:{glob}`, such as `bedrock:/logging/modelinvocations` |
+| `SCRO_PROXY_GATES_FILE` | unset | absolute path to an env-style file holding the `SCRO_PROXY_GATE_*` per-gate settings below (fetch lists and body preview limits); mutually exclusive with `SCRO_PROXY_GATE_*` in the environment. `SIGHUP` reloads it live without restarting the proxy process, keeping the previous settings if the file does not parse (C484) |
+| `SCRO_PROXY_GATE_{ID}_FETCH_PATHS` | empty (`hetzner`: `/v1/servers/*`; `polar`: the single items in `polar.DefaultFetchPaths`; `route`: `/api/v2/device/*,/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`; a value you set replaces them all; `azure`: the lookups its decisions need; never set for `slack`) | path globs the gate `{ID}` may `GET` through fetch; for `aws` each is `{service model}:{glob}`, such as `bedrock:/logging/modelinvocations` |
 | `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES` | empty | SHA-256 of each GraphQL query the gate `{ID}` may `POST` through fetch; never set for `aws` or `slack` |
 | `SCRO_PROXY_GATE_AWS_FETCH_OPERATIONS` | empty | AWS operations the gate `aws` may name in an operation fetch, as `{service model}:{Operation}`, such as `iam:GetRole`; a `Get`, `List` or `Describe` read off the never-fetch list, or `serve` stops |
 | `SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES` | empty | S3 subresources the gate `aws` may `GET` through fetch, of `acl`, `policy`, `policyStatus`, `publicAccessBlock` and `ownershipControls` |
 | `SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE` | `60` | fetch budget: fetch `GET`s, and for `aws` operation fetches too, the gate `{ID}` may make in a burst, refilled at this many a minute; integer ≥ 1. Past it, fetch answers `429` |
+| `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` (C-configurable-body-preview-cap) |
 
-`{ID}` is a gate id in uppercase, e.g. `GITHUB`, and must be a gate some
-preset names; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
+`{ID}` is a gate id in uppercase, e.g. `GITHUB` or `LLM`, and must be a gate some
+preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
 `_SECRET`, `_AGENT_HOST` and `_DASHBOARD_URL` are no longer read and stop
 `serve` with an error that names what to set instead.
 
@@ -311,8 +313,8 @@ it.
 An agent nobody watches asks as any other agent does.
 
 - The gate process notifies the approver device by Web Push, and by ntfy when
-  `SCRO_GATE_NTFY_URL` is set, at most once a minute per machine name (gate D112,
-  D238). Anyone who knows an ntfy topic can read it and post to it, so an
+  `SCRO_GATE_NTFY_URL` is set, at most twice a minute per machine name (gate D112,
+  D238, C-approval-notice-deadline). Anyone who knows an ntfy topic can read it and post to it, so an
   "all clear" there means nothing; `SCRO_GATE_NTFY_TOKEN` sends an access
   token with each post, for a server that lets only that token post.
 - On GitHub the request holds 90 s, then fails with the approval id. The

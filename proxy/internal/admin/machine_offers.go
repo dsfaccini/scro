@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -568,6 +569,7 @@ func (h *Handler) machineOfferDelete(w http.ResponseWriter, r *http.Request) {
 	o.state = machineOfferEnded
 	o.decidedAt = now
 	h.machineOffers.mu.Unlock()
+	h.o.Counters.MachineOffer(counters.MachineOfferDismissed)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -700,6 +702,7 @@ func (h *Handler) admitMachineOffer(offerID []byte, tok store.Token) {
 	h.machineOffers.mu.Lock()
 	defer h.machineOffers.mu.Unlock()
 	if o, ok := h.machineOffers.offers[idKey]; ok && o.state == machineOfferWaiting {
+		h.o.Counters.MachineOffer(counters.MachineOfferAccepted)
 		o.state = machineOfferAdmitted
 		o.decidedAt = now
 		o.admittedTokenID = tok.ID

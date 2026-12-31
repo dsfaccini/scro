@@ -970,6 +970,34 @@
           "path": "/**"
         },
         {
+          "host": "speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
           "host": "storage.googleapis.com",
           "methods": [
             "*"
@@ -1014,6 +1042,22 @@
         },
         {
           "host": "aiplatform.eu.rep.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
           "scheme": "google_oauth"
         },
         {
@@ -1078,6 +1122,34 @@
             "path": "/**"
           },
           {
+            "host": "speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
             "host": "storage.googleapis.com",
             "methods": [
               "*"
@@ -1122,6 +1194,22 @@
           },
           {
             "host": "aiplatform.eu.rep.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
             "scheme": "google_oauth"
           },
           {
@@ -1187,6 +1275,41 @@
             "path": "/**"
           },
           {
+            "host": "speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-east5-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "europe-west4-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
             "host": "storage.googleapis.com",
             "methods": [
               "*"
@@ -1238,6 +1361,195 @@
             "scheme": "google_oauth"
           },
           {
+            "host": "speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-east5-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "europe-west4-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "storage.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "iam.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "cloudresourcemanager.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "oauth2.googleapis.com",
+            "scheme": "google_oauth"
+          }
+        ]
+      },
+      {
+        "values": {
+          "l": [
+            "us-central1",
+            "us",
+            "eu"
+          ]
+        },
+        "services": null,
+        "allow": [
+          {
+            "host": "aiplatform.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-central1-aiplatform.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-aiplatform.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-aiplatform.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "aiplatform.us.rep.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "aiplatform.eu.rep.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "storage.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "iam.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "cloudresourcemanager.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "oauth2.googleapis.com",
+            "methods": [
+              "POST"
+            ],
+            "path": "/token"
+          }
+        ],
+        "deny": [],
+        "inject": [
+          {
+            "host": "aiplatform.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-central1-aiplatform.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-aiplatform.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-aiplatform.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "aiplatform.us.rep.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "aiplatform.eu.rep.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
             "host": "storage.googleapis.com",
             "scheme": "google_oauth"
           },
@@ -1275,6 +1587,27 @@
           },
           {
             "host": "aiplatform.eu.rep.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
             "methods": [
               "*"
             ],
@@ -1321,6 +1654,18 @@
           },
           {
             "host": "aiplatform.eu.rep.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
             "scheme": "google_oauth"
           },
           {
@@ -1399,6 +1744,65 @@
             "scheme": "google_oauth"
           }
         ]
+      },
+      {
+        "values": {
+          "l": [
+            "us-central1"
+          ]
+        },
+        "services": [
+          "speech"
+        ],
+        "allow": [
+          {
+            "host": "speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
+            "methods": [
+              "*"
+            ],
+            "path": "/**"
+          }
+        ],
+        "deny": [],
+        "inject": [
+          {
+            "host": "speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "eu-speech.googleapis.com",
+            "scheme": "google_oauth"
+          },
+          {
+            "host": "us-central1-speech.googleapis.com",
+            "scheme": "google_oauth"
+          }
+        ]
       }
     ],
     "param_values": [
@@ -1430,9 +1834,23 @@
       },
       {
         "hosts": [
+          "speech.googleapis.com",
+          "us-speech.googleapis.com",
+          "eu-speech.googleapis.com",
+          "us-central1-speech.googleapis.com"
+        ],
+        "values": {
+          "l": [
+            "us-central1"
+          ]
+        }
+      },
+      {
+        "hosts": [
           "x-aiplatform.googleapis.com",
           "us-central1-aiplatform.mtls.googleapis.com",
-          "aiplatform.example.com"
+          "aiplatform.example.com",
+          "x-speech.googleapis.com"
         ],
         "values": {}
       }

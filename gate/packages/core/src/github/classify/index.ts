@@ -228,4 +228,9 @@ export { ClassifyError } from "./error"
 export { ChatopsCommands } from "./chatops"
 export { parseStrictJson, parseStrictJsonText, StrictJsonError } from "./json"
 export { canonicalize, type CanonicalRequest, githubHosts } from "./canonical"
-export { githubRetryRequest } from "./git"
+export { githubRetryRequest } from "./retry"
+export {
+  matchPublicReleaseAssetRequest,
+  type PublicReleaseAssetRoute,
+  releaseAssetsHost,
+} from "./public-release"

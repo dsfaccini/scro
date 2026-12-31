@@ -14,9 +14,13 @@
  *   starting `scro: `.
  * - The flow's `409`, `429` and `5xx` answer `403`: Wrangler retries `5xx`,
  *   `429` and timeouts, and a retry would open a second approval.
+ *
+ * On an R2 S3 host the client is an S3 SDK, so the same lines go out in S3's
+ * XML error (§7.8), as the AWS gate writes it.
  */
 import { type DeniedRequest, type DenyReason, type DenyShape, revealInvisible, type Unclassified } from "@scro/core"
-import { type CloudflareCallAction, cloudflareActionWhere, type CloudflareDecision } from "@scro/core/cloudflare"
+import { type CloudflareCallAction, cloudflareActionWhere, type CloudflareDecision, isR2S3Url } from "@scro/core/cloudflare"
+import { templateDeny } from "../aws/answers"
 
 /** The error code of every scro deny on `api.cloudflare.com` but an ask refusal. */
 export const cloudflareDeniedCode = 9403
@@ -71,12 +75,21 @@ const pendingApproval = (documentationUrl: string): string | undefined => {
 
 /** The gate module's `denyAnswer`. */
 export const cloudflareDenyAnswer = (
-  _request: DeniedRequest,
+  request: DeniedRequest,
   deny: DenyReason & { readonly documentationUrl: string; readonly origin: string; readonly pendingApproval: boolean },
 ): DenyShape => {
   const approval = deny.pendingApproval ? pendingApproval(deny.documentationUrl) : undefined
   const [first = "", ...rest] = deny.message.split("\n").filter((line) => line.trim() !== "")
   const message = approval === undefined ? first : `${first} (approval ${approval}); run scro approval wait ${approval}, then send the request again`
+  if (isR2S3Url(request.url)) {
+    return templateDeny({
+      template: { protocol: "rest-xml" },
+      requestId: request.requestId,
+      status: cloudflareStatus(deny.status),
+      message: [message, ...rest].join("\n"),
+      pendingApproval: approval !== undefined,
+    })
+  }
   return {
     decision: "deny",
     status: cloudflareStatus(deny.status),

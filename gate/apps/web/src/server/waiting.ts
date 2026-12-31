@@ -21,7 +21,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { type Entry, orderWaiting, type PushWaiting, type TokenStage, type WaitingItem, type WaitingSource, waitingId } from "../lib/waiting-api"
 import { GrantBundles } from "./bundles/store"
 import { FrozenBranches } from "./github/frozen-branches"
-import type { ProxyNotice } from "./proxy-notices"
+import { batchPreset, type ProxyNotice } from "./proxy-notices"
 import { listedNotices, ProxyReads } from "./proxy-reads"
 import type { TokenExpiry } from "./proxy-token-expiries"
 import type { VaultState } from "./proxy-vault-state"
@@ -155,6 +155,7 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           at: expiresAt - offerLifetimeMillis,
           offerId: notice.id,
           title: notice.title,
+          batch: notice.preset === batchPreset,
           sender: notice.token_label === "" ? notice.agent_id : notice.token_label,
           code: notice.code,
           expiresAt,
@@ -180,6 +181,8 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           requestId: notice.id,
           title: notice.title,
           names: notice.names === true,
+          ...(notice.rules === true ? { rules: true } : {}),
+          ...(notice.delete === true ? { delete: true } : {}),
           expiresAt,
         })
       }
@@ -282,6 +285,9 @@ export const waitingSummary = Effect.gen(function* () {
     }
     for (const a of yield* bundlesOpt.value.listPendingActivations) {
       if (a.deadline > now) bundleWaiting.push({ kind: "bundle_activate", id: waitingId.bundleActivate(a.id), agentId: a.agentId, at: a.createdAt })
+    }
+    for (const r of yield* bundlesOpt.value.listPendingRemovals) {
+      if (r.deadline > now) bundleWaiting.push({ kind: "bundle_remove", id: waitingId.bundleRemove(r.id), agentId: r.agentId, at: r.createdAt })
     }
   }
   const entries = orderWaiting<Entry>(

@@ -27,7 +27,14 @@
  */
 import { Effect, Result, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { type AuthorizeRequest, Signing } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  bodyPreviewLimitOf,
+  CredentialStamp,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+  Signing,
+} from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson, parseStrictJsonText } from "../github/classify/json"
@@ -51,7 +58,7 @@ import {
   revealInvisible,
 } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText, renderBounds } from "../render-model"
+import { boundText, renderBounds } from "../render-model"
 import { type Unshown, truncatedAndUnshownFacts, wholeBody } from "../unshown"
 import { type AwsActionName, awsActions } from "./actions"
 import {
@@ -95,8 +102,16 @@ export const AwsIntentAction = Schema.Struct({
 })
 export type AwsIntentAction = typeof AwsIntentAction.Type
 
-/** The credential the request goes out with, and the account the credential map gives it; absent when it gives none. */
-export const AwsIntentCredential = Schema.Struct({ id: Schema.NonEmptyString, account: Schema.optionalKey(AccountId) })
+/**
+ * The credential the request goes out with, the account the credential map
+ * gives it, absent when it gives none, and the credential stamp of its key
+ * pair, absent on an intent from before grants kept the key.
+ */
+export const AwsIntentCredential = Schema.Struct({
+  id: Schema.NonEmptyString,
+  account: Schema.optionalKey(AccountId),
+  stamp: Schema.optionalKey(CredentialStamp),
+})
 export type AwsIntentCredential = typeof AwsIntentCredential.Type
 
 const awsRequestFields = {
@@ -190,38 +205,45 @@ export const awsRetryRequest = (call: ReadableCall): RetryRequest | undefined =>
 
 // ---------------------------------------------------------------- findings and loophole warnings
 
+const capitalize = (text: string): string => (text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}`)
+
 /** A finding as the approval shows it. */
-export const findingText = (finding: AwsFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: AwsFinding,
+  previewLimit: number = bodyPreviewLimitOf("aws"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "other-account":
-      return { label: "Another account", text: `${finding.where} names account ${finding.account}, not the credential's` }
+      return { label: "Another account", text: capitalize(`${finding.where} names account ${finding.account}, not the credential's`) }
     case "any-principal":
-      return { label: "Any principal", text: `${finding.where} allows any principal (*), or every principal but those it names` }
+      return { label: "Any principal", text: capitalize(`${finding.where} allows any principal (*), or every principal but those it names`) }
     case "unread-document":
-      return { label: "Unread policy document", text: `scro could not read the policy document in ${finding.where}, so it may name anyone` }
+      return { label: "Unread policy document", text: `The policy document in ${finding.where} could not be read by scro, so it may name anyone` }
     case "no-bucket-owner":
-      return { label: "No bucket owner", text: `bucket ${quoteSuppliedText(finding.bucket)} (${finding.where}) has no expected owner, so it may be any account's` }
+      return { label: "No bucket owner", text: `Bucket ${quoteSuppliedText(finding.bucket)} (${finding.where}) has no expected owner, so it may be any account's` }
     case "named-grantee":
-      return { label: "Named grantee", text: `${finding.where} grants to ${quoteSuppliedText(finding.grantee)}, which scro cannot map to an account` }
+      return { label: "Named grantee", text: capitalize(`${finding.where} grants to ${quoteSuppliedText(finding.grantee)}, which scro cannot map to an account`) }
     case "public-grant":
-      return { label: "Public grant", text: `${finding.where} grants to ${quoteSuppliedText(finding.grantee)}` }
+      return { label: "Public grant", text: capitalize(`${finding.where} grants to ${quoteSuppliedText(finding.grantee)}`) }
     case "public-document":
-      return { label: "Public document", text: `${finding.where} shares the document with All accounts` }
+      return { label: "Public document", text: capitalize(`${finding.where} shares the document with All accounts`) }
     case "public-access-block-off":
-      return { label: "Public access block off", text: `the request turns off ${finding.flags.join(", ")}` }
+      return { label: "Public access block off", text: `The request turns off ${finding.flags.join(", ")}` }
     case "body-may-name-s3-object":
-      return { label: "Body may name an S3 object", text: `${finding.where} may name an S3 object, which the model reads with this credential` }
-    case "body-not-read":
-      return { label: "Body not read", text: "the body is longer than the 64 KiB scro reads, so an S3 object it names past the cut is unseen" }
+      return { label: "Body may name an S3 object", text: capitalize(`${finding.where} may name an S3 object, which the model reads with this credential`) }
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
+      return { label: "Body not read", text: `The body is longer than the ${cap} scro reads, so an S3 object it names past the cut is unseen` }
+    }
     case "body-not-json":
-      return { label: "Body not JSON", text: `${finding.where} is not strict JSON, so scro cannot see whether it names an S3 object` }
+      return { label: "Body not JSON", text: capitalize(`${finding.where} is not strict JSON, so scro cannot see whether it names an S3 object`) }
     case "bypasses-governance":
       return {
         label: "Bypasses governance retention",
-        text: "the request also deletes, or shortens the retention of, an object version under governance retention",
+        text: "The request also deletes, or shortens the retention of, an object version under governance retention",
       }
     case "may-replace-object":
-      return { label: "May replace an object", text: `the put has no If-None-Match: *, so it replaces any object at ${quoteSuppliedText(`s3://${finding.bucket}/${finding.key}`)}` }
+      return { label: "May replace an object", text: `The put has no If-None-Match: *, so it replaces any object at ${quoteSuppliedText(`s3://${finding.bucket}/${finding.key}`)}` }
     case "llm-high-risk-tool":
       return {
         label: "High-risk model tools",
@@ -237,28 +259,28 @@ export const findingText = (finding: AwsFinding): { readonly label: string; read
             : ` port ${finding.fromPort}`
       return {
         label: "Public ingress",
-        text: `${finding.where} allows ${finding.cidr}${proto}${ports}`,
+        text: capitalize(`${finding.where} allows ${finding.cidr}${proto}${ports}`),
       }
     }
     case "user-data-present":
       return {
         label: "UserData present",
-        text: `${finding.where} carries ${finding.bytes} bytes of UserData (not shown)`,
+        text: capitalize(`${finding.where} carries ${finding.bytes} bytes of UserData (not shown)`),
       }
     case "delete-on-termination":
       return {
         label: "DeleteOnTermination",
-        text: `${finding.where} sets DeleteOnTermination=${finding.enabled}`,
+        text: capitalize(`${finding.where} sets DeleteOnTermination=${finding.enabled}`),
       }
     case "imds-v1-allowed":
       return {
         label: "IMDSv1 allowed",
-        text: `${finding.where} sets HttpTokens=optional, allowing IMDSv1`,
+        text: capitalize(`${finding.where} sets HttpTokens=optional, allowing IMDSv1`),
       }
     case "public-ami-or-snapshot":
       return {
         label: "Public AMI or snapshot",
-        text: `${finding.where} grants public AMI or snapshot access, or disables public access block`,
+        text: capitalize(`${finding.where} grants public AMI or snapshot access, or disables public access block`),
       }
   }
 }
@@ -555,10 +577,6 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
     const hidesBody = call.body_streamed === true || read.success.opaqueBody === true
     const allFindings = [...classification.findings, ...llmFindings]
     const omitted = hidesBody && unshown !== wholeBody ? (unshown.length === 0 ? wholeBody : ["Body", ...unshown]) : unshown
-    const loopholes = triggeredLoopholes(
-      decision.actions.map((d) => d.action.action),
-      allFindings,
-    )
     const facts: ReadonlyArray<IntentFact> = [
       {
         key: "aws:iam-actions",
@@ -567,12 +585,8 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
         code: true,
       },
       ...allFindings.map((finding, i): IntentFact => {
-        const { label, text } = findingText(finding)
+        const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
         return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-      }),
-      ...loopholes.flatMap((action): ReadonlyArray<IntentFact> => {
-        const loophole = awsActions[action].loophole
-        return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
       }),
       ...members,
       ...truncatedAndUnshownFacts(omitted, truncated, truncatedBound, policyRedacted, visibility),
@@ -700,7 +714,7 @@ export const awsIntentMatchesCredential = (intent: AwsIntent, credential: AwsInt
 export const awsUnapprovable = (credential: AwsIntentCredential, mapped: string | undefined): string | undefined => {
   const { id } = credential
   if (credential.account !== undefined) return undefined
-  if (mapped === undefined) return `the policy maps ${id} to no account, so no approval can let it through\nMap ${id} to its account on the policy page.`
+  if (mapped === undefined) return `the policy maps ${id} to no account, so no approval can let it through\nPropose its account: a MapCredential edit with scro policy propose --gate aws. The person can also map it on the policy page.`
   return `scro has not confirmed that ${id} is in account ${mapped}, so no approval can let it through\nIts account check failed or has not run for this key pair; scro checks again on a later call.`
 }
 
@@ -728,7 +742,7 @@ export const awsIntentCallAction = (intent: AwsIntent, index: number): AwsCallAc
       where: "",
     }
   }
-  const { account } = intent.credential
+  const { account, id, stamp } = intent.credential
   return {
     action: action.action,
     ...(action.operation === undefined ? {} : { operation: action.operation }),
@@ -740,6 +754,7 @@ export const awsIntentCallAction = (intent: AwsIntent, index: number): AwsCallAc
       operation: intent.request.operation,
       region: signing.region,
       ...(account === undefined ? {} : { credentialAccount: account }),
+      ...(account === undefined || stamp === undefined ? {} : { credentialKey: { id, stamp } }),
     },
   }
 }

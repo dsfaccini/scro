@@ -1,13 +1,17 @@
-import { defaultPolicy, diffChatops } from "@scro/core/github"
+import { defaultPolicy, diffChatops, discoverChatops } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
 import { Result } from "effect"
 import {
+  addChatopsWordRepo,
   alwaysAllowHref,
+  applyDiscoveryFinding,
   botCommandFromSearch,
   botCommandOf,
   botCommandRule,
   editDraft,
   mapCredential,
+  removeChatopsWordRepo,
+  setGrantDurations,
   setReadCredential,
   unmapCredential,
 } from "./draft"
@@ -36,6 +40,23 @@ describe("credential map edits", () => {
   })
 })
 
+describe("C-policy-grant-durations: the durations typed on the policy page", () => {
+  it("sorts them, keeps each once, and offers the defaults again when empty", () => {
+    const set = Result.getOrThrow(setGrantDurations(acme, "2 h, 30 min, 120m, 1 h 30 min"))
+    assert.deepStrictEqual(set.grantDurations, [30, 90, 120])
+    assert.isFalse("grantDurations" in Result.getOrThrow(setGrantDurations(set, " ")))
+    assert.isFalse("grantDurations" in Result.getOrThrow(setGrantDurations(set, "15 min, 1 h, 4 h, 8 h, 24 h")))
+  })
+
+  it("refuses a time without a unit, over 24 h, or past eight times", () => {
+    assert.deepStrictEqual(setGrantDurations(acme, "15, 60"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "1.5, 30 min"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "30 min,"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "25 h"), Result.fail("At most 24 h."))
+    assert.isTrue(Result.isFailure(setGrantDurations(acme, "1m,2m,3m,4m,5m,6m,7m,8m,9m")))
+  })
+})
+
 describe("C187: a chatops command's match", () => {
   it("C211: the policy page's SetChatopsMatch sets word in place, anywhere drops the field, and no change is refused", () => {
     const index = acme.chatops.findIndex((c) => c.command === "/lgtm")
@@ -46,6 +67,38 @@ describe("C187: a chatops command's match", () => {
     assert.deepStrictEqual(back, acme)
     assert.deepStrictEqual(editDraft(acme, { _tag: "SetChatopsMatch", command: "/lgtm", match: "anywhere" }), Result.fail("chatops command /lgtm already matches anywhere"))
     assert.deepStrictEqual(editDraft(acme, { _tag: "SetChatopsMatch", command: "/ship", match: "word" }), Result.fail("chatops command /ship is not in the policy"))
+  })
+
+  it("C-chatops-word-repos: adds and removes per-repo whole-word scope and tightens only that repo on discovery", () => {
+    const one = Result.getOrThrow(addChatopsWordRepo(acme, "/deploy", " Acme/Docs "))
+    assert.deepStrictEqual(one.chatops.find((c) => c.command === "/deploy"), {
+      command: "/deploy",
+      action: "deployment.create",
+      wordRepos: ["acme/docs"],
+    })
+    assert.isTrue(Result.isFailure(addChatopsWordRepo(one, "/deploy", "acme/docs")))
+    assert.isTrue(Result.isFailure(addChatopsWordRepo(one, "/deploy", "acme/*")))
+
+    const two = Result.getOrThrow(addChatopsWordRepo(one, "/deploy", "acme/api"))
+    assert.deepStrictEqual(two.chatops.find((c) => c.command === "/deploy")?.wordRepos, ["acme/api", "acme/docs"])
+
+    const [finding] = discoverChatops("acme/docs", [
+      {
+        path: ".github/workflows/deploy.yml",
+        text: "on: { issue_comment: { types: [created] } }\njobs: { a: { if: \"contains(github.event.comment.body, '/deploy')\" } }",
+      },
+    ])
+    assert.isDefined(finding)
+    if (finding === undefined) return
+    // Tightening from discovery removes only acme/docs, keeping acme/api scoped.
+    const tightened = applyDiscoveryFinding(two, finding, "acme/docs")
+    assert.isDefined(tightened)
+    assert.deepStrictEqual(tightened?.chatops.find((c) => c.command === "/deploy")?.wordRepos, ["acme/api"])
+    // In a non-scoped repo, /deploy already matches anywhere so the finding is already covered.
+    assert.isUndefined(applyDiscoveryFinding(two, finding, "acme/other"))
+
+    const cleared = Result.getOrThrow(removeChatopsWordRepo(one, "/deploy", "acme/docs"))
+    assert.deepStrictEqual(cleared, acme)
   })
 })
 

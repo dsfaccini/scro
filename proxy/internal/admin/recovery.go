@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -22,7 +23,11 @@ func (h *Handler) changeRecoveryRole(a parsedAction, target []byte, req *actionR
 			return nil, conflict("recovery_role_pending", "a change to this passkey's recovery role is already waiting")
 		}
 	}
-	return h.startSecurityChange(a, req, signer, target, nil, nil)
+	resp, err := h.startSecurityChange(a, req, signer, target, nil, nil)
+	if err == nil && a.kind == KindRecoveryEnable {
+		h.o.Counters.RecoveryRole(counters.RecoveryStarted)
+	}
+	return resp, err
 }
 
 func recoveryRoleTarget(st store.State, kind string, target []byte) (store.Passkey, error) {

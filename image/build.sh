@@ -33,10 +33,33 @@ install -D -m 0755 /in/claim-relay "$ROOT/usr/local/bin/claim-relay"
 install -D -m 0755 /in/caddy "$ROOT/usr/local/bin/caddy"
 install -D -m 0755 /bin/busybox "$ROOT/usr/local/sbin/busybox"
 install -D -m 0755 /build/rootfs-overlay/sbin/scro-init "$ROOT/sbin/scro-init"
+install -D -m 0644 /build/rootfs-overlay/etc/scro/amd-milan-asvk.der "$ROOT/etc/scro/amd-milan-asvk.der"
+install -D -m 0644 /build/rootfs-overlay/etc/scro/amd-milan-ark.der "$ROOT/etc/scro/amd-milan-ark.der"
 install -D -m 0644 /in/proxy-gate.env "$ROOT/etc/scro/proxy-gate.env"
 printf '%s\n' "$RELEASE" > "$ROOT/etc/scro-release"
 grep -q '^scro-proxy:' "$ROOT/etc/passwd" || echo 'scro-proxy:x:65532:65532::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
 grep -q '^scro-proxy:' "$ROOT/etc/group" || echo 'scro-proxy:x:65532:' >> "$ROOT/etc/group"
+# Use 65533 for scro-caddy and 65531 for scro-relay (avoiding Debian nobody/nogroup at 65534).
+grep -q '^scro-caddy:' "$ROOT/etc/passwd" || echo 'scro-caddy:x:65533:65533::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
+grep -q '^scro-caddy:' "$ROOT/etc/group" || echo 'scro-caddy:x:65533:' >> "$ROOT/etc/group"
+grep -q '^scro-relay:' "$ROOT/etc/passwd" || echo 'scro-relay:x:65531:65531::/nonexistent:/usr/sbin/nologin' >> "$ROOT/etc/passwd"
+grep -q '^scro-relay:' "$ROOT/etc/group" || echo 'scro-relay:x:65531:' >> "$ROOT/etc/group"
+for pair in scro-proxy:65532 scro-caddy:65533 scro-relay:65531; do
+  acct=${pair%%:*}
+  id=${pair##*:}
+  if awk -F: -v a="$acct" -v u="$id" '$3==u && $1!=a { found=1 } END { exit !found }' "$ROOT/etc/passwd"; then
+    echo "build.sh: UID $id collides with another account in /etc/passwd" >&2
+    exit 1
+  fi
+  if awk -F: -v a="$acct" -v g="$id" '$3==g && $1!=a { found=1 } END { exit !found }' "$ROOT/etc/group"; then
+    echo "build.sh: GID $id collides with another group in /etc/group" >&2
+    exit 1
+  fi
+done
+if [ ! -x "$ROOT/usr/bin/setpriv" ]; then
+  echo "build.sh: /usr/bin/setpriv missing from rootfs" >&2
+  exit 1
+fi
 # No package manager and no way to log in.
 rm -rf "$ROOT"/usr/bin/apt* "$ROOT"/usr/bin/dpkg* "$ROOT/usr/lib/apt" "$ROOT/var/lib/apt" "$ROOT/var/lib/dpkg" \
   "$ROOT/var/cache/apt" "$ROOT/etc/apt" "$ROOT/usr/share/doc" "$ROOT/usr/share/man" \
@@ -63,7 +86,7 @@ INITRD="$WORK/initrd"
 mkdir -p "$INITRD"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules/"$KVER"}
 cp /bin/busybox "$INITRD/bin/busybox"
 for cmd in sh ip udhcpc awk grep cut cat echo sleep mkdir mount umount modprobe basename readlink head \
-  switch_root blockdev cp rm sync chmod wc; do
+  switch_root blockdev cp dd rm sync chmod wc; do
   ln -s busybox "$INITRD/bin/$cmd"
 done
 copy_bin() {
@@ -83,7 +106,7 @@ install -D -m 0644 /usr/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0 \
   "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0.0.0"
 ln -s libtss2-tcti-device.so.0.0.0 "$INITRD/lib/x86_64-linux-gnu/libtss2-tcti-device.so.0"
 for tcmd in tpm2_createprimary tpm2_createpolicy tpm2_create tpm2_load \
-  tpm2_startauthsession tpm2_policypcr tpm2_unseal tpm2_flushcontext tpm2_pcrread; do
+  tpm2_startauthsession tpm2_policypcr tpm2_unseal tpm2_flushcontext tpm2_pcrread tpm2_pcrextend; do
   ln -s tpm2 "$INITRD/sbin/$tcmd"
 done
 install -D -m 0755 /lib64/ld-linux-x86-64.so.2 "$INITRD/lib64/ld-linux-x86-64.so.2"
@@ -96,8 +119,10 @@ copy_mod() {
   install -D -m 0644 "$path" "$INITRD/lib/modules/$KVER/$rel"
   for d in $(modinfo -k "$KVER" -F depends "$m" 2>/dev/null | tr ',' ' '); do copy_mod "$d"; done
 }
-for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest net_failover failover af_packet squashfs \
-  dm-mod dm-verity dm-crypt xts aesni_intel sha256_generic ext4 crc32c_generic; do
+# sev-guest calls crypto_alloc_aead("gcm(aes)") at probe time without declaring module depends,
+# so package gcm and its ghash backends explicitly alongside aesni_intel.
+for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena net_failover failover af_packet squashfs \
+  dm-mod dm-verity dm-crypt xts aesni_intel ghash_generic ghash_clmulni_intel gcm sev-guest sha256_generic ext4 crc32c_generic; do
   copy_mod "$m"
 done
 cp "/lib/modules/$KVER"/modules.{order,builtin,builtin.modinfo} "$INITRD/lib/modules/$KVER/" 2>/dev/null || true
@@ -133,7 +158,7 @@ if [ -e /sb/sb.key ] || [ -e /sb/sb.crt ]; then
   fi
   SECUREBOOT=true
   SEAL=tpm
-  PCR_POLICY="sha256:0,4,7"
+  PCR_POLICY="sha256:0,4,7,15"
 fi
 
 cp "/boot/vmlinuz-$KVER" "$WORK/vmlinuz"

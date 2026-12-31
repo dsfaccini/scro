@@ -46,6 +46,8 @@ import {
   base64Url,
   clockTime,
   fromBase64Url,
+  type Field,
+  fieldsSecret,
   type Injection,
   keyPaths,
   listed,
@@ -61,10 +63,15 @@ import {
 /** What `scro add-key custom` names beside its allow rules: where the key goes and how. */
 export interface CustomOffer {
   readonly hosts: ReadonlyArray<string>
+  readonly ask: ReadonlyArray<Rule>
   readonly deny: ReadonlyArray<Rule>
   readonly inject: ReadonlyArray<Injection>
   readonly env: ReadonlyArray<string>
+  /** The fields of a key with several values; absent or [] for a single secret. */
+  readonly fields?: ReadonlyArray<Field>
 }
+
+const secretNames = (fields: ReadonlyArray<Field> = []) => fields.filter((field) => field.kind === "secret").map((field) => field.name)
 
 /** Tier-1 direct LLM presets eligible for `--gate llm`. */
 export const llmTier1Presets = ["openai", "anthropic", "gemini", "openrouter"] as const
@@ -123,9 +130,11 @@ const customMembers = (custom: CustomOffer | undefined) =>
     ? {}
     : {
         hosts: custom.hosts,
+        ...(custom.ask.length === 0 ? {} : { ask: custom.ask }),
         ...(custom.deny.length === 0 ? {} : { deny: custom.deny }),
         ...(custom.inject.length === 0 ? {} : { inject: custom.inject }),
         ...(custom.env.length === 0 ? {} : { env: custom.env }),
+        ...(custom.fields === undefined || custom.fields.length === 0 ? {} : { fields: custom.fields }),
       }
 
 /** What `scro key add` says on a computer with no env file (K9: it pairs once, with a token naming no credentials). */
@@ -142,26 +151,50 @@ const isTokenRefusal = (error: ClientError): boolean =>
 export const isOlderProxyRoute = (error: ClientError): boolean =>
   (error.status === 403 && !isTokenRefusal(error)) || (error.status === 404 && error.error !== "keys_off") || error.status === 405
 
-const isOlderProxyStrictBody = (error: ClientError): boolean =>
+/** Whether a proxy process that predates a body member refused it. */
+export const isOlderProxyStrictBody = (error: ClientError): boolean =>
   error.status === 400 && error.message.includes("exactly this route's members")
 
 /** An offer waits 10 min, and so long `scro add-key` waits for a locked vault before it gives up sending. */
-const offerMillis = 10 * 60_000
+export const offerMillis = 10 * 60_000
 
 /** The flow said why it stopped and exits with `code`. */
-class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { code: Schema.Int }) {}
+export class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { code: Schema.Int }) {}
 
-const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
+export const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
 
-/** The key's parts: for the preset aws the access key ID and the secret access key, else the key. */
+/** Stdin holds one line for each secret field, at most this many bytes in all. */
+const maxFieldsStdin = 64 * 1024
+
+/** Each secret field's value, in the order of `names`: a hidden prompt for each, or one line of stdin for each. */
+const readFields = (names: ReadonlyArray<string>, stdin: boolean) =>
+  Effect.gen(function* () {
+    const keys = yield* KeyInput
+    if (!stdin) {
+      const values = yield* Effect.forEach(names, (name) => keys.hidden(`${e(name)} (hidden, then Enter)`))
+      return values.map((value) => Redacted.value(value).trim())
+    }
+    const bytes = yield* keys.all(maxFieldsStdin)
+    const lines = new TextDecoder().decode(bytes).replace(/\r?\n$/, "").split(/\r?\n/).map((line) => line.trim())
+    bytes.fill(0)
+    if (lines.length === names.length) return lines
+    yield* Console.error(`--stdin needs ${names.length} line${names.length === 1 ? "" : "s"}, one for each secret field in this order: ${names.map(e).join(", ")}. Nothing was sent.`)
+    return yield* new Stopped({ code: 1 })
+  })
+
+/** The key's parts: for the presets aws and cloudflare-r2 the access key ID and the secret access key, else the key. */
 const readKey = (input: AddKeyInput) =>
   Effect.gen(function* () {
+    const names = secretNames(input.custom?.fields)
+    if (names.length > 0) return yield* readFields(names, input.stdin)
     const keys = yield* KeyInput
     const parts = input.stdin
       ? [yield* keys.line]
       : input.preset === "aws"
         ? [yield* keys.hidden("AWS access key ID (hidden, then Enter)"), yield* keys.hidden("AWS secret access key (hidden, then Enter)")]
-        : [yield* keys.hidden(`${input.custom === undefined ? `${e(input.preset)} key` : `Key for ${e(input.custom.hosts[0] ?? "")}`} (hidden, then Enter)`)]
+        : input.preset === "cloudflare-r2"
+          ? [yield* keys.hidden("R2 access key ID (hidden, then Enter)"), yield* keys.hidden("R2 secret access key (hidden, then Enter)")]
+          : [yield* keys.hidden(`${input.custom === undefined ? `${e(input.preset)} key` : `Key for ${e(input.custom.hosts[0] ?? "")}`} (hidden, then Enter)`)]
     return parts.map((part) => Redacted.value(part).trim())
   })
 
@@ -173,7 +206,7 @@ const readKey = (input: AddKeyInput) =>
 export const flyMacaroons = (key: string): string => key.replace(/^FlyV1\s+/, "")
 
 /** Empties the clipboard when it holds the key or a part of it, and says so. */
-const emptyClipboard = (values: ReadonlyArray<string>) =>
+export const emptyClipboard = (values: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const clipboard = yield* Clipboard
     const held = yield* clipboard.read
@@ -184,9 +217,9 @@ const emptyClipboard = (values: ReadonlyArray<string>) =>
 /**
  * Repeats a call the locked vault refuses every 2 s, for up to 10 min after
  * the first refusal, and says so once: the key goes out once the person
- * unlocks (§5.2 `locked`).
+ * unlocks (§5.2 `locked`). `command` is what the person runs again.
  */
-const whileLocked = (preset: string) => {
+export const whileLocked = (command: string) => {
   let until: number | undefined
   return <A>(call: Effect.Effect<A, ClientError>): Effect.Effect<A, ClientError | Stopped> =>
     Effect.gen(function* () {
@@ -197,10 +230,10 @@ const whileLocked = (preset: string) => {
         const now = yield* Clock.currentTimeMillis
         if (until === undefined) {
           until = now + offerMillis
-          yield* say(`The vault is locked. Unlock it on your phone by ${clockTime(until)}; scro key add sends the key then.`)
+          yield* say(`The vault is locked. Unlock it on your phone by ${clockTime(until)}; ${command.split(" ").slice(0, 3).join(" ")} goes on then.`)
         }
         if (now + pollMillis > until) {
-          yield* say(`Not sent: the vault stayed locked. Unlock it, then run scro key add ${e(preset)} again.`)
+          yield* say(`Not sent: the vault stayed locked. Unlock it, then run ${command} again.`)
           return yield* new Stopped({ code: 1 })
         }
         yield* Effect.sleep(pollMillis)
@@ -209,14 +242,14 @@ const whileLocked = (preset: string) => {
 }
 
 /** The stored line; refreshes this machine's env file and any beside env files newly created in this run. */
-const stored = (result: typeof OfferResult.Type, created: ReadonlyMap<string, ProxySetup>) =>
+const stored = (result: typeof OfferResult.Type, created: ReadonlyMap<string, ProxySetup>, hasFields: boolean) =>
   Effect.gen(function* () {
     const id = e(result.credential_id)
     const agents = result.agents.map(e)
     const names = result.env.map(e).join(", ")
     if (agents.length === 0) return yield* say(`Stored as ${id}. No machine uses it yet.`)
     if (names === "") {
-      return yield* say(`Stored as ${id} for ${listed(agents)}. It has no placeholder names yet: add them with Edit placeholders under Credentials.`)
+      return yield* say(`Stored as ${id} for ${listed(agents)}. It has no placeholder names yet: ${hasFields ? "store it again with env=NAME after a --field" : "add them with Edit placeholders under Credentials"}.`)
     }
     const one = agents.length === 1
     const line = `Stored as ${id}. ${listed(agents)} ${one ? "gets" : "get"} ${names} at ${one ? "its" : "their"} next scro run.`
@@ -248,8 +281,8 @@ type RootMember = { readonly google_root: GoogleRootFacts | WorkspaceRootFacts }
 /** After storing a file root, offer to delete the local file. */
 const finishRoot = (preset: string, file: string | undefined, hasAgents: boolean) =>
   Effect.gen(function* () {
-    const setup = preset === "azure" ? "scro setup azure" : "scro setup gcloud"
-    const setupStep = hasAgents ? `Then run ${setup} once on each machine.` : undefined
+    const setup = preset === "azure" ? "scro setup azure" : preset === "gcp" ? "scro setup gcloud" : undefined
+    const setupStep = hasAgents && setup !== undefined ? `Then run ${setup} once on each machine.` : undefined
     if (file === undefined || file === "-") {
       if (setupStep !== undefined) yield* say(setupStep)
       return
@@ -268,14 +301,14 @@ const finishRoot = (preset: string, file: string | undefined, hasAgents: boolean
         return
       }
       yield* say(
-        hasAgents
+        hasAgents && setup !== undefined
           ? `Could not remove ${shown}: run ${rmCmd}, then run ${setup} once on each machine.`
           : `Could not remove ${shown}: run ${rmCmd}.`,
       )
       return
     }
     yield* say(
-      hasAgents
+      hasAgents && setup !== undefined
         ? `Remove ${shown} on any machine (${rmCmd}), then run ${setup} once on each machine.`
         : `To remove the real ${preset === "azure" ? "Azure" : "Google login"} file from this machine: ${rmCmd}.`,
     )
@@ -291,6 +324,7 @@ const finishSignIn = (credentialId: string, client: string, hasAgents: boolean) 
 /** Reads the offer's result every 2 s until it is stored or closed (§5.2 `waiting`). */
 const waitForStore = (
   preset: string,
+  hasFields: boolean,
   offerId: string,
   sentAt: number,
   until: string,
@@ -309,8 +343,8 @@ const waitForStore = (
       )
       if (Result.isSuccess(answer)) {
         if (answer.success.state === "stored") {
-          yield* stored(answer.success, created)
-          if (preset === "gcp" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
+          yield* stored(answer.success, created, hasFields)
+          if (preset === "gcp" || preset === "google-search-console" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
           if (signIn !== undefined) yield* finishSignIn(answer.success.credential_id, signIn.client, answer.success.agents.length > 0)
           return 0
         }
@@ -343,7 +377,7 @@ const sendAndWait = (
 ) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
-    const unlocked = whileLocked(input.preset)
+    const unlocked = whileLocked(`scro key add ${e(input.preset)}`)
     const sealKey = yield* unlocked(client.call("GET", keyPaths.sealKey, SealKeyReply, { noNonce: true }))
     const recipient = fromBase64Url(sealKey.seal_key_mlkem768_x25519 ?? sealKey.seal_key)
     const offerId = crypto.getRandomValues(new Uint8Array(16))
@@ -388,7 +422,7 @@ const sendAndWait = (
       `Code ${code}. Store it on your phone only if the phone shows the same.`,
       `Waiting for you until ${until}. Ctrl-C stops waiting; the key still waits.`,
     )
-    return yield* waitForStore(input.preset, offerIdText, sentAt, until, created, input.file, input.signIn).pipe(
+    return yield* waitForStore(input.preset, secretNames(input.custom?.fields).length > 0, offerIdText, sentAt, until, created, input.file, input.signIn).pipe(
       Effect.onInterrupt(() => say(`Stopped waiting. The key still waits on the vault page until ${until}.`)),
     )
   })
@@ -413,7 +447,7 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
         custom === undefined
           ? { preset: input.preset, allow: [], ...(input.gate === undefined ? {} : { gate: input.gate }), ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
           : { allow: input.allow, ...customMembers(custom), ...(input.gate === undefined ? {} : { gate: input.gate }), ...forField }
-      const check = whileLocked(input.preset)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
+      const check = whileLocked(`scro key add ${e(input.preset)}`)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
       // With --stdin, what the person types is the key's line: it must stay.
       return Effect.result(input.stdin ? Effect.map(check, (value) => ({ value, typed: false })) : keys.muted(check))
     }
@@ -444,6 +478,10 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
       }
       if (custom === undefined) {
         yield* Console.error("scro key add: this proxy process takes no --env on a preset's key yet. Ask the person to upgrade scro, or send the key without --env and change its names with Edit placeholders under Credentials.")
+        return 1
+      }
+      if (custom.ask.length > 0 && isOlderProxyStrictBody(answer.failure)) {
+        yield* Console.error("scro key add: this proxy process takes no --ask on custom keys yet. Ask the person to upgrade scro, or add ask rules on the vault page after storing the key.")
         return 1
       }
       yield* Console.error("scro key add: this proxy process takes no custom keys yet. Ask the person to upgrade scro, or to add the key on the vault page under Credentials, Custom.")
@@ -851,7 +889,7 @@ const checkAgents = (input: AddKeyInput) =>
     const client = yield* ScroClient
     const keys = yield* KeyInput
     const answer = yield* Effect.result(
-      whileLocked(input.preset)(client.call("GET", keyPaths.agents, AgentsReply, { noNonce: true })),
+      whileLocked(`scro key add ${e(input.preset)}`)(client.call("GET", keyPaths.agents, AgentsReply, { noNonce: true })),
     )
     if (Result.isFailure(answer)) {
       if (answer.failure._tag === "Stopped") return answer.failure.code
@@ -1053,6 +1091,7 @@ export const addKey = (input: AddKeyInput) =>
     if (effective.signIn !== undefined) return yield* addGoogleSignIn(effective, effective.signIn, resolvedFor.created)
     const read = yield* Effect.result(readKey(effective))
     if (Result.isFailure(read)) {
+      if (read.failure._tag === "Stopped") return read.failure.code
       yield* Console.error(
         read.failure.reason === "no_terminal"
           ? "scro key add reads the key at a terminal. Run it there, or pass --stdin."
@@ -1065,7 +1104,8 @@ export const addKey = (input: AddKeyInput) =>
       yield* Console.error("scro key add read no key, so it sent nothing.")
       return 1
     }
-    const key = parts.join(":")
+    const names = secretNames(effective.custom?.fields)
+    const key = names.length > 0 ? fieldsSecret(names, parts) : parts.join(":")
     yield* emptyClipboard([key, ...parts])
     const secret = new TextEncoder().encode(effective.preset === "fly" ? flyMacaroons(key) : key)
     return yield* sendAndWait(effective, secret, resolvedFor.created).pipe(Effect.ensuring(Effect.sync(() => secret.fill(0))))
@@ -1120,7 +1160,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
   Effect.gen(function* () {
     const client = yield* ScroClient
     const keys = yield* KeyInput
-    const unlocked = whileLocked(input.credentialId)
+    const unlocked = whileLocked(`scro key replace ${e(input.credentialId)}`)
     const check = unlocked(
       client.call("POST", keyPaths.offerCheck, ReplaceCheckReply, {
         noNonce: true,
@@ -1203,17 +1243,22 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
       secret = bytes
       root = { google_root: rootCheck.facts }
     } else {
+      const names = info.secret_fields ?? []
       const read = yield* Effect.result(
         Effect.gen(function* () {
+          if (names.length > 0) return yield* readFields(names, input.stdin)
           const parts = input.stdin
             ? [yield* keys.line]
             : info.secret_kind === "aws"
               ? [yield* keys.hidden("AWS access key ID (hidden, then Enter)"), yield* keys.hidden("AWS secret access key (hidden, then Enter)")]
-              : [yield* keys.hidden(`New key for ${e(info.id)} (hidden, then Enter)`)]
+              : info.secret_kind === "r2"
+                ? [yield* keys.hidden("R2 access key ID (hidden, then Enter)"), yield* keys.hidden("R2 secret access key (hidden, then Enter)")]
+                : [yield* keys.hidden(`New key for ${e(info.id)} (hidden, then Enter)`)]
           return parts.map((part) => Redacted.value(part).trim())
         }),
       )
       if (Result.isFailure(read)) {
+        if (read.failure._tag === "Stopped") return read.failure.code
         yield* Console.error(
           read.failure.reason === "no_terminal"
             ? "scro key replace reads the key at a terminal. Run it there, or pass --stdin."
@@ -1226,7 +1271,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
         yield* Console.error("scro key replace read no key, so it sent nothing.")
         return 1
       }
-      const key = parts.join(":")
+      const key = names.length > 0 ? fieldsSecret(names, parts) : parts.join(":")
       yield* emptyClipboard([key, ...parts])
       secret = new TextEncoder().encode(info.secret_kind === "fly" ? flyMacaroons(key) : key)
     }

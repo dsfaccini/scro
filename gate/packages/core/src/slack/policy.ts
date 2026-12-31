@@ -19,8 +19,10 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { CredentialChoiceOf, PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob } from "../pattern"
 import {
@@ -97,6 +99,8 @@ export const SlackGrantCapOverride = Schema.Struct({ action: SlackActionNameSche
 export const SlackPolicy = Schema.Struct({
   rules: Schema.Array(SlackRule),
   grantCaps: Schema.Array(SlackGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type SlackPolicy = typeof SlackPolicy.Type
 
@@ -267,13 +271,17 @@ export const slackRuleReach = (rule: SlackRule, where: string | undefined): stri
   const action = slackActionNames.find((name) => name === rule.action)
   const does = action !== undefined ? slackActionReach[action] : rule.action.startsWith(`${otherAction}:`) ? `call ${rule.action.slice(otherAction.length + 1)}` : `do ${rule.action}`
   const audience = rule.when?.audience
+  const isDm = audience === "dm" || (rule.conversation !== undefined && (rule.conversation.startsWith("D") || isPerson(rule.conversation)))
+  const prep = isDm ? (rule.action === "message.post" ? "to" : "with") : "in"
   const place =
     rule.conversation !== undefined
-      ? ` in ${where ?? rule.conversation}${audience === undefined ? "" : ` while it is ${whileWords[audience]}`}`
+      ? ` ${prep} ${where ?? rule.conversation}${audience === undefined ? "" : ` while it is ${whileWords[audience]}`}`
       : audience === "public"
         ? " in any public channel"
         : rule.workspace !== undefined
-          ? " in every conversation in this workspace"
+          ? rule.action === "message.search"
+            ? " in this workspace"
+            : " in every conversation in this workspace"
           : ""
   const broadcast = rule.when?.broadcast === undefined ? "" : rule.when.broadcast ? " that notify a group" : " that notify no group"
   return revealInvisible(`${does}${broadcast}${place}`)
@@ -610,7 +618,7 @@ export const applySlackEdits = (policy: SlackPolicy, edits: ReadonlyArray<SlackP
       }
     }
   }
-  return Result.mapError(Schema.decodeUnknownResult(SlackPolicy)({ rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
+  return Result.mapError(Schema.decodeUnknownResult(SlackPolicy)({ ...policy, rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
 }
 
 export const slackEditText = (edit: SlackPolicyEdit): string => {
@@ -638,3 +646,19 @@ export const slackEditsWithoutEffect = (policy: SlackPolicy, edits: ReadonlyArra
   }
   return without
 }
+
+const slackShadows = makeShadowChecker(
+  slackPolicyRules,
+  [
+    { field: "workspace", read: (r) => r.workspace, rankIndex: 1, starCoversUndefined: false },
+    { field: "conversation", read: (r) => r.conversation, rankIndex: 1, starCoversUndefined: false },
+    agentDimension<SlackRule>(),
+    { field: "when.audience", read: (r) => r.when?.audience, rankIndex: 3, starCoversUndefined: false },
+    { field: "when.broadcast", read: (r) => r.when?.broadcast, rankIndex: 4, starCoversUndefined: false },
+    { field: "when.token", read: (r) => r.when?.token, rankIndex: 5, starCoversUndefined: false },
+  ],
+  slackRuleText,
+)
+
+export const slackShadowWarnings = slackShadows.shadowWarnings
+export const slackShadowedAddedRules = slackShadows.shadowedAddedRules

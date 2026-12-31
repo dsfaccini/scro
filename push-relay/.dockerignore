@@ -1,0 +1,6 @@
+bin/
+*_test.go
+*.md
+Makefile
+**/.env*
+*.txt

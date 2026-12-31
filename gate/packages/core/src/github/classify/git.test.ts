@@ -4,7 +4,7 @@ import { Hex } from "effect/encoding"
 import { authorizeRequestFingerprint, callFingerprint } from "../../approval"
 import type { AuthorizeRequest } from "../../authorize-request"
 import { sha1, utf8 } from "../../digest"
-import { githubRetryRequest, packCommits, packFastForward, parseReceivePack } from "./git"
+import { pushRetryRequest, packCommits, packFastForward, parseReceivePack } from "./git"
 import type { ActionName } from "../actions"
 import type { ClassifiedAction } from "../classified-action"
 import { type ClassifyError, classify } from "./index"
@@ -370,7 +370,7 @@ describe("git smart HTTP", () => {
 
 describe("the retry digest of a git push (C199)", () => {
   const key = utf8("retry key")
-  const fingerprint = (call: AuthorizeRequest) => callFingerprint(call, "github-main", githubRetryRequest(call), key)
+  const fingerprint = (call: AuthorizeRequest) => callFingerprint(call, "github-main", pushRetryRequest(call), key)
   const quietCaps = "\0report-status side-band-64k quiet object-format=sha1 agent=git/2.47.0\n"
   const update = `${headSha} ${newSha} refs/heads/main`
   const pushCall = (lines: ReadonlyArray<string>, pack: Uint8Array, headers: Record<string, string> = {}, truncated = false) =>
@@ -426,7 +426,7 @@ describe("the retry digest of a git push (C199)", () => {
         yield* request("POST", pushUrl, { body: utf8(receivePack(`${update}\0report-status push-options\n`)), headers: gitHeaders }),
         yield* request("POST", pushUrl, { body: utf8("0000PACK"), headers: gitHeaders }),
       ]) {
-        assert.isUndefined(githubRetryRequest(call))
+        assert.isUndefined(pushRetryRequest(call))
       }
     }),
   )

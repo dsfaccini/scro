@@ -16,7 +16,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -24,8 +24,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -33,8 +33,9 @@ import {
   type ViewSection,
 } from "../render-model"
 import { anySentence, namedTarget, sentenceLabel } from "../sentence"
+import { teardownWidth } from "../teardown"
 import { railwayActions } from "./actions"
-import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor } from "./grant"
+import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor, railwayTeardownMode, railwayWidthCapFor } from "./grant"
 import { type RailwayIntent, type RailwayIntentAction, railwayIntentAction, railwayIntentSummary } from "./intent"
 import type { RailwayCallAction, RailwayResolver } from "./lookup"
 import { type RailwayCredential, railwayGrantCapFor, type RailwayPolicy, type RailwayRule, type RailwayTargetKey } from "./policy"
@@ -112,9 +113,43 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 
 /** The approval's view: the action that needs approval, where it acts and the credential; what scro found; the other actions; the request. */
-/** A mutation field's operation words: `Mutation.variableDelete` reads "Variable delete"; `undefined` for the upload and any other field. */
-export const railwayOperationWords = (field: string): string | undefined =>
-  field.startsWith("Mutation.") ? operationWords(field.slice("Mutation.".length)) : undefined
+const knownOperationWords: Readonly<Record<string, string>> = {
+  up: "Upload and deploy",
+  "Query.variables": "Read variables",
+  "Query.variablesForServiceDeployment": "Read deployment variables",
+  "Query.bucketS3Credentials": "Read bucket S3 credentials",
+  "Query.buildLogs": "Read build logs",
+  "Query.deploymentLogs": "Read deployment logs",
+  "Query.environmentLogs": "Read environment logs",
+  "Query.httpLogs": "Read HTTP logs",
+  "Query.dnsQueryLogs": "Read DNS query logs",
+  "Query.networkFlowLogs": "Read network flow logs",
+  "Query.trace": "Read trace",
+  "Query.traces": "Read traces",
+  "Query.railqlQuery": "Run RailQL query",
+  "Query.cloudAgentTask": "Read cloud agent task",
+  "Query.cloudAgentTasks": "Read cloud agent tasks",
+  "Query.projectInviteCode": "Read project invite code",
+  "Environment.config": "Read environment config",
+  "EnvironmentPatch.patch": "Read environment patch",
+  "DeploymentSnapshot.variables": "Read deployment snapshot variables",
+  "Deployment.diagnosis": "Read deployment diagnosis",
+  "CloudAgent.sessions": "Read cloud agent sessions",
+}
+
+const lowerFirst = (words: string): string =>
+  words.length >= 2 && words[0] === words[0]?.toUpperCase() && words[1] === words[1]?.toUpperCase()
+    ? words
+    : `${words.charAt(0).toLowerCase()}${words.slice(1)}`
+
+/** A field's operation words: `Mutation.variableDelete` reads "Variable delete", `Query.variables` "Read variables", `up` "Upload and deploy". */
+export const railwayOperationWords = (field: string): string | undefined => {
+  const known = knownOperationWords[field]
+  if (known !== undefined) return known
+  if (field.startsWith("Mutation.")) return operationWords(field.slice("Mutation.".length))
+  if (field.startsWith("Query.")) return `Read ${lowerFirst(operationWords(field.slice("Query.".length)))}`
+  return undefined
+}
 
 const approval = (intent: RailwayIntent): ReadonlyArray<ViewSection> => {
   const hero = Math.max(
@@ -136,7 +171,7 @@ const approval = (intent: RailwayIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        code("/agentId", "Machine name"),
+        code("/agentId", agentIdLabel(intent)),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         code("/request/method", "HTTP method"),
         code("/request/sentUrl", "URL as sent"),
@@ -153,14 +188,16 @@ const grant = (intent: RailwayIntent, width: string, scope: RailwayGrantScope): 
   const targets = Object.keys(scope.targets).toSorted()
   const summary = railwayIntentSummary(intent)
   const where = summary.startsWith(`${scope.action} `) ? summary.slice(scope.action.length + 1).replace(/^on /, "").replace(/^in /, "anything in ") : "these targets"
+  const created = scope.deletes === "environment.delete" ? "environment" : "service"
   return {
-    label: width === "anyOperation" ? sentenceLabel(anySentence(scope.action, railwayReachWords[scope.action], namedTarget(railwayTargetNames, where))) : "This field on these targets only",
+    label: width === teardownWidth ? `Create one ${created}, then delete only that ${created}` : width === "anyOperation" ? sentenceLabel(anySentence(scope.action, railwayReachWords[scope.action], namedTarget(railwayTargetNames, where))) : "This field on these targets only",
     tone: width === "anyOperation" ? "warning" : "info",
     items: [
       code("/action", "Action"),
-      code("/agentId", "Machine name"),
+      code("/agentId", agentIdLabel(intent)),
       code("/width", "Width"),
       ...(scope.field === undefined ? [] : [code("/field", "Railway field")]),
+      ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
       ...(targets.length === 0 ? [plain("/targets", "Targets")] : targets.map((k) => code(`/targets/${k}`, k))),
       plain("/limit/minutes", "Minutes"),
       plain("/limit/uses", "Uses"),
@@ -200,22 +237,24 @@ export const railwayPreselectedWidth = (action: RailwayCallAction): RailwayGrant
 export const railwayGrantOffer = (policy: RailwayPolicy, intent: RailwayIntent): GrantOffer | null => {
   const action = railwayAskedAction(intent)
   if (action === undefined) return null
-  const cap = railwayGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = railwayGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
+  if (railwayGrantCapFor(policy, action.action) === "none") return null
+  const choices = railwayGrantWidthsFor(action).flatMap((width) => {
+    const cap = railwayWidthCapFor(policy, action, width)
+    if (cap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || railwayTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
     const scope = railwayGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const railwayNoGrantReason = (policy: RailwayPolicy, intent: RailwayIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = railwayAskedAction(intent)
   if (action === undefined) return undefined
   if (railwayGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

@@ -16,10 +16,14 @@
  * it is refused, never `api.call`.
  */
 import { Context, Effect, Result, Schema } from "effect"
+import { hasDuplicateJsonKeys } from "../action-v1"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import { plainPath, readPath } from "../aws/read/url"
+import { decodeUtf8 } from "../github/classify/json"
 import { type CanonicalJsonError, canonicalJson } from "../intent"
 import type { HetznerActionName } from "./actions"
+
+export { hasDuplicateJsonKeys }
 
 export const hetznerGateId = "hetzner"
 export const hetznerHost = "api.hetzner.cloud"
@@ -83,6 +87,7 @@ export interface HetznerServerCreateInfo {
 
 export interface HetznerCallAction {
   readonly action: HetznerActionName
+  readonly operation?: string
   readonly targets: Readonly<Partial<Record<HetznerTargetKind, string>>>
   readonly unresolved: ReadonlyArray<HetznerTargetKind>
   /** Server name from the create body or resolved from `GET /v1/servers/{id}`; `undefined` when not applicable or lookup failed. */
@@ -100,7 +105,7 @@ export interface HetznerCallAction {
 }
 
 export interface HetznerUnclassified {
-  readonly code: "bad_url" | "wrong_host" | "bad_path" | "bad_body"
+  readonly code: "bad_url" | "wrong_host" | "bad_path" | "bad_body" | "several_credentials"
   readonly message: string
 }
 
@@ -154,112 +159,6 @@ const HetznerServerResponse = Schema.Struct({
     ),
   }),
 })
-
-/**
- * Checks whether a valid JSON text contains any duplicate object key at any
- * nesting depth. Rejects parser-differential payloads such as duplicate
- * `name` or `server_type` keys before computing body pins.
- */
-export const hasDuplicateJsonKeys = (text: string): boolean => {
-  let i = 0
-  const n = text.length
-  const skipWs = () => {
-    while (i < n) {
-      const c = text.charCodeAt(i)
-      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i++
-      else break
-    }
-  }
-  const readString = (): string | undefined => {
-    if (text.charCodeAt(i) !== 0x22) return undefined
-    const start = i
-    i++
-    while (i < n) {
-      const c = text.charCodeAt(i)
-      if (c === 0x5c) {
-        i += 2
-        continue
-      }
-      if (c === 0x22) {
-        i++
-        try {
-          const parsed: unknown = JSON.parse(text.slice(start, i))
-          return typeof parsed === "string" ? parsed : undefined
-        } catch {
-          return undefined
-        }
-      }
-      i++
-    }
-    return undefined
-  }
-  const scanValue = (): boolean => {
-    skipWs()
-    if (i >= n) return false
-    const c = text.charCodeAt(i)
-    if (c === 0x7b) {
-      i++
-      skipWs()
-      if (i < n && text.charCodeAt(i) === 0x7d) {
-        i++
-        return false
-      }
-      const seen = new Set<string>()
-      while (i < n) {
-        skipWs()
-        const key = readString()
-        if (key === undefined) return true
-        if (seen.has(key)) return true
-        seen.add(key)
-        skipWs()
-        if (text.charCodeAt(i) !== 0x3a) return true
-        i++
-        if (scanValue()) return true
-        skipWs()
-        if (text.charCodeAt(i) === 0x2c) {
-          i++
-          continue
-        }
-        if (text.charCodeAt(i) === 0x7d) {
-          i++
-          return false
-        }
-        return true
-      }
-      return true
-    }
-    if (c === 0x5b) {
-      i++
-      skipWs()
-      if (i < n && text.charCodeAt(i) === 0x5d) {
-        i++
-        return false
-      }
-      while (i < n) {
-        if (scanValue()) return true
-        skipWs()
-        if (text.charCodeAt(i) === 0x2c) {
-          i++
-          continue
-        }
-        if (text.charCodeAt(i) === 0x5d) {
-          i++
-          return false
-        }
-        return true
-      }
-      return true
-    }
-    if (c === 0x22) return readString() === undefined
-    while (i < n) {
-      const ch = text.charCodeAt(i)
-      if (ch === 0x2c || ch === 0x7d || ch === 0x5d || ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) break
-      i++
-    }
-    return false
-  }
-  return scanValue()
-}
 
 /**
  * Canonical RFC 8785 form of a `POST /v1/servers` JSON object with only the
@@ -369,7 +268,16 @@ export const classifyHetznerWithLookups = (
     const parsed = parseServerRoute(call)
     if (Result.isFailure(parsed)) return yield* Effect.fail(parsed.failure)
     const { url, method, isServersCollection, serverId: id } = parsed.success
-    const credentialId = call.credential_ids[0] ?? ""
+    const requireOneCredential = (): Result.Result<string, HetznerUnclassified> => {
+      const [only] = call.credential_ids
+      if (only === undefined || call.credential_ids.length !== 1) {
+        return Result.fail({
+          code: "several_credentials",
+          message: `denied a call with several Hetzner Cloud credentials (${call.credential_ids.join(", ")}): scro looks up the server with the one credential it goes out with\nSend the placeholder of one credential as the token.`,
+        })
+      }
+      return Result.succeed(only)
+    }
 
     if (method === "POST" && isServersCollection) {
       if (call.body_truncated) {
@@ -378,18 +286,24 @@ export const classifyHetznerWithLookups = (
           message: "POST /v1/servers body was truncated; cannot read the server name",
         })
       }
-      const raw = decoder.decode(authorizeRequestBody(call))
-      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
-      if (Result.isFailure(decoded)) {
+      const raw = decodeUtf8(authorizeRequestBody(call))
+      if (raw === undefined) {
         return yield* Effect.fail<HetznerUnclassified>({
           code: "bad_body",
-          message: "POST /v1/servers body must be a JSON object",
+          message: "POST /v1/servers body must be valid UTF-8",
         })
       }
       if (hasDuplicateJsonKeys(raw)) {
         return yield* Effect.fail<HetznerUnclassified>({
           code: "bad_body",
-          message: "POST /v1/servers body must not contain duplicate JSON keys",
+          message: "POST /v1/servers body must be valid JSON without duplicate keys or excessive nesting",
+        })
+      }
+      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
+      if (Result.isFailure(decoded)) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "POST /v1/servers body must be a JSON object",
         })
       }
       const body = decoded.success
@@ -456,6 +370,7 @@ export const classifyHetznerWithLookups = (
     }
 
     if (method === "DELETE" && id !== undefined) {
+      const credentialId = yield* Effect.fromResult(requireOneCredential())
       const info = yield* lookupServer(credentialId, id)
       if (Result.isFailure(info)) {
         return {
@@ -493,7 +408,19 @@ export const classifyHetznerWithLookups = (
           message: "PUT /v1/servers/{id} body was truncated; cannot verify whether it renames the server",
         })
       }
-      const raw = decoder.decode(authorizeRequestBody(call))
+      const raw = decodeUtf8(authorizeRequestBody(call))
+      if (raw === undefined) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "PUT /v1/servers/{id} body must be valid UTF-8",
+        })
+      }
+      if (hasDuplicateJsonKeys(raw)) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "PUT /v1/servers/{id} body must be valid JSON without duplicate keys or excessive nesting",
+        })
+      }
       const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
       if (Result.isFailure(decoded)) {
         return yield* Effect.fail<HetznerUnclassified>({
@@ -511,6 +438,7 @@ export const classifyHetznerWithLookups = (
           message: "PUT /v1/servers/{id} name must be a non-empty string",
         })
       }
+      const credentialId = yield* Effect.fromResult(requireOneCredential())
       const info = yield* lookupServer(credentialId, id)
       if (Result.isFailure(info)) {
         return {

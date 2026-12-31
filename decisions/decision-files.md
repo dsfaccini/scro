@@ -4,4 +4,4 @@ Every branch used to append to the end of `DECISIONS.md` and `DECISIONS-HISTORY.
 
 Handing out the numbers would not help, since the files would still conflict. Numbering after the merge would need a push to `main` for each pull request. A name needs neither, and two branches that pick the same one get a conflict in that file.
 
-`.github/scripts/check-decisions.py` checks the files. `site/scripts/prose.ts` drops the ids from published pages.
+`.github/scripts/check-decisions.py` checks the files. The website build drops the ids from published pages.

@@ -65,6 +65,7 @@ export {
   awsCallActions,
   AwsConditions,
   type AwsCredentialChoice,
+  AwsCredentialKey,
   awsCredentialChoice,
   type AwsDecision,
   awsDefaultPolicy,
@@ -83,6 +84,7 @@ export {
   awsTargetKinds,
   type BucketOwner,
   callAccount,
+  callCredentialKey,
   conditionMatches,
   CredentialAccount,
   ExactBaseModel,
@@ -179,6 +181,15 @@ export {
   unavailableAwsResolver,
 } from "./lookup"
 export {
+  AwsEffectiveMode,
+  AwsMappingEvidence,
+  awsMappingLines,
+  awsMappingReach,
+  AwsReachChange,
+  awsReachLines,
+  maxReachLines,
+} from "./credential-map"
+export {
   applyAwsEdits,
   awsEditGuide,
   awsEditsWithoutEffect,
@@ -186,6 +197,8 @@ export {
   AwsPolicyEdit,
   AwsProposalChange,
   awsRuleText,
+  awsShadowedAddedRules,
+  awsShadowWarnings,
 } from "./proposal"
 export {
   accountCheckBackoffMillis,
@@ -201,13 +214,18 @@ export {
   awsBedrockAsyncScopeAxes,
   awsBedrockGuardrailScopeAxes,
   awsBedrockScopeAxes,
+  awsEc2ScopeAxes,
   awsGuardrailAxis,
+  awsImageAxis,
+  awsInstanceAxis,
   awsKeyAxis,
+  awsKeyPairAxis,
   awsModelAxis,
   awsOperationAxis,
   awsParameterAxis,
   awsParameterScopeAxes,
   awsRegionAxis,
+  awsResourceAxis,
   awsS3BucketAxis,
   awsS3KeyAxis,
   awsS3ScopeAxes,
@@ -215,6 +233,11 @@ export {
   awsScopeAxesForAction,
   awsSecretAxis,
   awsSecretScopeAxes,
+  awsSecurityGroupAxis,
+  awsSnapshotAxis,
+  awsSubnetAxis,
+  awsVolumeAxis,
+  awsVpcAxis,
 } from "./scope-axes"
 export {
   awsLetsThrough,
@@ -225,4 +248,4 @@ export {
   awsStopAskingDrafts,
   type AwsStopAskingReach,
 } from "./stop-asking"
-export { awsReachWords } from "./reach-words"
+export { awsReachChips, awsReachWords } from "./reach-words"

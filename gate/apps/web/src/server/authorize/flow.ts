@@ -58,6 +58,7 @@ import {
   unshownProblem,
   withRequestBodyHmac,
 } from "@scro/core"
+import type { DenyReasonCode } from "@scro/core/telemetry"
 import { Clock, Deferred, Effect, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { hasActiveApprovalReservation } from "../approvals/approvals"
@@ -68,6 +69,7 @@ import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
+import { findTeardown, recordTeardownCreate, spendTeardown, type TeardownCall } from "../teardown/store"
 import type { ApprovalRecordOf, ServedGate } from "./served-gate"
 
 /**
@@ -101,12 +103,14 @@ export type Outcome =
       readonly credential: string
       readonly approvalId?: string
       readonly grantIds?: ReadonlyArray<string>
+      /** Where the service's answer holds the id of what this create makes, for a teardown grant. */
+      readonly createdIdPath?: ReadonlyArray<string>
     }
   | {
       readonly _tag: "Deny"
       readonly status: number
       readonly message: string
-      readonly reason: string
+      readonly reason: DenyReasonCode
       readonly approvalId?: string
       /** The deny names a pending approval this call opened or joined. */
       readonly pendingApproval: boolean
@@ -115,7 +119,7 @@ export type Outcome =
 const allow = (
   reason: string,
   credential: { readonly id: string },
-  extra: { approvalId?: string; grantIds?: ReadonlyArray<string> } = {},
+  extra: { approvalId?: string; grantIds?: ReadonlyArray<string>; createdIdPath?: ReadonlyArray<string> } = {},
 ): Outcome => ({
   _tag: "Allow",
   reason,
@@ -124,7 +128,7 @@ const allow = (
 })
 
 /** A deny that names no pending approval of this call. */
-export const deny = (status: number, reason: string, message: string, approvalId?: string): Outcome => ({
+export const deny = (status: number, reason: DenyReasonCode, message: string, approvalId?: string): Outcome => ({
   _tag: "Deny",
   status,
   reason,
@@ -137,7 +141,7 @@ const authorityRefusal = () =>
   deny(503, "start-over-uncertain", "scro could not confirm vault identity; the request was not sent")
 
 /** A deny that names the pending approval this call opened or joined. */
-const pendingDeny = (status: number, reason: string, message: string, approvalId: string): Outcome => ({
+const pendingDeny = (status: number, reason: DenyReasonCode, message: string, approvalId: string): Outcome => ({
   _tag: "Deny",
   status,
   reason,
@@ -187,12 +191,19 @@ class Unreviewable extends Schema.TaggedError<Unreviewable>()("Unreviewable", { 
 /** Durable Gate authority changed before the approval could be created or joined. */
 class AuthorityChanged extends Schema.TaggedError<AuthorityChanged>()("AuthorityChanged", {}) {}
 
+/** What one call came to: the outcome, each action with its target in one line, and the actions' names, each once. */
+export interface Decided {
+  readonly outcome: Outcome
+  readonly actions: ReadonlyArray<string>
+  readonly actionNames: ReadonlyArray<string>
+}
+
 /** One gate's flow: the decision for a call, and the answer the proxy process reads. */
 export interface GateHandler<R> {
   readonly decide: (
     call: AuthorizeRequest,
     signal: AbortSignal,
-  ) => Effect.Effect<{ readonly outcome: Outcome; readonly actions: ReadonlyArray<string> }, never, R>
+  ) => Effect.Effect<Decided, never, R>
   readonly answer: (call: AuthorizeRequest, outcome: Outcome) => Effect.Effect<AuthorizeResponse, never, R>
 }
 
@@ -241,6 +252,60 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       ),
     )
 
+  const teardownCall = (call: AuthorizeRequest, credential: T["credential"]): TeardownCall | undefined => {
+    const credentialStamp = call.credential_stamps[credential.id]
+    return credentialStamp === undefined
+      ? undefined
+      : { gate: module.id, requestId: call.request_id, agentId: call.agent_id, instanceId: call.instance_id, credentialId: credential.id, credentialStamp }
+  }
+
+  /** Notes a create that its approval's teardown grant may delete, and returns where its answer holds the new id. */
+  const noteCreate = (call: AuthorizeRequest, decision: Decision, credential: T["credential"], approvalId: string, now: number) =>
+    Effect.gen(function* () {
+      const [only, ...others] = decision.actions
+      const create = only === undefined || others.length > 0 ? undefined : gate.teardown?.created(only.action)
+      const bound = teardownCall(call, credential)
+      return create === undefined || bound === undefined ? Option.none<ReadonlyArray<string>>() : yield* recordTeardownCreate(bound, create, approvalId, now)
+    })
+
+  /**
+   * Allows the delete of what an approved create made, by the approval's
+   * teardown grant, after the re-check. None when no such grant names it.
+   */
+  const spendTeardownGrant = (
+    call: AuthorizeRequest,
+    policy: T["policy"],
+    capturedVersion: number | null,
+    decision: Decision,
+    credential: T["credential"],
+    signal: AbortSignal,
+    commitFreeze: Effect.Effect<void, never, R>,
+  ) =>
+    Effect.gen(function* () {
+      const none = Option.none<Outcome>()
+      const { teardown } = gate
+      const [only, ...others] = decision.actions
+      if (teardown === undefined || only === undefined || others.length > 0) return none
+      const target = teardown.target(only.action)
+      const bound = teardownCall(call, credential)
+      if (target === undefined || bound === undefined) return none
+      const find = (now: number) => findTeardown(bound, target, only.action.action, teardown.cap(policy, only.action), now)
+      if (Option.isNone(yield* find(yield* Clock.currentTimeMillis))) return none
+      const changed = yield* recheck(call, policy, [only.action], gate.withFreshLookups)
+      if (Option.isSome(changed)) return Option.some(deny(409, "changed", changed.value))
+      const sql = yield* SqlClient.SqlClient
+      return yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const match = yield* find(now)
+        if (Option.isNone(match)) return none
+        const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion)
+        if (refusal !== undefined) return Option.some(refusal)
+        yield* spendTeardown(bound, target, match.value, now)
+        yield* commitFreeze
+        return Option.some(allow("teardown-grant", credential, { grantIds: [match.value.grantId], approvalId: match.value.approvalId }))
+      }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+    })
+
   /**
    * Allows by consuming an approved approval, after the re-check. None when
    * another request consumed it first, or when the approval is not for this
@@ -288,7 +353,10 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (gate.onAllow !== undefined) {
           yield* gate.onAllow({ call, decision, credential, approvalId: record.id, now, policyVersion: capturedVersion })
         }
-        return Option.some(allow("approval", credential, { approvalId: record.id }))
+        const createdIdPath = yield* noteCreate(call, decision, credential, record.id, now)
+        return Option.some(
+          allow("approval", credential, { approvalId: record.id, ...(Option.isNone(createdIdPath) ? {} : { createdIdPath: createdIdPath.value }) }),
+        )
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       if (
         Option.isSome(consumedOutcome) &&
@@ -616,6 +684,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (Option.isSome(paired)) return paired.value
       }
 
+      const tornDown = yield* spendTeardownGrant(call, policy, capturedVersion, decision, credential, signal, commitFreeze)
+      if (Option.isSome(tornDown)) return tornDown.value
+
       return yield* Effect.scoped(
         holdOn(call, url, policy, capturedVersion, decision, credential, fingerprint, hmac, denyKey, signal, commitFreeze),
       )
@@ -742,7 +813,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     Effect.gen(function* () {
       const current = gate.policyFor === undefined ? Result.succeed(inForce) : yield* Effect.result(gate.policyFor(call, inForce))
       if (Result.isFailure(current)) {
-        return { outcome: deny(403, current.failure.reason, current.failure.message), actions: [] }
+        return { outcome: deny(403, current.failure.reason, current.failure.message), actions: [], actionNames: [] }
       }
       const policy = current.success
       const classified = yield* Effect.result(
@@ -753,7 +824,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       )
       if (Result.isFailure(classified)) {
         const { status, message } = module.unclassified(call, classified.failure)
-        return { outcome: deny(status, "unclassified", message), actions: [] }
+        return { outcome: deny(status, "unclassified", message), actions: [], actionNames: [] }
       }
       const { url, actions } = classified.success
       const first = evaluateWith(module.rules, policy, { agentId: call.agent_id, actions })
@@ -764,17 +835,18 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           : first
       // The audit row names each action's target, so a write shows where it went.
       const described = actions.map(module.describe)
+      const actionNames = [...new Set(actions.map((action) => action.action))]
       if (decision.mode === "deny") {
-        return { outcome: deny(403, "policy", yield* module.policyDenied(decision, call)), actions: described }
+        return { outcome: deny(403, "policy", yield* module.policyDenied(decision, call)), actions: described, actionNames }
       }
       const choice = module.chooseCredential(call, classified.success, policy, {
         signed: yield* gate.signed,
         origin: (yield* WebConfig).origin,
       })
-      if (choice._tag === "Refused") return { outcome: deny(403, "credential", choice.message), actions: described }
+      if (choice._tag === "Refused") return { outcome: deny(403, "credential", choice.message), actions: described, actionNames }
       const { credential } = choice
       const held = yield* gate.holdBack(policy, actions, call.agent_id)
-      if (Result.isFailure(held)) return { outcome: deny(403, held.failure.reason, held.failure.message), actions: described }
+      if (Result.isFailure(held)) return { outcome: deny(403, held.failure.reason, held.failure.message), actions: described, actionNames }
       if (decision.mode === "allow") {
         const sql = yield* SqlClient.SqlClient
         const outcome = yield* Effect.gen(function* () {
@@ -783,10 +855,10 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           yield* held.success
           return allow("policy", credential)
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
-        return { outcome, actions: described }
+        return { outcome, actions: described, actionNames }
       }
       const outcome = yield* ask(call, url, policy, capturedVersion, decision, credential, signal, held.success)
-      return { outcome, actions: described }
+      return { outcome, actions: described, actionNames }
     })
 
   /**
@@ -804,11 +876,11 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           const capturedVersion = yield* policyVersion
           return { capturedVersion, policy: yield* gate.policy }
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
-        const { outcome, actions } = yield* gate.withLookups(decideOnce(call, signal, policy, capturedVersion), call, policy)
-        if (outcome._tag !== "Settled") return { outcome, actions }
+        const { outcome, actions, actionNames } = yield* gate.withLookups(decideOnce(call, signal, policy, capturedVersion), call, policy)
+        if (outcome._tag !== "Settled") return { outcome, actions, actionNames }
         if (start === maxStarts) {
           const message = "scro: the person's grants and policy changes settled this request's approval several times while it waited\nSend the same request again."
-          return { outcome: deny(409, "settled", message), actions }
+          return { outcome: deny(409, "settled", message), actions, actionNames }
         }
       }
     })
@@ -818,7 +890,12 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const { origin } = yield* WebConfig
       if (outcome._tag === "Allow") {
         const hash = yield* allowRequestHash(call, outcome.credential)
-        return { decision: "allow", credential_id: outcome.credential, request_hash: hash } satisfies AuthorizeResponse
+        return {
+          decision: "allow",
+          credential_id: outcome.credential,
+          request_hash: hash,
+          ...(outcome.createdIdPath === undefined ? {} : { created_id_path: outcome.createdIdPath }),
+        } satisfies AuthorizeResponse
       }
       const documentationUrl = outcome.approvalId === undefined ? `${origin}/approvals` : approvalUrl(origin, outcome.approvalId)
       const { pendingApproval } = outcome

@@ -32,17 +32,17 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
    forwards the request (the **token endpoint answer**). gcloud reads the
    placeholder from `auth/access_token_file`.
 3. **One gate, `gcp`, and one preset, `gcp`,** for Vertex AI (`v1` and
-   `v1beta1`), Cloud Storage's JSON API, IAM and Resource Manager (`v1`,
-   `v3`). The minting APIs, IAM Credentials and STS, stay out of the
-   **Google host table**, so the proxy never attaches there.
+   `v1beta1`), Cloud Speech-to-Text (`v2`), Cloud Storage's JSON API, IAM and
+   Resource Manager (`v1`, `v3`). The minting APIs, IAM Credentials and STS,
+   stay out of the **Google host table**, so the proxy never attaches there.
 4. **The classifier reads the discovery documents**, trimmed into one
    generated file at a pinned revision. A request matches one method by host,
    HTTP method and path template, or it is denied. A test fails on any method
    no row or verb rule decides.
-5. **Defaults:** reads `allow`, Vertex inference `allow`, data reads `ask`
-   (Storage downloads and each `gs://` URI a Vertex call reads), writes
-   `ask`, credential minting and project or service account IAM grants
-   locked, anything the models do not name `deny`.
+5. **Defaults:** reads `allow`, Vertex inference and Speech recognition
+   `allow`, data reads `ask` (Storage downloads and each `gs://` URI a Vertex
+   or Speech call reads), writes `ask`, credential minting and project or
+   service account IAM grants locked, anything the models do not name `deny`.
 6. **A `gcp` ask does not hold**, as on AWS: it answers at once with a 403
    in Google's error shape, naming the approval, and the agent sends the
    request again once the person approved.
@@ -52,16 +52,18 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
 | API | Versions | Methods (verified) | Host |
 |---|---|---|---|
 | Vertex AI | `v1`, `v1beta1` | 1159, 1610 | `aiplatform.googleapis.com` (global), `{l}-aiplatform.googleapis.com`, and the multi-region hosts `aiplatform.us.rep.googleapis.com` and `aiplatform.eu.rep.googleapis.com`, which google-genai and the Anthropic Vertex client use for `us` and `eu` |
+| Cloud Speech-to-Text | `v2` | 26 | `speech.googleapis.com` (global), `us-speech.googleapis.com`, `eu-speech.googleapis.com`, and `{l}-speech.googleapis.com` |
 | Cloud Storage JSON API | `v1` | 86 | `storage.googleapis.com`, paths `/storage/v1/`, `/upload/storage/v1/`, `/download/storage/v1/` |
 | IAM | `v1` | 137 | `iam.googleapis.com` |
 | Resource Manager | `v1`, `v3` | 38, 92 | `cloudresourcemanager.googleapis.com` |
 | Token endpoint | — | — | `oauth2.googleapis.com`, `POST /token` only, answered by the proxy (§2.3); shared with the gate `googleworkspace` (C-shared-google-token-host) |
 
-- `{l}` is a Vertex location, `^[a-z]+-[a-z]+[0-9]+$` (`us-central1`,
-  `europe-west4`, `northamerica-northeast1`). It is a host param, as AWS's
-  `{r}` (GLOSSARY "host template"), but it starts a label before the
-  literal suffix `-aiplatform`, which host templates now allow (C330); the
-  vault page fills it from the locations the person picks.
+- `{l}` is a Google Cloud location, `^([a-z]+-[a-z]+[0-9]+|us|eu)$`
+  (`us-central1`, `europe-west4`, `northamerica-northeast1`, `us`, `eu`). It
+  is a host param, as AWS's `{r}` (GLOSSARY "host template"), starting a
+  label before the literal suffixes `-aiplatform` and `-speech`, which host
+  templates allow (C330); the vault page fills it from the locations the
+  person picks.
 - google-genai calls Vertex at `v1beta1` by default
   (`google/genai/_api_client.py`, verified), so both versions are in.
 - **Out of the table:** IAM Credentials (`iamcredentials.googleapis.com`:
@@ -69,14 +71,28 @@ Vertex AI, `https://aiplatform.googleapis.com/$discovery/rest?version={v}`.
   (`sts.googleapis.com`), Secret Manager, Compute, Cloud Run, Service Usage,
   Billing, the Storage XML API (`{bucket}.storage.googleapis.com` and
   `storage.googleapis.com/{bucket}/…`), Storage batch (`/batch/storage/v1`),
-  and every gRPC endpoint. A request there gets a blind tunnel with the
-  placeholder and fails at Google. Each can join later as one more table row
-  with classifier rows.
-- **REST only.** The proxy process speaks HTTP/1.1 upstream and to the
-  client; a gRPC client (the `google-cloud-aiplatform` GAPIC default) cannot
-  pass. google-genai, the Anthropic Vertex client, gcloud and the Storage
-  JSON clients speak REST (inference for the last three; gcloud verified to
-  reach Google through the proxy).
+  and every gRPC endpoint. For a token holding a `gcp` credential, an
+  HTTP/1.1 request (including an Upgrade) carrying a `gcp` placeholder (in any
+  `Authorization` header under any scheme, or in an `access_token` or
+  `oauth_token` query parameter) to any `*.googleapis.com` host absent from
+  the credential's rules is refused by the proxy in Google's error shape (403
+  `SCRO_DENIED` while unlocked, or `503` vault-locked when locked) instead of
+  forwarding the placeholder upstream (C-gcp-speech-and-unlisted-hosts): a
+  host outside the table names the unlisted host, and a table host omitted
+  from the credential's rules (such as an unconfigured regional host) names
+  both credential and host and directs the person to Edit rules and How the
+  secret is sent. Anonymous requests, requests with another credential,
+  non-placeholder HTTP/1.1 upgrades (spliced only after upstream returns `101
+  Switching Protocols`), and `h2`-only ALPN connections (such as gRPC) whose
+  SNI matches the CONNECT host or is absent pass through unchanged. Each API
+  can join later as one more table row with classifier rows.
+- **REST only on the Google host table.** The proxy process speaks HTTP/1.1
+  upstream and to the client on listed Google hosts; a gRPC client (the
+  `google-cloud-aiplatform` GAPIC default) cannot pass there (unlisted
+  `*.googleapis.com` hosts blind-tunnel `h2`-only ALPN as above). google-genai,
+  the Anthropic Vertex client, gcloud and the Storage JSON clients speak REST
+  (inference for the last three; gcloud verified to reach Google through the
+  proxy).
 
 ## 2. Custody
 
@@ -130,15 +146,16 @@ root. A service account key has no such limit.
 ### 2.3 The token endpoint answer
 
 `oauth2.googleapis.com` is a credentialed host of the preset, terminated
-only for a token that may use a `gcp` or `google-workspace` credential (C332,
-C-shared-google-token-host); every other token
+only for a token that may use a `gcp`, `google-workspace`, or
+`google-search-console` credential (C332, C-shared-google-token-host,
+C-presets-fishaudio-scaleway-meta-gsc); every other token
 gets a blind tunnel. The answer runs before §3, since the refresh carries no
 `Authorization`. On the host the proxy process answers, and forwards
 nothing:
 
 - `POST /token` with a form body whose `grant_type` is `refresh_token` and
   whose `refresh_token` equals the placeholder of one of the machine
-  token's `gcp` or `google-workspace` credentials: `200`,
+  token's `gcp`, `google-workspace`, or `google-search-console` credentials: `200`,
   `{"access_token": "<placeholder>", "expires_in": 3599, "token_type": "Bearer"}`.
   No `scope`, `id_token` or `refresh_token` member. google-auth reads only
   `access_token` and `expires_in` from it (`google/oauth2/_client.py`,
@@ -268,15 +285,16 @@ trimmed discovery documents in `gate/packages/core/vendor/gcp/` and writes
 `models.gen.ts`: per method its `id`, `httpMethod`, `flatPath` (`path` for
 Storage, which has none), its path parameters, and its request and response
 schemas' members the decisions test reads. The pins are the documents'
-revisions: aiplatform `v1` and `v1beta1` 20261124, storage 20261114, iam
+revisions: aiplatform `v1` and `v1beta1` 20261124, speech `v2` 20261217, storage 20261114, iam
 20261125, cloudresourcemanager `v1` and `v3` 20261115. Regenerating from the
 vendored copies is byte-identical. A weekly refresh job like `aws-models.md`
 is not built.
 
 ### 4.2 Classifier
 
-1. Host to API; a regional Vertex host must name the location the path
-   names. The path's version prefix picks one document.
+1. Host to API; any regional or multi-region Vertex AI or Speech-to-Text host
+   must name the location the path names. The path's version prefix picks one
+   document.
 2. Match `flatPath` with the `:verb` split off first, `{x}` as `[^/:]+`,
    and a literal segment beating a variable; the only overlap left is
    Resource Manager v3 `tagKeys.get` and `tagValues.get` against their
@@ -295,10 +313,13 @@ is not built.
    service account, model, endpoint.
 5. Walk JSON bodies at any depth, member names folded as Google reads a
    proto field name, `service_account` as `serviceAccount`; one object
-   holding both forms is a duplicate key (C339). Any string that folds to `gs://` is an
-   `object.read` beside the method's action, or an `object.write` for an
-   output member. A body cut at the seam's 64 KiB asks, with the finding
-   "body not read past 64 KiB" (as A§3, C56, C69).
+   holding both forms is a duplicate key (C339). On Vertex AI and
+   Speech-to-Text, any string that folds to `gs://` is an `object.read` beside
+   the method's action, or an `object.write` for an output member (marking
+   `gcsOutputConfig` URIs as `resourceSet: true`). A body cut at the seam's 64
+   KiB asks, with the finding "body not read past 64 KiB" (as A§3, C56, C69),
+   adding unknown `object.read` on Vertex AI and Speech `:recognize` (plus
+   unknown `object.write` on Speech `:batchRecognize`).
 6. Beside rules: `iam.act_as` beside every write whose body names a
    `serviceAccount`; `bucket.policy_write` beside any Storage write that
    sets an ACL query parameter or body member, with a finding for a public
@@ -322,9 +343,10 @@ keep exact-only grants, and nothing that names a set of objects or an
 unread target gets one. `vertex.invoke` offers composable multi-axis
 widths (`exact`, `exactAnyOp` at `480m/50,000`; `exactAnyLocation` and
 `anyModel` at `240m/10,000`; `anyModelAnyLocation` at `60m/2,000`) with
-`project` always pinned, endpoint-only calls omitting `anyModel`, and
-honest `(model × location)` Stop-asking drafts (no `"whole project"` or
-`"whole account"` mislabels). Caps marked 60m/20 allow a grant of 60
+`project` always pinned, endpoint-only calls keeping only `exact` and
+`exactAnyOp`, and honest `(model × location)` Stop asking drafts (no
+`"whole project"` or `"whole account"` mislabels, with `"any model"` allow rules
+requiring a model target so they never match custom endpoints). Caps marked 60m/20 allow a grant of 60
 minutes or 20 uses.
 
 | Action | Default | Methods |
@@ -336,6 +358,8 @@ minutes or 20 uses.
 | `vertex.job_create` | ask, loophole warning | job creates, `schedules.create`, `evaluateDataset`, `rebaseTunedModel` |
 | `vertex.spend_commit` | ask | `deployModel`, `mutateDeployedModel`, `deployIndex`, resource pools, persistent resources, Model Garden deploy, notebook runtime assign and start |
 | `vertex.token_mint` | **locked** | `generateFetchAccessToken`, notebook runtime and execution job `generateAccessToken` |
+| `speech.recognize` | allow, 480m/50,000 | Speech-to-Text v2 `recognizers.recognize` and `recognizers.batchRecognize`; `gs://` inputs add `object.read` and `gcsOutputConfig` outputs add `object.write` |
+| `speech.write` | ask | Speech-to-Text v2 `config.update` and `recognizers`, `customClasses` and `phraseSets` create, patch, delete and undelete |
 | `resource.policy_write` | ask | every Vertex `setIamPolicy` |
 | `object.read` | ask, 60m/20 | `alt=media` and `/download/`, copy, rewrite and compose sources, Vertex downloads, `gs://` inputs |
 | `object.write` | ask, 60m/20, loophole warning (an upload session's URI uploads without the proxy for a week) | insert, patch, update, restore, copy, rewrite, compose, move, `bulkRestore`; `gs://` outputs |
@@ -384,7 +408,7 @@ locked row, but for the reviewed exceptions in `upkeep.ts`
 | Member | Value |
 |---|---|
 | `Name`, `Gate` | `gcp`, `gcp` |
-| hosts | the table of §1, `{l}-aiplatform` per location the person picks, `oauth2.googleapis.com` |
+| hosts | the table of §1, `{l}-aiplatform` and `{l}-speech` per location the person picks, `oauth2.googleapis.com` |
 | allow | `* /**` on the API hosts; `POST /token` on `oauth2.googleapis.com` |
 | inject | `google_oauth` on every host, `oauth2.googleapis.com` included, since every allow host needs one injection; the proxy process answers that host itself |
 | `Env`, `Placeholder` | `CLOUDSDK_AUTH_ACCESS_TOKEN`, `GOOGLE_OAUTH_ACCESS_TOKEN`; the default `scro`, so a credential's is `scro-gcp-…` (C107) |

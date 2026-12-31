@@ -12,7 +12,7 @@ import { Effect, Schema } from "effect"
 import { runCli } from "../run-cli"
 import { caBundleLine, envFileText, gitCredentialLines, isSetupLine } from "./env-file"
 import { serveFakeKeyHost } from "./fake-key-host"
-import { aclOnlyDenies, prepareSetupDirectory } from "./setup-trust"
+import { aclOnlyDenies, isDirectoryWritableByOthers, prepareSetupDirectory } from "./setup-trust"
 import { githubLines, keyMachine, legacyCABundleLine, proxyLine } from "./test-machine"
 
 const vectors = Schema.decodeUnknownSync(Schema.Struct({ cases: Schema.Array(Schema.Struct({ name: Schema.String, lines: Schema.Array(Schema.String) })) }))(
@@ -62,6 +62,8 @@ describe("the setup line check", () => {
       "export  GH_TOKEN=scro",
       "export GH_TOKEN=scro ",
       "export NO_PROXY=localhost;id",
+      "export NO_PROXY=-evil",
+      "export NO_PROXY=localhost,-evil",
       "export HTTPS_PROXY=https://evil.example:8080",
       "#no space",
       "# a comment\u001b[2J",
@@ -72,8 +74,9 @@ describe("the setup line check", () => {
     }
   })
 
-  it("passes a placeholder name in lower case", () => {
+  it("passes a placeholder name in lower case and hyphenated NO_PROXY hostnames", () => {
     assert.isTrue(isSetupLine("export openai_api_key=scro-openai-k3n9x2ab"))
+    assert.isTrue(isSetupLine("export NO_PROXY=localhost,::1,127.0.0.1,10.0.0.0/8,release-assets.githubusercontent.com"))
   })
 })
 
@@ -112,6 +115,7 @@ describe("scro setup env", () => {
       chmodSync(dir, 0o755)
       const updated = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
       assert.deepStrictEqual([updated.code, updated.out, updated.err], [0, ["~/.config/scro/env: updated; it sets the same names."], []])
+      assert.strictEqual(host.world.setupLinesHeaders?.["x-scro-no-proxy-hosts"], "1")
       assert.strictEqual(readFileSync(m.envFile, "utf8"), current)
       assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
 
@@ -119,6 +123,23 @@ describe("scro setup env", () => {
       const unchanged = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
       assert.deepStrictEqual([unchanged.code, unchanged.out, unchanged.err], [0, ["~/.config/scro/env is up to date."], []])
       assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
+
+      const config = dirname(dir)
+      chmodSync(config, 0o775)
+      chmodSync(dir, 0o775)
+      const uid = process.geteuid?.()
+      const upgAllowed =
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(config), uid, config))) &&
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(dir), uid, dir)))
+      if (upgAllowed) {
+        const upg = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
+        assert.deepStrictEqual([upg.code, upg.out, upg.err], [0, ["~/.config/scro/env is up to date."], []])
+        assert.strictEqual(statSync(config).mode & 0o777, 0o775)
+        assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
+      } else {
+        chmodSync(config, 0o700)
+        chmodSync(dir, 0o700)
+      }
     }).pipe(Effect.scoped),
   )
 
@@ -129,12 +150,12 @@ describe("scro setup env", () => {
       const dir = dirname(m.envFile)
       const marker = join(m.home, "sourced")
       writeFileSync(m.envFile, 'touch "$HOME/sourced"\n')
-      chmodSync(dir, 0o775)
+      chmodSync(dir, 0o777)
       const writable = yield* runCli({ url: "http://127.0.0.1:1", machine: m.layer }, "setup", "env")
       assert.strictEqual(writable.code, 1)
       assert.match(writable.err.join("\n"), /grants write permission.*move .* aside.*setup env --connect/)
       assert.isFalse(existsSync(marker))
-      assert.strictEqual(statSync(dir).mode & 0o777, 0o775)
+      assert.strictEqual(statSync(dir).mode & 0o777, 0o777)
 
       const target = `${dir}-real`
       renameSync(dir, target)

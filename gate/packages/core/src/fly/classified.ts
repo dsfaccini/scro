@@ -8,7 +8,7 @@
  * - **Unresolved** names what a lookup fills before a rule can match: the
  *   org of an app the request names by name, on an action that asks
  *   (`app` lookup); whether a destroyed volume has snapshots (`volume`
- *   lookup). The evaluator denies an action with any left.
+ *   lookup); whether a deleted app holds a volume (`app-volumes` lookup). The evaluator denies an action with any left.
  * - **Unknown** names what neither the request nor a lookup can tell, such as
  *   an org a GraphQL input names by id: doubt, which matches only `*` in an
  *   `allow` rule (§6.3). So is the org `personal`: Fly takes it as an alias of
@@ -18,7 +18,7 @@
 import { type FlyActionName, flyActions } from "./actions"
 import { refuse } from "./read"
 
-export const flyTargetKinds = ["org", "app", "resource", "snapshots"] as const
+export const flyTargetKinds = ["org", "app", "resource", "snapshots", "volumes"] as const
 export type FlyTargetKind = (typeof flyTargetKinds)[number]
 
 /** A read-through fetch the gate needs before a rule can match (§6.3). */
@@ -27,6 +27,10 @@ export type FlyLookup =
   | { readonly kind: "app"; readonly app: string }
   /** `GET /v1/apps/{app_name}/volumes/{volume_id}`: whether its snapshots are on. */
   | { readonly kind: "volume"; readonly app: string; readonly volumeId: string }
+  /** `GET /v1/apps/{app_name}/volumes`: whether the app holds a volume. */
+  | { readonly kind: "app-volumes"; readonly app: string }
+  /** `GET /v1/tokens/current`: the token's org slug, for resolving the `"personal"` alias. */
+  | { readonly kind: "personal-org" }
 
 /** One action of one call, as the policy and grants read it. */
 export interface FlyAction {
@@ -36,6 +40,8 @@ export interface FlyAction {
   /** The Machines `operationId`, `graphql:{root field}`, or the hand row's `scro:` id. */
   readonly operationId: string
   readonly org: string | undefined
+  /** Set when the request named Fly's `"personal"` alias and no real org slug replaced it. */
+  readonly orgAlias?: "personal"
   readonly app: string | undefined
   /** `{kind}/{id}`; `""` when the operation names none; `undefined` while unknown. */
   readonly resource: string | undefined
@@ -60,9 +66,12 @@ export type FlyFinding =
   | { readonly kind: "body-not-read" }
   /** A destroyed volume whose snapshots are off: nothing restores it. */
   | { readonly kind: "no-snapshots" }
+  /** An app delete: Fly.io deletes the snapshots of the app's volumes with it. */
+  | { readonly kind: "app-snapshots" }
 
 export interface Targets {
   readonly org: string | undefined
+  readonly orgAlias?: "personal"
   readonly app: string | undefined
   readonly resource: string | undefined
   readonly unknown: ReadonlyArray<FlyTargetKind>
@@ -92,10 +101,22 @@ export const targetsFor = (action: FlyActionName, named: { readonly org?: string
   const resource = named.resource ?? ""
   const alias = named.org === personalOrgAlias
   if (named.org !== undefined && !alias) return { org: named.org, app, resource, unknown: [], unresolved: [], lookups: [] }
-  if (alias || named.orgUnknown === true || (app !== "" && carries(action))) return { org: undefined, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
+  if (alias) {
+    return carries(action)
+      ? { org: undefined, orgAlias: personalOrgAlias, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
+      : { org: undefined, orgAlias: personalOrgAlias, app, resource, unknown: [], unresolved: ["org"], lookups: [{ kind: "personal-org" }] }
+  }
+  if (named.orgUnknown === true || (app !== "" && carries(action))) return { org: undefined, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
   if (app !== "") return { org: undefined, app, resource, unknown: [], unresolved: ["org"], lookups: [{ kind: "app", app }] }
   return { org: "", app, resource, unknown: [], unresolved: [], lookups: [] }
 }
+
+/** The targets of an app delete, which waits for the `app-volumes` lookup. One that names no app keeps `volumes` unresolved, a deny. */
+export const appDeleteTargets = (targets: Targets): Targets => ({
+  ...targets,
+  unresolved: [...targets.unresolved, "volumes"],
+  lookups: targets.app === undefined || targets.app === "" ? targets.lookups : [...targets.lookups, { kind: "app-volumes", app: targets.app }],
+})
 
 export const flyAction = (action: FlyActionName, operationId: string, targets: Targets, extra: { readonly operation?: string; readonly streamed?: true } = {}): FlyAction => ({
   action,

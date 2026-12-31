@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
+import { anySentence, approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -19,6 +19,8 @@ import {
   flyEditGuide,
   flyEditsWithoutEffect,
   flyEditText,
+  flyShadowedAddedRules,
+  flyShadowWarnings,
   type FlyGateTypes,
   flyGrantContains,
   flyGrantOffer,
@@ -37,17 +39,23 @@ import {
   flyRuleReach,
   flyScopeAxes,
   flyStopAskingDrafts,
+  type FlyStopAskingReach,
   isFlyHighImpact,
   parseFlyIntent,
+  flyTeardownCreate,
+  flyTeardownMode,
+  flyWidthCapFor,
   flyPresenter,
+  flyReachChips,
   flyReachWords,
+  flyPolicyRules,
   flyTargetNames,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortOperationSentence, shortRuleSentence, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { flyRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -74,6 +82,7 @@ const isShown = (value: string | undefined): value is string => value !== undefi
 /** What a Fly grant covers in one line: `machine.write (any operation) on app you-proxy`. */
 export const flyGrantText = (scope: FlyGrantScope): string => {
   const { resource, app, org } = scope.targets
+  if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the Machine its create makes in app ${app ?? "(unknown)"}`
   const shownApp = isShown(app) ? app : undefined
   const shownOrg = isShown(org) ? org : undefined
   const where =
@@ -99,18 +108,56 @@ const opensOn = (action: FlyCallAction) => {
   return { width, why: action.action === "machine.exec" ? "This covers the next commands on this Machine too." : "A deploy sends several requests like this, so this covers those." }
 }
 
+/** Keeps `"in "` in the connecting word so `target` holds `"app X"`, matching `exact` and avoiding redundant `["app X", "in app X"]` choices. */
+const splitInAppTarget = (parts: Sentence): Sentence => {
+  const out = [...parts]
+  for (let i = 1; i < out.length; i++) {
+    const prev = out[i - 1]
+    const curr = out[i]
+    if (prev?.kind === "word" && curr?.axis === "target" && curr.text.startsWith("in app ")) {
+      out[i - 1] = { ...prev, text: `${prev.text}in ` }
+      out[i] = { ...curr, text: curr.text.slice("in ".length) }
+    }
+  }
+  return out
+}
+
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
+const widthWords = (policy: FlyPolicy, intent: FlyIntent, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = flyGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const scope = flyGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
   const chip = width === "wholeApp" ? "Whole app" : width === "anyOperation" ? "Any operation" : "This operation"
   if (scope === undefined) return undefined
+  const create = width === teardownWidth ? flyTeardownCreate(action) : undefined
+  const teardownWidthCap = flyWidthCapFor(policy, action, width)
+  if (create !== undefined && teardownWidthCap !== "none") {
+    return teardownWords(create, operation, flyPresenter.approval(intent), flyIntentSummary(intent), `do ${flyGrantText(scope)}`, teardownWidthCap)
+  }
   const { app } = scope.targets
-  const parts =
+  const shownApp = isShown(app) ? app : undefined
+  const wholeAppTarget = shownApp === undefined ? undefined : action.resource === "" ? `app ${shownApp}` : `anything in app ${shownApp}`
+  const built =
     operation === undefined
       ? undefined
-      : operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && app !== undefined ? { target: `anything in app ${app}` } : {}) })
-  return { chip, reach: `do ${flyGrantText(scope)}`, ...(parts === undefined ? {} : { parts }) }
+      : operation.action === "app.delete"
+        ? { parts: appDeleteSentence(operation.target) }
+        : shortOperationSentence(operation, flyReachChips[action.action], {
+            any: width !== "exact",
+            ...(width === "wholeApp" && wholeAppTarget !== undefined ? { target: wholeAppTarget } : {}),
+          })
+  const parts = built === undefined ? undefined : operation?.action === "app.delete" ? built.parts : splitInAppTarget(built.parts)
+  return {
+    chip,
+    reach: `do ${flyGrantText(scope)}`,
+    ...(parts === undefined ? {} : { parts }),
+    ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
+  }
+}
+
+const flyStopAskingChip = (reach: FlyStopAskingReach, rule: { readonly resource?: string; readonly app?: string }): string => {
+  if (reach === "org") return "whole org"
+  if (reach === "app") return rule.app === undefined ? "whole app" : `app ${rule.app}`
+  return rule.resource ?? (rule.app === undefined ? "this resource" : `app ${rule.app}`)
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -120,10 +167,14 @@ const operationIn = (intent: FlyIntent) => {
   return action === undefined ? undefined : operationOf(action, flyPresenter.approval(intent), flyIntentSummary(intent), flyReachWords, flyTargetNames)
 }
 
+/** `delete app shop`: the one operation of `app.delete` acts on its target whole, so its words take no `on`. */
+const appDeleteSentence = (target: string): Sentence => anySentence("app.delete", "delete", target)
+
 /** The approval sentence of the request: its operation on its target. */
 const requestSentence = (intent: FlyIntent) => {
   const operation = operationIn(intent)
-  return operation === undefined ? undefined : operationSentence(operation)
+  if (operation === undefined) return undefined
+  return operation.action === "app.delete" ? appDeleteSentence(operation.target) : operationSentence(operation)
 }
 
 const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
@@ -134,18 +185,26 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     action: action.action,
     phrase: flyReachWords[action.action],
     offer: flyGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: flyActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
+    width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: flyRuntimeAxes(intent),
-    drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: draft.reach === "org" ? "whole org" : (draft.rule.resource ?? ""),
-      may: flyRuleReach(draft.rule),
-      parts: ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
-      anyOf: draft.anyOf,
-      highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: flyStopAskingDrafts(policy, intent).map((draft) => {
+      const builtDraft =
+        action.action === "app.delete" && draft.rule.app !== undefined
+          ? { parts: appDeleteSentence(`app ${draft.rule.app} in org ${draft.rule.org ?? "*"}`) }
+          : shortRuleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyReachChips[action.action], flyTargetNames)
+      return {
+        reach: draft.reach,
+        chip: flyStopAskingChip(draft.reach, draft.rule),
+        may: flyRuleReach(draft.rule),
+        parts: builtDraft.parts,
+        ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
+        anyOf: draft.anyOf,
+        highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 
@@ -187,10 +246,12 @@ export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
       scope: FlyGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedFlyGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth && (intent.actions.length !== 1 || flyTeardownMode(policy, intent.agentId, action) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedFlyGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: flyApprovalContext,
@@ -219,8 +280,11 @@ export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
   editsSchema: FlyProposalChange,
   editsJson,
   applyEdits: applyFlyEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: flyEditText,
-  ruleLoopholes: flyRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
+  shadowWarnings: flyShadowWarnings,
+  shadowedAddedRules: flyShadowedAddedRules,
   changeNamesGate: true,
   // A Fly policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => flyDefaultPolicy,

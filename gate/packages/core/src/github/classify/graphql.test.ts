@@ -582,12 +582,18 @@ describe("classifyGraphql", () => {
       }),
     )
 
-    it.effect("repo creation acts under the owner it names", () =>
+    it.effect("repo creation acts under the owner and repo slug it names", () =>
       Effect.gen(function* () {
         const [action] = yield* one(
           `mutation { createRepository(input: {name: "x", visibility: PUBLIC, ownerId: "${ids.org}"}) { clientMutationId } }`,
         )
-        assert.deepStrictEqual(action?.targets, { nodeId: ids.org, owner: "acme" })
+        assert.deepStrictEqual(action?.targets, { nodeId: ids.org, owner: "acme", repo: "acme/x" })
+        for (const badName of [" proj", "\\u00a0proj", ".", "..", "\\u212Ait-evil"]) {
+          const [omitted] = yield* one(
+            `mutation { createRepository(input: {name: "${badName}", visibility: PRIVATE, ownerId: "${ids.org}"}) { clientMutationId } }`,
+          )
+          assert.deepStrictEqual(omitted?.targets, { nodeId: ids.org, owner: "acme" }, badName)
+        }
       }),
     )
 
@@ -717,6 +723,31 @@ describe("classifyGraphql", () => {
       }),
     )
 
+    it.effect("C-chatops-word-repos: /deploy wordRepos applies only to listed repos in GraphQL comments", () =>
+      Effect.gen(function* () {
+        const scoped = [{ command: "/deploy", action: "deployment.create", wordRepos: ["acme/web"] }] as const
+        const otherScoped = [{ command: "/deploy", action: "deployment.create", wordRepos: ["acme/other"] }] as const
+        for (const body of [
+          "See gate/docs/deploy/vm.md",
+          "See https://vercel.com/docs/deployments",
+          "Run `/deploy` to ship",
+        ]) {
+          const allowed = yield* classify({ query: comment(), variables: { body } }).pipe(
+            Effect.provideService(ChatopsCommands, scoped),
+          )
+          assert.deepStrictEqual(names(allowed), ["comment.create"], body)
+          const asked = yield* classify({ query: comment(), variables: { body } }).pipe(
+            Effect.provideService(ChatopsCommands, otherScoped),
+          )
+          assert.deepStrictEqual(names(asked), ["comment.create", "deployment.create"], body)
+        }
+        const standalone = yield* classify({ query: comment(), variables: { body: "/deploy" } }).pipe(
+          Effect.provideService(ChatopsCommands, scoped),
+        )
+        assert.deepStrictEqual(names(standalone), ["comment.create", "deployment.create"])
+      }),
+    )
+
     it.effect("C445: an anywhere command only inside a longer word still asks, and names that word", () =>
       Effect.gen(function* () {
         const path = yield* classify({ query: comment(), variables: { body: "See gate/docs/deploy/vm.md" } })
@@ -807,7 +838,8 @@ describe("classifyGraphql", () => {
           query: valid("mutation($input: UpdateIssueInput!) { updateIssue(input: $input) { clientMutationId } }"),
           variables: { input: { id: ids.issue, agentAssignment: { customInstructions: "be quick" } } },
         })
-        assert.deepStrictEqual(commandsOf(agent), [["@copilot", "assign"]])
+        // Custom instructions are free text, which a rule for the command "assign" must not cover.
+        assert.deepStrictEqual(commandsOf(agent), [["@copilot", undefined]])
         const created = yield* classify({
           query: valid("mutation($input: CreateIssueInput!) { createIssue(input: $input) { clientMutationId } }"),
           variables: { input: { repositoryId: ids.repo, title: "Fix CI", body: "@claude take this", assigneeIds: [copilotBot] } },

@@ -28,10 +28,14 @@ to reach TCP 8081 and 3000 on Docker bridges and drops other local traffic to
 those destinations. Docker and ingress require the policy loader at boot.
 Proxy reaches Gate privately at `http://gate:3000`. Agents use the published
 listener at TCP 8080. `scro-host status` and `scro-host check` verify the
-running boundary.
+running boundary. The kit copies `scro-ingress-fence` out of the release's proxy
+image. From a source tree it builds the binary on the VM. Without the kit,
+create a container of the proxy image with `docker create` and copy
+`/scro-ingress-fence` out of it with `docker cp`.
 
-Layer `compose.yml`, then `tailnet.yml` for tailnet, then
-`admission-fence/compose.r21.yml`, then any `compose.local.yml`. For manual
+Layer `compose.yml`, then `compose.build.yml` when building from a source tree,
+then `tailnet.yml` for tailnet, then `admission-fence/compose.r21.yml`, then
+any `compose.local.yml`. For manual
 Compose operations, provision and verify the host services, keys and nftables
 policy before bringing up the overlay. Render the complete model with
 `docker compose config` and leave the `legacy-caddy` profile disabled.
@@ -52,7 +56,7 @@ Compose Caddy and Vault trust setting.
 `scro-ingress-fence`, `scro-proxy`, and Gate's `health.ts` each refuse any admission key file
 that is not a regular file with mode `0600` (zero group or world bits). Because `proxy` runs
 as `65532:65532` (`gcr.io/distroless/static-debian13:nonroot`) and `gate` runs as `1000:1000`
-(`node:24-slim` `USER node`), provision three identical `0600` copies of the 32-byte key on the
+(the gate image's user), provision three identical `0600` copies of the 32-byte key on the
 host outside Docker volumes:
 
 - `/etc/scro-fence/admission.key` — mode `0600`, owner `0:0` (read-only by host `scro-ingress-fence`)

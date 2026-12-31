@@ -4,7 +4,8 @@ import { createFileRoute, Link } from "@tanstack/react-router"
 import { Icon } from "../components/icons"
 import { Page } from "../components/Page"
 import { ProposalStatus } from "../components/ProposalStatus"
-import { Ago, Card, EmptyState, ErrorBanner, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Ago, Card, EmptyState, ErrorBanner } from "../components/ui"
 import { errorMessage } from "../lib/client"
 import { gateName } from "../lib/gate-name"
 import { reads } from "../lib/reads"
@@ -46,7 +47,7 @@ function Proposals() {
                     </span>
                   </span>
                   <span className="agent-text-inline clamp-2">
-                    <span className="visually-hidden">Reason, written by the agent: </span>
+                    <span className="visually-hidden">Reason, from the agent: </span>
                     {proposal.reason}
                   </span>
                 </span>

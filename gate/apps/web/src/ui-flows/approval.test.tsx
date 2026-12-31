@@ -1,13 +1,14 @@
 import { buildIntent, canonicalJson, defaultPolicy, evaluate } from "@scro/core/github"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, it, vi } from "@effect/vitest"
 import { Result } from "effect"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import { routeTree } from "../routeTree.gen"
 import { ApprovalScreen } from "../components/ApprovalScreen"
 import type { ApprovalDetail, ApprovalOptions, StopAskingReply } from "../lib/approval-api"
+import { endsAbout } from "../lib/duration"
 import { type ApprovalPage, type ApprovalPageEvent, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick, nextStep, pickHolds, pickOnce } from "./approval"
-import { illegalMove, pathTo } from "./flow"
+import { illegalMove, pathTo, readCommittedDecision } from "./flow"
 
 // docs/design/ui-states.md §5.3: the table is the spec, so the tests read it.
 
@@ -393,22 +394,29 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
   })
 
   it("Deciding: the sentence with just once picked; what still asks and Approve follow the pick", () => {
-    const html = screen(states.Deciding)
-    assert.include(html, '<h1 class="ask-sentence">Let ')
-    assert.match(html, /<option value="0" selected="">just once<\/option>/)
-    assert.include(html, ">from now on (changes your policy)</option>")
-    assert.include(html, ">Review and approve</button>")
-    assert.notInclude(html, "still ask")
-    const granted = screen({ ...states.Deciding, pick: forAWhile })
-    assert.include(granted, "merge any PR into main of octo/hello")
-    assert.match(granted, /<b translate="no">until [^<]+<\/b>/)
-    assert.include(granted, '<b translate="no">100 times</b>')
-    assert.include(granted, "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
-    assert.include(granted, ">Review and approve</button>")
-    const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
-    assert.include(stop, ">Review the policy change</button>")
-    assert.include(stop, "every octo repo until you change it back.")
-    assert.include(stop, "Only you can make this change.")
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(pinnedMidday)
+    try {
+      const html = screen(states.Deciding)
+      assert.include(html, '<h1 class="ask-sentence">Let ')
+      assert.match(html, /<option value="0" selected="">just once<\/option>/)
+      assert.include(html, ">from now on (changes your policy)</option>")
+      assert.include(html, ">Review and approve</button>")
+      assert.notInclude(html, "still ask")
+      const granted = screen({ ...states.Deciding, pick: forAWhile })
+      assert.include(granted, "merge any PR into main of octo/hello")
+      assert.include(granted, `<b translate="no">until ${endsAbout(240, pinnedMidday.getTime())}</b>`)
+      assert.include(granted, '<b translate="no">100 times</b>')
+      assert.include(granted, "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
+      assert.include(granted, ">Review and approve</button>")
+      const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
+      assert.include(stop, ">Review the policy change</button>")
+      assert.include(stop, "every octo repo until you change it back.")
+      assert.include(stop, "Only you can make this change.")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("PolicyReview: the change and Sign version 8 on the vault page, and Back", () => {
@@ -441,5 +449,153 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.match(before, /<h1 class="ask-sentence">/)
     const denying = screen(states.Denying)
     assert.match(denying, /disabled="">Deny<\/button>/)
+  })
+
+  it("readCommittedDecision retries stale pending reads and transient readback failures without exhausting early", async () => {
+    const noDelay = () => Promise.resolve()
+    let exhausted = 0
+
+    // 1. Stale pre-deny pending read on initial attempt, decided on retry.
+    let retryCalls = 0
+    const afterStale = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => {
+        retryCalls += 1
+        return { status: "denied" }
+      },
+      onExhausted: () => {
+        exhausted += 1
+      },
+      delay: noDelay,
+    })
+    assert.deepStrictEqual(afterStale, { status: "denied" })
+    assert.strictEqual(retryCalls, 1)
+    assert.strictEqual(exhausted, 0)
+
+    // 2. Transient readback error after committed deny recovers on retry.
+    let errRetries = 0
+    const afterTransient = await readCommittedDecision({
+      readInitial: async () => {
+        throw new Error("transient readback error")
+      },
+      readRetry: async () => {
+        errRetries += 1
+        return { status: "denied" }
+      },
+      onExhausted: () => {
+        exhausted += 1
+      },
+      delay: noDelay,
+    })
+    assert.deepStrictEqual(afterTransient, { status: "denied" })
+    assert.strictEqual(errRetries, 1)
+    assert.strictEqual(exhausted, 0)
+
+    // 3. Persistent error invokes onExhausted once after all attempts.
+    let lastError: unknown
+    const failed = await readCommittedDecision({
+      readInitial: async () => {
+        throw new Error("offline")
+      },
+      readRetry: async () => {
+        throw new Error("still offline")
+      },
+      onExhausted: (cause) => {
+        exhausted += 1
+        lastError = cause
+      },
+      delay: noDelay,
+    })
+    assert.isUndefined(failed)
+    assert.strictEqual(exhausted, 1)
+    assert.isTrue(lastError instanceof Error && lastError.message === "still offline")
+
+    // 4. Persistently pending readback invokes onExhausted instead of stalling forever.
+    let pendingExhausted: unknown
+    const stillPending = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => ({ status: "pending" }),
+      onExhausted: (cause) => {
+        pendingExhausted = cause
+      },
+      delay: noDelay,
+    })
+    assert.isUndefined(stillPending)
+    assert.isTrue(pendingExhausted instanceof Error && pendingExhausted.message === "approval still pending")
+
+    // 5. Stops without further retries or onExhausted once shouldContinue() becomes false.
+    let stoppedInitialCalls = 0
+    let stoppedRetryCalls = 0
+    let stoppedDelayCalls = 0
+    let stoppedExhausted = 0
+    const alreadyStopped = await readCommittedDecision({
+      readInitial: async () => {
+        stoppedInitialCalls += 1
+        return { status: "pending" }
+      },
+      readRetry: async () => {
+        stoppedRetryCalls += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => false,
+      onExhausted: () => {
+        stoppedExhausted += 1
+      },
+      delay: async () => {
+        stoppedDelayCalls += 1
+      },
+    })
+    assert.isUndefined(alreadyStopped)
+    assert.strictEqual(stoppedInitialCalls, 0)
+    assert.strictEqual(stoppedRetryCalls, 0)
+    assert.strictEqual(stoppedDelayCalls, 0)
+    assert.strictEqual(stoppedExhausted, 0)
+
+    let activeOnError = true
+    let errDelayCalls = 0
+    let errStoppedRetries = 0
+    let errStoppedExhausted = 0
+    const stoppedAfterError = await readCommittedDecision({
+      readInitial: async () => {
+        activeOnError = false
+        throw new Error("aborted during navigation")
+      },
+      readRetry: async () => {
+        errStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeOnError,
+      onExhausted: () => {
+        errStoppedExhausted += 1
+      },
+      delay: async () => {
+        errDelayCalls += 1
+      },
+    })
+    assert.isUndefined(stoppedAfterError)
+    assert.strictEqual(errDelayCalls, 0)
+    assert.strictEqual(errStoppedRetries, 0)
+    assert.strictEqual(errStoppedExhausted, 0)
+
+    let activeDuringDelay = true
+    let delayStoppedRetries = 0
+    let delayStoppedExhausted = 0
+    const stoppedDuringDelay = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => {
+        delayStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeDuringDelay,
+      onExhausted: () => {
+        delayStoppedExhausted += 1
+      },
+      delay: async () => {
+        activeDuringDelay = false
+      },
+    })
+    assert.isUndefined(stoppedDuringDelay)
+    assert.strictEqual(delayStoppedRetries, 0)
+    assert.strictEqual(delayStoppedExhausted, 0)
   })
 })

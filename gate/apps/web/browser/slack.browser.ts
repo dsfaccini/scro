@@ -84,7 +84,7 @@ describe("the Slack gate on a phone", () => {
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
   }
   it("opens a reply in a public channel with this request only, and offers where and which actions", async () => {
-    holdAuthorize(
+    await holdAuthorize(
       origin,
       slackPost({
         channel: "C0RELEASE1",
@@ -122,7 +122,7 @@ describe("the Slack gate on a phone", () => {
   })
 
   it("opens a post to a shared channel that notifies everyone with this request only, and warns of both", async () => {
-    holdAuthorize(origin, slackPost({ channel: "C0SHARED01", text: "<!channel> The launch moved to Friday" }), held.signal)
+    await holdAuthorize(origin, slackPost({ channel: "C0SHARED01", text: "<!channel> The launch moved to Friday" }), held.signal)
     await openApproval(/ext-acme-launch/)
     const text = await page.locator("main").innerText()
     assert.include(text, "Shared with another company")

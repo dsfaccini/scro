@@ -24,6 +24,7 @@
 import { Result, Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob } from "../pattern"
 import {
@@ -126,6 +127,8 @@ export const WorkspacePolicy = Schema.Struct({
   rules: Schema.Array(WorkspaceRule),
   /** Per-action grant caps. An override can only tighten the cap in `workspaceActions`, or raise it within the ceiling. */
   grantCaps: Schema.Array(WorkspaceGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** The person's own organization: every other domain is external on approvals. */
   internalDomains: Schema.Array(WorkspaceDomain).check(
     Schema.isMaxLength(100),

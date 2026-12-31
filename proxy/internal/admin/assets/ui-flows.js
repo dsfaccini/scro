@@ -78,24 +78,27 @@ export const handoffFlow = uiFlow("handoff", "reading", {
 //   readFirst      a browser that cannot read the vault's tokens, which the
 //                  agents that get the key come from: the read tap
 //   waitingForKey  a request with no key yet: the command, a paste field,
-//                  a stored credential of the preset to use
+//                  a stored credential of the preset to use; for a custom
+//                  request, what it proposes in red, a paste field and Reject
 //   handedToEdit   Edit credentials of the asking token, the stored one ticked
 //   ready          the store screen: the code, the agents, what the tap signs
 //   prompting  the device's passkey prompt is open
-//   storing    the credential.add runs
+//   storing    the credential.add, or a batch's credential.add_many, runs
 //   done       in place of everything: the credential id, who gets which names
 //   failed     the proxy process refused: why, under the button, and Start again
+//   rejected   the person rejected a batch or a custom request: nothing of it is stored
 //   gone       the offer no longer waits, and the way back
 //   dismissed  the person left it; the offer waits until it closes
 export const addKeyFlow = uiFlow("addKey", "reading", {
   reading: { offer: "ready", request: "waitingForKey", gone: "gone", unread: "readFirst" },
   readFirst: { read: "reading" },
-  waitingForKey: { offer: "ready", pasted: "ready", gone: "gone", useStored: "handedToEdit", dismiss: "dismissed" },
-  ready: { change: "ready", tap: "prompting", dismiss: "dismissed" },
+  waitingForKey: { offer: "ready", pasted: "ready", gone: "gone", useStored: "handedToEdit", reject: "rejected", dismiss: "dismissed" },
+  ready: { change: "ready", tap: "prompting", reject: "rejected", dismiss: "dismissed" },
   prompting: { cancelled: "ready", signed: "storing" },
   storing: { stored: "done", refused: "failed" },
-  failed: { restart: "reading" },
+  failed: { restart: "reading", reject: "rejected" },
   done: {},
+  rejected: {},
   gone: {},
   dismissed: {},
   handedToEdit: {},
@@ -112,16 +115,18 @@ export const addKeyFlow = uiFlow("addKey", "reading", {
 //   saving     the token.set_credentials runs
 //   done       in place of everything: the token's new list and Done
 //   failed     the proxy process refused: why, and Start again
+//   rejected   the person rejected the request: nothing changed
 //   gone       the request closed or the token's list already matches it
 //   dismissed  the person left it; the request waits until it closes
 export const changeCredentialsFlow = uiFlow("changeCredentials", "reading", {
   reading: { ready: "ready", gone: "gone", unread: "readFirst" },
   readFirst: { read: "reading" },
-  ready: { change: "ready", tap: "prompting", gone: "gone", dismiss: "dismissed" },
+  ready: { change: "ready", tap: "prompting", reject: "rejected", gone: "gone", dismiss: "dismissed" },
   prompting: { cancelled: "ready", signed: "saving" },
   saving: { saved: "done", refused: "failed" },
-  failed: { restart: "reading" },
+  failed: { restart: "reading", reject: "rejected" },
   done: {},
+  rejected: {},
   gone: {},
   dismissed: {},
 });

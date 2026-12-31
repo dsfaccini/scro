@@ -28,6 +28,10 @@ const FETCH = "http://127.0.0.1:62082";
 const VAULT = { host: "127.0.0.1", port: 62081 };
 
 const cases = Object.fromEntries(JSON.parse(readFileSync(vectorsPath, "utf8")).cases.map((c) => [c.name, c]));
+const providerFixtures = JSON.parse(readFileSync(new URL("../../docs/testdata/provider_responses.json", import.meta.url), "utf8"));
+const providerFixturesByToken = new Map(
+  Object.values(providerFixtures.scenarios).map((sc) => [sc.token, sc]),
+);
 const log = (event) => appendFileSync(logPath, JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
 
 const b64u = (b) => Buffer.from(b).toString("base64url");
@@ -87,6 +91,8 @@ let skipApprovalDone = false;
 let passkeysUnavailableNext = false;
 // The next finish answers as a gate whose approval moved to another request since begin.
 let changedNext = false;
+// Active Cloudflare policy state answered by GET /v1/internal/cloudflare/store-choice.
+let cloudflarePolicyState = { allows: false, policy_version: null };
 const newID = () => b64u(crypto.randomBytes(16));
 
 // An approval of a security advisory's update whose gate lines say what
@@ -212,6 +218,7 @@ function bedrockLlmApproval(model, intent) {
   model.view[0].title = "Invoke model";
   model.view[0].items.push({ ref: `/facts/${intent.facts.length - 1}/value`, label: "Finding: High-risk model tools", style: "plain" });
   model.context = [
+    ...model.context,
     { label: "Finding: High-risk model tools", text: "Request declares high-risk model tools: mcp_servers", tone: "danger" },
     { label: "First time", text: "laptop-claude has not called InvokeModel here before.", tone: "warning" },
   ];
@@ -302,6 +309,82 @@ function pgRetryApproval(model, targetIntent) {
   ];
 }
 
+function cloudflareDeployApproval(model, targetIntent) {
+  const cfIntent = {
+    version: 3,
+    gate: "cloudflare",
+    agentId: "laptop-claude",
+    credential: { id: "cloudflare-b4g8t2kq" },
+    request: {
+      method: "PUT",
+      url: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      sentUrl: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      bodyHmac: "a".repeat(64),
+      bodyTruncated: true,
+    },
+    actions: [
+      {
+        action: "worker.deploy",
+        mode: "ask",
+        account: "acct_demo_001",
+        resource: "edge-router",
+        worker: {
+          metadata: "partial",
+          bindings: [
+            { type: "kv_namespace", name: "SESSION_KV" },
+            { type: "durable_object_namespace", name: "CALL_ROOM" },
+            { type: "r2_bucket", name: "CALLS_R2" },
+            { type: "d1", name: "DB" },
+            { type: "secret_text", name: "STRIPE_KEY" },
+            { type: "secret_text", name: "SESSION_SECRET" },
+            { type: "hyperdrive", name: "DB_POOL" },
+            { type: "ai", name: "AI" },
+          ],
+        },
+        unknown: [],
+      },
+    ],
+    facts: [
+      { key: "finding:0:store-kv", label: "Finding: Store binding", value: 'The code can reach KV "SESSION_KV"', code: false },
+      { key: "finding:1:store-do", label: "Finding: Store binding", value: 'The code can reach Durable Object "CALL_ROOM"', code: false },
+      { key: "finding:2:store-r2", label: "Finding: Store binding", value: 'The code can reach R2 "CALLS_R2"', code: false },
+      { key: "finding:3:store-d1", label: "Finding: Store binding", value: 'The code can reach D1 "DB"', code: false },
+      { key: "finding:4:secret-1", label: "Finding: Secret binding", value: 'The code can read secret "STRIPE_KEY"', code: false },
+      { key: "finding:5:secret-2", label: "Finding: Secret binding", value: 'The code can read secret "SESSION_SECRET"', code: false },
+      { key: "finding:6:bindings-cut", label: "Finding: Bindings not read", value: "Part of the upload exceeded 64 KiB.", code: false },
+      { key: "finding:7:edge-route", label: "Finding: Edge route overlap", value: "Replaces the live route on api.example.test/*.", code: false },
+    ],
+    agentText: [],
+  };
+  for (const k of Object.keys(targetIntent)) delete targetIntent[k];
+  Object.assign(targetIntent, cfIntent);
+  model.gate = "cloudflare";
+  model.grant = null;
+  model.signed.change = jcs(cfIntent);
+  model.view = [
+    {
+      title: "Deploy Worker",
+      items: [
+        { label: "Action", ref: "/actions/0/action", style: "code" },
+        { label: "Mode", ref: "/actions/0/mode", style: "code" },
+        { label: "Account", ref: "/actions/0/account", style: "code" },
+        { label: "Worker", ref: "/actions/0/resource", style: "code" },
+      ],
+    },
+    {
+      title: "What scro found",
+      items: cfIntent.facts.map((f, i) => ({ label: f.label, ref: `/facts/${i}/value`, style: "plain" })),
+    },
+  ];
+  model.context = [
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
+    { label: "Finding: Edge route overlap", text: "Replaces the live route on api.example.test/*.", tone: "danger" },
+    { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)', tone: "warning" },
+    { label: "Stores", text: 'The code can reach 4 stores: "SESSION_KV" (KV), "CALL_ROOM" (Durable Object), "CALLS_R2" (R2), "DB" (D1)', tone: "info" },
+  ];
+}
+
 const APPROVALS = {
   apr_once000000000000: { vector: "approval-once", patch: true },
   apr_source0000000000: { vector: "approval-text-sources", patch: false },
@@ -317,6 +400,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_durations0000000: { vector: "approval-grant-policy-durations", patch: true },
   apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
   apr_asksinname000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: asksInName },
@@ -341,6 +425,7 @@ const APPROVALS = {
   apr_asksafter0000000: autoMergeLabeled((label) => `${label} on "fix. Still asks: x"`),
   apr_askscutoff000000: autoMergeLabeled((label) => `${named(label, `"fix. Still asks: ${"x".repeat(200)}"`).slice(0, 199)}…`),
   apr_pgretry000000000: { vector: "approval-once", patch: false, present: pgRetryApproval },
+  apr_cfdeploy00000000: { vector: "approval-once", patch: false, present: cloudflareDeployApproval },
 };
 const DRAFTS = {
   firstAAAAAAAAAAAAAAAAA: { vector: "policy-first" },
@@ -350,6 +435,7 @@ const DRAFTS = {
   badbaseAAAAAAAAAAAAAAA: { vector: "policy-normal", sign: true, badBase: true },
   cfProposalAAAAAAAAAAAA: { vector: "policy-proposal", sign: true, present: cloudflareProposal },
   stopAskingAAAAAAAAAAAA: { vector: "policy-stop-asking", sign: true },
+  firstAccountAAAAAAAAAA: { vector: "policy-aws-first-account", sign: true },
 };
 
 function approvalModel(id) {
@@ -395,7 +481,12 @@ function approvalModel(id) {
 }
 
 function begin(name, body) {
-  if (name === "approval.begin") return approvalModel(body.approval_id);
+  if (name === "approval.begin") {
+    const model = approvalModel(body.approval_id);
+    // As the gate does: a page that does not say it reads grant.durations gets none.
+    if (model?.grant && !(body.client_capabilities ?? []).includes("grant_durations_v1")) delete model.grant.durations;
+    return model;
+  }
   if (name === "policy.begin") {
     const d = DRAFTS[body.draft_id];
     if (!d) return null;
@@ -412,6 +503,9 @@ function begin(name, body) {
   }
   if (name === "bundle_template.begin") {
     return body.proposal_id === "bdp_BBBBBBBBBBBBBBBBBBBBBB" ? structuredClone(cases["bundle-template-v1"].model) : null;
+  }
+  if (name === "bundle_remove.begin") {
+    return body.removal_id === "bdr_CCCCCCCCCCCCCCCCCCCCCC" ? structuredClone(cases["bundle-remove"].model) : null;
   }
   if (name === "bundle_activate.begin") {
     return body.activation_id === "bda_AAAAAAAAAAAAAAAAAAAAAA" ? structuredClone(cases["bundle-activate"].model) : null;
@@ -496,6 +590,10 @@ async function finish(name, body) {
     if ((s.loosens || s.too_large || c.model.base === null) && body.confirm_loosening !== true) return [409, { error: "loosening_unconfirmed", message: "this version needs the loosening confirm" }];
     return [200, { ok: true, version: c.model.base === null ? 1 : c.model.base.version + 1 }];
   }
+  if (name === "bundle_remove.finish") {
+    const { templateName, templateVersion } = JSON.parse(c.model.signed.change);
+    return [200, { ok: true, name: templateName, version: templateVersion, ended: 1 }];
+  }
   if (name === "signin.finish") {
     const code = newID();
     log({ event: "code", code });
@@ -525,8 +623,22 @@ http.createServer((req, res) => {
       changedNext = true;
       return json(res, 200, {});
     }
+    if (req.url === "/fake/cloudflare-policy") {
+      const next = body ? JSON.parse(body) : {};
+      cloudflarePolicyState = {
+        allows: Boolean(next.allows),
+        policy_version: typeof next.policy_version === "number" ? next.policy_version : null,
+      };
+      return json(res, 200, cloudflarePolicyState);
+    }
     if (req.headers.authorization !== `Bearer ${SECRET}`) return json(res, 401, { error: "unauthorized", message: "bad bearer" });
     if (req.url === "/v1/authorize") return authorize(req, res, body);
+    if (req.method === "GET" && req.url.startsWith("/v1/internal/cloudflare/store-choice")) {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const account = u.searchParams.get("account") || "";
+      if (!/^[0-9a-f]{32}$/.test(account)) return json(res, 400, { error: "bad_request" });
+      return json(res, 200, { account, allows: cloudflarePolicyState.allows, policy_version: cloudflarePolicyState.policy_version });
+    }
     const m = /^\/v1\/vault\/([a-z._]+)$/.exec(req.url);
     if (!m) return json(res, 404, { error: "not_found", message: "no such route" });
     const name = m[1];
@@ -588,6 +700,18 @@ https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(
 https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(`${tlsDir}/tls.key`) }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const auth = req.headers.authorization || "";
+  const bearerToken = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+  const fixtureToken = bearerToken || (typeof req.headers["xi-api-key"] === "string" ? req.headers["xi-api-key"] : "");
+  const fixtureScenario = fixtureToken ? providerFixturesByToken.get(fixtureToken) : undefined;
+  if (fixtureScenario) {
+    const key = `${req.method} https://${host}${req.url}`;
+    const rec = fixtureScenario.responses[key];
+    if (rec) {
+      res.writeHead(rec.status, { "Content-Type": rec.content_type || "application/json" });
+      return res.end(rec.body);
+    }
+    return json(res, 404, { error: "unrecorded_fixture_route", key });
+  }
   if (host === "api.github.com" && req.url === "/user") {
     return json(res, 200, { login: "octocat" });
   }
@@ -605,6 +729,9 @@ https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(
       return json(res, 200, { success: true, result: [] });
     }
     return json(res, 200, { success: true, result: [] });
+  }
+  if (auth === "Bearer sk-or-v1-browser-check-refused-key") {
+    return json(res, 401, { error: { message: "No auth credentials found", code: 401 } });
   }
   if (host === "openrouter.ai" || host === "api.deepseek.com" || host === "api.openai.com" || host === "api.anthropic.com") {
     return json(res, 200, { data: [] });

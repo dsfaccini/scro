@@ -23,6 +23,7 @@ import type { ActionName } from "./actions"
 import type { ClassifiedAction, CommitSha, RepoName } from "./classified-action"
 import { isJsonObject, type JsonValue, parseStrictJsonText } from "./classify/json"
 import type { RequestFactsContext } from "./classify/index"
+import { fold } from "../fold"
 import { canonicalJson } from "../intent"
 import { utf8 } from "../digest"
 import { lookupFailure, retryNextStep } from "./agent-words"
@@ -70,6 +71,8 @@ type Gatherer = (
   requestJson: JsonValue | undefined,
   policy: FactsPolicy,
   context: RequestFactsContext,
+  index: number,
+  allActions: ReadonlyArray<GatherInput>,
 ) => Effect.Effect<GatheredFacts, never, Resolver>
 
 const none: GatheredFacts = { facts: [], agentText: [], unreviewable: [] }
@@ -325,6 +328,37 @@ const inlinePatch = (
   })
 
 /**
+ * What to do about a pushed commit GitHub does not have: `pushFirst`, which
+ * pushes it to another branch, or, in a repo whose default branch does not
+ * exist yet, how to create that branch and then `onceCreated`. There the first
+ * branch pushed becomes the default branch, so `pushFirst` would make its
+ * branch the default. GitHub names a default branch for an empty repo too, so
+ * the lookup is of the branch, not of its name.
+ */
+const missingCommitNextStep = (
+  repo: RepoName,
+  defaultBranch: Effect.Effect<string, ResolverError>,
+  pushFirst: string,
+  onceCreated: (defaultBranch: string) => string,
+): Effect.Effect<string, never, Resolver> =>
+  Effect.gen(function* () {
+    const resolver = yield* Resolver
+    const name = yield* Effect.result(defaultBranch)
+    const head = Result.isFailure(name) ? name : yield* Effect.result(resolver.refCommit(repo, `refs/heads/${name.success}`))
+    if (Result.isSuccess(head)) return pushFirst
+    if (Result.isFailure(name) || head.failure.reason !== "not-found") {
+      const failed = lookupFailure(head.failure, yield* Clock.currentTimeMillis)
+      return `scro could not check whether the repo has its default branch yet${failed.why === undefined ? "" : `: ${failed.why}`}. ${failed.next}`
+    }
+    const branch = name.success
+    return [
+      `The repo has no ${branch} branch yet, and the first branch pushed to an empty repo becomes its default branch, so push no other branch first.`,
+      `Create ${branch} with one commit through the contents API (gh api -X PUT repos/${repo}/contents/.gitkeep -f message="Initial commit" -f content="Cg==").`,
+      onceCreated(branch),
+    ].join("\n")
+  })
+
+/**
  * A push to the default branch (spar 2.4): what moving the branch to the new
  * commit changes, and CI at that commit. GitHub must already have the commit,
  * or the person would approve a SHA blind: an `ask` push is then unreviewable.
@@ -363,10 +397,17 @@ const defaultBranchPush: Gatherer = ({ action, mode }) => {
           ],
         }
       }
+      const next = yield* missingCommitNextStep(
+        repo,
+        Effect.succeed(branch),
+        `Push the commits to another branch first (git push origin ${sha}:refs/heads/<branch>), then push ${branch} again.`,
+        (created) =>
+          `Then run git fetch origin and git rebase origin/${created}, push the rebased commits to another branch (git push origin HEAD:refs/heads/<branch>), and push ${created} again.`,
+      )
       return {
         ...none,
         unreviewable: [
-          `${denied}: GitHub does not have commit ${sha}, so the approval page cannot show what the push changes\nPush the commits to another branch first (git push origin ${sha}:refs/heads/<branch>), then push ${branch} again.`,
+          `${denied}: GitHub does not have commit ${sha}, so the approval page cannot show what the push changes\n${next}`,
         ],
       }
     }
@@ -611,7 +652,8 @@ const tagPush: Gatherer = ({ action, mode }) => {
     return Effect.succeed({ ...none, facts: [fact("commit", "commit", "not shown: the request does not name the commit")] })
   }
   return Effect.gen(function* () {
-    const exists = yield* Effect.result((yield* Resolver).commitExists(repo, sha))
+    const resolver = yield* Resolver
+    const exists = yield* Effect.result(resolver.commitExists(repo, sha))
     if (Result.isFailure(exists) || !exists.success) {
       if (mode !== "ask") {
         const value = Result.isFailure(exists) ? unknown : `${sha}, which GitHub does not have`
@@ -627,10 +669,17 @@ const tagPush: Gatherer = ({ action, mode }) => {
           ],
         }
       }
+      const pushFirst = "Push the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again."
+      const next = yield* missingCommitNextStep(
+        repo,
+        resolver.defaultBranch(repo),
+        pushFirst,
+        () => "Then push the commit to another branch (git push origin <commit>:refs/heads/<branch>), and push the tag again.",
+      )
       return {
         ...none,
         unreviewable: [
-          `${denied}: GitHub does not have the commit the tag points to (${sha}), so the approval page cannot show what it tags\nPush the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again.`,
+          `${denied}: GitHub does not have the commit the tag points to (${sha}), so the approval page cannot show what it tags\n${next}`,
         ],
       }
     }
@@ -798,9 +847,10 @@ const variableWrite: Gatherer = ({ action }) => {
  * bot a chatops command tells to merge, queue or approve it (spar-08 §2,
  * spar-10 §1c), a merge label (spar-10 §1b). Approving it freezes the PR's
  * head branch, so the page says so and names the branch. A merge label on an
- * issue freezes nothing.
+ * issue freezes nothing. Agent Merge has Copilot push to the branch itself,
+ * around scro, so the page does not promise the head shown.
  */
-const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
+const mergeFreeze: Gatherer = ({ action }, _json, policy, context) => {
   const { repo, pr } = action.targets
   const trigger = freezeTrigger(policy, action)
   if (trigger === undefined || repo === undefined || pr === undefined) return Effect.succeed(none)
@@ -813,6 +863,10 @@ const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
         : `merges or closes, ${lift}, since GitHub does not show the bot's queue`
   const shown =
     trigger._tag === "BotCommand" && trigger.approves ? "the head the bot approves" : "the head that merges"
+  const outcome =
+    context.rest?.operationId === "agent-merge/put-agent-merge-enrollment"
+      ? "but Copilot can push to it, so another head than the one shown here can merge"
+      : `so ${shown} is the one shown here`
   const fact = (value: string): GatheredFacts => ({
     ...none,
     facts: [{ key: `pr:${repo}#${pr}:freeze`, label: "When you approve", value, code: false }],
@@ -823,7 +877,7 @@ const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
     Effect.map(({ headRepo, headBranch }) => {
       const where = headRepo === undefined || headRepo === repo ? headBranch : `${headBranch} in ${headRepo}`
       return fact(
-        `scro freezes branch ${where}: every push to it is denied until PR #${pr} ${ends}, so ${shown} is the one shown here`,
+        `scro freezes branch ${where}: every push to it is denied until PR #${pr} ${ends}, ${outcome}`,
       )
     }),
     Effect.catch((error) =>
@@ -913,6 +967,119 @@ const longerWordFact = ({ action, command, freezesPr }: LongerWordCommand): Inte
   code: false,
 })
 
+/** What a bot started by a route of its own works from, and the request's fields the page shows for it. */
+interface BotRun {
+  readonly reads: string
+  readonly facts: ReadonlyArray<IntentFact>
+  /** Body fields the facts and the bot text account for. */
+  readonly shown: ReadonlyArray<string>
+}
+
+/**
+ * The bot a request starts by a route of its own: what it works from on
+ * GitHub, which the page names instead of showing. The request's own text to
+ * the bot is a bot text. None for any other request.
+ */
+const botRun = ({ rest, body }: RequestFactsContext): BotRun | undefined => {
+  const fields = isJsonObject(body) ? body : {}
+  const fact = (key: string, label: string, value: string | undefined): ReadonlyArray<IntentFact> =>
+    value === undefined ? [] : [{ key: `bot-run:${key}`, label, value, code: true }]
+  switch (rest?.operationId) {
+    case "agent-automations/create-repo-automation-task":
+      return {
+        reads: "the instructions GitHub stores for the automation, which scro does not show",
+        facts: fact("automation", "Automation", rest.params.get("automation_id")),
+        shown: ["context", ...(fields["event"] === "manual" ? ["event"] : [])],
+      }
+    case "agent-tasks/create-task-in-repo": {
+      const named = [
+        ["base_ref", "Base branch"],
+        ["head_ref", "Branch Copilot commits to"],
+        ["model", "Model"],
+        ["custom_agent", "Custom agent"],
+      ] as const
+      const opens = fields["create_pull_request"]
+      return {
+        reads: "the repo",
+        facts: [
+          ...named.flatMap(([name, label]) => fact(name, label, stringField(fields, name))),
+          ...fact("create_pull_request", "Opens a pull request", typeof opens === "boolean" ? (opens ? "yes" : "no") : undefined),
+        ],
+        shown: [
+          "prompt",
+          ...named.map(([name]) => name).filter((name) => stringField(fields, name) !== undefined),
+          ...(typeof opens === "boolean" ? ["create_pull_request"] : []),
+        ],
+      }
+    }
+    case "code-scanning/update-alert":
+    case "dependabot/update-alert": {
+      const assignees = stringListField(fields, "assignees") ?? []
+      const agent = fields["agent_assignment"]
+      const onlyInstructions = isJsonObject(agent) && Object.keys(agent).every((name) => name === "custom_instructions")
+      return {
+        reads: "the alert, as GitHub has it when it runs",
+        facts: [
+          ...fact("alert", "Alert", `#${rest.params.get("alert_number") ?? ""}`),
+          ...fact("assignees", "Assignees", assignees.length === 0 ? undefined : assignees.join(", ")),
+        ],
+        shown: [...(assignees.length === 0 ? [] : ["assignees"]), ...(onlyInstructions ? ["agent_assignment"] : [])],
+      }
+    }
+    case "agent-merge/put-agent-merge-enrollment":
+      return {
+        reads: `PR #${rest.params.get("pull_number") ?? ""}, as GitHub has it when it runs, to do what Agent Merge lets it do`,
+        facts: [],
+        shown: [],
+      }
+    case "code-scanning/create-agentic-autofix": {
+      const alerts = numberListField(fields, "alert_numbers") ?? []
+      return {
+        reads: "the code scanning alerts named here, as GitHub has them when it runs",
+        facts: fact("alerts", "Code scanning alerts", alerts.length === 0 ? undefined : alerts.map((n) => `#${n}`).join(", ")),
+        shown: alerts.length > 0 && Array.isArray(fields["alert_numbers"]) && alerts.length === fields["alert_numbers"].length ? ["alert_numbers"] : [],
+      }
+    }
+    case "dependabot/trigger-version-update": {
+      const facts = [
+        ...fact("ecosystem", "Package ecosystem", stringField(fields, "package_ecosystem")),
+        ...fact("directory", "Directory", stringField(fields, "directory")),
+        ...fact("branch", "Target branch", stringField(fields, "target_branch")),
+      ]
+      return {
+        reads: "the repo's dependabot.yml, as GitHub has it when it runs",
+        facts,
+        shown: ["package_ecosystem", "directory", "target_branch"].filter((name) => stringField(fields, name) !== undefined),
+      }
+    }
+    case "dependabot/trigger-multi-ecosystem-group-update":
+      return {
+        reads: "the repo's dependabot.yml, as GitHub has it when it runs",
+        facts: fact("group", "Update group", rest.params.get("group_name")),
+        shown: [],
+      }
+    default:
+      return undefined
+  }
+}
+
+/** The actions Copilot may take on a PR under Agent Merge, when the request lists only names. */
+const agentMergeAllowed = ({ rest, body }: RequestFactsContext): ReadonlyArray<string> | undefined => {
+  if (rest?.operationId !== "agent-merge/put-agent-merge-enrollment" || !isJsonObject(body)) return undefined
+  const names = stringListField(body, "allowed_actions")
+  return names === undefined || names.length === 0 ? undefined : names
+}
+
+/** What a bot's enrollment on a PR lets it do. */
+const agentMerge: Gatherer = ({ action }, _json, _policy, context) => {
+  const names = agentMergeAllowed(context)
+  if (action.action !== "pr.auto_merge" || names === undefined) return Effect.succeed(none)
+  return Effect.succeed({
+    ...none,
+    facts: [{ key: "agent-merge:allowed", label: "Copilot may", value: names.join(", "), code: true }],
+  })
+}
+
 /**
  * An action a bot performs for a chatops command, a mention, an assignment or
  * a review request (spar-03 §6, spar-07 H5): what the bot can do, and the
@@ -921,32 +1088,35 @@ const longerWordFact = ({ action, command, freezesPr }: LongerWordCommand): Inte
  * request sends no text: the bot reads the issue or PR, which scro looks
  * up, and an `ask` scro cannot show it for is unreviewable. The bot acts
  * when it reads the text, on whatever it finds then; a merge takes the PR's
- * head at that time, which nothing pins.
+ * head at that time, which nothing pins. A bot a route of its own starts
+ * (`botRun`) works from what GitHub holds, which the page names.
  */
-const chatopsFacts: Gatherer = ({ action, mode }) => {
+const chatopsFacts: Gatherer = ({ action, mode }, _json, _policy, context) => {
   const { command, pr, repo } = action.targets
   const named = chatopsNamed(action)
   if (named === undefined) return Effect.succeed(none)
   const key = chatopsFactKey(action.action, named)
   const merges = action.action === "pr.merge" || action.action === "pr.auto_merge"
+  const run = action.action === "bot.invoke" ? botRun(context) : undefined
+  const texts = action.botTexts ?? []
   const value = merges
-    ? `the bot merges whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
+    ? `the bot ${agentMergeAllowed(context) === undefined ? "merges" : "may merge"} whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
     : action.action === "bot.invoke"
-      ? "the bot acts with its own token and the repo's secrets when it reads the text below: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does"
+      ? `the bot acts with its own token and the repo's secrets ${run === undefined ? "when it reads the text below" : `on ${run.reads}${texts.length === 0 ? "" : ", and on the text below"}`}: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does`
       : `the bot performs ${action.action} when it runs, on whatever it finds then`
   const label =
     action.action !== "bot.invoke"
       ? `Bot command ${named}`
       : command === undefined
-        ? `Bot ${named}, told what the text below says`
+        ? `Bot ${named}, told what the ${run !== undefined && texts.length === 0 ? "request" : "text below"} says`
         : `Bot ${named}, told ${command}`
   const commandFact: IntentFact = { key, label, value, code: false }
-  const texts = action.botTexts ?? []
   const shown = (subject: string, text: string): GatheredFacts => {
     const hidden = invisibleCount(text)
     return {
       facts: [
         commandFact,
+        ...(run?.facts ?? []),
         ...(hidden === 0
           ? []
           : [{ key: `${subject}:invisible`, label: "Invisible characters in the text a bot reads", value: String(hidden), code: false }]),
@@ -975,6 +1145,7 @@ const chatopsFacts: Gatherer = ({ action, mode }) => {
           ],
         }
       : { ...none, facts: [commandFact] }
+  if (run !== undefined) return Effect.succeed({ ...none, facts: [commandFact, ...run.facts] })
   if (repo === undefined || pr === undefined) return Effect.succeed(notShown("the request names no issue or PR"))
   const subject = `issue:${repo}#${pr}`
   return Effect.gen(function* () {
@@ -1385,16 +1556,71 @@ const advisoryFacts: Gatherer = ({ action }, requestJson, _policy, context) => {
   return Effect.succeed({ facts, agentText, unreviewable: [] })
 }
 
-/** Deleting or minimizing a comment: comment id or minimize classifier. */
-const commentDelete: Gatherer = ({ action }, _json, _policy, context) => {
+const commentDeleteSlot = (
+  allActions: ReadonlyArray<GatherInput>,
+  index: number,
+): { readonly multiple: boolean; readonly slot: number; readonly prefix: string; readonly labelPrefix: string } => {
+  const total = allActions.filter(({ action: a }) => a.action === "comment.delete").length
+  const slot = allActions.slice(0, index + 1).filter(({ action: a }) => a.action === "comment.delete").length
+  const multiple = total > 1
+  return {
+    multiple,
+    slot,
+    prefix: multiple ? `comment-delete:${slot}:` : "comment-delete:",
+    labelPrefix: multiple ? `Comment ${slot}: ` : "",
+  }
+}
+
+/** Deleting or minimizing a comment: operation reversibility, looked-up author, comment id and minimize reason. */
+const commentDelete: Gatherer = ({ action }, _json, _policy, context, index, allActions) => {
   if (action.action !== "comment.delete") return Effect.succeed(none)
+  const { prefix, labelPrefix } = commentDeleteSlot(allActions, index)
   const facts: Array<IntentFact> = []
+  if (action.targets.kind !== undefined) {
+    facts.push({
+      key: `${prefix}kind`,
+      label: `${labelPrefix}Comment action`,
+      value: action.targets.kind === "minimize" ? "minimize (reversible)" : "delete permanently",
+      code: false,
+    })
+  }
+  const { author, viewer } = action.targets
+  if (author !== undefined) {
+    const isSelf = viewer !== undefined && fold(author) === fold(viewer)
+    facts.push({
+      key: `${prefix}author`,
+      label: `${labelPrefix}Comment author`,
+      value: isSelf ? `${author} (vaulted account)` : author,
+      code: !isSelf,
+    })
+  } else {
+    facts.push({ key: `${prefix}author`, label: `${labelPrefix}Comment author`, value: unknown, code: false })
+  }
   const commentId = context.rest?.params.get("comment_id")
-  if (commentId !== undefined) facts.push({ key: "comment-delete:id", label: "Comment id", value: commentId, code: true })
-  const minimize = mutationInput(context, ["minimizeComment"])
-  const classifier = stringField(minimize, "classifier")
-  if (classifier !== undefined) {
-    facts.push({ key: "comment-delete:classifier", label: "Minimize reason", value: classifier.toLowerCase(), code: true })
+  if (commentId !== undefined) facts.push({ key: `${prefix}id`, label: `${labelPrefix}Comment id`, value: commentId, code: true })
+  if (action.targets.kind === "minimize") {
+    const mutations = context.mutations ?? []
+    const matched =
+      action.targets.nodeId !== undefined
+        ? mutations.filter(({ field, input }) => field === "minimizeComment" && input["subjectId"] === action.targets.nodeId)
+        : mutations.length === 1 && mutations[0]?.field === "minimizeComment"
+          ? mutations
+          : []
+    if (matched.length > 0) {
+      const classifiers = matched.map(({ input }) => stringField(input, "classifier"))
+      if (classifiers.every((c): c is string => c !== undefined)) {
+        const normalized = new Set(classifiers.map((c) => c.toLowerCase()))
+        const [only] = normalized
+        if (normalized.size === 1 && only !== undefined) {
+          facts.push({
+            key: `${prefix}classifier`,
+            label: `${labelPrefix}Minimize reason`,
+            value: only,
+            code: true,
+          })
+        }
+      }
+    }
   }
   return Effect.succeed({ ...none, facts })
 }
@@ -1429,6 +1655,7 @@ const gatherers: ReadonlyArray<Gatherer> = [
   pullRequestFacts,
   pullRequestChanges,
   mergeFreeze,
+  agentMerge,
   defaultBranchPush,
   workflowDispatch,
   tagPush,
@@ -1494,6 +1721,10 @@ const shownRestFields = (actions: ReadonlyArray<GatherInput>, body: Readonly<Rec
         return ["head", "title", ...(action.targets.base === body["base"] ? ["base"] : []), ...(body["draft"] === true ? ["draft"] : [])]
       case "pr.merge":
         return body["sha"] !== undefined && body["sha"] === action.targets.headSha ? ["sha"] : []
+      case "pr.auto_merge":
+        return agentMergeAllowed(context) === undefined ? [] : ["allowed_actions"]
+      case "bot.invoke":
+        return botRun(context)?.shown ?? []
       case "issue.create":
         return ["title"]
       case "review.dismiss":
@@ -1560,8 +1791,6 @@ const shownMutationFields = (field: string, input: Readonly<Record<string, JsonV
     case "approveDeployments":
     case "rejectDeployments":
       return ["comment"]
-    case "minimizeComment":
-      return ["classifier"]
     default:
       return []
   }
@@ -1587,6 +1816,32 @@ const unshownRequest = (
           return ["pullRequestId", ...(pullRequest.action.targets.headSha === input["expectedHeadOid"] ? ["expectedHeadOid"] : [])]
         }
         if (mutations.length === 1 && actions.some(({ action }) => action.action === actionName && action.targets.headSha === input["expectedHeadOid"])) return ["expectedHeadOid"]
+      }
+      if (field === "minimizeComment") {
+        const actionIndex = actions.findIndex(
+          ({ action }) =>
+            action.action === "comment.delete" &&
+            action.targets.kind === "minimize" &&
+            action.targets.nodeId !== undefined &&
+            action.targets.nodeId === input["subjectId"],
+        )
+        if (actionIndex === -1) return []
+        const { prefix } = commentDeleteSlot(actions, actionIndex)
+        const rawClassifier = input["classifier"]
+        const classifierShown =
+          typeof rawClassifier === "string" &&
+          facts.get(`${prefix}classifier`)?.value === rawClassifier.toLowerCase()
+        return ["subjectId", ...(classifierShown ? ["classifier"] : [])]
+      }
+      if (field === "deleteIssueComment" || field === "deletePullRequestReviewComment" || field === "deleteDiscussionComment") {
+        const matched = actions.some(
+          ({ action }) =>
+            action.action === "comment.delete" &&
+            action.targets.kind === "delete" &&
+            action.targets.nodeId !== undefined &&
+            action.targets.nodeId === input["id"],
+        )
+        return matched ? ["id"] : []
       }
       if (mutations.length === 1) {
         const template = facts.get("repo-create:template")
@@ -1633,7 +1888,7 @@ export const gatherIntentFacts = (
 ): Effect.Effect<GatheredFacts, never, Resolver> =>
   Effect.forEach(
     actions,
-    (input) => Effect.forEach(gatherers, (gather) => gather(input, requestJson, policy, context), { concurrency: "unbounded" }),
+    (input, index) => Effect.forEach(gatherers, (gather) => gather(input, requestJson, policy, context, index, actions), { concurrency: "unbounded" }),
     { concurrency: "unbounded" },
   ).pipe(
     Effect.map((results) => {

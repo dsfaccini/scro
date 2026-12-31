@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs"
+import { AgentBlocks } from "@scro/web/src/server/approvals/agent-blocks"
+import { GrantStore } from "@scro/web/src/server/approvals/grant-store"
+import { FrozenBranches } from "@scro/web/src/server/github/frozen-branches"
 import { serveAgentApi } from "@scro/web/test/agent"
 import {
   brokerCall,
@@ -10,9 +13,10 @@ import {
   worldLayer,
 } from "@scro/web/test/harness"
 import { assert, describe, it } from "@effect/vitest"
-import { ConfigProvider, Effect, Fiber, Layer, Queue, Schema, Sink, Stdio, Stream } from "effect"
+import { Clock, ConfigProvider, Effect, Fiber, Layer, Queue, Schema, Sink, Stdio, Stream } from "effect"
 import { ScroClient } from "./client"
 import { asToolWords, instructions, mcpServer, skillUri } from "./mcp"
+import { referenceFiles } from "./setup/skill-files"
 
 const JsonRpcReply = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Number, Schema.String, Schema.Null])),
@@ -100,6 +104,10 @@ describe("scro mcp", () => {
       asToolWords("run scro approvals --pending; scro actions --json marks them; scro propose --help shows each edit kind"),
       "run the approvals tool with pending: true; the actions tool marks them; the propose_policy_change tool's description shows each edit kind",
     )
+    assert.strictEqual(
+      asToolWords("Run scro grant list or scro block list."),
+      "Run the grants tool or the blocks tool.",
+    )
   })
 
   it.effect("serves the agent skill as a resource of the Skills extension, which its instructions name with AWS and GitHub (C252)", () =>
@@ -119,12 +127,15 @@ describe("scro mcp", () => {
         Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ resources: Schema.Array(Schema.Struct({ uri: Schema.String })) }))(reply.result)),
         Effect.orDie,
       )
-      assert.deepStrictEqual(listed.resources.map((r) => r.uri), [skillUri])
-      const read = yield* request("resources/read", { uri: skillUri }).pipe(
-        Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ contents: Schema.Array(Schema.Struct({ uri: Schema.String, text: Schema.String })) }))(reply.result)),
-        Effect.orDie,
-      )
-      assert.strictEqual(read.contents[0]?.text, readFileSync(new URL("../../../skills/scro/SKILL.md", import.meta.url), "utf8"))
+      const paths = ["SKILL.md", ...Object.keys(referenceFiles)]
+      assert.deepStrictEqual(listed.resources.map((r) => r.uri).sort(), paths.map((path) => `skill://scro/${path}`).sort())
+      for (const path of paths) {
+        const read = yield* request("resources/read", { uri: `skill://scro/${path}` }).pipe(
+          Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ contents: Schema.Array(Schema.Struct({ uri: Schema.String, text: Schema.String })) }))(reply.result)),
+          Effect.orDie,
+        )
+        assert.strictEqual(read.contents[0]?.text, readFileSync(new URL(`../../../skills/scro/${path}`, import.meta.url), "utf8"), path)
+      }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 
@@ -140,9 +151,11 @@ describe("scro mcp", () => {
         [
           "actions",
           "approvals",
+          "blocks",
           "can",
           "can_request",
           "collect_audit_export",
+          "grants",
           "policy",
           "proposals",
           "propose_policy_change",
@@ -151,6 +164,7 @@ describe("scro mcp", () => {
           "whoami",
           "withdraw_approval",
           "withdraw_audit_export",
+          "withdraw_proposal",
         ],
       )
       for (const tool of listed.tools) assert.isAbove(tool.description.length, 40, tool.name)
@@ -164,6 +178,8 @@ describe("scro mcp", () => {
 
       const me = yield* callTool(request, "whoami")
       assert.include(text(me), '"agentId":"laptop-claude"')
+      assert.include(text(me), '"policyVersions":{')
+      assert.include(text(me), '"aws":null')
       assert.include(text(yield* callTool(request, "actions")), '"name":"pr.merge"')
       const policy = text(yield* callTool(request, "policy"))
       assert.include(policy, '"rules"')
@@ -210,6 +226,148 @@ describe("scro mcp", () => {
       assert.isFalse(proposed.isError, text(proposed))
       assert.include(text(proposed), "http://localhost:3000/proposals/")
       assert.include(text(yield* callTool(request, "proposals")), '"gate":"hetzner"')
+      const hzOnly = text(yield* callTool(request, "proposals", { gate: "hetzner" }))
+      assert.include(hzOnly, '"gate":"hetzner"')
+      assert.include(hzOnly, "Delete the CI servers without asking")
+      const awsOnly = text(yield* callTool(request, "proposals", { gate: "aws" }))
+      assert.include(awsOnly, '"gate":"aws"')
+      assert.include(awsOnly, '"proposals":[]')
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("grants and blocks tools return caller-scoped active grants, blocks, and frozen branches", () =>
+    Effect.gen(function* () {
+      const sha = "a".repeat(40)
+      const { browser } = yield* setUpPhone
+      const held = yield* Effect.forkChild(
+        brokerCall({
+          method: "PUT",
+          url: "https://api.github.com/repos/octo/hello/pulls/12/merge",
+          body: JSON.stringify({ sha, merge_method: "squash" }),
+        }),
+      )
+      const [approvalId = ""] = yield* pendingApprovals(browser)
+      yield* runOutHold()
+      yield* Fiber.join(held)
+
+      const now = yield* Clock.currentTimeMillis
+      yield* (yield* GrantStore).create({
+        approvalId,
+        scope: {
+          agentId: "laptop-claude",
+          action: "git.push",
+          repo: "acme/web",
+          wholeRepo: false,
+          targets: { branch: "dev" },
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      yield* (yield* GrantStore).create({
+        approvalId,
+        scope: {
+          agentId: "other-box",
+          action: "pr.merge",
+          repo: "acme/secret",
+          wholeRepo: true,
+          targets: {},
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      yield* (yield* AgentBlocks).replace([{ agentId: "laptop-claude", instanceId: null, until: now + 3_600_000 }], now)
+      yield* (yield* FrozenBranches).freeze(
+        [{ prRepo: "acme/web", pr: 9, repo: "acme/web", branch: "dev", headSha: "d".repeat(40) }],
+        "laptop-claude",
+        now,
+      )
+      const { request } = yield* mcpSession(yield* serveAgentApi("laptop-claude"))
+      const text = (result: typeof ToolResult.Type) => result.content.map((c) => c.text).join("\n")
+
+      const grants = text(yield* callTool(request, "grants"))
+      assert.include(grants, '"action":"git.push"')
+      assert.notInclude(grants, "other-box")
+      assert.notInclude(grants, "acme/secret")
+
+      const awsGrants = text(yield* callTool(request, "grants", { gate: "aws" }))
+      assert.include(awsGrants, '"grants":[]')
+
+      const blocks = text(yield* callTool(request, "blocks"))
+      assert.include(blocks, '"until":')
+      assert.include(blocks, '"branch":"dev"')
+      assert.include(blocks, '"pr":9')
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(worldWithPr()))),
+  )
+
+  it.effect("propose_policy_change accepts desired policy JSON and withdraw_proposal withdraws own open proposals", () =>
+    Effect.gen(function* () {
+      const { request } = yield* mcpSession(yield* serveAgentApi("laptop-claude"))
+      const text = (result: typeof ToolResult.Type) => result.content.map((c) => c.text).join("\n")
+
+      const currentPolicy = yield* callTool(request, "policy", { gate: "aws" })
+      const parsedPolicy = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            version: Schema.NullOr(Schema.Int),
+            policy: Schema.Struct({
+              rules: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+              grantCaps: Schema.Array(Schema.Unknown),
+            }),
+          }),
+        ),
+      )(text(currentPolicy))
+
+      const desired = {
+        ...parsedPolicy.policy,
+        rules: [
+          ...parsedPolicy.policy.rules,
+          { action: "object.read", resource: "arn:aws:s3:::mcp-bucket/*", mode: "allow" },
+        ],
+      }
+      const proposed = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        base_version: parsedPolicy.version,
+        policy: desired,
+        reason: "Read mcp-bucket via desired policy JSON",
+      })
+      assert.isFalse(proposed.isError, text(proposed))
+      const created = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ id: Schema.String })))(text(proposed))
+
+      // Missing base_version or supplying both edits and policy fails cleanly.
+      const missingBase = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        policy: desired,
+        reason: "missing base",
+      })
+      assert.isTrue(missingBase.isError)
+      assert.include(text(missingBase), "base_version")
+
+      const staleBase = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        base_version: 99,
+        policy: desired,
+        reason: "stale base",
+      })
+      assert.isTrue(staleBase.isError)
+      assert.include(text(staleBase), "Stale baseVersion")
+
+      const both = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        edits: [],
+        policy: desired,
+        base_version: null,
+        reason: "both",
+      })
+      assert.isTrue(both.isError)
+
+      const withdrawn = yield* callTool(request, "withdraw_proposal", { id: created.id })
+      assert.isFalse(withdrawn.isError, text(withdrawn))
+      assert.include(text(withdrawn), '"_tag":"Withdrawn"')
+
+      const listed = text(yield* callTool(request, "proposals"))
+      assert.include(listed, created.id)
+      assert.include(listed, '"_tag":"Withdrawn"')
+      assert.strictEqual(asToolWords(`Run scro policy withdraw ${created.id}.`), `Run withdraw_proposal with id ${created.id}.`)
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 

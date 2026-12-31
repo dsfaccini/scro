@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, rmSync, truncateSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { doctorFoundExitCode } from "./cli"
-import { realToken } from "./doctor"
+import { realToken, scroDirNotes } from "./doctor"
 import { fixture } from "./intake/fixtures"
 import { AgentMachine } from "./intake/source"
+import { type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { runCli } from "./run-cli"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
@@ -46,15 +47,40 @@ describe("scro doctor (A2)", () => {
       f.gh(undefined)
       const dir = join(f.home, ".config", "scro")
       mkdirSync(dir, { recursive: true })
-      for (const mode of [0o700, 0o755, 0o775, 0o702]) {
+      const dirInfo = statSync(dir)
+      const uid = process.geteuid?.()
+      for (const mode of [0o700, 0o755, 0o775, 0o702, 0o777]) {
         chmodSync(dir, mode)
         const result = yield* run({}, f)
         assert.strictEqual(result.code, 0)
+        const expectedNote = yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(dir), uid, dir))
         assert.strictEqual(
           result.out.includes("  ~/.config/scro: the scro config directory grants write permission to the group or other users. Move ~/.config/scro aside and reconnect with scro setup env --connect and a fresh vault setup line. For a forwarded machine, run scro setup forwarder again."),
-          (mode & 0o022) !== 0,
+          expectedNote,
+          `mode 0${mode.toString(8)}`,
         )
       }
+
+      // Deterministically verify both UPG 0775 (accepted) and shared-group 0775 (noted) on any runner.
+      chmodSync(dir, 0o775)
+      const upgDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: [] }],
+      }
+      const sharedDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+          { name: "bob", uid: dirInfo.uid + 1, gid: dirInfo.gid + 1 },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: ["bob"] }],
+      }
+      assert.deepStrictEqual(yield* scroDirNotes(f.home, upgDb), [])
+      assert.strictEqual((yield* scroDirNotes(f.home, upgDb, async () => false)).length, 1)
+      assert.strictEqual((yield* scroDirNotes(f.home, sharedDb)).length, 1)
     }).pipe(Effect.scoped),
   )
 
@@ -174,10 +200,10 @@ describe("scro doctor (A2)", () => {
         `  gh auth token: ${join(f.bin, "gh")}: a GitHub token gh holds for github.com. If the agents need GitHub, first store a new fine-grained token in the vault. Then run env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN ${join(f.bin, "gh")} auth logout --no-revoke --hostname github.com, with --user NAME when gh holds several accounts. Without --no-revoke, gh also revokes the token at GitHub, a copy in the vault included; gh before 2.106.0 revokes nothing and has no --no-revoke, so drop the flag there.`,
         "  ~/.git-credentials line 1: github.com: a password or token for github.com. Delete the line; the proxy process attaches the token for the hosts it holds one for.",
         "  ~/.netrc: machine api.example.com: a password for api.example.com. Delete its password.",
-        "  ~/.npmrc line 1: //registry.npmjs.org/:_authToken: an npm token or password. Delete the line.",
+        "  ~/.npmrc line 1: //registry.npmjs.org/:_authToken: an npm token or password. scro key import --source npm moves it into the vault and leaves a placeholder.",
         "  ~/.docker/config.json: ghcr.io: a login for ghcr.io. Run docker logout ghcr.io.",
-        "  ~/.pypirc line 3: [pypi] password: a PyPI password or token. Delete the line.",
-        "  ~/.cargo/credentials.toml line 2: token: a crates.io token. Run cargo logout.",
+        "  ~/.pypirc line 3: [pypi] password: a PyPI password or token. scro key import --source pypi moves it into the vault and leaves a placeholder.",
+        "  ~/.cargo/credentials.toml line 2: token: a Cargo registry token. scro key import --source cargo moves it into the vault and leaves a placeholder.",
         "  ~/.cache/huggingface/token: a Hugging Face token. Run hf auth logout, or delete the file.",
         "Store each token you need in the vault, then fix or remove each bypass here. scro doctor prints no value.",
         result.out.at(-2) ?? "",
@@ -191,6 +217,21 @@ describe("scro doctor (A2)", () => {
         const printed = [...output.out, ...output.err].join("\n")
         for (const [name, value] of Object.entries(secrets)) assert.notInclude(printed, value, name)
       }
+    }),
+  )
+
+  it.effect("leaves an npm line whose quoted value the import replaced, catches single-quoted Cargo tokens, and names the registry flag for another Cargo registry", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      f.write("home/.npmrc", '//registry.npmjs.org/:_authToken = "scro-npm-000000000000000000001" ; mine\n')
+      f.write("home/.cargo/credentials.toml", "[registry]\ntoken = 'cio-single'\n[registries.work]\ntoken = \"w-secret\"\n")
+      const result = yield* run({}, f)
+      const printed = result.out.join("\n")
+      assert.include(printed, "2 bypasses on this machine")
+      assert.include(printed, "scro key import --source cargo moves it into the vault and leaves a placeholder.")
+      assert.include(printed, "Run cargo logout, with --registry NAME for a registry other than crates.io.")
+      assert.notInclude(printed, "cio-single")
+      assert.notInclude(printed, "w-secret")
     }),
   )
 
@@ -1145,6 +1186,45 @@ describe("scro doctor (A2)", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("flags a Session Syncer broker admin token, and passes the machine's own broker key unless others may read it", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      const admin = ["ss_admin", "XXXXXXXXXXXXXXXXXXXXXXXX"].join("_")
+      const hostToken = ["ss_host", "buildbox", "YYYYYYYYYYYYYYYYYYYYYYYY"].join("_")
+      const path = "home/.config/session-syncer/broker-key.json"
+      const file = join(f.home, ".config", "session-syncer", "broker-key.json")
+      f.write(path, JSON.stringify({ version: 1, host_id: "buildbox", broker_token: hostToken }, null, 2))
+      chmodSync(file, 0o600)
+      const clean = yield* run({ SS_BROKER_ADMIN_TOKEN: "scro-ss-broker-k3n9x2ab" }, f)
+      assert.deepStrictEqual([clean.code, clean.out[0]], [0, "No bypass found on this machine."])
+      assert.isFalse(clean.out.some((line) => line.includes("broker-key.json")))
+
+      chmodSync(file, 0o640)
+      const open = yield* run({}, f)
+      assert.strictEqual(open.code, 0)
+      assert.strictEqual(
+        open.out[2],
+        "  ~/.config/session-syncer/broker-key.json: this machine's Session Syncer broker key, which other users may read or write (mode 0640). Run chmod 600 on the file.",
+      )
+
+      chmodSync(file, 0o600)
+      const moved = join(f.root, "home", "keys", "admin.json")
+      f.write("home/keys/admin.json", JSON.stringify({ broker_token: admin }, null, 2))
+      chmodSync(moved, 0o600)
+      f.write("home/project/.env", `BROKER=${admin}\n`)
+      const result = yield* run({ ANY_NAME: admin, SESSION_SYNCER_BROKER_KEY_PATH: "~/keys/admin.json" }, f)
+      assert.strictEqual(result.code, doctorFoundExitCode)
+      const fix = "It enrolls and revokes machines without scro. Store it with scro key add ss-broker --host HOST, run on your own computer, then remove it here."
+      assert.include(result.out, `  environment: ANY_NAME: a Session Syncer broker admin token. ${fix}`)
+      assert.include(result.out, `  ~/keys/admin.json line 2: a Session Syncer broker admin token. ${fix}`)
+      assert.strictEqual(result.out[0], "3 bypasses on this machine reach their services without scro:")
+      const printed = [...clean.out, ...open.out, ...result.out, ...result.err].join("\n")
+      for (const value of [admin, hostToken]) assert.notInclude(printed, value)
+    }).pipe(Effect.scoped),
+  )
+
   describe("Google credentials", () => {
     const refresh = "1//0realRefreshTokenQQQQQQQQQQQQQQQQ"
     const access = "ya29.a0realAccessTokenRRRRRRRRRRRRRRRR"
@@ -1307,6 +1387,43 @@ describe("scro doctor: az", () => {
       assert.strictEqual(found.code, 2)
       assert.include(found.out.join("\n"), "~/.azure/msal_token_cache.json: az's login store holds a real credential.")
       assert.notInclude(found.out.join("\n"), "ARealRefreshToken")
+    }).pipe(Effect.scoped),
+  )
+})
+
+describe("scro doctor: Key auth scheme and PlanetScale token prefix", () => {
+  it.effect("reports Authorization: Key secrets and pscale_tkn_ prefixes while ignoring Key placeholders", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      const pscaleTok = `pscale_tkn_${"a".repeat(24)}`
+      const falKey = "fal_real_secret_key_value_123456"
+      f.write(
+        "home/.config/goose/config.yaml",
+        [
+          "extensions:",
+          "  falOk:",
+          "    type: streamable_http",
+          "    uri: https://fal.run/fal-ai/flux",
+          "    headers:",
+          "      Authorization: Key scro-fal-k3n9x2ab",
+          "  falReal:",
+          "    type: streamable_http",
+          "    uri: https://fal.run/fal-ai/flux",
+          "    headers:",
+          `      Authorization: Key ${falKey}`,
+          "",
+        ].join("\n"),
+      )
+      const result = yield* run({ OTHER_VAR: pscaleTok }, f)
+      assert.strictEqual(result.code, doctorFoundExitCode)
+      const printed = result.out.join("\n")
+      assert.include(printed, "extensions.falReal.headers.Authorization: a value under a secret's name.")
+      assert.include(printed, "environment: OTHER_VAR: a PlanetScale service token.")
+      assert.notInclude(printed, "extensions.falOk.headers.Authorization")
+      assert.notInclude(printed, falKey)
+      assert.notInclude(printed, pscaleTok)
     }).pipe(Effect.scoped),
   )
 })

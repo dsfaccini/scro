@@ -18,15 +18,29 @@ import (
 // credential.put sees only real hosts. A preset's HostParams name the params
 // and the pattern each value matches.
 
-// The host params of the preset aws, a region and a bucket name, and of the
-// preset gcp, a Google Cloud location; and of the preset azure, a Key Vault's
-// name.
+// The host params of the preset aws, a region and a bucket name; of the
+// preset gcp, a Google Cloud location; of the preset azure, a Key Vault's
+// name; of the preset ss-broker, the whole host a person names; and of the
+// preset cloudflare-r2, a Cloudflare account id.
 const (
 	RegionParam   = "r"
 	BucketParam   = "b"
 	LocationParam = "l"
 	VaultParam    = "v"
+	HostParam     = "h"
+	AccountParam  = "a"
 )
+
+// hostTemplate is the template that is a whole host, dots and all: every
+// deployment of the service runs on a host of its own.
+const hostTemplate = "{" + HostParam + "}"
+
+// AnyHost reports whether p's hosts are whatever host a person names. Such a
+// preset is told by its credentials' gate, never by their hosts (Of).
+func (p Preset) AnyHost() bool {
+	_, ok := p.HostParams[HostParam]
+	return ok
+}
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; "", "" for a literal label.
@@ -47,9 +61,18 @@ func paramOf(label string) (param, suffix string) {
 // service model, as in {b}.s3.{r}.amazonaws.com; for the preset gcp,
 // aiplatform in {l}-aiplatform.googleapis.com.
 func templateService(host string) string {
-	for _, l := range strings.Split(host, ".") {
+	labels := strings.Split(host, ".")
+	for _, l := range labels {
 		param, suffix := paramOf(l)
 		if param == "" {
+			if len(labels) == 3 && labels[1] == "googleapis" && labels[2] == "com" {
+				if rest, ok := strings.CutPrefix(l, "us-"); ok {
+					return rest
+				}
+				if rest, ok := strings.CutPrefix(l, "eu-"); ok {
+					return rest
+				}
+			}
 			return l
 		}
 		if suffix != "" {
@@ -87,6 +110,14 @@ func (p Preset) hostTemplates() []string {
 // template with, or false when it does not fill it. A literal host binds no
 // value.
 func (p Preset) bind(template, host string) (map[string]string, bool) {
+	if template == hostTemplate {
+		name := strings.TrimSuffix(strings.ToLower(host), ":443")
+		re, err := regexp.Compile(p.HostParams[HostParam])
+		if !p.AnyHost() || len(name) > 253 || err != nil || !re.MatchString(name) {
+			return nil, false
+		}
+		return map[string]string{HostParam: name}, true
+	}
 	tl := strings.Split(template, ".")
 	hl := strings.Split(strings.TrimSuffix(strings.ToLower(host), ":443"), ".")
 	if len(tl) != len(hl) {
@@ -131,8 +162,24 @@ func (p Preset) names(host string) bool {
 // names a credential from the preset aws names.
 func (p Preset) ParamValues(allow []allowlist.Rule) map[string][]string {
 	out := map[string][]string{}
+	templates := p.hostTemplates()
 	for _, r := range allow {
-		for _, t := range p.hostTemplates() {
+		// A host that is already a literal host of the preset (such as
+		// us-speech.googleapis.com, which the preset always includes) does not
+		// bind a parameterized template ({l}-speech.googleapis.com).
+		isLiteral := false
+		for _, t := range templates {
+			if !strings.Contains(t, "{") {
+				if _, ok := p.bind(t, r.Host); ok {
+					isLiteral = true
+					break
+				}
+			}
+		}
+		if isLiteral {
+			continue
+		}
+		for _, t := range templates {
 			values, ok := p.bind(t, r.Host)
 			if !ok {
 				continue
@@ -205,11 +252,17 @@ func (p Preset) Fill(values map[string][]string, services []string) Preset {
 	}
 	rules := func(in []allowlist.Rule) []allowlist.Rule {
 		out := []allowlist.Rule{}
+		seen := map[string]bool{}
 		for _, r := range in {
 			if !keep(r.Host) {
 				continue
 			}
 			for _, h := range p.fillHost(r.Host, values) {
+				key := h + "\x00" + strings.Join(r.Methods, ",") + "\x00" + r.Path
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
 				out = append(out, rule(h, r.Methods, r.Path))
 			}
 		}
@@ -217,11 +270,17 @@ func (p Preset) Fill(values map[string][]string, services []string) Preset {
 	}
 	p.Allow, p.Deny = rules(p.Allow), rules(p.Deny)
 	var inject []store.Injection
+	seenInject := map[string]bool{}
 	for _, in := range p.Inject {
 		if !keep(in.Host) {
 			continue
 		}
 		for _, h := range p.fillHost(in.Host, values) {
+			key := h + "\x00" + string(in.Scheme) + "\x00" + in.Name
+			if seenInject[key] {
+				continue
+			}
+			seenInject[key] = true
 			inject = append(inject, store.Injection{Host: h, Scheme: in.Scheme, Name: in.Name})
 		}
 	}

@@ -68,6 +68,12 @@ const join = (...parts: ReadonlyArray<Uint8Array>): Bytes => {
 /** SHA-256(enc ‖ ciphertext), what `credential.add` names for the sealed key. */
 export const sealedSha256 = (sealed: Sealed): Promise<Bytes> => sha256(join(sealed.enc, sealed.ciphertext))
 
+/** What the seal's `info` names in place of a preset for value `index` of a batch, so a value opens only at its own place. */
+export const batchValueUse = (index: number): string => `batch.${index}`
+
+/** A batch's sealed SHA-256, which its offer code covers: SHA-256 over its values' `sealedSha256`, in order. */
+export const batchSealedSha256 = (values: ReadonlyArray<Bytes>): Promise<Bytes> => sha256(join(...values))
+
 /**
  * The offer code: the first 4 bytes of
  * SHA-256(`"scro/v1/credential-offer-code"` ‖ 0x00 ‖ offer id ‖ sealed SHA-256)

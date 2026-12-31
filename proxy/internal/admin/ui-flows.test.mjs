@@ -50,12 +50,25 @@ test("handoff: a finish refused because the request changed reads the new one", 
 });
 
 test("addKey: one tap from the offer to stored, a request waits for a key or hands a stored one to Edit credentials, and a cancelled prompt goes back to the store screen", () => {
-  assert.deepEqual(Object.keys(addKeyFlow.table).filter((s) => !Object.keys(addKeyFlow.table[s]).length), ["done", "gone", "dismissed", "handedToEdit"]);
+  assert.deepEqual(Object.keys(addKeyFlow.table).filter((s) => !Object.keys(addKeyFlow.table[s]).length), ["done", "rejected", "gone", "dismissed", "handedToEdit"]);
   assert.deepEqual(pathTo(addKeyFlow, "handedToEdit"), ["request", "useStored"]);
   assert.equal(addKeyFlow.step("waitingForKey", "pasted"), "ready");
   assert.deepEqual(pathTo(addKeyFlow, "done"), ["offer", "tap", "signed", "stored"]);
   assert.equal(addKeyFlow.step("prompting", "cancelled"), "ready");
   assert.throws(() => addKeyFlow.step("reading", "tap"), IllegalTransition);
+});
+
+test("addKey and changeCredentials: a request is rejected before the tap or after a refusal, never while a tap is under way", () => {
+  assert.equal(addKeyFlow.step("waitingForKey", "reject"), "rejected");
+  assert.equal(changeCredentialsFlow.step("ready", "reject"), "rejected");
+  assert.equal(changeCredentialsFlow.step("failed", "reject"), "rejected");
+  for (const state of ["prompting", "saving", "done", "gone"]) assert.throws(() => changeCredentialsFlow.step(state, "reject"), IllegalTransition);
+});
+
+test("addKey: a batch is rejected from the store screen or after a refusal, never while a tap or a store is under way", () => {
+  assert.equal(addKeyFlow.step("ready", "reject"), "rejected");
+  assert.equal(addKeyFlow.step("failed", "reject"), "rejected");
+  for (const state of ["prompting", "storing", "done"]) assert.throws(() => addKeyFlow.step(state, "reject"), IllegalTransition);
 });
 
 test("a flow whose edge leads to no state of its table is refused", () => {
@@ -71,7 +84,7 @@ test("app.js has one view per state of the hand-off flow", () => {
 });
 
 test("changeCredentials: one tap from the request screen to saved, cancelled returns to ready, and closed or matched goes to gone", () => {
-  assert.deepEqual(Object.keys(changeCredentialsFlow.table).filter((s) => !Object.keys(changeCredentialsFlow.table[s]).length), ["done", "gone", "dismissed"]);
+  assert.deepEqual(Object.keys(changeCredentialsFlow.table).filter((s) => !Object.keys(changeCredentialsFlow.table[s]).length), ["done", "rejected", "gone", "dismissed"]);
   assert.deepEqual(pathTo(changeCredentialsFlow, "done"), ["ready", "tap", "signed", "saved"]);
   assert.equal(changeCredentialsFlow.step("prompting", "cancelled"), "ready");
   assert.equal(changeCredentialsFlow.step("ready", "gone"), "gone");
@@ -180,7 +193,21 @@ test("grant bundles vault UI: formats object-valued scope.targets and uses --des
     }),
     'bucket: my-bucket (us-east-1) · secret: arn:aws:secretsmanager:us-west-2:123456789012:secret:db · volume: vol_123 · extra: {"key":"val"} · base: main · fork: false',
   );
+  // Every name of a set, and a member this page has no words for: none is signed unseen (C-observed-values).
+  assert.equal(
+    bundleTargetSummary({ action: "worker.deploy", width: "anyOperation", targets: { account: "acc" }, resources: ["worker/api", "worker/web"], wholeRepo: false }),
+    "anyOperation · account: acc · resources: worker/api, worker/web",
+  );
+  assert.equal(bundleTargetSummary({ action: "x", later: ["a"], limit: { minutes: 1, uses: 1 } }), 'later: ["a"]');
   assert.ok(!bundleTargetSummary({ targets: { bucket: { name: "b", region: "eu-central-1" } } }).includes("[object Object]"));
+  assert.equal(
+    bundleTargetSummary({ action: "access.app_write", width: "anyOperation", targets: { account: "acc", resource: "access/app-admin" } }),
+    "anyOperation · account: acc · resource: access/app-admin (on any domain)",
+  );
+  assert.equal(
+    bundleTargetSummary({ action: "worker.route_write", width: "anyOperation", targets: { account: "acc", resource: "worker/app-admin", zone: "(unknown)" } }),
+    "anyOperation · account: acc · resource: worker/app-admin · zone: (unknown — on any zone)",
+  );
 });
 
 test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", async () => {
@@ -226,6 +253,170 @@ test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", asy
   assert.ok(app.includes("async function enableLlmGate(c, provider)"));
   // Offer review displays Gate: llm when offer carries gate.
   assert.ok(app.includes("o.gate === LLM_GATE"));
+});
+
+test("rulesDiff computes host widening across both allow and ask rules", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const fnMatch = /function rulesDiff\([\s\S]*?\n\}/.exec(app);
+  assert.ok(fnMatch, "rulesDiff must exist in app.js");
+  // Execute rulesDiff with lightweight stubs to verify --ask host widening populates danger.
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children });
+  const stubbed = new Function(
+    "v", "h", "pageHost", "mono", "ruleText", "injectText", "gateDecides", "rm", "queryRows",
+    `${fnMatch[0]}; return rulesDiff;`,
+  )(
+    { canonicalize: (x) => JSON.stringify(x) },
+    h,
+    (host) => host.replace(/:443$/, ""),
+    (x) => x,
+    (r) => `${r.methods.join(" ")} ${r.host}${r.path}`,
+    (i) => `${i.host} ${i.scheme}`,
+    () => null,
+    { isAuthBearingPath: () => false },
+    () => [],
+  );
+  const stored = {
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [],
+    deny: [],
+    inject: [{ host: "api.example.com", scheme: "bearer" }],
+  };
+  const next = {
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [{ host: "api2.example.com", methods: ["POST"], path: "/v2/jobs" }],
+    deny: [],
+    inject: [
+      { host: "api.example.com", scheme: "bearer" },
+      { host: "api2.example.com", scheme: "bearer" },
+    ],
+  };
+  const diff = stubbed(stored, next, "", { warnAuthPaths: true });
+  assert.equal(diff.changed, true);
+  assert.equal(diff.danger.some(([label]) => label === "Hosts added"), true);
+});
+
+test("setCredentialRules ignores oauth2.googleapis.com on google-search-console and keeps Auth-bearing paths warnings", async () => {
+  const { serviceRules } = await import("./assets/dotenv.js");
+  const { isAuthBearingPath } = await import("./assets/render-model.js");
+  const { checkFields } = await import("./assets/vault.js");
+  const rulesDiffMatch = /function rulesDiff\([\s\S]*?\n\}/.exec(app);
+  const setRulesMatch = /async function setCredentialRules\(\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(rulesDiffMatch && setRulesMatch, "rulesDiff and setCredentialRules must exist in app.js");
+
+  const runSetRules = async ({ stored, allow, ask = [], deny = [], inject, rulesAsked = null }) => {
+    const signedCalls = [];
+    const gateDecidesCalls = [];
+    const h = (tag, attrs, ...children) => ({ tag, attrs, children });
+    const form = {
+      allow: { value: JSON.stringify(allow) },
+      ask: { value: JSON.stringify(ask) },
+      deny: { value: JSON.stringify(deny) },
+      inject: { value: JSON.stringify(inject) },
+    };
+    const dialog = { closed: false, close() { this.closed = true; } };
+    const fn = new Function(
+      "rulesCredential", "rulesAsked", "$", "markField", "parseRuleLines", "parseInjectLines",
+      "RulesError", "PageError", "serviceRules", "gatedPreset", "gateRefusal", "credentialGroup",
+      "signed", "clearDraft", "rulesDraftName", "notice", "v", "h", "pageHost", "mono",
+      "ruleText", "injectText", "gateDecides", "rm", "queryRows",
+      `${rulesDiffMatch[0]}\n${setRulesMatch[0]}\nreturn setCredentialRules;`,
+    )(
+      stored,
+      rulesAsked,
+      (id) => (id === "rules-form" ? form : id === "rules-dialog" ? dialog : {}),
+      () => {},
+      (_f, _l, val) => JSON.parse(val),
+      (val) => JSON.parse(val),
+      class RulesError extends Error {},
+      class PageError extends Error {},
+      serviceRules,
+      (host) => (host === "oauth2.googleapis.com" || host === "storage.googleapis.com" ? { name: "gcp", gate: "gcp" } : null),
+      () => null,
+      () => "",
+      async (action, opts) => { signedCalls.push({ action, opts }); },
+      () => {},
+      (id) => `draft.${id}`,
+      () => {},
+      { canonicalize: (x) => JSON.stringify(x), checkFields },
+      h,
+      (host) => host.replace(/:443$/, ""),
+      (x) => x,
+      (r) => `${r.methods.join(" ")} ${r.host}${r.path}`,
+      (i) => `${i.host} ${i.scheme}`,
+      (gate) => { gateDecidesCalls.push(gate); return gate ? `From now on the gate ${gate} decides these requests.` : null; },
+      { isAuthBearingPath },
+      () => [],
+    );
+    await fn();
+    return { signedCalls, gateDecidesCalls, closed: dialog.closed };
+  };
+
+  const gscInject = [
+    { host: "searchconsole.googleapis.com", scheme: "google_oauth" },
+    { host: "oauth2.googleapis.com", scheme: "google_oauth" },
+  ];
+  const gscStored = {
+    id: "gsc-1",
+    label: "Search Console",
+    gate: "",
+    allow: [
+      { host: "searchconsole.googleapis.com", methods: ["GET"], path: "/webmasters/v3/sites/**" },
+      { host: "oauth2.googleapis.com", methods: ["POST"], path: "/token" },
+    ],
+    ask: [{ host: "searchconsole.googleapis.com", methods: ["PUT", "DELETE"], path: "/webmasters/v3/sites/*" }],
+    deny: [{ host: "searchconsole.googleapis.com", methods: ["*"], path: "/v1/tokens/**" }],
+    inject: gscInject,
+  };
+
+  // Accepting a rules proposal on google-search-console leaves action.gate unset,
+  // omits the false gcp gate notice, and still flags Auth-bearing paths.
+  const proposed = await runSetRules({
+    stored: gscStored,
+    allow: [
+      ...gscStored.allow,
+      { host: "searchconsole.googleapis.com", methods: ["POST"], path: "/v1/oauth/token" },
+    ],
+    ask: gscStored.ask,
+    deny: [],
+    inject: gscInject,
+    rulesAsked: { id: "req_1" },
+  });
+  assert.equal(proposed.closed, true);
+  assert.equal(proposed.signedCalls.length, 1);
+  assert.equal("gate" in proposed.signedCalls[0].action, false);
+  assert.deepEqual(proposed.gateDecidesCalls, [""]);
+  assert.equal(
+    proposed.signedCalls[0].opts.dangerRows.some(([label]) => label === "Auth-bearing paths"),
+    true,
+  );
+
+  // Regular Edit rules save on google-search-console also leaves action.gate unset.
+  const edited = await runSetRules({
+    stored: gscStored,
+    allow: [
+      ...gscStored.allow,
+      { host: "searchconsole.googleapis.com", methods: ["POST"], path: "/v1/urlInspection/index:inspect" },
+    ],
+    ask: gscStored.ask,
+    deny: gscStored.deny,
+    inject: gscInject,
+    rulesAsked: null,
+  });
+  assert.equal("gate" in edited.signedCalls[0].action, false);
+
+  // Adding a genuinely gated host in ask still upgrades the ungated credential to that gate.
+  const upgraded = await runSetRules({
+    stored: gscStored,
+    allow: gscStored.allow,
+    ask: [
+      ...gscStored.ask,
+      { host: "storage.googleapis.com", methods: ["DELETE"], path: "/storage/v1/b/**" },
+    ],
+    deny: gscStored.deny,
+    inject: gscInject,
+    rulesAsked: null,
+  });
+  assert.equal(upgraded.signedCalls[0].action.gate, "gcp");
 });
 
 test("startup admission retry classifies only transient 503 fence_admission_blocked errors", () => {
@@ -289,4 +480,80 @@ test("startup retry controller is bounded and resets cleanly", () => {
 
   const html = readFileSync(new URL("./assets/index.html", import.meta.url), "utf8");
   assert.match(html, /<div id="startup-wait" class="banner" role="status" hidden><\/div>/);
+});
+
+test("approval.begin tells the gate the page reads grant durations, and an older gate still answers", async () => {
+  const source = /async function beginHandoff\(flow\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(source, "beginHandoff is in app.js");
+  class Refusal extends Error {
+    constructor(code) {
+      super(code);
+      this.code = code;
+    }
+  }
+  // begins runs beginHandoff against a gate that answers a body `takes` accepts, and returns the bodies it got.
+  const begins = async (takes, code = "bad_request") => {
+    const bodies = [];
+    const flow = { data: { handoff: { ceremony: "approval", kind: "approval", begin: "approval.begin", body: { approval_id: "apr_AbCdEfGhIjKlMnOp" } }, refusals: [] } };
+    const relayCall = async (name, body) => {
+      assert.equal(name, "approval.begin");
+      bodies.push(body);
+      if (!takes(body)) throw new Refusal(code);
+      return {};
+    };
+    const read = new Error("the gate answered");
+    const run = new Function(
+      "ho", "relayCall", "Refusal", "sendHandoff", "readVaultStatus", "status", "passkeyIds", "rm", "IllegalTransition",
+      `${source[0]}; return beginHandoff;`,
+    )(flow, relayCall, Refusal, () => {}, async () => true, { vault: "unlocked", passkeys_verified: true }, () => ["pk"],
+      { Invalid: class extends Error {}, beginAnswer: () => { throw read; } }, IllegalTransition);
+    await run(flow);
+    return bodies;
+  };
+  const id = { approval_id: "apr_AbCdEfGhIjKlMnOp" };
+  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] };
+
+  assert.deepEqual(await begins(() => true), [current]);
+  assert.deepEqual(await begins((b) => !("client_capabilities" in b)), [current, { ...id, supports_choice_cap: true }]);
+  assert.deepEqual(await begins((b) => !("supports_choice_cap" in b)), [current, { ...id, supports_choice_cap: true }, id]);
+  assert.deepEqual(await begins(() => false, "not_pending"), [current], "only bad_request falls back");
+});
+
+test("parseRuleLines accepts intra-segment * globs and refuses invalid **, dot segments, forbidden chars, and mixed *", async () => {
+  const { RULE_METHODS, rulePathError, unknownMethod } = await import("./assets/dotenv.js");
+  const linesMatch = /const lines = [\s\S]*?\nfunction parseRuleLines\([\s\S]*?\n\}/.exec(app);
+  assert.ok(linesMatch, "lines and parseRuleLines must exist in app.js");
+  class RulesError extends Error {
+    constructor(field, message) {
+      super(message);
+      this.field = field;
+    }
+  }
+  const parseRuleLines = new Function(
+    "RulesError", "unknownMethod", "RULE_METHODS", "rulePathError",
+    `${linesMatch[0]}; return parseRuleLines;`,
+  )(RulesError, unknownMethod, RULE_METHODS, rulePathError);
+
+  assert.deepEqual(
+    parseRuleLines("allow", "Allow rules", "PUT registry.npmjs.org/wait-for-git*\nGET api.example.com/v1/*.tgz\n* api.example.com/pre*post/**"),
+    [
+      { host: "registry.npmjs.org", methods: ["PUT"], path: "/wait-for-git*" },
+      { host: "api.example.com", methods: ["GET"], path: "/v1/*.tgz" },
+      { host: "api.example.com", methods: ["*"], path: "/pre*post/**" },
+    ],
+  );
+  for (const [line, pattern] of [
+    ["GET api.example.com/v1/a**", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/**b", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/a**b", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/***", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/**/items", /only as the final segment/],
+    ["GET api.example.com/a*/../b", /dot segments/],
+    ["GET api.example.com/a*%2fb", /forbidden character/],
+    ["GET api.example.com/a*\\b", /forbidden character/],
+    ["GET api.example.com/a*\x00b", /forbidden character/],
+    ["* GET api.example.com/v1/**", /"\*" must be the only method/],
+  ]) {
+    assert.throws(() => parseRuleLines("allow", "Allow rules", line), pattern, line);
+  }
 });

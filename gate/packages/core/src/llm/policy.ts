@@ -14,8 +14,11 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
+import { revealInvisible } from "../intent-schema"
 import { defaultLlmPayloadVisibility, PayloadVisibility } from "../llm-payload"
 import { Mode } from "../mode"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
   type ActionDecisionOf,
@@ -64,6 +67,8 @@ export const LlmPolicy = Schema.Struct({
   rules: Schema.Array(LlmRule),
   /** Per-action grant caps. An override can only tighten the cap in `llmActions`. */
   grantCaps: Schema.Array(LlmGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** Person-only approval payload visibility. Absent defaults to `"redacted"` (count-only). */
   payloadVisibility: Schema.optionalKey(PayloadVisibility),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
@@ -170,7 +175,7 @@ export const llmRuleText = (rule: LlmRule): string => {
     ...(rule.model === undefined || rule.model === "*" ? [] : [`model ${rule.model}`]),
     ...(rule.when?.agent === undefined ? [] : [`agent ${rule.when.agent}`]),
   ].join(", ")
-  return `${rule.mode} ${rule.action}${scope === "" ? "" : ` (${scope})`}`
+  return `${rule.mode} ${revealInvisible(rule.action)}${scope === "" ? "" : ` (${revealInvisible(scope)})`}`
 }
 
 export const llmDefaultPolicy: LlmPolicy = {
@@ -179,3 +184,25 @@ export const llmDefaultPolicy: LlmPolicy = {
     .map((name): LlmRule => ({ action: name, mode: llmActions[name].defaultMode })),
   grantCaps: [],
 }
+
+const llmShadowRuleText = (rule: LlmRule): string => {
+  const scope = [
+    ...(rule.provider === undefined ? [] : [`provider ${rule.provider}`]),
+    ...(rule.model === undefined ? [] : [`model ${rule.model}`]),
+    ...(rule.when?.agent === undefined ? [] : [`agent ${rule.when.agent}`]),
+  ].join(", ")
+  return `${rule.mode} ${revealInvisible(rule.action)}${scope === "" ? "" : ` (${revealInvisible(scope)})`}`
+}
+
+const llmShadows = makeShadowChecker(
+  llmPolicyRules,
+  [
+    { field: "provider", read: (r) => r.provider, rankIndex: 1 },
+    agentDimension<LlmRule>(),
+    { field: "model", read: (r) => r.model, rankIndex: 3 },
+  ],
+  llmShadowRuleText,
+)
+
+export const llmShadowWarnings = llmShadows.shadowWarnings
+export const llmShadowedAddedRules = llmShadows.shadowedAddedRules

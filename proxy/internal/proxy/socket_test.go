@@ -1051,7 +1051,7 @@ func TestSocketPlaceholderWord(t *testing.T) {
 // the proxy process serves itself, is refused as a host that carries no
 // WebSocket, whatever the credential's gate and rules, before any dial or
 // secret: GitHub, AWS, GCP and its pass route, Azure, Cloudflare with and without a
-// gate, Railway, Fly, Hetzner and Slack.
+// gate, Railway, Fly, Hetzner, Slack and Polar.
 func TestSocketGatedHosts(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -1070,6 +1070,7 @@ func TestSocketGatedHosts(t *testing.T) {
 		"fly":                 {host: "api.fly.io", path: "/v1/apps/a/machines", gate: "fly", scheme: store.SchemeBearer},
 		"hetzner":             {host: "api.hetzner.cloud", path: "/v1/servers", gate: "hetzner", scheme: store.SchemeBearer},
 		"slack":               {host: "slack.com", path: "/api/rtm.connect", gate: "slack", scheme: store.SchemeBearer},
+		"polar":               {host: "api.polar.sh", path: "/v1/orders", gate: "polar", scheme: store.SchemeBearer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var dials atomic.Int32
@@ -1104,4 +1105,34 @@ func TestSocketGatedHosts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSocketCarriesKeyScheme(t *testing.T) {
+	t.Parallel()
+	if !socketInjection(store.Injection{Scheme: store.SchemeKey}) {
+		t.Fatal("socketInjection(key) = false, want true")
+	}
+	h := newHarness(t)
+	h.socketRoute("github-main", "/socket/**")
+	h.editCredential("github-main", func(c *store.Credential) {
+		c.Inject[0] = store.Injection{Host: h.ghHost, Scheme: store.SchemeKey}
+	})
+	h.setPlaceholder("github-main", "scro-key-placeholder")
+	ended := h.serveSocket(nil)
+	closed := h.watchSockets()
+	c, r := h.openSocket("/socket/fal", "Authorization: Key scro-key-placeholder\r\n")
+	if r.status != http.StatusSwitchingProtocols {
+		t.Fatalf("got %d %q, want 101", r.status, r.body)
+	}
+	hits := h.hits()
+	if len(hits) != 1 || hits[0].header.Get("Authorization") != "Key "+string(h.secretMain) {
+		t.Fatalf("upstream auth = %q, want Key %s", hits[0].header.Get("Authorization"), h.secretMain)
+	}
+	c.send(t, wsframe.OpText, []byte("say-secret"))
+	if m := c.next(t); m.Op != wsframe.OpText || string(m.Payload) != "auth: "+Redacted {
+		t.Fatalf("scrubbed echo = %v %q, want auth: %s", m.Op, m.Payload, Redacted)
+	}
+	c.send(t, wsframe.OpClose, nil)
+	<-ended
+	h.waitClosed(closed)
 }

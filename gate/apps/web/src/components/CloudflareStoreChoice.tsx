@@ -5,13 +5,14 @@ import { Link } from "@tanstack/react-router"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
 import { ChangesAndSign } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Fact, FactList, Loading, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Fact, FactList, OutcomeBanner } from "./ui"
 
 const InForce = policyInForceOf(CloudflarePolicy)
 type InForce = typeof InForce.Type
@@ -51,7 +52,7 @@ export const storeChoiceAbout = (
     </p>
     <p>Still denied: {deniedText}.</p>
     <p>
-      Still asks: a GraphQL analytics query, which names its account inside the query, and any call outside the account. History, an agent
+      Still asks: a GraphQL analytics query without a single readable target, and any call outside the account. History, an agent
       block and a later edit of the Cloudflare policy work as before, with no new key.
     </p>
   </>
@@ -200,23 +201,36 @@ export function CloudflareStoreChoice({ credential }: { readonly credential: str
           </p>
         </Banner>
       )}
-      {reviewing !== null && reviewing.review.added > 0 && reviewing.review.review.lines.length === 0 && !reviewing.review.review.tooLarge && (
+      {reviewing !== null &&
+        reviewing.review.added > 0 &&
+        reviewing.review.review.lines.length === 0 &&
+        !reviewing.review.review.tooLarge &&
+        reviewing.review.review.emptyReason !== "shadowed" &&
+        (reviewing.review.review.shadowWarnings ?? []).length === 0 && (
         <Banner tone="success">
           <p role="status">Nothing to sign: every request on {accountName(reviewing.review.account)} gets this answer already.</p>
         </Banner>
       )}
-      {reviewing !== null && reviewing.review.added > 0 && (reviewing.review.review.lines.length > 0 || reviewing.review.review.tooLarge) && (
+      {reviewing !== null &&
+        reviewing.review.added > 0 &&
+        (reviewing.review.review.lines.length > 0 ||
+          reviewing.review.review.tooLarge ||
+          reviewing.review.review.emptyReason === "shadowed" ||
+          (reviewing.review.review.shadowWarnings ?? []).length > 0) && (
         <Card title={<>On {accountName(reviewing.review.account)}</>}>
           <ChangesAndSign
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage("Cloudflare", reviewing.review.base, reviewing.review.review)}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"
             onSign={() =>
               handOff(async () => {
-                await signOnVault("/api/policy/drafts", { gate: "cloudflare", base: reviewing.review.base, policy: reviewing.review.policy })
+                await signOnVault("/api/policy/drafts", { gate: "cloudflare", base: reviewing.review.base, policy: reviewing.review.policy, storeChoice: true })
                 return true
               })
             }

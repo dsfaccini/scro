@@ -19,6 +19,8 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
@@ -40,7 +42,7 @@ var forwardedHeaders = []string{
 	"range",
 }
 
-// providerHeaders are request header names an LLM API needs that are not
+// providerHeaders are request header names a provider's API needs that are not
 // forwarded headers. The proxy forwards them only when the attached
 // credential carries no gate: the gate sees exactly the forwarded headers
 // (D23), and with no gate there is none to differ from. None
@@ -62,6 +64,9 @@ var providerHeaders = []string{
 	// https://developers.openai.com/api/reference/overview
 	"openai-organization",
 	"openai-project",
+	// Picks the API version of a Polar credential with no gate, such as the
+	// sandbox's, as polar.DeclaredNames does for one with the gate.
+	"polar-version",
 	// Assistants and other beta routes ("assistants=v2" in
 	// openai/resources/beta/assistants.py).
 	"openai-beta",
@@ -123,8 +128,14 @@ type headerSet struct {
 // with one (C5). On api.cloudflare.com (onCloudflare) a credential with the
 // gate cloudflare or none sends Cloudflare's declared headers instead, since
 // dropping one changes what the request does (docs/design/cloudflare.md §7.6).
-func extraHeaders(gate string, onCloudflare bool) headerSet {
+// On an R2 S3 host (onR2) it sends R2's declared headers (§7.8). On
+// registry.npmjs.org (onNPM) one without a gate sends npm's.
+func extraHeaders(gate string, onCloudflare, onR2, onNPM bool) headerSet {
 	switch {
+	case onR2:
+		return headerSet{names: sigv4.R2DeclaredNames, prefixes: sigv4.R2DeclaredPrefixes}
+	case onNPM && gate == "":
+		return headerSet{names: npm.DeclaredNames}
 	case onCloudflare && (gate == "" || gate == cloudflare.Gate):
 		return headerSet{names: cloudflare.DeclaredNames}
 	case gate == "":
@@ -139,6 +150,8 @@ func extraHeaders(gate string, onCloudflare bool) headerSet {
 		return headerSet{names: azure.DeclaredNames}
 	case gate == fly.Gate:
 		return headerSet{names: fly.DeclaredNames}
+	case gate == polar.Gate:
+		return headerSet{names: polar.DeclaredNames}
 	case gate == mcp.Gate:
 		return headerSet{names: mcp.DeclaredNames}
 	case gate == llm.Gate:
@@ -266,6 +279,8 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 		r.Header.Set("Authorization", "Bearer "+string(secret))
 	case store.SchemeToken:
 		r.Header.Set("Authorization", "token "+string(secret))
+	case store.SchemeKey:
+		r.Header.Set("Authorization", "Key "+string(secret))
 	case store.SchemeBasic:
 		if inj.Name == "" {
 			return "", errors.New("basic injection needs a user name")
@@ -293,8 +308,12 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 }
 
 // injectedHeader is the header Inject puts inj's secret in: the injection's
-// own for header, Authorization for every other scheme.
+// own for header, the first a placement fills for fields, Authorization for
+// every other scheme.
 func injectedHeader(inj store.Injection) string {
+	if names := inj.Headers(); inj.Scheme == store.SchemeFields && len(names) > 0 {
+		return names[0]
+	}
 	if inj.Scheme == store.SchemeHeader {
 		return inj.Name
 	}
@@ -302,10 +321,10 @@ func injectedHeader(inj store.Injection) string {
 }
 
 // authSchemes are the scheme words Inject writes before a secret in Authorization.
-var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeAzureOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
+var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeKey: "Key", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeAzureOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
 
 // carried returns the value h carries where inj would put a secret: for
-// bearer and token the one Authorization value after its scheme word, which
+// bearer, token and key the one Authorization value after its scheme word, which
 // must be inj's, compared ignoring case; for flyv1 after FlyV1 or Bearer,
 // since flyctl sends a token that is no macaroon, such as a placeholder, as
 // a bearer token (fly-go tokens.go); for basic the password of the one
@@ -383,7 +402,7 @@ func signSigV4(r *http.Request, secret []byte, now time.Time) (string, error) {
 	for _, name := range []string{"X-Amz-Date", "X-Amz-Security-Token", "X-Amz-Content-Sha256"} {
 		r.Header.Del(name)
 	}
-	key, err := sigv4.ParseSecret(secret)
+	key, err := sigv4.ParseSecretOn(r.URL.Host, secret)
 	if err != nil {
 		return "", err
 	}
@@ -415,8 +434,12 @@ func signSigV4(r *http.Request, secret []byte, now time.Time) (string, error) {
 }
 
 // bodySHA256 is hex(SHA-256) of the body r sends, read through GetBody so r
-// still sends all of it.
+// still sends all of it. A streamed body that checks its own digest is signed
+// by that digest: it never ends upstream unless its bytes hash to it.
 func bodySHA256(r *http.Request) (string, error) {
+	if b, ok := r.Body.(*streamedBody); ok && b.digest != nil {
+		return b.digest.sum, nil
+	}
 	h := sha256.New()
 	if r.Body != nil && r.Body != http.NoBody {
 		if r.GetBody == nil {

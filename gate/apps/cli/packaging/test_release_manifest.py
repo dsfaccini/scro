@@ -1,4 +1,4 @@
-"""Unit tests for release_manifest.py and latest.json release/site wiring."""
+"""Unit tests for release_manifest.py and latest.json release wiring."""
 
 import copy
 import json
@@ -22,10 +22,9 @@ from release_manifest import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-LATEST_JSON = REPO_ROOT / "site/public/releases/latest.json"
+LATEST_JSON = REPO_ROOT / "releases/latest.json"
 CHANGELOG_MD = REPO_ROOT / "CHANGELOG.md"
 CLI_WORKFLOW = REPO_ROOT / ".github/workflows/cli-release.yml"
-SITE_SYNC_WORKFLOW = REPO_ROOT / ".github/workflows/site-sync.yml"
 GATE_CI_WORKFLOW = REPO_ROOT / ".github/workflows/gate-ci.yml"
 
 
@@ -328,7 +327,7 @@ class ReleaseManifestTest(unittest.TestCase):
         match = re.search(r"^  github-release:\n(.*?)(?=^  [a-z0-9_-]+:|\Z)", cli_text, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match)
         job = match.group(1)
-        self.assertIn("site/public/releases/latest.json", job)
+        self.assertIn("releases/latest.json", job)
         self.assertIn("gate/apps/cli/packaging/release_manifest.py", job)
         self.assertIn("if: needs.verify-rc-gate.outputs.is_rc == 'true'", job)
         self.assertIn("if: needs.verify-rc-gate.outputs.is_rc != 'true'", job)
@@ -336,11 +335,8 @@ class ReleaseManifestTest(unittest.TestCase):
         self.assertIn("name: release-latest-json", job)
         self.assertNotIn("release/github/latest.json", job)
 
-        site_sync = SITE_SYNC_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("gate/apps/cli/packaging/release_manifest.py", site_sync)
-
         gate_ci = GATE_CI_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("site/public/releases/latest.json", gate_ci)
+        self.assertIn("releases/latest.json", gate_ci)
         self.assertIn("CHANGELOG.md", gate_ci)
 
 

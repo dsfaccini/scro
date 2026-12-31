@@ -6,8 +6,8 @@
  * - `defaultMode` is the mode a fresh policy gives the action. Some actions are
  *   raised to `ask` in context (default branch, `release/*`, gate labels,
  *   unlisted owners); those rules live in the default policy, not here.
- * - `grantCap` is the largest grant an approval may create. `"none"` means every
- *   request needs its own approval. Actions whose `docs/actions.md` grant column
+ * - `grantCap` is the largest grant an approval may create. `"none"` means no
+ *   timed grant can be created. Actions whose `docs/actions.md` grant column
  *   is `—` have cap `"none"`.
  * - `locked` actions are `deny` in every policy (D24: credential or access grant,
  *   plus `repo.delete`). Removals of keys, tokens and access are not: they
@@ -114,6 +114,7 @@ export const conditionKeys = [
   "bot",
   "command",
   "author",
+  "kind",
   "forced",
   "sensitive",
   "fork",
@@ -139,8 +140,8 @@ export { GrantCap, GrantLimit } from "../grant"
 /** GitHub's action metadata: the generic `ActionMeta` over its condition keys. */
 export type ActionMeta = GenericActionMeta<ConditionKey>
 
+const min15Uses5: GrantLimit = { minutes: 15, uses: 5 }
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
-const hour50: GrantLimit = { minutes: 60, uses: 50 }
 /**
  * The cap of the actions a person does all day (approval-options §6.5, Q4):
  * a day, and five times the hour's uses, an estimate of a day's work with room.
@@ -279,8 +280,8 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "Routine comment edits stay usable across a workday, capped at 24 h and 100 uses (chatops commands still ask separately).",
   ),
   "comment.delete": withCapReason(
-    ask("Delete a comment", day100, ["repo"]),
-    "Deleting comments is routine cleanup, capped at 24 h and 100 uses.",
+    ask("Delete or minimize a comment", day100, ["repo", "author", "kind"]),
+    "Deleting or minimizing comments is routine cleanup, capped at 24 h and 100 uses.",
   ),
   reaction: allow(
     "Add or remove a reaction",
@@ -345,13 +346,10 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     day100,
     "Deleting branches is routine post-merge cleanup, capped at 24 h and 100 uses.",
   ),
-  "tag.push": withCapReason(
-    loophole(
-      ask("Create or move a tag", hour20, ["repo", "tag", "forced"]),
-      "A pushed tag can trigger release or publish workflows with the repo's secrets.",
-      "Allow only non-release tags with forced: false so moving an existing tag or pushing a release tag (v*) still asks.",
-    ),
-    "Pushing tags can trigger release workflows with repository secrets, so grants stay capped at 1 h and 20 uses.",
+  "tag.push": loophole(
+    ask("Create or move a tag", "none", ["repo", "tag", "forced"]),
+    "A pushed tag can trigger release or publish workflows with the repo's secrets.",
+    "Allow only non-release tags with forced: false so moving an existing tag or pushing a release tag (v*) still asks.",
   ),
   "tag.delete": withCapReason(
     ask("Delete a tag", hour20, ["repo", "tag"]),
@@ -385,13 +383,10 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     ["repo"],
   ),
   "advisory.report": ask("Report a vulnerability privately to a repository's maintainers", "none", ["repo"]),
-  "workflow.dispatch": withCapReason(
-    loophole(
-      ask("Trigger a workflow run", hour20, ["repo", "workflow", "ref"]),
-      "The run gets the repo's secrets and a workflow token, and runs the workflow file as the ref has it.",
-      "Name the repo, the workflow and the ref in the rule, so it allows one workflow file on one branch.",
-    ),
-    "Dispatched runs receive repository secrets and a workflow token, so grants stay capped at 1 h and 20 uses.",
+  "workflow.dispatch": loophole(
+    ask("Trigger a workflow run", "none", ["repo", "workflow", "ref"]),
+    "The run gets the repo's secrets and a workflow token, and runs the workflow file as the ref has it.",
+    "Name the repo, the workflow and the ref in the rule, so it allows one workflow file on one branch.",
   ),
   "workflow.rerun": withCapReason(
     {
@@ -420,13 +415,10 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "Set the default permissions of the workflow token (GITHUB_TOKEN) for a repo or org",
     ["repo"],
   ),
-  "status.set": withCapReason(
-    ask("Create a commit status or check run", hour50, ["repo", "context"]),
-    "Commit statuses can satisfy required checks, so grants stay capped at 1 h and 50 uses.",
-  ),
+  "status.set": ask("Create a commit status or check run", "none", ["repo", "context"]),
   "bot.invoke": loophole(
     ask(
-      "Make a bot or AI agent act: mention it in a comment, issue, PR or review, assign it an issue or PR, or request its review; it acts with its own token and the repo's secrets",
+      "Make a bot or AI agent act: mention it in a comment, issue, PR or review, assign it an issue or PR, request its review, or start it by a route of its own; it acts with its own token and the repo's secrets",
       "none",
       ["repo", "bot", "command"],
     ),
@@ -448,11 +440,20 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "secret",
   ]),
   "variable.write": ask("Set, rename or delete an Actions or agent variable", "none", ["repo", "variable"]),
-  "repo.create": ask("Create a repository", "none", ["owner"]),
+  "repo.create": withCapReason(
+    ask("Create a repository", min15Uses5, ["owner"]),
+    "Creating repositories caps at 15 min and 5 uses under an explicit owner or repo prefix for short-lived project scaffolding.",
+  ),
   "repo.fork": ask("Fork a repository", "none", ["owner"]),
   "gist.write": ask("Create or edit a gist", "none", []),
-  "repo.settings": deny("Repo settings, topics, merge options", ["repo"]),
-  "repo.protection": deny("Branch protection, rulesets, required checks", ["repo"]),
+  "repo.settings": withCapReason(
+    { ...deny("Repo settings, topics, merge options", ["repo"]), grantCap: min15Uses5 },
+    "Repository settings stay denied by default and cap at 15 min and 5 uses when a policy rule asks instead of denies.",
+  ),
+  "repo.protection": withCapReason(
+    { ...deny("Branch protection, rulesets, required checks", ["repo"]), grantCap: min15Uses5 },
+    "Branch protection and rulesets stay denied by default and cap at 15 min and 5 uses when a policy rule asks instead of denies.",
+  ),
   "repo.admin": deny("Pages, environment config, Actions permissions, other repo admin", [
     "repo",
   ]),

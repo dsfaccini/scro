@@ -43,6 +43,10 @@ export {
   RailwayGrantWidth,
   railwayGrantWidths,
   railwayGrantWidthsFor,
+  railwayTeardownCreate,
+  railwayTeardownMode,
+  railwayTeardownTarget,
+  railwayWidthCapFor,
   RailwayTargetsSchema,
 } from "./grant"
 export {
@@ -129,10 +133,21 @@ export {
   type RailwayGateTypes,
   railwayGrantOffer,
   railwayNoGrantReason,
+  railwayOperationWords,
   railwayPreselectedWidth,
   railwayPresenter,
 } from "./present"
-export { applyRailwayEdits, railwayEditsWithoutEffect, railwayEditGuide, railwayEditText, RailwayPolicyEdit, RailwayProposalChange, railwayRuleText } from "./proposal"
+export {
+  applyRailwayEdits,
+  railwayEditGuide,
+  railwayEditsWithoutEffect,
+  railwayEditText,
+  RailwayPolicyEdit,
+  RailwayProposalChange,
+  railwayRuleText,
+  railwayShadowedAddedRules,
+  railwayShadowWarnings,
+} from "./proposal"
 export {
   railwayRecheckDifference,
   railwayRecheckRules,
@@ -152,4 +167,4 @@ export {
   railwayStopAskingDrafts,
   type RailwayStopAskingReach,
 } from "./stop-asking"
-export { railwayReachWords, railwayTargetNames } from "./reach-words"
+export { railwayReachChips, railwayReachWords, railwayTargetNames } from "./reach-words"

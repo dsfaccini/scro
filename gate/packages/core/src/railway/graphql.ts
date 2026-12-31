@@ -114,6 +114,7 @@ const queryRootSpecs: Readonly<Record<string, TargetSpec>> = {
   networkFlowLogs: { level: "service", noService: "every", ids: { deploymentInstanceId: "ignore" } },
   trace: { level: "service", noService: "every", ids: { traceId: "ignore" } },
   traces: { level: "service", noService: "every" },
+  railqlQuery: { level: "service", noService: "every" },
   cloudAgentTask: { level: "environment", ids: { cloudAgentId: "resource:agent", sessionId: "ignore", taskId: "ignore" } },
   cloudAgentTasks: { level: "environment", ids: { cloudAgentId: "resource:agent", sessionId: "ignore" } },
   projectInviteCode: { level: "project" },
@@ -415,6 +416,26 @@ const stringList = (value: JsonValue | undefined, what: string): ReadonlyArray<s
   return value.map((v) => (typeof v === "string" ? v : refuse("bad-value", `${what} holds a value that is not a string`)))
 }
 
+const sandboxTempVolumeForks = (
+  value: JsonValue | undefined,
+  what: string,
+): ReadonlyArray<{ readonly volumeInstanceId: string; readonly mountPath: string }> => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) return refuse("bad-value", `${what} is not a list`)
+  const out: Array<{ readonly volumeInstanceId: string; readonly mountPath: string }> = []
+  for (const [i, item] of value.entries()) {
+    if (!isJsonObject(item)) return refuse("bad-value", `${what}[${i}] is not an object`)
+    const rawFork = member(item, "forkOfVolumeId")
+    if (rawFork === undefined || rawFork === null) continue
+    const volumeInstanceId = idOf(rawFork, `${what}[${i}].forkOfVolumeId`)
+    if (volumeInstanceId === undefined) continue
+    const rawMount = member(item, "mountPath")
+    const mountPath = typeof rawMount === "string" && rawMount !== "" ? rawMount : refuse("bad-value", `${what}[${i}].mountPath is not a mount path`)
+    out.push({ volumeInstanceId, mountPath })
+  }
+  return out
+}
+
 const sandboxPublicDomains = (
   value: JsonValue | undefined,
   what: string,
@@ -652,6 +673,17 @@ const mutationField = (b: Builder, name: string, row: MutationRow, args: JsonObj
           one("network.expose", targetsFor("network.expose", row.level, { ...ids, service: "" }))
           b.findings.push({ kind: "sandbox-public-domains", domains })
         }
+        const forks = sandboxTempVolumeForks(member(input, "tempVolumes"), `${field}(input.tempVolumes)`)
+        for (const fork of forks) {
+          const forkIds: NamedIds = {
+            ...(ids.workspace === undefined ? {} : { workspace: ids.workspace }),
+            ...(ids.project === undefined ? {} : { project: ids.project }),
+            ...(ids.environment === undefined ? {} : { environment: ids.environment }),
+            volumeInstance: fork.volumeInstanceId,
+          }
+          one("volume.write", targetsFor("volume.write", "service", forkIds))
+          b.findings.push({ kind: "sandbox-volume-fork", volumeInstance: fork.volumeInstanceId, mountPath: fork.mountPath })
+        }
       }
       return addReferences(b, field, { ...base, service: "" }, [...mapValues(member(input, "variables")), ...mapValues(member(member(input, "template"), "variables"))])
     }
@@ -670,6 +702,15 @@ const mutationField = (b: Builder, name: string, row: MutationRow, args: JsonObj
 
 // ---------------------------------------------------------------- queries
 
+const querySpecFor = (name: string, args: JsonObject, field: string): TargetSpec | undefined => {
+  if (name !== "railqlQuery") return queryRootSpecs[name]
+  const hasEnv = args["environmentId"] !== undefined && args["environmentId"] !== null
+  const hasWs = args["workspaceId"] !== undefined && args["workspaceId"] !== null
+  if (hasEnv && hasWs) return refuse("bad-value", `${field} takes environmentId or workspaceId, not both`)
+  if (!hasEnv && !hasWs) return refuse("bad-value", `${field} requires environmentId or workspaceId`)
+  return hasEnv ? { level: "service", noService: "every" } : { level: "workspace" }
+}
+
 const queryField = (w: Walk, b: Builder, root: TypedField): void => {
   const name = root.node.name.value
   const field = `Query.${name}`
@@ -677,7 +718,7 @@ const queryField = (w: Walk, b: Builder, root: TypedField): void => {
   const definition = fieldDefinition(root)
   if (definition === undefined) return refuse("graphql-invalid", `Query has no field ${name}`)
   const args = argumentsOf(root.node, definition, w.variables)
-  const spec = queryRootSpecs[name]
+  const spec = querySpecFor(name, args, field)
   const hit = (action: RailwayActionName, coordinate: string) => {
     if (carries(action)) return push(b, build(action, coordinate, carriedTargets(namedIds(args, spec ?? { level: "account" }, field))))
     if (spec === undefined) return refuse("unplaced", `${coordinate} under ${field} has no targets`)
@@ -728,6 +769,20 @@ const shownArgument = (row: MutationRow, actions: ReadonlyArray<RailwayAction>, 
       if (kind?.startsWith("resource:")) return actions.some((a) => a.resource === `${kind.slice("resource:".length)}/${id}`)
       return actions.some((a) => (name === "name" && a.serviceName === id) || (name === "name" && a.variables?.includes(id) === true))
   }
+}
+
+const createFields: ReadonlySet<string> = new Set(["serviceCreate", "environmentCreate"])
+
+/** Whether the document is one create whose answer's `id` can only be the created resource's own (`answersCreatedId`). */
+const answersCreatedId = (operations: ReadonlyArray<OperationDefinitionNode>): boolean => {
+  const [operation, ...others] = operations
+  if (operation === undefined || others.length > 0 || operation.operation !== "mutation") return false
+  const [root, ...more] = operation.selectionSet.selections
+  if (root === undefined || more.length > 0 || root.kind !== Kind.FIELD || root.alias !== undefined || !createFields.has(root.name.value)) return false
+  if ((root.directives ?? []).length > 0) return false
+  const picked = root.selectionSet?.selections ?? []
+  const plain = picked.every((s) => s.kind === Kind.FIELD && s.alias === undefined && (s.directives ?? []).length === 0)
+  return plain && picked.some((s) => s.kind === Kind.FIELD && s.name.value === "id")
 }
 
 /** Classifies one GraphQL body; throws a refusal. */
@@ -791,5 +846,8 @@ export const classifyRailwayGraphql = (payload: RailwayGraphqlPayload): RailwayG
     }
     expanded = w.expanded
   }
-  return { actions: b.actions, findings: b.findings, unshown: unshownOfMutations(unshown) }
+  const [only, ...rest] = b.actions
+  const actions: ReadonlyArray<RailwayAction> =
+    only !== undefined && rest.length === 0 && answersCreatedId(operations) ? [{ ...only, answersCreatedId: true }] : b.actions
+  return { actions, findings: b.findings, unshown: unshownOfMutations(unshown) }
 }

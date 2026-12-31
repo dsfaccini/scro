@@ -272,6 +272,12 @@ const LINK_FRAGMENT_MAX = 512;
 // KEY_ID is a credential offer's or request's id: 16 bytes, base64url.
 const KEY_ID = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const MINT_REQUEST_KEYS = ["mint", "cidr", "host"];
+const MACHINE_LINK_KEYS = ["machine", "instance", "return"];
+// JWT_INSTANCE_ID matches store.FormatInstanceID ("jwt:<trust_id>:<key>").
+export const JWT_INSTANCE_ID = /^jwt:[a-z0-9][a-z0-9._-]{0,63}:(?:[A-Za-z0-9._:/@-]{1,128}|h\$[0-9a-f]{32})$/;
+// FW_INSTANCE_ID matches verified forwarder session/group ids and explicit group block selectors.
+export const FW_INSTANCE_ID = /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}(?:\/(?:m_[A-Za-z0-9_-]{1,32}|\*))?$/;
+export const isInstanceId = (s) => typeof s === "string" && (JWT_INSTANCE_ID.test(s) || FW_INSTANCE_ID.test(s));
 // RETURN_PATH is a return path: the UI origin page a link goes back to, "/"
 // or segments of letters, digits, "_" and "-". No dot, query, fragment, "//"
 // or escape, so it can name nothing but a page on SCRO_PROXY_UI_ORIGIN.
@@ -312,8 +318,9 @@ export function keyTierLabel(tier) {
 //   #offer=<offer id> and #request=<request id>, from a key notice
 //   (docs/design/key-onboarding.md §4.5): { kind: "offer", offerId } and
 //   { kind: "request", requestId }, each id the 16-byte id as base64url;
-//   #machine=<machine name>[&return=<return path>], the gate app's link to a
-//   machine or a cloud job: { kind: "machine", agentId, returnPath }, with
+//   #machine=<machine name>[&instance=<instance id>][&return=<return path>],
+//   the gate app's link to a machine or a cloud job:
+//   { kind: "machine", agentId, instanceId, returnPath }, with instanceId and
 //   returnPath null when left out;
 //   #credential=<credential id>[&return=<return path>], the gate app's link to
 //   a credential on the vault page: { kind: "credential", credentialId,
@@ -347,12 +354,16 @@ export function parseLinkFragment(hash) {
     return TOKEN_ID.test(tokenId) ? { kind, tokenId } : refused("a token id is 11 of A-Z, a-z, 0-9, '_' and '-'");
   }
   if (kind === "machine") {
-    if (keys.length > 2 || (keys.length === 2 && keys[1] !== "return")) return refused("a machine link carries a machine name and a page to go back to, and nothing else");
+    if (new Set(keys).size !== keys.length || keys.some((k) => !MACHINE_LINK_KEYS.includes(k))) {
+      return refused("a machine link carries a machine name, an optional instance id and a page to go back to, and nothing else");
+    }
     const agentId = params.get("machine");
     if (!AGENT_ID.test(agentId)) return refused("its machine name is not 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit");
+    const instanceId = params.get("instance");
+    if (instanceId !== null && !isInstanceId(instanceId)) return refused("its instance id is not a cloud-job run or machine session id");
     const returnPath = params.get("return");
     if (returnPath !== null && !RETURN_PATH.test(returnPath)) return refused("the page it goes back to is not one of scro's");
-    return { kind, agentId, returnPath };
+    return { kind, agentId, instanceId, returnPath };
   }
   if (kind === "credential") {
     if (keys.length > 2 || (keys.length === 2 && keys[1] !== "return")) return refused("a credential link carries a credential id and a page to go back to, and nothing else");
@@ -441,17 +452,37 @@ export function widenedCidrs(before, after) {
   });
 }
 
+// RELEASE_ASSETS_HOST is GitHub's public release-asset CDN host, placed in
+// NO_PROXY for direct downloads unless a credential overlaps it.
+export const RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com";
+
+// overlapsReleaseAssetsHost reports whether host (with or without a port or
+// trailing dot) matches RELEASE_ASSETS_HOST under curl's NO_PROXY suffix
+// rules: exact host or any subdomain on any port.
+export function overlapsReleaseAssetsHost(host) {
+  let name = String(host).trim().toLowerCase();
+  const colon = name.lastIndexOf(":");
+  if (colon >= 0 && name.indexOf(":") === colon) name = name.slice(0, colon);
+  if (name.endsWith(".")) name = name.slice(0, -1);
+  return name === RELEASE_ASSETS_HOST || name.endsWith(`.${RELEASE_ASSETS_HOST}`);
+}
+
 // noProxyEntries returns the entries of served, GET /v1/status's no_proxy,
-// that the setup lines put in NO_PROXY: localhost, ::1 and IPv4 prefixes, so
-// the line stays one assignment. It leaves out a prefix that holds one of
-// hosts, a credential's allow hosts with an optional port, when that is an
-// IPv4 address: the proxy process attaches the credential there, so a request
-// to it must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
+// that the setup lines put in NO_PROXY: localhost, ::1, IPv4 prefixes and
+// RELEASE_ASSETS_HOST, so the line stays one assignment. It leaves out a
+// prefix that holds one of hosts, a credential's allow/ask/deny/inject hosts with
+// an optional port, when that is an IPv4 address, and leaves out
+// RELEASE_ASSETS_HOST when any host overlaps it under curl's NO_PROXY suffix
+// rules: the proxy process attaches the credential there, so a request to it
+// must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
 // Node matches NO_PROXY by name and exact address, never by prefix (C203).
 export function noProxyEntries(served, hosts) {
-  const held = hosts.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const hostList = Array.isArray(hosts) ? hosts : [];
+  const held = hostList.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const overlapsReleaseAssets = hostList.some(overlapsReleaseAssetsHost);
   const out = (Array.isArray(served) ? served : []).filter((e) => {
     if (e === "localhost" || e === "::1") return true;
+    if (e === RELEASE_ASSETS_HOST) return !overlapsReleaseAssets;
     const p = typeof e === "string" && /^[0-9.]+\/[0-9]{1,2}$/.test(e) ? parsePrefix(e) : null;
     return p !== null && !held.some((net) => covered({ width: 32, bits: 32, net }, [p]));
   });
@@ -474,7 +505,7 @@ export function envMember(names) {
 
 // putManyAction builds credential.put_many from sealed items, each {id,
 // ciphertext, allow, deny, inject, gate, group, env, replaces} and
-// optionally placeholder, folder and, for a new credential, label, absent
+// optionally ask, placeholder, folder and, for a new credential, label, absent
 // when empty, in any order. It returns the action, its credentials sorted by id with
 // ciphertext_sha256 in place of the ciphertext and env sorted, and the
 // request's ciphertexts (base64url) in the same order (docs/formats.md,
@@ -507,6 +538,7 @@ export async function putManyAction(items, intake) {
       env: envMember(it.env),
       replaces: it.replaces,
     };
+    if (it.ask && it.ask.length) c.ask = it.ask;
     if (it.placeholder) c.placeholder = it.placeholder;
     if (it.folder) c.folder = it.folder;
     if (it.label) c.label = it.label;
@@ -729,6 +761,12 @@ export function sealForAdd(sealKey, credentialId, secret, ephemeral = null) {
 export async function credentialOfferCode(offerId, sealedHex) {
   const sealed = new Uint8Array(sealedHex.match(/../g).map((x) => parseInt(x, 16)));
   return offerCode(await sha256(concat(utf8.encode("scro/v1/credential-offer-code"), new Uint8Array([0]), bytes(offerId), sealed)));
+}
+
+// batchSealedSha256 is a batch offer's sealed SHA-256, which its code covers:
+// SHA-256 over its values' sealed SHA-256s in the values' order, hex.
+export function batchSealedSha256(sealedHexes) {
+  return sha256Hex(concat(...sealedHexes.map((hex) => new Uint8Array(hex.match(/../g).map((x) => parseInt(x, 16))))));
 }
 
 // openIntake opens an upload for the intake intakeId names: info is
@@ -978,4 +1016,112 @@ export function parseIntakePlaintext(plaintext) {
   } finally {
     wipeTree(root);
   }
+}
+
+// ---- credential fields (docs/formats.md, "Credential fields") ----
+
+const FIELD_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+const FIELD_SECRET_MAX = 4096;
+
+// FieldError is a line of the fields or of how they are sent that does not
+// parse, or a secret field's value no store takes. No message holds a secret.
+export class FieldError extends Error {}
+
+// parseFieldLines reads a credential's fields, one per line: "app_key secret"
+// or "client_id identifier abc.access", each with "env=NAME" after it for the
+// variable a machine sets.
+export function parseFieldLines(text) {
+  const fields = [];
+  for (const [i, raw] of text.split("\n").entries()) {
+    const words = raw.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const at = `fields, line ${i + 1}: `;
+    const env = words.at(-1).startsWith("env=") ? words.pop().slice(4) : "";
+    const [name, kind, value, ...rest] = words;
+    if (!FIELD_NAME.test(name || "")) throw new FieldError(`${at}a field name is 1 to 32 of a-z, 0-9 and _, starting with a letter`);
+    if (fields.some((f) => f.name === name)) throw new FieldError(`${at}${name} is given twice`);
+    if (env && !ENV_NAME.test(env)) throw new FieldError(`${at}write env=NAME with the variable's name`);
+    if (kind === "secret" && value === undefined) fields.push({ name, kind, ...(env ? { env } : {}) });
+    else if (kind === "secret") throw new FieldError(`${at}paste a secret field's value in its own box, not here`);
+    else if (kind === "identifier" && value && !rest.length) fields.push({ name, kind, value, ...(env ? { env } : {}) });
+    else throw new FieldError(`${at}write app_key secret, or client_id identifier VALUE`);
+  }
+  return fields;
+}
+
+// fieldText is a field as its line.
+export const fieldText = (f) => [f.name, f.kind, f.value, f.env ? `env=${f.env}` : ""].filter(Boolean).join(" ");
+export const fieldLines = (fields) => (fields || []).map(fieldText).join("\n");
+
+// fieldsEnv are the names the fields set, sorted, a credential's env member.
+export const fieldsEnv = (fields) => fields.map((f) => f.env).filter(Boolean).sort();
+
+const refsOf = (value) => [...value.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1]);
+// A placement's value reads as the bare field name when it is one field.
+const shortValue = (value) => (/^\{[a-z][a-z0-9_]{0,31}\}$/.test(value) ? value.slice(1, -1) : value);
+
+// placeText is a placement as the line of the rule editor after its host.
+export function placeText(p) {
+  if (p.in === "basic") return `basic ${p.value.replace(/[{}]/g, "")}`;
+  return `${p.in} ${p.name} <- ${shortValue(p.value)}`;
+}
+
+// parsePlace reads "host header X-App-Key <- app_key", a value with other
+// text as "Key {app_key}", "host query key <- app_key" and "host basic
+// user:password", each naming fields; null for a line of another shape.
+export function parsePlace(line) {
+  const named = /^(\S+)\s+(header|query)\s+(\S+)\s*<-\s*(\S.*)$/i.exec(line);
+  if (named) {
+    const value = named[4].trim();
+    return { host: named[1], place: { in: named[2].toLowerCase(), name: named[3], value: FIELD_NAME.test(value) ? `{${value}}` : value } };
+  }
+  const basic = /^(\S+)\s+basic\s+([a-z][a-z0-9_]{0,31}):([a-z][a-z0-9_]{0,31})$/i.exec(line);
+  return basic ? { host: basic[1], place: { in: "basic", value: `{${basic[2]}}:{${basic[3]}}` } } : null;
+}
+
+// queryPlacements are the placements of inject that put a field in a URL, as
+// {host, name, field}.
+export const queryPlacements = (inject) =>
+  (inject || []).flatMap((i) => (i.place || []).filter((p) => p.in === "query").map((p) => ({ host: i.host, name: p.name, field: shortValue(p.value) })));
+
+// queryAdded are the query placements of inject that put more in a URL than
+// stored's do: a new parameter, or a secret field a parameter did not carry
+// as a secret. fields are inject's. A field nothing describes counts as
+// secret. hostOf gives a host's one spelling.
+export function queryAdded(stored, inject, fields, hostOf) {
+  const secret = (list, name) => (list || []).find((f) => f.name === name)?.kind !== "identifier";
+  const had = queryPlacements(stored ? stored.inject : []);
+  return queryPlacements(inject).filter((q) => {
+    const same = had.filter((p) => hostOf(p.host) === hostOf(q.host) && p.name === q.name);
+    return !same.length || (secret(fields, q.field) && !same.some((p) => p.field === q.field && secret(stored.fields, p.field)));
+  });
+}
+
+// checkFields says why fields and inject do not go together, "" when they do.
+// The proxy process checks the rest at the challenge.
+export function checkFields(fields, inject) {
+  const placed = inject.filter((i) => i.scheme === "fields");
+  if (!fields.length) return placed.length ? "name the fields first, under Fields" : "";
+  if (placed.length !== inject.length) return "with fields, say what sends each one, e.g. api.example.com header X-App-Key <- app_key";
+  if (!fields.some((f) => f.kind === "secret")) return "a credential needs at least one secret field";
+  const used = new Set(placed.flatMap((i) => i.place).flatMap((p) => refsOf(p.value)));
+  const unknown = [...used].find((n) => !fields.some((f) => f.name === n));
+  if (unknown) return `no field is named ${unknown}`;
+  const unused = fields.find((f) => f.kind === "secret" && !used.has(f.name));
+  return unused ? `nothing sends the field ${unused.name}` : "";
+}
+
+// fieldsSecret is the one secret a credential with fields seals: a JSON object
+// of its secret fields' names to values, a Map of name to value.
+export function fieldsSecret(fields, values) {
+  const out = {};
+  for (const f of fields.filter((x) => x.kind === "secret")) {
+    const value = values.get(f.name) || "";
+    if (!value) throw new FieldError(`paste ${f.name}`);
+    if (value.length > FIELD_SECRET_MAX || !/^[ -~]+$/.test(value) || value.trim() !== value) {
+      throw new FieldError(`${f.name} must be 1 to ${FIELD_SECRET_MAX} printable ASCII characters with no space at either end`);
+    }
+    out[f.name] = value;
+  }
+  return JSON.stringify(out);
 }

@@ -17,6 +17,7 @@ import {
   awsGrantScopeFor,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -46,6 +47,7 @@ import {
   offeredGrantWidths,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions, hetznerGrantCapFor } from "@scro/core/hetzner"
+import { polarActionNames, polarActions, polarGrantCapFor } from "@scro/core/polar"
 import { slackActionNames, slackActions, slackGrantCapFor } from "@scro/core/slack"
 import { mcpActionNames, mcpActions, mcpGrantCapFor } from "@scro/core/mcp"
 import {
@@ -58,6 +60,7 @@ import {
   RailwayResolver,
   unavailableRailwayResolver,
 } from "@scro/core/railway"
+import { ssbrokerActionNames, ssbrokerActions, ssbrokerGrantCapFor } from "@scro/core/ssbroker"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
 import { captured } from "../../../../../packages/core/src/aws/read/test-call"
@@ -83,6 +86,8 @@ const entriesOf = <A extends string>(
 const intentionallyNoneAllow: ReadonlySet<string> = new Set([
   // Untargeted catch-all with no server target; `hetznerGrantIssue` refuses grants without one.
   "hetzner.api.call",
+  // Reads of the broker name no machine, and a grant covers one machine.
+  "ssbroker.broker.read",
   // No repo target (`conditions: []`); GitHub grant scope requires `action.targets.repo`.
   "github.account.activity",
   // Transport/handshake/listing calls carry no tool/URI/prompt target; `mcpGrantWidthsFor` returns `[]`.
@@ -103,6 +108,8 @@ describe("allow-by-default grant caps across all gates", () => {
       ...entriesOf("railway", railwayActionNames, railwayActions, (name) => railwayGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("hetzner", hetznerActionNames, hetznerActions, (name) => hetznerGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("slack", slackActionNames, slackActions, (name) => slackGrantCapFor({ grantCaps: [] }, name)),
+      ...entriesOf("ssbroker", ssbrokerActionNames, ssbrokerActions, (name) => ssbrokerGrantCapFor({ grantCaps: [] }, name)),
+      ...entriesOf("polar", polarActionNames, polarActions, (name) => polarGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("github", githubActionNames, githubActions, (name) => grantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("mcp", mcpActionNames, mcpActions, (name) => mcpGrantCapFor({ grantCaps: [] }, name)),
     ]
@@ -148,10 +155,10 @@ describe("allow-by-default grant caps across all gates", () => {
         })
         const credentialAccount = callAccount(tightened, call.credential_ids)
         const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-        const decision = evaluateAws(tightened, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount) })
+        const decision = evaluateAws(tightened, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount, callCredentialKey(tightened, call)) })
         assert.strictEqual(decision.mode, "ask", name)
         const gathered = yield* gatherAwsIntent(call, decision, tightened)
-        const choice = awsCredentialChoice(tightened, call.credential_ids)
+        const choice = awsCredentialChoice(tightened, call.credential_ids, call.credential_stamps)
         if (choice._tag === "Refused") return assert.fail(choice.message)
         const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
 

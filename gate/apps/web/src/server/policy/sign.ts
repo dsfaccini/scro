@@ -19,9 +19,10 @@ import type { Signer } from "../assertion"
 import type { ServedGate } from "../authorize/served-gate"
 import { ApiError } from "../http"
 import { vaultError } from "../vault/http"
-import type { DraftProposal } from "./drafts"
+import type { DraftProposal, ProposalEvidence } from "./drafts"
 import { canonicalPolicy } from "./store"
 import { endForPolicy, policyEnds } from "../approvals/policy-ends"
+import { recordEndorsed } from "../approvals/observed-values"
 import { refuseHeldVersion } from "../approvals/standing-denies"
 import { settleWaiting } from "../approvals/settle"
 import { ApprovalSignals } from "../approvals/signals"
@@ -48,6 +49,8 @@ export type PolicyChange = (
       readonly policy: unknown
       readonly proposal: string
       readonly edits: ReadonlyArray<number>
+      /** What the gate verified for the edits, checked again before the version is stored. */
+      readonly evidence?: ProposalEvidence["signed"]
       readonly nonce: string
     }
 ) & { readonly gate?: string }
@@ -61,7 +64,7 @@ export const policyChange = <T extends GateTypes, R>(
   const named = gate.policyPages.changeNamesGate ? { gate: gate.module.id } : {}
   return proposal === null
     ? { kind: "policy.version", ...named, base, policy, proposal: null, nonce }
-    : { kind: "policy.version", ...named, base, policy, proposal: proposal.id, edits: proposal.edits, nonce }
+    : { kind: "policy.version", ...named, base, policy, proposal: proposal.id, edits: proposal.edits, ...(proposal.evidence === undefined ? {} : { evidence: proposal.evidence.signed }), nonce }
 }
 
 export const stalePolicy = new ApiError({
@@ -74,7 +77,7 @@ export const staleProposal = new ApiError({
   message: "A newer policy version is in force. Rebase this proposal or reject it.",
 })
 
-export const closedProposal = new ApiError({ status: 409, message: "This proposal is already applied or rejected" })
+export const closedProposal = new ApiError({ status: 409, message: "This proposal is already applied, rejected, or withdrawn" })
 
 /**
  * What a change is compared with to tell whether it loosens: the gate's
@@ -138,7 +141,7 @@ const staleBase = (proposal: DraftProposal | null) =>
     ? vaultError("stale_policy", "The policy changed since this draft was made. Open the policy page again.")
     : vaultError("stale_proposal", "A newer policy version is in force. Rebase this proposal or reject it.")
 
-export const closedProposalError = vaultError("closed_proposal", "This proposal is already applied or rejected.")
+export const closedProposalError = vaultError("closed_proposal", "This proposal is already applied, rejected, or withdrawn.")
 
 /**
  * Moves a proposal to applied as `version`, naming the accepted edits when not
@@ -170,7 +173,8 @@ const applyProposal = <T extends GateTypes, R>(
         ...(signed.all ? {} : { edits: signed.edits }),
       }),
     ).pipe(Effect.mapError((error) => (error._tag === "StaleProposal" ? staleBase(signed) : closedProposalError)))
-    yield* store.update(signed.id, next, proposal.policy)
+    const updated = yield* store.update(signed.id, next, proposal.policy)
+    if (!updated) return yield* closedProposalError
   })
 
 /** Fails with `stale_policy` or `stale_proposal` unless `base` is the gate's version in force. */
@@ -200,6 +204,9 @@ export const validatePolicyVersion = <T extends GateTypes, R>(
       const found = yield* (yield* gate.proposals).find(input.proposal.id)
       if (Option.isNone(found)) return yield* closedProposalError
       const proposal = found.value
+      if (proposal.state._tag === "Withdrawn") {
+        return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+      }
       const accepted = applyEditSubsetWith(gate.policyPages.applyEdits, inForce.policy, proposal.edits, input.proposal.edits)
       if (Result.isFailure(accepted) || (yield* canonicalPolicy(accepted.success)) !== (yield* canonicalPolicy(input.policy))) {
         return yield* staleBase(input.proposal)
@@ -243,6 +250,7 @@ export const storePolicyVersion = <T extends GateTypes, R>(
       // A deny that stands for an hour wins over the version (C273).
       yield* refuseHeldVersion(gate, input.policy)
       yield* store.append({ version, policy: input.policy, change: input.change, signer: input.signer, signature: input.signature })
+      yield* recordEndorsed(gate, { at: yield* Clock.currentTimeMillis, policy: { next: input.policy, before: inForce.policy } })
       if (input.proposal !== null) yield* applyProposal(gate, input.proposal, input.base, inForce.policy, input.policy)
       // Every agent's waiting request the version allows goes through by it (approval-options §6.7).
       const settled = yield* settleWaiting(gate, { agentId: null, policy: input.policy, grants: [], by: { _tag: "Version", version } })

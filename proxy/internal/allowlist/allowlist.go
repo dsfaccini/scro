@@ -18,7 +18,9 @@ type Rule struct {
 	// Methods are uppercase HTTP methods and MethodWebSocket, or ["*"] for any
 	// HTTP method.
 	Methods []string `json:"methods"`
-	// Path is a segment glob: "*" matches one segment, a final "**" matches zero or more.
+	// Path is a path glob: a "*" segment matches one segment, a "*" beside
+	// other characters, as in "app-*", matches zero or more characters within
+	// its segment, and a final "**" matches zero or more segments.
 	Path string `json:"path"`
 }
 
@@ -35,9 +37,16 @@ type Request struct {
 	// also matches the path with each %2F read as a "/", so it holds however
 	// the server decodes one. The caller sets it for the rest-json rows of
 	// the sigv4 host table, where an ARN in a path label encodes its "/"
-	// (docs/design/aws-proxy.md §4), for Cloud Storage and for
-	// api.cloudflare.com; everywhere else an encoded "/" is refused (D16).
+	// (docs/design/aws-proxy.md §4), for Cloud Storage, for
+	// api.cloudflare.com, for searchconsole.googleapis.com, and for
+	// registry.npmjs.org; everywhere else an encoded "/" is refused (D16).
 	EncodedSlash bool
+	// EncodedURLSegment, when set alongside EncodedSlash, also permits a
+	// percent-encoded http:// or https:// URL as one path segment (allowing
+	// the "://" after the scheme and an optional single trailing "/", while
+	// still refusing dot segments and any other empty segment). Used for
+	// searchconsole.googleapis.com {siteUrl} and {feedpath} path segments.
+	EncodedURLSegment bool
 	// WebSocket marks a WebSocket upgrade, whose Method is GET. An allow rule
 	// matches it only by MethodWebSocket; a deny or ask rule matches it on its
 	// host and path whatever its methods, since the socket carries the
@@ -75,7 +84,7 @@ const defaultPort = "443"
 
 // Validate reports whether r is a well-formed rule: a lowercase host with an
 // optional port, uppercase methods or ["*"], and a path glob whose "**" appears
-// only as the final segment.
+// only as the whole final segment.
 func Validate(r Rule) error {
 	if r.Host != strings.ToLower(r.Host) {
 		return errors.New("host must be lowercase")
@@ -140,9 +149,8 @@ func validatePath(path string) error {
 			if i != len(segs)-1 {
 				return errors.New(`"**" is allowed only as the final segment`)
 			}
-		case s == "*":
-		case strings.Contains(s, "*"):
-			return errors.New(`"*" and "**" must be whole segments`)
+		case strings.Contains(s, "**"):
+			return errors.New(`"**" must be a whole segment`)
 		}
 		for j := 0; j < len(s); j++ {
 			if c := s[j]; c <= ' ' || c >= 0x7f || strings.IndexByte(`%\?#;`, c) >= 0 {
@@ -214,14 +222,18 @@ func MatchWithAsk(req Request, allow, ask, deny []Rule) Decision {
 	if err != nil {
 		return Decision{Reason: "request host refused: " + err.Error()}
 	}
-	segs, err := pathSegments(req.Path, req.EncodedSlash)
+	segs, err := pathSegmentsWithURL(req.Path, req.EncodedSlash, req.EncodedURLSegment)
 	if err != nil {
 		return Decision{Reason: "request path refused: " + err.Error()}
 	}
 	var split []string
 	if req.EncodedSlash {
 		for _, s := range segs {
-			split = append(split, strings.Split(s, "/")...)
+			for _, part := range strings.Split(s, "/") {
+				if part != "" {
+					split = append(split, part)
+				}
+			}
 		}
 	}
 	for i, r := range deny {
@@ -244,10 +256,10 @@ func MatchWithAsk(req Request, allow, ask, deny []Rule) Decision {
 	return Decision{Reason: "no allow rule matched"}
 }
 
-// ruleMatches reports whether r matches. For a deny rule, a literal segment
-// also matches that segment followed by ".suffix" or ":suffix", so neither a
-// format suffix nor a Google custom method can step around it (DECISIONS.md
-// D31, D146).
+// ruleMatches reports whether r matches. For a deny rule, a segment other than
+// "*" also matches what it matches followed by ".suffix" or ":suffix", so
+// neither a format suffix nor a Google custom method can step around it
+// (DECISIONS.md D31, D146).
 func ruleMatches(r Rule, req Request, host string, segs []string, isDeny bool) bool {
 	ruleHost, err := CanonicalHost(r.Host)
 	if err != nil || ruleHost != host || !methodMatches(r.Methods, req, isDeny) {
@@ -278,7 +290,58 @@ func segmentMatches(pattern, seg string, isDeny bool) bool {
 	if pattern == "*" || strings.EqualFold(pattern, seg) {
 		return true
 	}
+	if strings.Contains(pattern, "*") {
+		// Request.EncodedSlash leaves a "/" in seg. The "*" of an allow rule
+		// never matches it; that of a deny rule does, so an encoded "/" cannot
+		// step around the rule.
+		if !isDeny && strings.Contains(seg, "/") {
+			return false
+		}
+		pattern, seg = strings.Map(foldRune, pattern), strings.Map(foldRune, seg)
+		return globMatches(pattern, seg) || isDeny && (globMatches(pattern+".*", seg) || globMatches(pattern+":*", seg))
+	}
 	return isDeny && len(seg) > len(pattern) && (seg[len(pattern)] == '.' || seg[len(pattern)] == ':') && strings.EqualFold(pattern, seg[:len(pattern)])
+}
+
+// foldRune folds r as strings.EqualFold does against an ASCII pattern: besides
+// the uppercase letters, U+017F folds to "s" and U+212A to "k".
+func foldRune(r rune) rune {
+	switch {
+	case r >= 'A' && r <= 'Z':
+		return r + 'a' - 'A'
+	case r == '\u017f':
+		return 's'
+	case r == '\u212a':
+		return 'k'
+	}
+	return r
+}
+
+// globMatches reports whether pattern, each "*" of which matches zero or more
+// bytes, matches all of s. It takes the leftmost place of each literal part
+// and never backtracks, so it runs in linear time.
+func globMatches(pattern, s string) bool {
+	parts := strings.Split(pattern, "*")
+	last := len(parts) - 1
+	if last == 0 {
+		return pattern == s
+	}
+	s, ok := strings.CutPrefix(s, parts[0])
+	if !ok {
+		return false
+	}
+	s, ok = strings.CutSuffix(s, parts[last])
+	if !ok {
+		return false
+	}
+	for _, part := range parts[1:last] {
+		i := strings.Index(s, part)
+		if i < 0 {
+			return false
+		}
+		s = s[i+len(part):]
+	}
+	return true
 }
 
 // methodMatches compares case-insensitively. HEAD also matches a rule that
@@ -314,6 +377,10 @@ func methodMatches(methods []string, req Request, isDeny bool) bool {
 // encodedSlash a %2F decodes into its segment, between parts that are neither
 // empty nor dot segments.
 func pathSegments(raw string, encodedSlash bool) ([]string, error) {
+	return pathSegmentsWithURL(raw, encodedSlash, false)
+}
+
+func pathSegmentsWithURL(raw string, encodedSlash, encodedURLSegment bool) ([]string, error) {
 	if i := strings.IndexByte(raw, '?'); i >= 0 {
 		raw = raw[:i]
 	}
@@ -332,14 +399,37 @@ func pathSegments(raw string, encodedSlash bool) ([]string, error) {
 		if d == "." || d == ".." {
 			return nil, errors.New("dot segment")
 		}
-		for _, part := range strings.Split(d, "/") {
-			if part == "" || part == "." || part == ".." {
-				return nil, errors.New(`percent-encoded "/" at a segment's edge, twice in a row or beside a dot part`)
-			}
+		if err := checkDecodedSegmentParts(d, encodedSlash && encodedURLSegment); err != nil {
+			return nil, err
 		}
 		segs = append(segs, d)
 	}
 	return segs, nil
+}
+
+// checkDecodedSegmentParts validates the slash-separated parts of a decoded
+// segment. Ordinarily every empty or dot part is refused. When allowURL is
+// true, a segment starting with "http://" or "https://" (case-insensitive) may
+// contain the empty part of "://" and at most one trailing "/", while still
+// refusing any other empty part or dot part ("." or "..").
+func checkDecodedSegmentParts(d string, allowURL bool) error {
+	parts := strings.Split(d, "/")
+	urlStart := false
+	if allowURL && len(parts) >= 3 && (strings.EqualFold(parts[0], "http:") || strings.EqualFold(parts[0], "https:")) && parts[1] == "" && parts[2] != "" {
+		urlStart = true
+	}
+	for i, part := range parts {
+		if part == "." || part == ".." {
+			return errors.New(`percent-encoded "/" at a segment's edge, twice in a row or beside a dot part`)
+		}
+		if part == "" {
+			if urlStart && (i == 1 || i == len(parts)-1 && len(parts) >= 4) {
+				continue
+			}
+			return errors.New(`percent-encoded "/" at a segment's edge, twice in a row or beside a dot part`)
+		}
+	}
+	return nil
 }
 
 func decodeSegment(s string, encodedSlash bool) (string, error) {

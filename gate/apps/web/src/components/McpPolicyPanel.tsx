@@ -3,6 +3,7 @@ import { Glob, Sha256Hex } from "@scro/core"
 import {
   mcpActionNames,
   McpPolicy,
+  mcpPolicyRules,
   type McpRule,
   mcpRuleText,
 } from "@scro/core/mcp"
@@ -11,21 +12,25 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateRuleWarnings, mcpRuleLoopholes } from "../lib/policy-view"
+import { capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CopyPolicyButton } from "./CopyPolicyButton"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 const stripLeadingMode = (text: string, mode: Mode): string =>
   text.startsWith(`${mode} `) ? text.slice(mode.length + 1) : text
+
+const mcpRuleLoopholes = (rule: McpRule) => ruleLoopholesWith(mcpPolicyRules, rule)
 
 const actionChoices: ReadonlyArray<{ readonly value: string; readonly label: string }> = [
   ...mcpActionNames.map((a) => ({ value: a, label: a })),
@@ -495,6 +500,7 @@ export function McpPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
         <Hint label={`About ${name} policy`}>
           What every agent may do with your remote MCP server credentials. {signed}
         </Hint>
+        <CopyPolicyButton inForce={inForce} />
       </div>
       {step._tag === "Signed" && (
         <OutcomeBanner>
@@ -530,7 +536,8 @@ export function McpPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
             )}
           </Card>
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (
@@ -762,6 +769,10 @@ export function McpPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage(name, inForce.version, reviewing.review.review)}
+            allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

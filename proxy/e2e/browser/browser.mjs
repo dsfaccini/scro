@@ -17,6 +17,7 @@ import {
   checkThemeColorMatchesTopEdge,
   checkTouchTargets,
 } from "../../../scripts/browser-a11y-checks.mjs";
+import { clearAllTargetRoutes, clearTargetRoute, setTargetRoute } from "./route.mjs";
 
 const [work, vectorsPath] = process.argv.slice(2);
 const out = `${work}/shots`;
@@ -59,10 +60,8 @@ const vaultRead = async (path) => {
   const cookie = (await context.cookies("https://broker.test")).map((c) => `${c.name}=${c.value}`).join("; ");
   return (await fetch(`http://127.0.0.1:62081${path}`, { headers: cookie ? { cookie } : {} })).json();
 };
-const safeFulfill = (route, response) =>
-  route.fulfill(response).catch((err) => {
-    if (!String(err).includes("Route is already handled")) throw err;
-  });
+const setRoute = (url, handler, options) => setTargetRoute(page, url, handler, options);
+const clearRoute = (url) => clearTargetRoute(page, url);
 // assigned matches a vault-assigned credential id of the preset (C149): its
 // name, "-" and 8 of the suffix alphabet, which has no 0, 1, l or o.
 const assigned = (preset) => new RegExp(`^${preset}-[a-kmnp-z2-9]{8}$`);
@@ -146,7 +145,7 @@ async function waitAuthorize(url, after) {
 
 const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP broker.test 127.0.0.1:62443"] });
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
-await context.route("https://scro.example/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>scro</title><p>the UI origin</p>" }));
+await setTargetRoute(context, "https://scro.example/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>scro</title><p>the UI origin</p>" }));
 // Chrome's virtual authenticator keeps its own hmac-secret, which CDP cannot
 // set, and the testkit's passkey wraps the vault key under softpasskey's PRF:
 // HMAC-SHA256(PRF secret, SHA-256("WebAuthn PRF" ‖ 0x00 ‖ salt)). So the check
@@ -453,6 +452,13 @@ expect("approval once: verified source, target, short head, and risks before the
     .every((value) => onceSummary.includes(value)) && !onceSummary.includes(fullHead)
   && (await text("#ceremony-approve"))[0] === "Approve once with passkey", onceSummary);
 await capture("ceremony-approval-once");
+for (const scheme of SCHEMES) {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  await nextPaint();
+  if (keepShots) await page.screenshot({ path: `${out}/ceremony-approval-once-320-${scheme}.png`, fullPage: true });
+}
+await page.setViewportSize({ width: 390, height: 844 });
 expect("the signing review check runs on one approval", signingReviews.has("ceremony-approval-once"), [...signingReviews]);
 await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
@@ -481,12 +487,24 @@ const statusWithChange = (s, name) => ({ ...s, security_changes: [{ kind: "passk
   latest_finish_at: new Date(Date.now() + 3600000).toISOString() }] });
 const { promise: statusMayResume, resolve: resumeStatus } = Promise.withResolvers();
 const { promise: statusCaptured, resolve: capturedStatus } = Promise.withResolvers();
-await page.route(statusURL, async (route) => {
-  const real = await vaultRead("/v1/status");
-  capturedStatus(real);
-  await statusMayResume;
-  await route.fulfill({ json: statusWithChange(real, "Previous vault status"), headers: { "x-fixture-status": "old" } });
-}, { times: 1 });
+let capturedOldStatus = false;
+let serveFreshStatus = false;
+await setRoute(statusURL, async (route) => {
+  if (!capturedOldStatus) {
+    capturedOldStatus = true;
+    const real = await vaultRead("/v1/status");
+    capturedStatus(real);
+    await statusMayResume;
+    await route.fulfill({ json: statusWithChange(real, "Previous vault status"), headers: { "x-fixture-status": "old" } });
+    return;
+  }
+  if (serveFreshStatus) {
+    const real = await vaultRead("/v1/status");
+    await route.fulfill({ json: Object.hasOwn(real, "state_seq") ? statusWithChange(real, "Fresh vault status") : real });
+    return;
+  }
+  await route.fallback();
+});
 const oldStatus = await Promise.race([statusCaptured, sleep(20000).then(() => { throw new Error("no authenticated status poll"); })]);
 expect("approval after session loss: the delayed response was authenticated", Object.hasOwn(oldStatus, "state_seq"), null);
 await page.evaluate(() => {
@@ -510,23 +528,20 @@ expect("approval after session loss: the outcome has focus",
 await capture("approval-signin-expired");
 await page.setViewportSize({ width: 390, height: 844 });
 const finishesAfterRefusal = approvalFinishes;
-await page.route(statusURL, async (route) => {
-  const real = await vaultRead("/v1/status");
-  await route.fulfill({ json: Object.hasOwn(real, "state_seq") ? statusWithChange(real, "Fresh vault status") : real });
-});
+serveFreshStatus = true;
 await page.click("#ceremony-signin");
 await page.waitForSelector("#ceremony-approve", { timeout: 15000 });
 await page.locator("#security-changes").getByText(/Fresh vault status/).waitFor({ timeout: 15000 });
 const oldStatusDelivered = page.waitForResponse((res) => res.headers()["x-fixture-status"] === "old", { timeout: 15000 });
 resumeStatus();
 await (await oldStatusDelivered).finished();
-await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+await nextPaint();
 const reauthorizedStatus = (await text("#security-changes"))[0];
 const reauthorizedTree = await page.locator("body").ariaSnapshot();
 expect("approval after session loss: only the fresh authenticated response renders protected banners",
   reauthorizedStatus.includes("Fresh vault status") && !reauthorizedStatus.includes("Previous vault status")
   && !reauthorizedTree.includes("Previous vault status"), reauthorizedStatus);
-await page.unrouteAll({ behavior: "wait" });
+await clearRoute(statusURL);
 expect("approval after session loss: the read tap fetches a fresh review for the same link and waits for approval",
   new URL(page.url()).hash === firstApproval && approvalBegins() === beginsBeforeReauth + 1
   && approvalFinishes === finishesAfterRefusal && fakeLog().filter((e) => e.event === "finish").length === finishesBeforeSignIn
@@ -558,7 +573,48 @@ expect("approval after cancellation and session loss: sign-in resumes the origin
 page.off("request", countApprovalFinish);
 // Item 8: the person taps at the end of the page on a phone; the outcome shows at the top, focused.
 await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-let r = await approve();
+// C-brand-loaders: every loader the tap draws, in order, with the view that holds it.
+await page.evaluate(() => {
+  window.loadersSeen = [];
+  new MutationObserver((changes) => {
+    for (const change of changes) for (const node of change.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      for (const el of [node, ...node.querySelectorAll(".loader")]) {
+        if (el.matches(".loader")) window.loadersSeen.push({ in: el.closest("[id]")?.id ?? null, state: el.dataset.state, kind: el.dataset.kind });
+      }
+    }
+  }).observe(document.getElementById("ceremony"), { childList: true, subtree: true });
+});
+let releaseFinish;
+const finishReleased = new Promise((resolve) => { releaseFinish = resolve; });
+await setRoute("**/v1/relay/approval.finish", async (route) => {
+  await finishReleased;
+  await route.continue();
+});
+await page.click("#ceremony-approve");
+await page.waitForSelector("#ceremony-note .loader[data-state=working]");
+expect("C-brand-loaders: while it signs, the line under the button is the one wait on screen",
+  await page.evaluate(() => getComputedStyle(document.getElementById("busy-note")).visibility === "hidden"));
+checks.signingLine = await page.evaluate(() => {
+  const note = document.getElementById("ceremony-note");
+  return { height: note.getBoundingClientRect().height, line: parseFloat(getComputedStyle(note).lineHeight) };
+});
+expect("C-brand-loaders: the loader keeps its line of text its height", checks.signingLine.height <= checks.signingLine.line + 1, checks.signingLine);
+if (keepShots) for (const colorScheme of ["light", "dark"]) {
+  await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+  await page.screenshot({ path: `${out}/approval-once-signing-phone-${colorScheme}.png`, fullPage: true });
+}
+releaseFinish();
+await page.waitForSelector("#ceremony-done, #ceremony-error:not([hidden])", { timeout: 30000 });
+await clearTargetRoute(page, "**/v1/relay/approval.finish");
+await page.waitForTimeout(300);
+let r = { done: await text("#ceremony-done"), error: await visible("#ceremony-error") ? await text("#ceremony-error") : null };
+checks.loadersSeen = await page.evaluate(() => window.loadersSeen);
+expect("C-brand-loaders: the tap shows a working loader while it signs, and the vault's answer finishes the same one",
+  checks.loadersSeen.length === 2 && checks.loadersSeen[0].state === "working"
+    && checks.loadersSeen[1].in === "ceremony-done" && checks.loadersSeen[1].state === "done"
+    && checks.loadersSeen[0].kind === checks.loadersSeen[1].kind && ["turn", "trace", "relay"].includes(checks.loadersSeen[0].kind),
+  checks.loadersSeen);
 checks.onceDoneAt = await page.evaluate(() => ({ y: Math.round(scrollY), focus: document.activeElement && document.activeElement.id }));
 await page.setViewportSize({ width: 1280, height: 900 });
 expect("approval once: done", /Approved\./.test(r.done.join()) && !r.error, r);
@@ -584,7 +640,7 @@ async function openApprovalFixture(id, name, check, mutateIntent = null) {
   const intent = JSON.parse(model.signed.change);
   if (mutateIntent) mutateIntent(intent);
   const recordURL = `https://broker.test/v1/requests/${model.request_id}`;
-  await page.route(recordURL, (route) => route.fulfill({ json: {
+  await setRoute(recordURL, (route) => route.fulfill({ json: {
     gate: model.gate, agent_id: intent.agentId, credential_ids: [intent.credential.id],
     method: intent.request.method, url: intent.request.sentUrl, body_hmac: intent.request.bodyHmac,
     body_truncated: intent.request.bodyTruncated, signing: intent.request.signing, held: true, arrived_at: Date.now(),
@@ -598,7 +654,7 @@ async function openApprovalFixture(id, name, check, mutateIntent = null) {
     expect(`${name}: the review appears before any approval tap`, await enabled("#ceremony-approve")
       && fakeLog().filter((item) => item.event === "finish").length === finishes, await text("#ceremony-main"));
   } finally {
-    await page.unroute(recordURL);
+    await clearRoute(recordURL);
   }
 }
 
@@ -620,6 +676,7 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
   const mediaState = await page.evaluate(() => {
     const lead = document.querySelector(".lead-box");
     const payload = lead?.querySelector("details.agent-review-group");
+    const payloadHint = lead?.querySelector(".agent-info-hint");
     const notes = document.querySelector("details.ceremony-notes");
     const tap = document.getElementById("ceremony-approve");
     return {
@@ -628,35 +685,62 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
       payloadClosed: Boolean(payload && !payload.open),
       payloadText: payload?.textContent ?? "",
       payloadSummary: payload?.querySelector("summary")?.textContent ?? "",
+      payloadHintText: payloadHint?.textContent ?? "",
+      hasWrittenByAgent: /Written by the agent/i.test(document.body.textContent ?? ""),
+      hasNoMarquee: document.querySelectorAll(".ceremony-notes-track, .marquee-sm, .marquee-md, .marquee-lg").length === 0,
+      hasNoGrantReach: !document.getElementById("grant-reach"),
       notesClosed: Boolean(notes && !notes.open),
       notesSummary: notes?.querySelector("summary")?.textContent ?? "",
       notesBeforeTap: Boolean(notes && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)),
       inlineAgents: [...(lead?.querySelectorAll(".agent-text-inline") ?? [])].map((el) => el.textContent),
     };
   });
-  expect("AWS upload review keeps deduplicated metadata, calm collapsed payload, and neutral dashed chips",
+  expect("AWS upload review keeps deduplicated metadata, collapsed Request payload with info hint, no marquee, and no scope subtitle on just once",
     mediaState.metaGrid.includes("PutObject") && mediaState.metaGrid.includes("111122223333") && mediaState.metaGrid.includes("us-east-1")
     && !mediaState.leadText.includes("IAM actions") && !mediaState.leadText.includes("Service model")
-    && mediaState.payloadClosed && mediaState.payloadSummary.includes("What the request carries") && mediaState.payloadSummary.includes("3 fields")
+    && mediaState.payloadClosed && mediaState.payloadSummary.includes("Request payload") && mediaState.payloadSummary.includes("3 fields")
+    && mediaState.payloadText.includes("What the request carries")
+    && mediaState.payloadHintText.includes("Sent in the request body.")
+    && !mediaState.hasWrittenByAgent
+    && mediaState.hasNoMarquee
+    && mediaState.hasNoGrantReach
     && mediaState.payloadText.includes('"__proto__":"fixture marker"') && mediaState.payloadText.includes('"format":"text"')
     && mediaState.inlineAgents.some((t) => t.includes("team-reports")), mediaState);
   expect("AWS upload Notes bar names unshown body and may-replace caveat before the passkey button",
     mediaState.notesClosed && mediaState.notesSummary.includes("Not shown: the body")
     && mediaState.notesSummary.includes("May replace an object") && mediaState.notesBeforeTap, mediaState);
   await capture("ceremony-aws-media");
+  // Capture 320px light+dark (collapsed) and open Request payload state too.
+  for (const scheme of SCHEMES) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await nextPaint();
+    if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-320-${scheme}.png`, fullPage: true });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("details.agent-review-group > summary").click();
+  await page.waitForSelector("details.agent-review-group[open]");
+  await capture("ceremony-aws-media-open");
+  for (const scheme of SCHEMES) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await nextPaint();
+    if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-open-320-${scheme}.png`, fullPage: true });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
 });
 
 await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document", async () => {
   const bedrock = await page.evaluate(() => ({
     leadText: document.querySelector(".lead-box")?.textContent ?? "",
-    findings: [...document.querySelectorAll(".lead-findings .lead-finding-row > summary")].map((el) => ({
+    findings: [...document.querySelectorAll(".lead-findings .lead-finding-row")].map((el) => ({
       text: el.textContent?.replace(/\s+/g, " ").trim() ?? "",
-      role: el.querySelector("[role='alert']")?.getAttribute("role") ?? null,
+      role: el.getAttribute("role") ?? null,
     })),
     docSummary: document.querySelector("details.lead-doc-row > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
     moreSummary: document.querySelector("details.lead-more-fields > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
     docPreCount: document.querySelectorAll("details.lead-doc-row pre").length,
-    tier1: [...document.querySelectorAll(".gate-lines dd")].map((el) => el.textContent),
+    tier1: [...document.querySelectorAll(".gate-lines .gate-line-text, .gate-lines dd")].map((el) => el.textContent),
     notesSummary: document.querySelector("details.ceremony-notes > summary")?.textContent ?? "",
     findingsBeforeNotes: Boolean(
       document.querySelector(".lead-findings")
@@ -664,13 +748,13 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
       && (document.querySelector(".lead-findings").compareDocumentPosition(document.querySelector("details.ceremony-notes")) & Node.DOCUMENT_POSITION_FOLLOWING),
     ),
   }));
-  expect("Bedrock signing mismatch keeps both Service model and Signing name; dense findings render as 3-slot chips with exact dedup, 1-line JSON doc, and More fields",
+  expect("Bedrock signing mismatch keeps both Service model and Signing name; generic expanded findings dedup exactly with 1-line JSON doc and More fields",
     bedrock.leadText.includes("Service model") && bedrock.leadText.includes("Signing name")
     && bedrock.leadText.includes("bedrock-runtime")
     && bedrock.findings.some((f) => f.text.includes("High-risk model tools") && f.text.includes("mcp_servers") && f.role === "alert")
     && bedrock.findings.some((f) => f.text.includes("Another account") && f.text.includes("210987654321") && f.role === "alert")
-    && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports"))
-    && bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write") && f.text.includes("public / other-account access") && f.role === "alert")
+    && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports") && f.role === "alert")
+    && !bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write"))
     && bedrock.docSummary.includes("Policy, as the request carries it") && bedrock.docSummary.includes("JSON")
     && bedrock.docPreCount === 1
     && bedrock.moreSummary.includes("More fields") && bedrock.moreSummary.includes("1 field")
@@ -684,6 +768,76 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
   intent.request.sentUrl = "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-sonnet-4-5/invoke";
   intent.request.url = intent.request.sentUrl;
 });
+
+{
+  const cfRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
+  await setRoute(cfRecordURL, (route) => route.fulfill({
+    json: {
+      gate: "cloudflare",
+      agent_id: "laptop-claude",
+      credential_ids: ["cloudflare-b4g8t2kq"],
+      method: "PUT",
+      url: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      body_hmac: "a".repeat(64),
+      body_truncated: true,
+      held: true,
+      arrived_at: Date.now(),
+    },
+  }));
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("#approval=apr_cfdeploy00000000");
+    await page.locator("#ceremony-approve").waitFor();
+    const cf = await page.evaluate(() => {
+      const gateLines = [...document.querySelectorAll(".gate-lines .gate-line")].map((row) => ({
+        label: row.querySelector(".gate-line-label")?.textContent ?? "",
+        text: row.querySelector(".gate-line-text")?.textContent ?? "",
+        cls: row.className,
+        role: row.getAttribute("role"),
+        hasTriangle: row.textContent?.includes("⚠") ?? false,
+        hasDot: Boolean(row.querySelector(".gate-line-dot")),
+      }));
+      const leadFindings = [...document.querySelectorAll(".lead-findings .lead-finding-row")].map((el) => ({
+        text: el.textContent?.replace(/\s+/g, " ").trim() ?? "",
+        role: el.getAttribute("role"),
+      }));
+      return {
+        gateLines,
+        leadFindings,
+        hasGrantReach: Boolean(document.getElementById("grant-reach")),
+        notesBar: Boolean(document.querySelector("details.ceremony-notes")),
+        marqueeCount: document.querySelectorAll(".marquee-sm, .marquee-md, .marquee-lg").length,
+      };
+    });
+    const stores = cf.gateLines.find((l) => l.label === "Stores");
+    const secrets = cf.gateLines.find((l) => l.label === "Secrets");
+    const elevated = cf.gateLines.find((l) => l.label === "Hyperdrive & AI");
+    const cut = cf.gateLines.find((l) => l.label === "Upload cut");
+    expect("Cloudflare dense deploy renders calm info Stores (no triangle/alert), amber Secrets/Hyperdrive/Upload cut, red unknown danger finding, no duplicate bindings, and no scope subtitle on just once",
+      Boolean(stores && !stores.hasTriangle && stores.hasDot && stores.role === null && stores.text.includes("SESSION_KV"))
+      && Boolean(secrets && secrets.hasTriangle && secrets.role === null && secrets.cls.includes("tone-warning") && secrets.text.includes("STRIPE_KEY"))
+      && Boolean(elevated && elevated.hasTriangle && elevated.role === null && elevated.cls.includes("tone-warning") && elevated.text.includes("DB_POOL"))
+      && Boolean(cut && cut.hasTriangle && cut.role === null && cut.cls.includes("tone-warning"))
+      && cf.leadFindings.length === 1 && cf.leadFindings[0].text.includes("Edge route overlap") && cf.leadFindings[0].role === "alert"
+      && !cf.hasGrantReach && !cf.notesBar && cf.marqueeCount === 0, cf);
+    await capture("ceremony-cf-deploy");
+    for (const scheme of SCHEMES) {
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await nextPaint();
+      if (keepShots) await page.screenshot({ path: `${out}/ceremony-cf-deploy-320-${scheme}.png`, fullPage: true });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('button[data-fold-for="ceremony-signed"]').click();
+    await page.waitForSelector("#ceremony-signed[open]");
+    const signedText = await page.evaluate(() => document.getElementById("ceremony-signed")?.textContent ?? "");
+    expect("Cloudflare dense deploy keeps every individual signed binding inside Everything the passkey signs",
+      ["SESSION_KV", "CALL_ROOM", "CALLS_R2", "DB", "STRIPE_KEY", "SESSION_SECRET"].every((n) => signedText.includes(n)), signedText.slice(0, 400));
+    await page.keyboard.press("Escape");
+  } finally {
+    await clearRoute(cfRecordURL);
+  }
+}
 
 await openApprovalFixture("apr_crossacct0000000", "aws-approval-media", async () => {
   const cross = await page.evaluate(() => ({
@@ -713,18 +867,21 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
       const notes = document.querySelector("details.ceremony-notes");
       const notesSummary = notes?.querySelector("summary")?.textContent ?? "";
       const tap = document.getElementById("ceremony-approve");
+      const editRules = lead.querySelector("a.pull-link");
       return { facts, title: lead.querySelector("h2").textContent,
         detailsClosed: document.getElementById("ceremony-signed")?.open === false,
         attributedTarget: [...lead.querySelectorAll(".agent-text-inline .sr-only")].map((note) => note.textContent),
+        editRulesHref: editRules?.getAttribute("href") ?? null,
+        editRulesText: editRules?.textContent ?? null,
         warningBeforeTap: Boolean(notes && notesSummary.includes("Not shown: the body") && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)) };
     });
     expect(`${name}: the sentence, signed method and destination visible with Details closed on a phone`,
-      review.title === `Let laptop-claude send a ${method} request to api.example.test, once` && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
+      review.title === `Let laptop-claude send a ${method} request to api.example.test/v1/widgets/fixture, once` && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
         { label: "Method", value: method, visible: true },
         { label: "Destination", value: "https://api.example.test/v1/widgets/fixture?mode=preview", visible: true },
       ]), review);
-    expect(`${name}: the request target stays attributed and the opaque body warning precedes the tap`,
-      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "Text scro did not check: ") && review.warningBeforeTap, review);
+    expect(`${name}: normalized host/path render as code, Edit rules links to #credential=<id>, and the opaque body warning precedes the tap`,
+      review.attributedTarget.length === 0 && review.editRulesHref === "#credential=example-key" && review.editRulesText === "Edit rules" && review.warningBeforeTap, review);
     if (keepShots) {
       const file = `${out}/${name}-phone-light.png`;
       await page.screenshot({ path: file });
@@ -770,7 +927,7 @@ expect("group: shared scope once, both requests and material changes on the firs
   && groupReview[0].includes(".github/workflows/ci.yml") && !groupReview[0].includes("release.yml")
   && groupReview[1].includes(".github/workflows/release.yml") && !groupReview[1].includes("ci.yml")
   && groupReview[0].includes(fullHead.slice(0, 12)) && groupReview[1].includes("1207abc07123")
-  && checks.groupSecondPhone.bottom <= 844 && (await text("#ceremony-main > .gate-lines dt")).filter((label) => label === "First time").length === 1,
+  && checks.groupSecondPhone.bottom <= 844 && (await text("#ceremony-main > .gate-lines .gate-line-label, #ceremony-main > .gate-lines dt")).filter((label) => label === "First time").length === 1,
   [checks.groupSecondPhone, groupReview]);
 await capture("approval-group");
 expect("the signing review check runs on an approval group", signingReviews.has("approval-group"), [...signingReviews]);
@@ -881,7 +1038,7 @@ await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
 checks.changed.open = await atPhone(null);
 checks.changedRows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#ceremony-signed .signed-section dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent])));
-checks.changedLines = await text(".gate-lines dd");
+checks.changedLines = await text(".gate-lines .gate-line-text, .gate-lines dd");
 expect("changed since: the URL scro classified, the same as the URL as sent, says so inside Technical details; diff details stay folded until opened",
   checks.changedRows["URL as sent"] === advisoryURL && checks.changedRows["URL scro classified"] === "same as URL as sent"
   && checks.changedLines[0] === "You approved the same action on the same target on 2026-11-25 18:04 UTC."
@@ -912,7 +1069,7 @@ const review = agent("POST", reviewURL, '{"event":"APPROVE"}');
 await waitAuthorize(reviewURL, 1);
 await open("#approval=apr_unworded00000000");
 expect("approval grant: a grant whose line names only the action's id keeps the request's title in view beside it", /do review\.approve in octo\/hello: on #12/.test(await sentenceText())
-  && (await text(".lead-box .sign-meta"))[0].startsWith("Submit an APPROVE review"), [await sentenceText(), await text(".lead-box .sign-meta")]);
+  && (await text(".lead-box .sign-meta"))[0].includes("Submit an APPROVE review"), [await sentenceText(), await text(".lead-box .sign-meta")]);
 await open("#approval=apr_severalverbs0000");
 expect("approval grant: a line of several verbs is the sentence, whole", /^Let laptop-claude reopen, close or edit pull request 12 in octo\/hello until /.test(await sentenceText()), await sentenceText());
 await open("#approval=apr_asksinname000000");
@@ -948,6 +1105,15 @@ checks.included = { sentence: await sentenceText(), reach: (await text("#grant-r
 expect("chosen: a grant that lets sensitive paths through says so in the sentence, and says nothing of them still asks",
   checks.included.sentence.includes("PRs that change CI, build or dependency files included") && /^Pull requests from forks still ask\./.test(checks.included.reach)
   && !checks.included.notice.includes("still ask"), checks.included);
+// C-policy-grant-durations: a policy's own list, bounded by the cap, with the picked time selected and a typed time beside it.
+await open("#approval=apr_durations0000000");
+checks.policyDurations = await page.locator("#grant-minutes option").evaluateAll((els) => els.map((e) => [e.value, e.textContent, e.selected]));
+expect("chosen: the policy's own durations are the picker's, with the cap and a typed time", JSON.stringify(checks.policyDurations) === JSON.stringify([
+  ["30", "30 min", false], ["120", "2 h", true], ["600", "10 h", false], ["1440", "24 h (maximum)", false], ["custom", "another time…", false],
+]), checks.policyDurations);
+const sentenceAtPolicyPick = await sentenceText();
+await page.selectOption("#grant-minutes", "30");
+expect("chosen: another of the policy's durations rewrites the sentence", await sentenceText() !== sentenceAtPolicyPick, await sentenceText());
 await open("#approval=apr_chosen0000000000");
 checks.chosen = await page.evaluate(() => ({
   widths: document.querySelectorAll("input[name=grant]").length,
@@ -975,6 +1141,13 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+for (const scheme of SCHEMES) {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  await nextPaint();
+  if (keepShots) await page.screenshot({ path: `${out}/approval-chosen-320-${scheme}.png`, fullPage: true });
+}
+await page.setViewportSize({ width: 390, height: 844 });
 // The time is the device's own picker; a typed time keeps the cap, and a time over it keeps the pick.
 const [sentenceBefore, buttonBefore] = [await sentenceText(), (await text("#ceremony-approve"))[0]];
 await page.selectOption("#grant-minutes", "15");
@@ -988,6 +1161,17 @@ await page.fill("#grant-minutes-custom", "2h");
 expect("chosen: a typed time is the grant's", await sentenceText() !== sentenceAt15 && !(await visible("#grant-minutes-error")), await sentenceText());
 await page.selectOption("#grant-minutes", "240");
 expect("chosen: a listed time puts the typed one away", !(await visible("#grant-minutes-custom")), null);
+// Inline uses picker updates the sentence, validates custom uses against the cap, and restores the pick.
+await page.selectOption("#grant-uses", "5");
+expect("chosen: another use count rewrites the sentence", / up to 5 times$/.test(await sentenceText())
+  && (await page.evaluate(() => document.activeElement?.id !== "grant-uses-custom")), await sentenceText());
+await page.selectOption("#grant-uses", "custom");
+await page.fill("#grant-uses-custom", "101");
+expect("chosen: a typed use count over the cap says so and keeps the pick", /^At most 100 times/.test((await text("#grant-uses-error"))[0]) && / up to 5 times$/.test(await sentenceText()), await text("#grant-uses-error"));
+await page.fill("#grant-uses-custom", "7");
+expect("chosen: a typed use count is the grant's", / up to 7 times$/.test(await sentenceText()) && !(await visible("#grant-uses-error")), await sentenceText());
+await page.selectOption("#grant-uses", "100");
+expect("chosen: a listed use count puts the typed one away", !(await visible("#grant-uses-custom")) && / up to 100 times$/.test(await sentenceText()), await sentenceText());
 const chosenReady = await settle(async () => ({ tap: await enabled("#ceremony-approve") }), (s) => s.tap);
 expect("chosen: tap enabled", chosenReady.ok, chosenReady.last);
 r = await approve();
@@ -1141,6 +1325,17 @@ await capture("policy-next");
 r = await approve();
 expect("policy next: done, version 6", /Version 6 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === false && lastFinish()?.ok, [r, lastFinish()]);
 expect("R8: a policy version goes back to the page that sent it", JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/policy"]), await viewLinks());
+
+await open("#policy=firstAccountAAAAAAAAAA");
+{
+  const main = await page.evaluate(() => document.querySelector("#ceremony-main").innerText);
+  expect("policy AWS first account: every change of reach shows before the tap, which waits for the confirm",
+    /ci, laptop-claude may ask you to approve:/.test(main) && (await visible(".confirm-block")) && !(await enabled("#ceremony-approve")), main);
+}
+await capture("policy-aws-first-account");
+await page.check("#ceremony-confirm");
+r = await approve();
+expect("policy AWS first account: done, version 2", /Version 2 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === true && lastFinish()?.ok, [r, lastFinish()]);
 
 await open("#policy=loosenAAAAAAAAAAAAAAAA");
 expect("policy loosening: confirm required over a verified base", (await visible(".confirm-block")) && (await text("ul.loosening li")).length === 1 && (await text("ul.edits li")).some((t) => /rules/.test(t)), [await text("ul.loosening li"), await text("ul.edits li")]);
@@ -1306,13 +1501,14 @@ expect("R6: a cancelled prompt says so under the button, which stays to try agai
   && checks.cancelledTap.tap && checks.cancelledTap.below, checks.cancelledTap);
 await capture("tap-cancelled");
 // A finish whose connection dropped may have landed: No answer, never Not done.
-await page.route("**/v1/relay/*.finish", (route) => safeFulfill(route, {
+await setRoute("**/v1/relay/*.finish", (route) => route.fulfill({
   status: 502,
   contentType: "application/json",
   body: JSON.stringify({ error: "fence_upstream_closed", message: "the connection to scro closed before it answered. A change you made may be stored: check before you try again" }),
 }), { times: 1 });
 await page.click("#ceremony-approve");
 await page.waitForSelector("#ceremony-restart", { timeout: 15000 });
+await clearRoute("**/v1/relay/*.finish");
 checks.droppedFinish = (await text("#ceremony-error > p"))[0];
 expect("a finish whose connection dropped says No answer", /^No answer: .*may be stored: check before you try again/i.test(checks.droppedFinish), checks.droppedFinish);
 await page.click("#ceremony-restart");
@@ -1361,10 +1557,10 @@ expect("sign-in: back to the UI origin with the code", page.url() === `https://s
 // unlocked, as a restart's unverified list does.
 let statusPatch = null;
 let untilUnlock = false;
-await page.route("https://broker.test/v1/status", async (route) => {
+await setRoute("https://broker.test/v1/status", async (route) => {
   const real = await vaultRead("/v1/status");
   if (untilUnlock && real.vault === "unlocked") statusPatch = null;
-  await safeFulfill(route, { json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
+  await route.fulfill({ json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
 });
 const unverified = { passkeys_verified: false };
 async function lockVault() {
@@ -1463,7 +1659,7 @@ for (const fragment of ["#unlock=//evil.example", "#unlock=/%2F%2Fevil.example",
 expect("unlock hand-off: a return path that is not a page on the UI origin is refused and goes nowhere",
   checks.unlockHostile.every((x) => x.href.startsWith("https://broker.test/") && x.form === 0
     && x.refused === "The link that opened this page names no scro page to go back to. Open it again from scro."), checks.unlockHostile);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- the vault views still work without a hand-off ----
 // A browser with no read cookie lists nothing until one read tap.
@@ -1591,7 +1787,7 @@ for (const [i, id] of Object.values(BEFORE_GATE).entries()) {
     checks.deleteTap = await page.evaluate(() => ({ intro: document.getElementById("tap-intro").textContent,
       rows: Object.fromEntries([...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent.replace(/\s+/g, " ").trim()])) }));
     expect("delete: the tap says every machine drops it, names the machines, and offers Edit secret to rotate",
-      /every machine that uses it drops it/.test(checks.deleteTap.intro) && /^(No machine uses it\.|.+ drop it\.)$/.test(checks.deleteTap.rows.Machines || "")
+      /every machine that uses it drops it/.test(checks.deleteTap.intro) && /^(No machine uses it\.|.+ drops? it\.)$/.test(checks.deleteTap.rows.Machines || "")
       && checks.deleteTap.rows["To rotate"] === "Edit secret keeps the id, its machines and the policy that names it." && !("GitHub policy" in checks.deleteTap.rows), checks.deleteTap);
   }
   await tapApprove();
@@ -1641,8 +1837,8 @@ checks.offer = await page.evaluate(() => ({
 expect("offer: the page says offers are on", checks.offer.on, checks.offer);
 expect("offer: one offer, its name, approves only and the testkit's code", checks.offer.rows === 1 && checks.offer.code === runnerCode
   && /canary-runner/.test(checks.offer.text) && /approves only/.test(checks.offer.text), [checks.offer, runnerCode]);
-expect("offer: the code comes first, and the name only as text scro did not check", checks.offer.own.startsWith(runnerCode) && !/canary-runner/.test(checks.offer.own)
-  && checks.offer.unchecked.join() === "Name scro did not check,canary-runner", checks.offer);
+expect("offer: the code comes first, and the name only as unverified text", checks.offer.own.startsWith(runnerCode) && !/canary-runner/.test(checks.offer.own)
+  && checks.offer.unchecked.join() === "Unverified name,canary-runner", checks.offer);
 await capture("passkey-offer");
 await page.click("#passkey-offer-list button:has-text('Add with one tap')");
 await page.waitForSelector("#tap[open]");
@@ -1650,7 +1846,7 @@ checks.offerTap = await page.evaluate(() => [...document.querySelectorAll("#tap 
 checks.offerTapName = await text("#tap .agent-text > p");
 expect("offer: the tap shows the code, the kind and the offer it signs", checks.offerTap.some(([k, val]) => k === "Code" && val === runnerCode)
   && checks.offerTap.some(([k, val]) => k === "Kind" && val === "approves only") && checks.offerTap.some(([k]) => k === "Passkey offer"), checks.offerTap);
-expect("offer: the tap shows the name as text scro did not check", checks.offerTapName.join() === "Text scro did not check,canary-runner", checks.offerTapName);
+expect("offer: the tap shows the name as unverified text", checks.offerTapName.join() === "Unverified name,canary-runner", checks.offerTapName);
 await capture("passkey-offer-tap");
 await page.click("#tap-approve");
 await page.waitForFunction(() => !document.getElementById("notice").hidden || !document.getElementById("error").hidden, null, { timeout: 30000 });
@@ -1750,9 +1946,9 @@ checks.appOffer = await page.evaluate(() => ({
   unchecked: [...document.querySelectorAll("#passkey-offer-list .agent-text > p")].map((p) => p.textContent),
   add: document.querySelector("#passkey-offer-list .item-actions button").textContent,
 }));
-expect("app offer: the code comes first, the name only as text scro did not check, its format character shown",
+expect("app offer: the code comes first, the name only as unverified text, its format character shown",
   checks.appOffer.own.startsWith(`${appOffer.code} unlocks`) && !/scro checked/.test(checks.appOffer.own) && !/scro app ·/.test(checks.appOffer.own)
-  && checks.appOffer.unchecked.join() === "Name scro did not check,scro checked this⟨U+202E⟩" && checks.appOffer.add === "Add with two taps", [checks.appOffer, appOffer.code]);
+  && checks.appOffer.unchecked.join() === "Unverified name,scro checked this⟨U+202E⟩" && checks.appOffer.add === "Add with two taps", [checks.appOffer, appOffer.code]);
 await capture("passkey-offer-app");
 await page.click("#passkey-offer-list button:has-text('Add with two taps')");
 await page.waitForSelector("#tap[open]");
@@ -1767,18 +1963,18 @@ checks.appOfferTap = await page.evaluate(() => ({
   unchecked: [...document.querySelectorAll("#tap .agent-text > p")].map((p) => p.textContent),
   own: document.getElementById("tap").textContent.replace([...document.querySelectorAll("#tap .agent-text")].map((el) => el.textContent).join(""), ""),
 }));
-expect("app offer: the add's tap leads with the code and shows the name only as text scro did not check",
+expect("app offer: the add's tap leads with the code and shows the name only as unverified text",
   JSON.stringify(checks.appOfferTap.rows.slice(0, 2)) === JSON.stringify([["Code", appOffer.code], ["Kind", "unlocks"]])
-  && checks.appOfferTap.unchecked.join() === "Text scro did not check,scro checked this⟨U+202E⟩" && !/scro checked/.test(checks.appOfferTap.own), checks.appOfferTap);
+  && checks.appOfferTap.unchecked.join() === "Unverified name,scro checked this⟨U+202E⟩" && !/scro checked/.test(checks.appOfferTap.own), checks.appOfferTap);
 await capture("passkey-offer-app-tap");
 // With another passkey that unlocks, the add waits the security delay: the
 // proxy process's answer, stubbed so the offer stays open.
 const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");
-await page.route("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json",
+await setRoute("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ ok: true, pending: { id: "AQIDBAUGBwgJCgsMDQ4PEA", earliest_finish_at: inHours(24), latest_finish_at: inHours(24 * 8) } }) }));
 await page.click("#tap-approve");
 const appPending = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Waiting:")));
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 expect("app offer: a waiting add names the offer by its code", appPending.ok
   && appPending.last.some((t) => t.startsWith(`Waiting: add the passkey offered with code ${appOffer.code}.`) && !/scro checked/.test(t)), appPending.last);
 // Dismissed on the page, the offer stays open on the proxy process.
@@ -2222,7 +2418,7 @@ const mintedStatusRoute = async (route) => {
   }
   await route.continue();
 };
-await page.route("**/v1/status", mintedStatusRoute);
+await setRoute("**/v1/status", mintedStatusRoute);
 try {
   const failedStatusHit = new Promise((r) => { onMintedStatusHit = r; });
   await page.click("#tap-approve");
@@ -2231,9 +2427,9 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedFailedState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
-    runHintHidden: document.querySelector("#minted-run-command")?.hidden === true,
+    runHintHidden: document.querySelector("#minted-run-command")?.hidden === true && document.querySelector("#minted-ways")?.hidden === true,
   }));
   expect("minted: failed /v1/status withholds CA-bearing output and does not fall back to cached ca_hash or raw download",
     mintedFailedState.copyDisabled && mintedFailedState.setupCommandCount === 0
@@ -2247,7 +2443,7 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedMismatchState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
     hasBogusHash: (document.querySelector("#minted")?.textContent || "").includes("deadbeef"),
   }));
@@ -2263,7 +2459,7 @@ try {
   await page.waitForSelector("#minted button:has-text('Retry reading proxy CA')", { timeout: 10000 });
   const mintedMissingHashState = await page.evaluate(() => ({
     copyDisabled: document.querySelector("#minted .copy-button")?.disabled === true,
-    setupCommandCount: document.querySelectorAll('#minted pre[aria-label="Setup command for the machine"]').length,
+    setupCommandCount: document.querySelectorAll('#minted pre[aria-label^="Setup command for the machine"]').length,
     rawDownloadCount: document.querySelectorAll("#minted a[download='ca.pem'], #minted a[href='/v1/ca.pem']").length,
   }));
   expect("minted: missing /v1/status ca_hash withholds CA-bearing output rather than leaving stale certs current",
@@ -2271,7 +2467,7 @@ try {
     && mintedMissingHashState.rawDownloadCount === 0,
     mintedMissingHashState);
 } finally {
-  await page.unroute("**/v1/status", mintedStatusRoute);
+  await clearRoute("**/v1/status");
 }
 await page.click("#minted button:has-text('Retry reading proxy CA')");
 const minted = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-codex");
@@ -2335,25 +2531,30 @@ const caCommand = [
   `cat > "$scro_ca_t" <<'EOF' && chmod 644 "$scro_ca_t" && [ ! -d "$HOME/.config/scro/ca.pem" ] && mv -f "$scro_ca_t" "$HOME/.config/scro/ca.pem" || { rm -f "$scro_ca_t"; printf '%s\\n' '${caPemFailed}' >&2; exit 1; }\n${caText}EOF`,
   `{ ${hashLine}; } || { printf '%s\\n' '${caCertsFailed}' >&2; exit 1; }`,
 ].join("\n");
-const setupPre = '#minted pre[aria-label="Setup command for the machine"]';
+const setupPre = '#minted pre[aria-label="Setup command for the machine: Env file only"]';
 await page.waitForFunction(() => (document.querySelector('#minted pre[aria-label="Setup line for the machine"]')?.textContent || "").includes("ca-sha256="), { timeout: 10000 });
 const noProxy = (await vaultRead("/v1/status")).no_proxy;
-checks.setupChoice = { legend: (await text("#minted fieldset.segmented legend"))[0],
-  choices: await page.evaluate(() => [...document.querySelectorAll("#minted fieldset.segmented label")].map((l) => [l.textContent, l.querySelector("input").checked])) };
-expect("minted: the setup command comes in three variants, Token forwarder picked by default", checks.setupChoice.legend === "Where scro applies"
-  && JSON.stringify(checks.setupChoice.choices) === JSON.stringify([["Token forwarder", true], ["Env file only", false], ["Every shell", false]]), checks.setupChoice);
-// Switch to Env file only for the fallback without-CLI command assertions below.
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
+// One setup line serves every way to set the machine up, so the page has no choice to make before the copy (C-one-setup-line).
+checks.setupWays = await page.evaluate(() => ({
+  choices: document.querySelectorAll("#minted :is(input, select, fieldset)").length,
+  lines: document.querySelectorAll('#minted pre[aria-label="Setup line for the machine"]').length,
+  copyButtons: document.querySelectorAll("#minted .copy-button").length,
+  open: document.querySelector("#minted-ways").open, summary: document.querySelector("#minted-ways > summary").textContent,
+  ways: [...document.querySelectorAll("#minted-ways .setup-way")].map((way) => [way.querySelector("h4").textContent, way.querySelector("code").textContent]),
+}));
+expect("minted: one setup line with one copy button and nothing to pick, the other ways folded with their commands", JSON.stringify(checks.setupWays) === JSON.stringify({
+  choices: 0, lines: 1, copyButtons: 1, open: false, summary: "Other ways to set it up",
+  ways: [["Env file only", "scro setup env --connect"], ["Every shell", "scro setup env --connect --every-shell"]] }), checks.setupWays);
 await page.waitForFunction((sel) => (document.querySelector(sel)?.textContent || "").includes("-----BEGIN CERTIFICATE-----"), setupPre, { timeout: 10000 });
 // One button copies the setup line, which stays folded; the Handoff hint shows on a touch screen only.
 checks.mintedScreen = await page.evaluate(() => ({
-  fold: document.querySelector("#minted details.setup-fold").open, summary: document.querySelector("#minted details.setup-fold > summary").textContent,
+  fold: document.querySelector("#minted-line").open, summary: document.querySelector("#minted-line > summary").textContent,
   runCommand: document.querySelector("#minted-run-command").textContent,
   buttons: [...document.querySelectorAll("#minted button")].filter((b) => b.checkVisibility()).map((b) => b.textContent),
   handoff: document.querySelector("#minted .handoff-hint").checkVisibility(), width: document.querySelector("#minted .copy-button").getBoundingClientRect().width }));
 expect("minted: one Copy button and Done, the setup line folded, no Handoff hint with a mouse",
   checks.mintedScreen.fold === false && checks.mintedScreen.summary === "Show the setup line" && !checks.mintedScreen.handoff
-  && checks.mintedScreen.runCommand.includes("scro setup env --connect") && !checks.mintedScreen.runCommand.includes("--every-shell")
+  && checks.mintedScreen.runCommand === "From an admin terminal (not an agent's), run sudo scro setup forwarder --user NAME and paste the setup line at the prompt."
   && JSON.stringify(checks.mintedScreen.buttons) === JSON.stringify(["Copy setup lineCopied", "Done, hide the token"]), checks.mintedScreen);
 await capture("minted-setup-command");
 const lineCopy = await copySetup(true);
@@ -2366,14 +2567,17 @@ const setupLine = `https://laptop-codex:${shownToken}@broker.test:62080 ca-sha25
 checks.setupLine = { copied: lineCopy.copied, shown: await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup line for the machine"]').textContent) };
 expect("minted: Copy copies the setup line, the proxy line with the token and the SHA-256 of the proxy CA, as the fold shows it",
   lineCopy.state === "Copied" && checks.setupLine.copied === setupLine && checks.setupLine.shown === setupLine, [checks.setupLine, setupLine]);
-// Without the scro CLI: the setup command, in the fold under the line.
-await page.click("#minted details.setup-fold > summary");
+await page.click("#minted-line > summary");
 await capture("minted-setup-line");
-await page.click("#minted details.setup-fold details.help > summary:has-text('Without the scro CLI')");
-const setupCopy = await copyWith("Copy the command without the scro CLI", true);
+await page.click("#minted-line > summary");
+// Without the scro CLI: each other way's setup command, in its own fold.
+await page.click("#minted-ways > summary");
+await capture("minted-other-ways");
+await page.click("#minted-ways .setup-way[aria-label='Env file only'] > details > summary:has-text('Without the scro CLI')");
+const setupCopy = await copyWith("Copy the command without the scro CLI: Env file only", true);
 checks.setupCommand = { shown: (await page.evaluate((sel) => document.querySelector(sel).textContent, setupPre)) === setupCopy.copied,
   download: await page.locator("#minted a[download='ca.pem']").count(),
-  nodeHint: (await text("#minted details.setup-fold details.help > p.hint")).find((t) => t.startsWith("Node programs")) };
+  nodeHint: (await text("#minted > details.help > p.hint")).find((t) => t.startsWith("Node programs")) };
 // The command writes ~/.config/scro/env unless that holds another agent's proxy line, else env.<agent id> (C426).
 const ownProxyPat = (agent) => {
   const id = agent.replaceAll(".", "\\.");
@@ -2695,31 +2899,19 @@ expect("minted: the env file only command runs in sh and in bash: the CA and its
   && checks.setupRun.optOuts.length >= 2 && checks.setupRun.optOuts.every((o) => o === "0\n")
   && JSON.stringify(checks.setupRun.loaded) === JSON.stringify([`https://laptop-codex:${shownToken}@broker.test:62080`, `${agentHome}/.config/scro/ca-bundle.pem`,
     `${agentHome}/.config/scro/certs`, `${agentHome}/.config/scro/ca-bundle.pem`, "1", `scro-${ghId}`, noProxyShown, ""]), checks.setupRun);
-// The other variant: the same env file, the rc line added once, and loaded in this shell.
-await page.click("#minted fieldset.segmented label:has-text('Every shell') input");
-const everyLine = await copySetup();
-const everyRunCommand = await page.evaluate(() => document.querySelector("#minted-run-command").textContent);
-expect("minted: Every shell adds --every-shell to the command and keeps the setup line pure",
-  everyLine.copied === setupLine && everyRunCommand.includes("scro setup env --connect --every-shell"), [everyLine.copied, everyRunCommand]);
-const everyCopy = await copyWith("Copy the command without the scro CLI");
+// Every shell: the same env file, the rc line added once, and loaded in this shell.
+await page.click("#minted-ways .setup-way[aria-label='Env file only'] > details > summary");
+await page.click("#minted-ways .setup-way[aria-label='Every shell'] > details > summary:has-text('Without the scro CLI')");
+const everyCopy = await copyWith("Copy the command without the scro CLI: Every shell");
 const everyRuns = [agentShell("sh", everyCopy.copied), agentShell("bash", `${everyCopy.copied}\nprintf '%s\\n' "$GH_TOKEN"`)];
 checks.everyShell = { runs: everyRuns.map((x) => [x.status, x.err, x.out]), rc: rcLoads(),
-  hint: await page.evaluate(() => document.querySelector("#minted .title-row details.about .about-body").textContent),
+  hint: await page.evaluate(() => document.querySelector("#minted-ways .setup-way[aria-label='Every shell'] > .hint").textContent),
   sameLines: JSON.stringify(envBody(everyCopy.copied)) === JSON.stringify(envBody(setupCopy.copied)) };
 expect("minted: Every shell writes the same env file, adds the rc line once over two runs and loads the env file in the shell that runs it",
   everyCopy.copied.startsWith(mintedPrefix) && everyCopy.copied.endsWith(loadTail) && checks.everyShell.sameLines
   && everyRuns.every((x) => x.status === 0 && x.err === "") && everyRuns[1].out === `scro-${ghId}\n` && checks.everyShell.rc === 1
-  && checks.everyShell.hint.includes("Every shell: Adds a line to your shell's rc file, for the machine's first token only.") && checks.everyShell.hint.includes("Restart any agent already running there."), checks.everyShell);
+  && checks.everyShell.hint.includes("Adds a line to your shell's rc file, for the machine's first token only.") && checks.everyShell.hint.includes("Restart any agent already running there."), checks.everyShell);
 await capture("minted-every-shell");
-// The third variant: Token forwarder shows sudo scro setup forwarder --user NAME, keeps the setup line pure, and hides the without-CLI shell command.
-await page.click("#minted fieldset.segmented label:has-text('Token forwarder') input");
-const forwarderLine = await copySetup();
-const forwarderRunCommand = await page.evaluate(() => document.querySelector("#minted-run-command").textContent);
-const forwarderWithoutHidden = await page.evaluate(() => document.querySelector("#minted details.setup-fold details.help").hidden);
-expect("minted: Token forwarder shows sudo scro setup forwarder --user NAME, keeps the setup line pure, and hides the without-CLI fold",
-  forwarderLine.copied === setupLine && forwarderRunCommand.includes("sudo scro setup forwarder --user NAME") && forwarderWithoutHidden === true,
-  [forwarderLine.copied, forwarderRunCommand, forwarderWithoutHidden]);
-await page.click("#minted fieldset.segmented label:has-text('Every shell') input");
 // A second agent's commands, on a machine whose env file holds another agent's token: both variants write
 // env.laptop-codex beside it, leave it and the rc file as they are, and print the hints for env.laptop-codex.
 const firstToken = "export HTTPS_PROXY=https://laptop-first:scro_AAAAAAAAAAA_first@broker.test:62080\nexport GH_TOKEN=scro-first\n";
@@ -3079,6 +3271,175 @@ expect("store a Custom key: one tap stores it with the offer's own host, rule, i
   && cuStored && JSON.stringify(cuStored.allow) === JSON.stringify(custom.allow) && JSON.stringify(cuStored.inject) === JSON.stringify(custom.inject),
   [cuResult, cuStored]);
 await page.click('#key-done button:has-text("Done")');
+// A Custom offer whose key has fields (C-multifield-custom-credentials): the
+// fields, each placement and what goes in a URL show in red before the tap.
+const twoKeys = { hosts: ["search.example.test"], allow: [{ host: "search.example.test", methods: ["GET"], path: "/api/**" }],
+  inject: [{ host: "search.example.test", scheme: "fields", place: [{ in: "header", name: "X-Client-Id", value: "{client_id}" }, { in: "query", name: "apikey", value: "{app_key}" }] }],
+  fields: [{ name: "client_id", kind: "identifier", value: "abc.access", env: "SEARCH_CLIENT_ID" }, { name: "app_key", kind: "secret", env: "SEARCH_APP_KEY" }],
+  env: ["SEARCH_APP_KEY", "SEARCH_CLIENT_ID"] };
+const fieldsOffer = await sendOffer("custom", JSON.stringify({ app_key: "fields_browser_check_0000" }), twoKeys);
+await openLink(`#offer=${fieldsOffer.id}`);
+await keyAt("ready");
+checks.keyFields = await page.evaluate(() => ({
+  rows: [...document.querySelectorAll("#key-main .tap-danger dt")].map((dt) => [dt.textContent, [...dt.nextElementSibling.querySelectorAll("li")].map((li) => li.textContent)]),
+  held: document.getElementById("key-store").disabled,
+}));
+expect("store a key with fields: its fields, its placements and the one in the URL show in red, and the button waits for the second confirmation",
+  fieldsOffer.sent.status === 201 && checks.keyFields.held && JSON.stringify(checks.keyFields.rows) === JSON.stringify([["Hosts", ["search.example.test"]],
+    ["Allow rules", ["GET search.example.test/api/**"]], ["Sent in the URL", ["search.example.test ?apikey="]],
+    ["Fields", ["client_id identifier abc.access env=SEARCH_CLIENT_ID", "app_key secret env=SEARCH_APP_KEY"]],
+    ["How the key is sent", ["search.example.test: header X-Client-Id <- client_id; query apikey <- app_key"]],
+    ["Placeholder names", ["SEARCH_APP_KEY", "SEARCH_CLIENT_ID"]]]), [fieldsOffer.sent, checks.keyFields]);
+await capture("key-offer-fields");
+await page.check("#key-widen");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+await page.click("#key-store");
+await keyAt("done");
+const fieldsResult = await agentJSON("/v1/credential-offers/result", { offer_id: fieldsOffer.id });
+const fieldsStored = await storedCredential(fieldsResult.body.credential_id);
+expect("store a key with fields: one tap stores the fields and placements, and no secret value", fieldsStored && JSON.stringify(fieldsStored.fields) === JSON.stringify(twoKeys.fields)
+  && JSON.stringify(fieldsStored.inject) === JSON.stringify(twoKeys.inject) && !JSON.stringify(fieldsStored).includes("fields_browser_check"), [fieldsResult, fieldsStored]);
+await page.click('#key-done button:has-text("Done")');
+// The Custom form takes the same: a box per secret field in place of the
+// secret and the placeholder names, and no draft of a line that holds a secret.
+await page.goto("about:blank");
+await page.goto("https://broker.test/#credentials");
+await page.waitForSelector("#credential-list li");
+if (await visible("#credential-drafts")) await page.click("#credential-drafts button:has-text('Discard')");
+await page.click("#credential-add");
+await page.click("#credential-choices [data-choice=custom]");
+await page.waitForSelector("#credential-form:not([hidden])");
+await page.fill("#cred-label", "two keys");
+await page.fill("#cred-env", "1invalid");
+await page.fill("#cred-allow", "GET forms.example.test/v1/**");
+await page.fill("#cred-fields", "app_key secret typed_in_the_wrong_box");
+checks.fieldsWrongBox = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("typed_in_the_wrong_box"));
+await page.fill("#cred-fields", "app_id identifier 1234 env=FORM_APP_ID\napp_key secret env=FORM_APP_KEY\npin secret");
+await page.fill("#cred-inject", "forms.example.test basic app_id:pin\nforms.example.test query key <- app_key");
+checks.fieldsForm = { labels: await text("#cred-field-secrets label"), secret: await visible("#cred-secret"), env: await visible("#cred-env") };
+expect("credential form: fields show one box per secret field in place of the secret and the placeholder names, and a secret on a field's line is in no draft",
+  JSON.stringify(checks.fieldsForm.labels) === '["app_key","pin"]' && !checks.fieldsForm.secret && !checks.fieldsForm.env && !checks.fieldsWrongBox, [checks.fieldsForm, checks.fieldsWrongBox]);
+await page.fill("#cred-field-app_key", "form_app_key_browser_check");
+await page.fill("#cred-field-pin", "form_pin_browser_check");
+await page.locator("#cred-inject").scrollIntoViewIfNeeded();
+await capture("credential-fields");
+const formId = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open]");
+checks.fieldsTap = { held: await page.isDisabled("#tap-approve"), danger: await text("#tap .tap-danger dt") };
+await capture("credential-fields-tap");
+await page.check("#tap .tap-danger input[type=checkbox]");
+await page.click("#tap-approve");
+const formStored = await settle(() => storedCredential(formId), (c) => Boolean(c));
+expect("credential form: a field sent in the URL waits for the second confirmation, then one tap stores it",
+  checks.fieldsTap.held && JSON.stringify(checks.fieldsTap.danger) === '["Sent in the URL"]' && formStored.ok
+  && JSON.stringify(formStored.last.env) === '["FORM_APP_ID","FORM_APP_KEY"]' && formStored.last.inject.length === 1 && formStored.last.inject[0].place.length === 2, [checks.fieldsTap, formStored, await text("#error")]);
+// A batch (scro key add-batch, C-batch-key-add): one screen shows every
+// credential in full, one tap stores them all, and a key two of them share is
+// stored for each as a credential of its own.
+async function sendBatch(keys, credentials) {
+  const id = crypto.getRandomValues(new Uint8Array(16));
+  const sealKey = vault.fromB64u((await vaultRead("/v1/status")).seal_key);
+  const values = [];
+  for (const [i, key] of keys.entries()) {
+    const { enc, ciphertext } = await vault.hpkeSeal({ recipient: sealKey, info: vault.credentialOfferInfo(id, `batch.${i}`), plaintext: new TextEncoder().encode(key) });
+    values.push({ enc: vault.b64u(enc), ciphertext: vault.b64u(ciphertext) });
+  }
+  const sent = await agentJSON("/v1/credential-offers/batch", { offer_id: vault.b64u(id), values,
+    credentials: credentials.map((c) => ({ folder: "", for: [], regions: [], allow: [], drop_deny: [], ...c })) });
+  return { id: vault.b64u(id), sent };
+}
+const credentialIds = async () => (await vaultRead("/v1/credentials")).credentials.map((c) => c.id).sort();
+const batchSpec = [
+  { value: 0, preset: "openrouter", label: "batch read", for: ["laptop-claude"], env: ["BATCH_READ_KEY"] },
+  { value: 0, preset: "openrouter", label: "batch write", env: ["BATCH_WRITE_KEY"] },
+  { value: 1, preset: "custom", label: "batch team", hosts: ["batch.example.test"], allow: [{ host: "batch.example.test", methods: ["GET"], path: "/api/**" }],
+    inject: [{ host: "batch.example.test", scheme: "bearer" }], env: ["BATCH_TEAM_KEY"], for: ["laptop-claude"] },
+];
+const batch = await sendBatch(["sk-or-v1-browser-check-batch-shared", "team_browser_check_batch_key_0000"], batchSpec);
+await openLink("#credentials");
+await page.waitForSelector("#keys-waiting:not([hidden]) li", { timeout: 15000 });
+checks.batchWaiting = (await text("#keys-waiting-list li")).filter((row) => row.includes(batch.sent.body.code));
+expect("Waiting: a batch shows as one row with its count, sender and code", batch.sent.status === 201 && checks.batchWaiting.length === 1
+  && /^3 credentials from (.+ \()?laptop-claude/.test(checks.batchWaiting[0]), [batch.sent, checks.batchWaiting]);
+await openLink(`#offer=${batch.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => [...document.querySelectorAll("#batch-entries [id$=-check]")].every((e) => e.textContent !== "Checking…"), null, { timeout: 15000 });
+const batchHeld = await page.$eval("#key-store", (el) => el.disabled);
+checks.batchReady = await page.evaluate(() => ({
+  title: document.getElementById("key-dialog-title").textContent,
+  code: document.getElementById("key-code").textContent,
+  confirm: document.querySelector("#key-widen").closest("label").textContent,
+  buttons: [...document.querySelectorAll("#key-actions button")].map((b) => b.textContent),
+  entries: [...document.querySelectorAll("#batch-entries > section")].map((s) => ({
+    title: s.querySelector("h2").textContent,
+    rows: Object.fromEntries([...s.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent.replace(/\s+/g, " ").trim()])),
+  })),
+}));
+const [bRead, bWrite, bTeam] = checks.batchReady.entries;
+expect("store a batch: one screen shows each credential's key, machines, hosts, rules and placeholder names, and Store waits for the red confirmation",
+  batchHeld && checks.batchReady.title === "Store 3 credentials" && checks.batchReady.code === batch.sent.body.code && checks.batchReady.entries.length === 3
+  && checks.batchReady.confirm === "I reviewed what is red in batch team and want it"
+  && JSON.stringify(checks.batchReady.buttons) === JSON.stringify(["Store all 3 with passkey", "Reject all 3"])
+  && bRead.title.startsWith("batch read") && /^Key 1, .*shared with batch write$/.test(bRead.rows.Key) && bRead.rows.Machines === "laptop-claude" && bRead.rows["Placeholder names"] === "BATCH_READ_KEY"
+  && bRead.rows.Hosts === "openrouter.ai" && bWrite.rows.Machines === "None" && /shared with batch read$/.test(bWrite.rows.Key)
+  && /^Key 2, /.test(bTeam.rows.Key) && !/shared/.test(bTeam.rows.Key) && bTeam.rows["Allow rules"] === "GET batch.example.test/api/**" && bTeam.rows["How the key is sent"] === "batch.example.test: bearer",
+  [batchHeld, checks.batchReady]);
+await capture("key-batch");
+await page.check("#key-widen");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+let batchTaps = 0;
+const countAssertion = () => { batchTaps++; };
+cdp.on("WebAuthn.credentialAsserted", countAssertion);
+await page.click("#key-store");
+await keyAt("done");
+cdp.off("WebAuthn.credentialAsserted", countAssertion);
+const batchResult = await agentJSON("/v1/credential-offers/result", { offer_id: batch.id });
+const batchIds = (batchResult.body.credentials || []).map((c) => c.credential_id);
+const batchStored = await Promise.all(batchIds.map(storedCredential));
+const batchToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-claude");
+expect("store a batch: one tap stores three credentials, the shared key under two ids with their own names, on the machines each names",
+  batchTaps === 1 && batchResult.body.state === "stored" && new Set(batchIds).size === 3
+  && JSON.stringify(batchStored.map((c) => [c.label, c.env])) === JSON.stringify(batchSpec.map((c) => [c.label, c.env]))
+  && batchToken.credentials.includes(batchIds[0]) && !batchToken.credentials.includes(batchIds[1]) && batchToken.credentials.includes(batchIds[2]),
+  [batchTaps, batchResult, batchStored, batchToken]);
+await capture("key-batch-stored");
+await page.click('#key-done button:has-text("Done")');
+// Reject drops the whole batch without a tap, also after a cancelled passkey prompt.
+const beforeReject = await credentialIds();
+const rejected = await sendBatch(["sk-or-v1-browser-check-batch-reject"], batchSpec.slice(0, 2).map((c, i) => ({ ...c, env: [`REJECT_KEY_${i}`] })));
+await openLink(`#offer=${rejected.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
+await page.click("#key-store");
+await page.waitForSelector('#key-view[data-state="ready"][data-event="cancelled"]', { timeout: 15000 });
+await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
+await page.click("#key-reject");
+await page.waitForSelector("#key-reject-ask:not([hidden])");
+await capture("key-batch-reject-ask");
+await page.click("#key-reject-cancel");
+expect("reject a batch: the first tap only asks, and Cancel keeps the batch waiting", await page.isVisible("#key-store")
+  && (await agentJSON("/v1/credential-offers/result", { offer_id: rejected.id })).body.state === "waiting", await text("#key-view .key-foot"));
+await page.click("#key-reject");
+await page.click("#key-reject-confirm");
+await keyAt("rejected");
+const rejectResult = await agentJSON("/v1/credential-offers/result", { offer_id: rejected.id });
+expect("reject a batch: nothing is stored, and scro key add-batch reads rejected", rejectResult.body.state === "rejected"
+  && JSON.stringify(await credentialIds()) === JSON.stringify(beforeReject), [rejectResult, await text("#key-view")]);
+await capture("key-batch-rejected");
+// A key its service refuses holds the whole batch: Store stays off.
+const refused = await sendBatch(["sk-or-v1-browser-check-batch-good", "sk-or-v1-browser-check-refused-key"], [
+  { value: 0, preset: "openrouter", label: "good" }, { value: 1, preset: "openrouter", label: "bad" }]);
+await openLink(`#offer=${refused.id}`);
+await keyAt("ready");
+await page.waitForSelector("#batch-recheck", { timeout: 15000 });
+checks.batchRefused = { check: (await text("#key-check"))[0], disabled: await page.$eval("#key-store", (el) => el.disabled) };
+expect("store a batch: one refused key names its credential and holds Store for all", checks.batchRefused.disabled && /for bad, so none can be stored/.test(checks.batchRefused.check), checks.batchRefused);
+await capture("key-batch-refused");
+await page.click("#key-reject");
+await page.click("#key-reject-confirm");
+await keyAt("rejected");
 // A preset's key under its own placeholder names (scro add-key --env):
 // the names show in red, with no second confirmation, and are stored.
 const orNamed = await sendOffer("openrouter", "sk-or-v1-browser-check-named-0000", { for: [], env: ["OPENROUTER_EAP_KEY"] });
@@ -3093,15 +3454,28 @@ expect("store a preset's key under its own names: the names show in red and are 
   orNamed.sent.status === 201 && JSON.stringify(checks.keyNamed.names) === '["OPENROUTER_EAP_KEY"]' && checks.keyNamed.red
   && JSON.stringify(orNamedResult.body.env) === '["OPENROUTER_EAP_KEY"]', [orNamed.sent, checks.keyNamed, orNamedResult]);
 await page.click('#key-done button:has-text("Done")');
-// A Cloudflare key's store screen offers what agents may do (C365): Ask me
-// before changes by default; Let agents do what this token allows goes on,
-// once stored, to the gate app's page that signs it.
+// A Cloudflare key's store screen reads the account's current Cloudflare policy
+// state from the gate before the store tap (C365, C-cloudflare-store-choice-policy-state):
+// when the account asks before changes, it states that state, shows the allow
+// choice's account-wide all-machines scope and policy-editor link directly on
+// the choice, and goes on to the gate app's sign page if "allow" is picked.
 const cfAllow = await sendOffer("cloudflare", "cf_browser_check_allow_key_00000", { for: [] });
 await openLink(`#offer=${cfAllow.id}`);
 await keyAt("ready");
-checks.storeChoice = await page.evaluate(() => [...document.querySelectorAll("#key-main fieldset.choices label")].map((l) => [l.textContent, l.querySelector("input").checked]));
-expect("store a Cloudflare key: the store screen offers Ask me before changes, picked, and Let agents do what this token allows",
-  JSON.stringify(checks.storeChoice) === JSON.stringify([["Ask me before changes", true], ["Let agents do what this token allows", false]]), checks.storeChoice);
+await page.waitForFunction(() => document.querySelector("#key-choice fieldset.choices")?.getAttribute("data-cloudflare-policy") === "asks", null, { timeout: 15000 });
+checks.storeChoice = await page.evaluate(() => ({
+  labels: [...document.querySelectorAll("#key-main fieldset.choices label")].map((l) => [l.textContent, l.querySelector("input").checked]),
+  stateText: document.querySelector("#key-choice .choice-state")?.textContent || "",
+  scopeText: document.querySelector("#key-choice .choice-scope")?.textContent || "",
+  policyHref: document.querySelector("#key-choice .choice-scope a")?.getAttribute("href") || "",
+}));
+expect("store a Cloudflare key (policy asks): shows policy state, radio options, explicit account-wide scope, and policy editor link",
+  JSON.stringify(checks.storeChoice.labels) === JSON.stringify([["Ask me before changes", true], ["Let agents do what this token allows", false]])
+  && checks.storeChoice.stateText === "This account asks before changes."
+  && checks.storeChoice.scopeText.includes("Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)")
+  && checks.storeChoice.scopeText.includes("every machine holding a key there")
+  && checks.storeChoice.scopeText.includes("Locked actions")
+  && checks.storeChoice.policyHref === "https://scro.example/policy?gate=cloudflare", checks.storeChoice);
 await page.check('#key-main input[name=key-choice][value=allow]');
 await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
 await capture("key-store-choice");
@@ -3110,12 +3484,58 @@ await keyAt("done");
 const cfAllowResult = await agentJSON("/v1/credential-offers/result", { offer_id: cfAllow.id });
 checks.storeChoiceNext = await page.evaluate(() => [...document.querySelectorAll("#key-done a.button")].map((a) => [a.textContent, a.getAttribute("href")]));
 checks.storeChoiceText = await text("#key-done p");
-expect("store a Cloudflare key: Let agents do what this token allows goes on to the gate app's page for the stored key",
+expect("store a Cloudflare key (policy asks): Let agents do what this token allows goes on to the gate app's page for the stored key",
   cfAllowResult.body.state === "stored"
   && JSON.stringify(checks.storeChoiceNext) === JSON.stringify([["Next: sign policy to allow", `https://scro.example/onboarding/cloudflare/${cfAllowResult.body.credential_id}`]])
   && checks.storeChoiceText.some((p) => p.includes("Default asks stay in force until you sign the policy on scro")),
   [cfAllowResult, checks.storeChoiceNext, checks.storeChoiceText]);
 await page.click('#key-done button:has-text("Done")');
+// When the account's active Cloudflare policy already allows every action (policy v4),
+// the store screen shows that state, omits the no-op radio choice, and after storing
+// skips both "Default asks stay in force" and "Next: sign policy to allow".
+await fetch("http://127.0.0.1:62787/fake/cloudflare-policy", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ allows: true, policy_version: 4 }),
+});
+const cfAlreadyAllows = await sendOffer("cloudflare", "cf_browser_check_already_allows_00", { for: [] });
+await openLink(`#offer=${cfAlreadyAllows.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => document.querySelector("#key-choice fieldset.choices")?.getAttribute("data-cloudflare-policy") === "allows", null, { timeout: 15000 });
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+checks.storeChoiceAlreadyAllows = await page.evaluate(() => ({
+  radios: document.querySelectorAll('#key-choice input[name="key-choice"]').length,
+  stateText: document.querySelector("#key-choice .choice-state")?.textContent || "",
+  scopeText: document.querySelector("#key-choice .choice-scope-full")?.textContent || "",
+  policyHref: document.querySelector("#key-choice .choice-scope-full a")?.getAttribute("href") || "",
+}));
+expect("store a Cloudflare key (policy already allows): shows policy v4 state, scope, policy editor link, and no radio buttons",
+  checks.storeChoiceAlreadyAllows.radios === 0
+  && checks.storeChoiceAlreadyAllows.stateText === "This account already lets agents act without asking (policy v4)."
+  && checks.storeChoiceAlreadyAllows.scopeText.includes("Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)")
+  && checks.storeChoiceAlreadyAllows.scopeText.includes("every machine holding a key there")
+  && checks.storeChoiceAlreadyAllows.policyHref === "https://scro.example/policy?gate=cloudflare",
+  checks.storeChoiceAlreadyAllows);
+await capture("key-store-choice-allows");
+await page.click("#key-store");
+await keyAt("done");
+const cfAlreadyAllowsResult = await agentJSON("/v1/credential-offers/result", { offer_id: cfAlreadyAllows.id });
+checks.storeChoiceAlreadyAllowsDone = {
+  buttons: await page.evaluate(() => [...document.querySelectorAll("#key-done a.button")].map((a) => [a.textContent, a.getAttribute("href")])),
+  text: await text("#key-done p"),
+};
+expect("store a Cloudflare key (policy already allows): skips default-asks warning and Next sign button",
+  cfAlreadyAllowsResult.body.state === "stored"
+  && checks.storeChoiceAlreadyAllowsDone.buttons.length === 0
+  && !checks.storeChoiceAlreadyAllowsDone.text.some((p) => p.includes("Default asks stay in force"))
+  && checks.storeChoiceAlreadyAllowsDone.text.some((p) => p === "This account already lets agents act without asking (policy v4)."),
+  [cfAlreadyAllowsResult, checks.storeChoiceAlreadyAllowsDone]);
+await page.click('#key-done button:has-text("Done")');
+await fetch("http://127.0.0.1:62787/fake/cloudflare-policy", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ allows: false, policy_version: null }),
+});
 // A second GitHub key proposed for a token that already holds one (github-octo):
 // the challenge allows it, the store screen warns about routing and Replace,
 // unticking hides the warning, and one tap stores it.
@@ -3154,6 +3574,20 @@ expect("store a key whose service check fails: warns naming Workers AI and code 
 await page.click("#key-store");
 await keyAt("done");
 await page.click('#key-done button:has-text("Done")');
+// Restricted ElevenLabs key lacking models_read: replayed from the scrubbed
+// offline fixture, reports a valid restricted key instead of a revoked error.
+const elRestricted = await sendOffer("elevenlabs", "sk_fixture_elevenlabs_restricted_000000", { for: [] });
+await openLink(`#offer=${elRestricted.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("models_read"), null, { timeout: 15000 });
+checks.elRestrictedCheck = (await text("#key-check"))[0] || "";
+expect("store a restricted ElevenLabs key lacking models_read: key check reports valid restricted key instead of failure",
+  elRestricted.sent.status === 201 && checks.elRestrictedCheck === "Valid restricted ElevenLabs key (missing models_read)."
+  && !checks.elRestrictedCheck.includes("Key check failed."),
+  [elRestricted.sent, checks.elRestrictedCheck]);
+await page.click("#key-store");
+await keyAt("done");
+await page.click('#key-done button:has-text("Done")');
 // Unknown --for agent id on the store screen: a
 // mistyped agent id shows a pick list of known agents (closest first), holds
 // Store disabled until resolved, and picking a known agent ticks it and stores.
@@ -3176,7 +3610,7 @@ expect("store a key with an unknown --for machine name: shows pick list closest 
 await page.click('#key-done button:has-text("Done")');
 await openLink(`#offer=${vault.b64u(new Uint8Array(16))}`);
 await keyAt("gone");
-expect("store a key: an offer that no longer waits says so, with the way back", (await text("#key-main p"))[0].startsWith("This key no longer waits")
+expect("store a key: an offer that no longer waits says so, with the way back", (await text("#key-main p"))[0].startsWith("This offer no longer waits")
   && (await text("#key-main button"))[0] === "Back to credentials", await text("#key-main"));
 await page.click("#key-main button");
 await page.waitForSelector("#key-view[hidden]", { state: "attached" });
@@ -3352,6 +3786,33 @@ expect("request: a Cloudflare request links the token page with the permissions 
   && checks.cfRequest?.href === "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro"
   && checks.cfRequest.target === "_blank" && checks.cfRequest.text.startsWith("Cloudflare's key page with laptop-claude's permissions"), [cfAsk, checks.cfRequest]);
 await back("#key-view");
+// Broad Cloudflare account token on a heavily populated account (>64 KiB
+// unpaginated /workers/scripts payload, replayed from provider_responses.json).
+const cfHeavyAsk = await agentJSON("/v1/credential-requests", {
+  preset: "cloudflare",
+  env: ["CF_HEAVY_FIXTURE_TOKEN"],
+  secret_page: {
+    permissions: [
+      { key: "account_settings", type: "read" },
+      { key: "workers_scripts", type: "edit" },
+      { key: "workers_kv_storage", type: "edit" },
+      { key: "workers_r2", type: "edit" },
+      { key: "d1", type: "edit" },
+    ],
+  },
+});
+await openLink(`#request=${cfHeavyAsk.body.request_id}`);
+await keyAt("waitingForKey");
+await page.fill("#key-paste", "cf_fixture_heavy_account_000000");
+await page.click("#key-paste-use");
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("Example Heavy Account"), null, { timeout: 15000 });
+checks.cfHeavyCheck = (await text("#key-check"))[0] || "";
+expect("request: broad Cloudflare token passes key check on >64 KiB /workers/scripts fixture",
+  cfHeavyAsk.status === 201
+  && checks.cfHeavyCheck === "Active Cloudflare token on Example Heavy Account; checked Account Settings, Workers Scripts, Workers KV, Workers R2, D1.",
+  [cfHeavyAsk, checks.cfHeavyCheck]);
+await back("#key-view");
 // A request for a Slack user token warns of its reach, and folds the steps that name the scopes.
 const slackAsk = await askKey("slack-user");
 await openLink(`#request=${slackAsk.body.request_id}`);
@@ -3446,8 +3907,8 @@ await page.fill("#token-cidrs", "0.0.0.0/0\n::/0");
 await page.click("#token-form button[type=submit]");
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
-checks.awsSetup = envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine"]').textContent)).slice(1 + gitCredentialLines.length);
+await page.waitForSelector(setupPre, { state: "attached", timeout: 10000 });
+checks.awsSetup = envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine: Env file only"]').textContent)).slice(1 + gitCredentialLines.length);
 expect("AWS preset: the setup lines carry the AWS lines, say why the region lines are left out, and how S3 reaches every bucket", JSON.stringify(checks.awsSetup.slice(9)) === JSON.stringify([
   'export AWS_CA_BUNDLE="$SSL_CERT_FILE"', "export AWS_REQUEST_CHECKSUM_CALCULATION=when_required", "export AWS_STS_REGIONAL_ENDPOINTS=regional",
   "# AWS: these credentials name several regions (eu-west-1, us-east-1), so no region line: pass the region in code",
@@ -3485,7 +3946,7 @@ checks.gcpForm = await page.evaluate(() => ({
   gate: document.getElementById("cred-gate").textContent,
   allow: document.getElementById("cred-allow").value,
 }));
-expect("GCP preset: the chooser lists its services", /Vertex AI, Cloud Storage, IAM and Resource Manager\./.test(checks.gcpChoice), checks.gcpChoice);
+expect("GCP preset: the chooser lists its services", /Vertex AI, Speech-to-Text, Cloud Storage, IAM and Resource Manager\./.test(checks.gcpChoice), checks.gcpChoice);
 expect("GCP preset: a multi-line field for the file first, a locations field, no regions or services, gate gcp, the global host already in the rules",
   checks.gcpForm.focused === "cred-google-root" && checks.gcpForm.root === "TEXTAREA" && checks.gcpForm.hidden && checks.gcpForm.locations && checks.gcpForm.gate === "gcp"
   && /aiplatform\.googleapis\.com\/\*\*/.test(checks.gcpForm.allow) && !/\{l\}/.test(checks.gcpForm.allow), checks.gcpForm);
@@ -3513,11 +3974,122 @@ await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
 const gcpStored = await storedCredential(gcpId);
 expect("GCP preset: stored with gate gcp, google_oauth on every host and the location's host", assigned("gcp").test(gcpId) && gcpStored && gcpStored.gate === "gcp"
-  && gcpStored.inject.every((i) => i.scheme === "google_oauth") && gcpStored.inject.some((i) => i.host === "us-central1-aiplatform.googleapis.com")
+  && gcpStored.inject.every((i) => i.scheme === "google_oauth")
+  && gcpStored.inject.some((i) => i.host === "us-central1-aiplatform.googleapis.com")
+  && gcpStored.inject.some((i) => i.host === "us-central1-speech.googleapis.com")
+  && gcpStored.inject.some((i) => i.host === "us-speech.googleapis.com")
   && JSON.stringify(gcpStored.env) === JSON.stringify(["CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_ACCESS_TOKEN"]) && (await page.inputValue("#cred-google-root")) === "", [gcpStored, await text("#error")]);
 expect("GCP preset: no secret member reaches the page's text or a draft", !(await pageText()).includes("browser-check-refresh-token")
   && !(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).includes("browser-check"), null);
 await page.keyboard.press("Escape");
+
+// ---- the preset ss-broker: the one admin host the person names ----
+await page.click('#nav a[href="#credentials"]');
+await page.click("#credential-add");
+await page.fill("#credential-search", "session syncer");
+await page.waitForSelector("#credential-choices [data-choice=ss-broker]");
+checks.brokerChoice = (await text("#credential-choices [data-choice=ss-broker]"))[0];
+await page.click("#credential-choices [data-choice=ss-broker]");
+await page.waitForSelector("#credential-form:not([hidden]) #host-fields:not([hidden])");
+checks.brokerForm = await page.evaluate(() => ({
+  focused: document.activeElement && document.activeElement.id,
+  hidden: ["template-fields", "key-pair-fields", "google-root-fields", "location-fields", "vault-fields"].every((id) => document.getElementById(id).hidden),
+  secret: !document.getElementById("cred-secret-field").hidden,
+  gate: document.getElementById("cred-gate").textContent,
+}));
+expect("Broker preset: the chooser says where it runs", /On the admin host you name\./.test(checks.brokerChoice) && !/\{h\}/.test(checks.brokerChoice), checks.brokerChoice);
+expect("Broker preset: the host first, then the secret, and gate ssbroker", checks.brokerForm.focused === "cred-host" && checks.brokerForm.hidden
+  && checks.brokerForm.secret && checks.brokerForm.gate === "ssbroker", checks.brokerForm);
+await page.fill("#cred-host", "https://broker-admin.example.com");
+checks.brokerRefused = (await text("#cred-host-error"))[0];
+expect("Broker preset: an address in place of a host is refused next to its field", /not a host name in lowercase with no port/.test(checks.brokerRefused), checks.brokerRefused);
+await page.fill("#cred-host", "a.example.com b.example.com");
+await page.fill("#cred-secret", "browser-check-broker-secret");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#cred-host[aria-invalid=true]");
+expect("Broker preset: two hosts are refused before any tap", /^Name one host/.test((await text("#cred-host-error"))[0]) && await page.locator("#tap[open]").count() === 0, await text("#cred-host-error"));
+await page.fill("#cred-host", "broker-admin.example.com");
+checks.brokerRules = { allow: await page.inputValue("#cred-allow"), error: (await text("#cred-host-error"))[0] };
+expect("Broker preset: the host fills the ten admin rules", checks.brokerRules.error === "" && checks.brokerRules.allow.split("\n").length === 10
+  && checks.brokerRules.allow.split("\n").every((l) => / broker-admin\.example\.com\/v1\/admin\//.test(l)), checks.brokerRules);
+await capture("credential-ss-broker");
+const brokerId = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.click("#tap-approve");
+await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
+const brokerStored = await storedCredential(brokerId);
+expect("Broker preset: stored with gate ssbroker, a bearer token on its host alone", assigned("ss-broker").test(brokerId) && brokerStored && brokerStored.gate === "ssbroker"
+  && JSON.stringify(brokerStored.inject) === JSON.stringify([{ host: "broker-admin.example.com", scheme: "bearer" }])
+  && JSON.stringify(brokerStored.env) === JSON.stringify(["SS_BROKER_ADMIN_TOKEN"]), [brokerStored, await text("#error")]);
+await page.keyboard.press("Escape");
+await rowAction(credRow(brokerId), "Edit secret");
+await page.waitForSelector("#credential-form:not([hidden]) #host-fields:not([hidden])");
+checks.brokerReplace = { host: await page.inputValue("#cred-host"), focused: await page.evaluate(() => document.activeElement && document.activeElement.id) };
+expect("Broker preset: Replace keeps the Admin host field filled and focuses the secret", checks.brokerReplace.host === "broker-admin.example.com" && checks.brokerReplace.focused === "cred-secret", checks.brokerReplace);
+await page.keyboard.press("Escape");
+
+// ---- the preset cloudflare-r2: one account ID and the S3 key pair ----
+const R2_ACCOUNT = "0a".repeat(16);
+await page.click('#nav a[href="#credentials"]');
+await page.click("#credential-add");
+await page.fill("#credential-search", "r2");
+await page.waitForSelector("#credential-choices [data-choice=cloudflare-r2]");
+await page.click("#credential-choices [data-choice=cloudflare-r2]");
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Form = await page.evaluate(() => ({
+  focused: document.activeElement && document.activeElement.id,
+  hidden: ["template-fields", "host-fields", "cred-secret-field", "google-root-fields", "location-fields", "vault-fields", "cred-choice"].every((id) => document.getElementById(id).hidden),
+  pair: !document.getElementById("key-pair-fields").hidden,
+  gate: document.getElementById("cred-gate").textContent,
+}));
+expect("R2 preset: the account ID first, then the key pair, gate cloudflare, and no Cloudflare store choice", checks.r2Form.focused === "cred-account" && checks.r2Form.hidden
+  && checks.r2Form.pair && checks.r2Form.gate === "cloudflare", checks.r2Form);
+await page.fill("#cred-account", "not-an-account");
+checks.r2Refused = (await text("#cred-account-error"))[0];
+expect("R2 preset: a value that is no account ID is refused next to its field", /not a Cloudflare account ID/.test(checks.r2Refused), checks.r2Refused);
+await page.fill("#cred-account", R2_ACCOUNT);
+await back("#credential-dialog");
+await page.click('#credential-drafts button:has-text("Resume adding a credential")');
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Draft = await page.inputValue("#cred-account");
+expect("R2 preset: a resumed draft keeps the account ID", checks.r2Draft === R2_ACCOUNT, checks.r2Draft);
+await page.fill("#credential-form [name=key_id]", "1b".repeat(16));
+await page.fill("#credential-form [name=secret_key]", "2c".repeat(32));
+checks.r2Rules = (await page.inputValue("#cred-allow")).split("\n");
+expect("R2 preset: the account fills its three S3 hosts", JSON.stringify(checks.r2Rules)
+  === JSON.stringify(["", ".eu", ".fedramp"].map((j) => `* ${R2_ACCOUNT}${j}.r2.cloudflarestorage.com/**`)), checks.r2Rules);
+await capture("credential-cloudflare-r2");
+const r2Id = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.click("#tap-approve");
+await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
+const r2Stored = await storedCredential(r2Id);
+expect("R2 preset: stored with gate cloudflare, signing on the account's hosts alone", assigned("cloudflare-r2").test(r2Id) && r2Stored && r2Stored.gate === "cloudflare"
+  && r2Stored.inject.length === 3 && r2Stored.inject.every((i) => i.scheme === "sigv4" && i.host.startsWith(R2_ACCOUNT))
+  && JSON.stringify(r2Stored["env"]) === JSON.stringify(["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]), [r2Stored, await text("#error")]);
+await page.keyboard.press("Escape");
+await rowAction(credRow(r2Id), "Edit secret");
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Replace = {
+  account: await page.inputValue("#cred-account"),
+  focused: await page.evaluate(() => document.activeElement && document.activeElement.id),
+  choiceHidden: await page.evaluate(() => document.getElementById("cred-choice").hidden),
+};
+expect("R2 preset: Replace keeps the Account ID filled, focuses the key ID, and hides the store choice",
+  checks.r2Replace.account === R2_ACCOUNT && checks.r2Replace.focused === "cred-key-id" && checks.r2Replace.choiceHidden, checks.r2Replace);
+await page.keyboard.press("Escape");
+const r2Offer = await sendOffer("cloudflare-r2", `${"1b".repeat(16)}:${"2c".repeat(32)}`, { regions: [R2_ACCOUNT], for: [] });
+await openLink(`#offer=${r2Offer.id}`);
+await keyAt("ready");
+checks.r2Offer = await page.evaluate(() => ({
+  choiceHidden: document.getElementById("key-choice").hidden,
+  text: document.getElementById("key-main").textContent,
+}));
+expect("R2 preset: CLI offer shows Account ID and hides Cloudflare store choice",
+  checks.r2Offer.choiceHidden && checks.r2Offer.text.includes(R2_ACCOUNT), checks.r2Offer);
+await back("#key-view");
 
 // ---- the preset azure: the service principal's JSON field, Key Vault names ----
 const AZURE_CLIENT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -4302,7 +4874,7 @@ checks.mintAlerts.tapRow = await page.evaluate(() => [...document.querySelectorA
 checks.noCredentialsTap = await page.evaluate(() => [...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]).find(([k]) => k === "Credentials"));
 await page.click("#tap-approve");
 await page.waitForSelector("#minted:not([hidden])", { timeout: 15000 });
-await page.click("#minted fieldset.segmented label:has-text('Env file only') input");
+await page.waitForSelector(setupPre, { state: "attached", timeout: 10000 });
 const importToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-import");
 // The token list redraws after the flow, a little later than the minted token shows.
 checks.noCredentialsRow = (await settle(() => page.evaluate(() => [...document.querySelectorAll("#token-list > li")]
@@ -4310,7 +4882,7 @@ checks.noCredentialsRow = (await settle(() => page.evaluate(() => [...document.q
 expect("token.mint with no alerts: the tap signs none and the token holds [] (C179)", !checks.mintAlerts.tapRow && JSON.stringify(importToken?.alerts_s) === "[]", [checks.mintAlerts, importToken]);
 expect("token.mint with no credentials: the tap and the token row say what it reaches, and the token holds []", importToken && JSON.stringify(importToken.credentials) === "[]"
   && checks.noCredentialsTap?.[1] === "No credentials: scro key import and blind tunnels only" && checks.noCredentialsRow === "No credentials"
-  && !envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine"]').textContent)).some((l) => /^export GH_TOKEN=/.test(l)),
+  && !envBody(await page.evaluate(() => document.querySelector('#minted pre[aria-label="Setup command for the machine: Env file only"]').textContent)).some((l) => /^export GH_TOKEN=/.test(l)),
   [importToken, checks.noCredentialsTap, checks.noCredentialsRow, await text("#error")]);
 await page.click("#minted button:has-text('Done, hide the token')");
 await rowAction("#token-list li:has-text('laptop-import')", "Edit credentials");
@@ -4364,8 +4936,8 @@ await capture("credential-agents-tap");
 await page.check("#tap label.confirm input");
 await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
-// The browser sends a closed dialog's close event, which drops the draft from the view, with the next frame.
-await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+// The browser sends a closed dialog's close event asynchronously, which drops the draft from the view.
+await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).waitFor({ state: "detached", timeout: 5000 });
 checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf(),
   drafts: await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count() };
 expect("machines: one tap gives the credential to both tokens, and the notice says when they get its placeholder names",
@@ -4382,15 +4954,15 @@ await back("#info-dialog");
 // A token that changed since the page read it: the proxy process refuses the
 // whole change, and the dialog shows the token as it now is, with the ticks
 // kept.
-await page.route("https://broker.test/v1/tokens", async (route) => {
+await setRoute("https://broker.test/v1/tokens", async (route) => {
   const real = await vaultRead("/v1/tokens");
-  route.fulfill({ json: { tokens: real.tokens.map((t) => (t.agent_id === "laptop-aws" ? { ...t, stamp: "0".repeat(32) } : t)) }, headers: { "cache-control": "no-store" } });
+  await route.fulfill({ json: { tokens: real.tokens.map((t) => (t.agent_id === "laptop-aws" ? { ...t, stamp: "0".repeat(32) } : t)) }, headers: { "cache-control": "no-store" } });
 });
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(SHARED));
 await openAgents();
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 await tickAgent("laptop-aws");
 await tickAgent("laptop-codex");
 await page.click("#agents-form button[type=submit]");
@@ -4426,7 +4998,7 @@ expect("machines: the credential is back with the machines it had, and the audit
   && checks.agentsAudit.last.some((x) => /Credential machines changed.*github-octo · given to laptop-aws · taken from laptop-codex/.test(x)), [await usersOf(), checks.agentsAudit.last.slice(0, 4)]);
 // With token.set_credentials off, the pencil menu has no such item.
 const agentsOffBase = await vaultRead("/v1/status");
-await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
   json: { ...agentsOffBase, token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
@@ -4435,7 +5007,7 @@ await page.click(`${ghRow(SHARED)} details.row-menu > summary`);
 await page.waitForSelector(".row-menu-list button");
 checks.agentsOff = await text(".row-menu-list button");
 expect("machines: with token.set_credentials off, the pencil menu has no Machines that use it", checks.agentsOff.includes("Edit rules") && !checks.agentsOff.includes("Machines that use it"), checks.agentsOff);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await page.goto("about:blank");
 await page.goto("https://broker.test/#tokens");
 await page.waitForSelector("#token-list li");
@@ -4714,7 +5286,7 @@ expect("mint again: token.replace signs the old token's alerts, and the new toke
 await page.click("#minted button:has-text('Done, hide the token')");
 // A replace that fails revokes nothing: the proxy process's answer is stubbed as a refusal.
 const awsOld = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-aws");
-await page.route("https://broker.test/v1/actions", (route) => (/"kind":"token\.(mint|replace)"/.test(route.request().postData() || "")
+await setRoute("https://broker.test/v1/actions", (route) => (/"kind":"token\.(mint|replace)"/.test(route.request().postData() || "")
   ? route.fulfill({ status: 503, json: { error: "unavailable", message: "stubbed mint failure" } }) : route.continue()));
 await rowAction("#token-list > li:has(.item-title:has-text('laptop-aws'))", "New token like this");
 await page.waitForSelector("#token-dialog[open]");
@@ -4731,7 +5303,7 @@ checks.againFails = { error: (await text("#token-dialog .dialog-error p"))[0], t
   tokens: (await vaultRead("/v1/tokens")).tokens.filter((t) => t.agent_id === "laptop-aws").map((t) => t.id) };
 expect("mint again: a replace that fails opens no other tap and leaves the old token", /stubbed mint failure/i.test(checks.againFails.error || "") && checks.againFails.tap === 0
   && JSON.stringify(checks.againFails.tokens) === JSON.stringify([awsOld.id]), checks.againFails);
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 // Keep: a plain token.mint, and a line, not a button, says where to revoke the old token later.
 await page.check("#token-form input[name=again_old][value=keep]");
 await page.click("#token-form button[type=submit]");
@@ -4781,13 +5353,13 @@ await page.click("#minted button:has-text('Done, hide the token')");
     const path = new URL(route.request().url()).pathname;
     if (path === "/v1/tokens" && staleReads > 0) {
       staleReads--;
-      return safeFulfill(route, { status: 200, json: { tokens: stored.filter((t) => t.id !== codex.id) } });
+      return route.fulfill({ status: 200, json: { tokens: stored.filter((t) => t.id !== codex.id) } });
     }
-    if (path === "/v1/machine-offers") return safeFulfill(route, { status: 200, json: { offers } });
+    if (path === "/v1/machine-offers") return route.fulfill({ status: 200, json: { offers } });
     const body = route.request().postData() || "";
     if (path === "/v1/actions" && body.includes("token.replace")) {
       signedActions.push(JSON.parse(body));
-      return safeFulfill(route, { status: 503, json: { error: "unavailable", message: "stubbed enroll failure" } });
+      return route.fulfill({ status: 503, json: { error: "unavailable", message: "stubbed enroll failure" } });
     }
     return route.continue();
   };
@@ -4797,7 +5369,7 @@ await page.click("#minted button:has-text('Done, hide the token')");
     await page.waitForSelector("#token-dialog[open]");
     return { ...(await againForm()), note: (await text("#token-offer-note"))[0], cidrsShown: await visible("#token-cidrs"), whereShown: await visible("#token-where") };
   };
-  await page.route("**/v1/**", intercept);
+  await setRoute("**/v1/**", intercept);
   try {
     // The page's first read of the tokens misses the one the offer replaces.
     staleReads = 1;
@@ -4834,7 +5406,7 @@ await page.click("#minted button:has-text('Done, hide the token')");
       && /Token AAAAAAAAAAA is gone\. It was revoked or replaced\. Stop setup on the machine, then run it again without --replace\./.test(gone.note)
       && /nothing was enrolled/i.test(refused.error || "") && refused.taps === 0, [gone, refused]);
   } finally {
-    await page.unroute("**/v1/**", intercept);
+    await clearRoute("**/v1/**");
     await page.goto("about:blank");
     await page.goto("https://broker.test/#credentials");
     const dismissed = await page.evaluate(async (id) => (await fetch(`/v1/machine-offers/${id}`, { method: "DELETE" })).status, created);
@@ -4886,8 +5458,7 @@ const twin = awsTwins.find((t) => t.id !== awsOld.id);
 // stubTokens changes the token list this page reads.
 const stubTokens = async (edit) => {
   const real = await vaultRead("/v1/tokens");
-  await page.unroute("https://broker.test/v1/tokens");
-  await page.route("https://broker.test/v1/tokens", (route) => route.fulfill({ json: { tokens: real.tokens.map(edit) }, headers: { "cache-control": "no-store" } }));
+  await setRoute("https://broker.test/v1/tokens", (route) => route.fulfill({ json: { tokens: real.tokens.map(edit) }, headers: { "cache-control": "no-store" } }));
   await page.goto("about:blank");
   await page.goto("https://broker.test/#credentials");
   await page.waitForSelector(ghRow(awsId));
@@ -4919,7 +5490,7 @@ expect("machines: a long name wraps at 320 px", checks.twinLong.some((x) => x.na
 await capture("credential-agents-long-name");
 await back("#agents-dialog");
 await page.setViewportSize({ width: 1280, height: 900 });
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(awsId));
@@ -4942,7 +5513,7 @@ await tapApprove();
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
 checks.twinExpired = (await text("#notice"))[0];
 expect("machines: an expired token that gains it can use it once it is renewed", checks.twinExpired === `laptop-aws token ${twin.id} can use it once you renew its expired token.`, checks.twinExpired);
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 
 // ---- a token that outlives the window, and extending the window ----
 // The bootstrap's token lasts 24 h and the window 1 h, so the notice names the lock and that token's expiry.
@@ -4977,10 +5548,12 @@ await capture("token-menu");
   expect("row menu: open, its backdrop covers the cards' icons, the add button and the header", checks.menuCovers.every((c) => c === "row-menu-backdrop"), checks.menuCovers);
   // The backdrop spans the document, sized again on each resize: after the shots' resizes, the next frame,
   // and a scroll to the end of the page, it still covers the window's corners and the last card's icon.
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+  await nextPaint();
   checks.menuCoversScrolled = await page.evaluate(() => {
     scrollTo(0, document.documentElement.scrollHeight);
-    const { clientWidth: w, clientHeight: ht } = document.documentElement;
+    const doc = document.documentElement;
+    const w = Math.floor(Math.min(doc.clientWidth, doc.getBoundingClientRect().width));
+    const ht = doc.clientHeight;
     const icon = document.querySelector("#token-list > li.token-card:last-child .block-button").getBoundingClientRect();
     const at = [[1, 1], [w - 1, 1], [1, ht - 1], [w - 1, ht - 1], [icon.x + icon.width / 2, icon.y + icon.height / 2]];
     const hit = at.map(([x, y]) => document.elementFromPoint(x, y)?.className);
@@ -5237,6 +5810,108 @@ checks.lockedRenew.after = await href();
 expect("renew link: while the vault is locked it says to unlock, and the unlock opens the token's renew dial",
   checks.lockedRenew.href === "https://broker.test/#vault" && checks.lockedRenew.notice === "Unlock the vault, and Renew opens."
   && checks.lockedRenew.focused && checks.lockedRenew.after === "https://broker.test/#tokens", checks.lockedRenew);
+const lockForLink = async () => {
+  await openLink("#vault");
+  await page.click("#header-lock");
+  await tapApprove();
+  await page.waitForSelector("#unlock-card:not([hidden])", { timeout: 15000 });
+};
+// The unlock's tap is open when the page load's lists land: the link still opens, once, after the unlock.
+await lockForLink();
+let releaseTokens;
+const tokensHeld = new Promise((resolve) => { releaseTokens = resolve; });
+await setRoute("https://broker.test/v1/tokens", async (route) => { await tokensHeld; await route.fallback(); });
+await openLink("#mint=laptop-overlap&cidr=100.64.0.10/32&host=broker.test");
+await page.click("#header-unlock");
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+releaseTokens();
+await clearRoute("https://broker.test/v1/tokens");
+await page.waitForFunction(() => document.querySelectorAll("#token-list .token-card").length > 0);
+await tapApprove();
+const overlapped = await settle(() => page.evaluate(() => ({ agent: document.getElementById("token-agent").value, open: document.getElementById("token-dialog").open,
+  busy: document.body.classList.contains("busy"), hash: location.hash })), (x) => x.open && !x.busy);
+expect("mint request: an unlock that overlaps the page load's reads still opens the mint form with it",
+  overlapped.ok && overlapped.last.agent === "laptop-overlap" && overlapped.last.hash === "#tokens", overlapped.last);
+// A credential link waits for the unlock too.
+await lockForLink();
+await openLink("#credential=github-octo");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+const lockedCredential = (await text("#notice"))[0];
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await tapApprove();
+const credentialShown = await settle(() => page.evaluate(() => ({ dialog: document.querySelector("dialog[open]:not(#tap)")?.textContent.includes("github-octo") ?? false, hash: location.hash })), (x) => x.dialog);
+expect("credential link: while the vault is locked it says to unlock, and the unlock opens the credential",
+  lockedCredential === "Unlock the vault, and the credential opens." && credentialShown.ok && credentialShown.last.hash === "#credentials", [lockedCredential, credentialShown.last]);
+// When the read after an unlock with a waiting link fails, the banner says the page is not up to date, not that the unlock failed.
+await lockForLink();
+await openLink("#mint=laptop-stale&cidr=100.64.0.10/32&host=broker.test");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
+  status: 500,
+  json: { error: "internal", message: "status read failed" },
+  headers: { "cache-control": "no-store" },
+}));
+await tapApprove();
+await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
+const unlockStaleErr = (await text("#error p"))[0];
+await clearRoute("https://broker.test/v1/status");
+expect("link after unlock: a failed post-unlock read says Not up to date, not Not done",
+  unlockStaleErr.startsWith("Not up to date: "), unlockStaleErr);
+// A link opened in a page already open, by a hashchange and no load, does what it does at a load.
+const followLink = (fragment) => page.evaluate((f) => { location.hash = f; }, fragment);
+// linkInHistory says whether a link's fragment is left in any entry of the tab's history.
+const linkInHistory = async () => (await cdp.send("Page.getNavigationHistory")).entries.some((x) => /#(setup|mint|renew)=/.test(x.url));
+await openLink("#vault");
+await page.waitForFunction(() => !document.getElementById("vault").hidden);
+await page.evaluate(() => { window.sameDocument = true; });
+await followLink("#mint=laptop-open&cidr=100.64.0.11/32&host=broker.test");
+await page.waitForSelector("#token-dialog[open]", { timeout: 15000 });
+checks.openPageMint = { href: await href(), agent: await page.inputValue("#token-agent"), cidrs: await page.inputValue("#token-cidrs"), host: await page.inputValue("#token-host"),
+  note: await visible("#token-request-note"), left: await linkInHistory(), same: await page.evaluate(() => window.sameDocument === true) };
+expect("mint request: opened in a page already open, it opens the filled mint form, the fragment gone from the address bar and the history",
+  checks.openPageMint.href === "https://broker.test/#tokens" && checks.openPageMint.agent === "laptop-open" && checks.openPageMint.cidrs === "100.64.0.11/32"
+  && checks.openPageMint.host === "broker.test" && checks.openPageMint.note && !checks.openPageMint.left && checks.openPageMint.same, checks.openPageMint);
+// The page drew its token list before the token the renew link names was in it.
+await setRoute("https://broker.test/v1/tokens", async (route) => {
+  const list = await vaultRead("/v1/tokens");
+  await route.fulfill({ json: { ...list, tokens: list.tokens.filter((t) => t.id !== awsLinked.id) }, headers: { "cache-control": "no-store" } });
+});
+await openLink("#tokens");
+await page.waitForFunction(() => document.getElementById("tokens").textContent.includes("laptop-codex"));
+await clearRoute("https://broker.test/v1/tokens");
+await followLink(`#renew=${awsLinked.id}`);
+checks.openPageRenew = { focused: (await renewDialOpen()).ok, href: await href(), left: await linkInHistory(), error: await visible("#error"), said: await text("#error p"), rows: await page.locator(`#renew-${awsLinked.id}`).count() };
+expect("renew link: opened in a page already open, it reads the machines again and opens the token's renew dial, the fragment gone",
+  checks.openPageRenew.focused && checks.openPageRenew.href === "https://broker.test/#tokens" && !checks.openPageRenew.left && !checks.openPageRenew.error, checks.openPageRenew);
+// A link that arrives during a flow waits for it: the tap closes, the flow ends, then the link opens.
+await openLink("#mint=laptop-busy&cidr=100.64.0.12/32&host=broker.test");
+await page.waitForSelector("#token-dialog[open]", { timeout: 15000 });
+await page.click("#token-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.waitForFunction(() => history.state?.layer === 2);
+await followLink("#mint=laptop-next&cidr=100.64.0.13/32&host=broker.test");
+const nextMint = await settle(() => page.evaluate(() => ({ agent: document.getElementById("token-agent").value, open: document.getElementById("token-dialog").open,
+  tap: document.getElementById("tap").open, busy: document.body.classList.contains("busy"), layer: history.state?.layer ?? 0 })),
+(x) => x.agent === "laptop-next" && x.open && !x.tap && !x.busy && x.layer === 1);
+checks.openPageBusy = { ...nextMint.last, left: await linkInHistory() };
+expect("link: one that arrives during a passkey tap opens once the flow ends, and no history entry keeps its fragment", nextMint.ok && !checks.openPageBusy.left, checks.openPageBusy);
+checks.openPageRefused = [];
+for (const [fragment, said] of [["#mint=laptop-open&credentials=github-octo", "This link's request"], ["#renew=short", "This link's token id"], ["#setup=short", "This link's setup code"]]) {
+  await openLink("#vault");
+  await page.waitForFunction(() => !document.getElementById("vault").hidden);
+  await followLink(fragment);
+  await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
+  checks.openPageRefused.push({ said, href: await href(), error: (await text("#error p"))[0], open: await dialogOpen(), left: await linkInHistory() });
+}
+expect("link: a refused one opened in a page already open is named, opens nothing and leaves the address bar and the history",
+  checks.openPageRefused.every((x) => x.href === "https://broker.test/" && x.open === 0 && !x.left
+    && x.error.startsWith(`Not done: ${x.said} was refused, and nothing was filled: `)), checks.openPageRefused);
 // A setup link once the vault is set up is not used.
 await openLink("#setup=7WHQISYB6TIIA2B3C4D5E6F7GH");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
@@ -5247,7 +5922,7 @@ expect("setup link: once the vault is set up the page says so, fills nothing and
 
 // ---- the setup view, shown by a status that says setup is needed ----
 const setupBase = await vaultRead("/v1/status");
-await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
   json: { ...setupBase, vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
   headers: { "cache-control": "no-store" },
 }));
@@ -5271,13 +5946,22 @@ expect("setup: the info fold says a synced passkey opens the vault too, and the 
 expect("setup link: the code fills Setup code, the fragment is gone from the address bar and the history, no storage holds it, and the passkey name is next",
   checks.setupView.href === "https://broker.test/" && checks.setupView.code === "7WHQISYB6TIIA2B3C4D5E6F7GH" && checks.setupView.focus === "setup-name"
   && checks.setupView.stored.length === 0, checks.setupView);
+await openLink("");
+await page.waitForSelector("#setup:not([hidden])");
+const setupBefore = await page.inputValue("#setup-code");
+await followLink("#setup=7WHQISYB6TIIA2B3C4D5E6F7GH");
+const setupFilled = await settle(() => page.inputValue("#setup-code"), (code) => code !== "");
+checks.openPageSetup = { before: setupBefore, code: setupFilled.last, href: await href(), left: await linkInHistory(), focus: await page.evaluate(() => document.activeElement?.id) };
+expect("setup link: opened in a page already open, the code fills Setup code and the fragment is gone from the address bar and the history",
+  checks.openPageSetup.before === "" && checks.openPageSetup.code === "7WHQISYB6TIIA2B3C4D5E6F7GH" && checks.openPageSetup.href === "https://broker.test/"
+  && !checks.openPageSetup.left && checks.openPageSetup.focus === "setup-name", checks.openPageSetup);
 checks.setupHeadingRect = await page.evaluate(() => {
   const r = document.getElementById("setup-title").getBoundingClientRect();
   return { width: Math.round(r.width), height: Math.round(r.height) };
 });
 expect("V2: #setup-title is visible (not 1x1 sr-only clipped)", checks.setupHeadingRect.width > 10 && checks.setupHeadingRect.height > 10, checks.setupHeadingRect);
 await capture("vault-setup");
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- a form draft lasts 24 h ----
 const passkeyDraftAge = (ms) => page.evaluate((age) => localStorage.setItem("scro.draft.passkey",
@@ -5294,7 +5978,7 @@ expect("form draft: one saved 23 h 59 min ago is offered to resume, one saved 24
 // ---- a status whose state_seq went down, and a window cap below 24 h ----
 const stubStatus = async (edit) => {
   const base = await vaultRead("/v1/status");
-  return page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  return setRoute("https://broker.test/v1/status", (route) => route.fulfill({
     json: { ...base, ...edit },
     headers: { "cache-control": "no-store" },
   }));
@@ -5312,7 +5996,7 @@ await capture("state-rollback");
 await page.click("#state-warning button:has-text('I restored it on purpose')");
 checks.rollbackKept = { shown: await visible("#state-warning"), seen: await page.evaluate(() => localStorage.getItem("scro.state_seq")) };
 expect("state_seq: I restored it on purpose hides the warning and keeps the lower state as seen", !checks.rollbackKept.shown && checks.rollbackKept.seen === String(seenSeq - 1), checks.rollbackKept);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 // C154: with a cap below 24 h, unlock and Extend offer the quick choices below the cap and the cap, and start at the cap.
 await stubStatus({ max_window_s: 6 * 3600 });
 await openLink("#vault");
@@ -5329,7 +6013,7 @@ checks.cappedChipsAfterClick = await page.evaluate(() => ({
 expect("V7: 6 h cap chip survives clicking 1 h and radiogroup keeps aria-describedby",
   checks.cappedChipsAfterClick.values.includes("21600") && checks.cappedChipsAfterClick.described.includes("extend-duration-ends"), checks.cappedChipsAfterClick);
 await page.keyboard.press("Escape");
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- O2-a: Vault-local Text size in Settings sheet (Small keeps inputs >= 16px & targets px-floored >= 44px) ----
 await openLink("#vault");
@@ -5451,7 +6135,7 @@ const jobBlockRoute = async (route) => {
   jobBlockHandlers.add(pending);
   return pending.finally(() => jobBlockHandlers.delete(pending));
 };
-await page.route(jobBlockURL, jobBlockRoute);
+await setRoute(jobBlockURL, jobBlockRoute);
 await openLink("#cloud-jobs");
 await page.waitForSelector(trustRow);
 checks.jobBlock = { heights: [await cardHeights(trustRow)] };
@@ -5462,7 +6146,7 @@ await capture("block-dialog-runs");
 await page.click("#block-choices label:nth-of-type(2)");
 await page.click("#block-submit");
 checks.jobBlock.run = await settle(() => cardOf(trustRow), (c) => c.on);
-expect("cloud jobs: the lock icon blocks every run or one", JSON.stringify(checks.jobBlock.choices) === JSON.stringify(["Every run", "octo/hello release #12"])
+expect("cloud jobs: the lock icon blocks every run or one", JSON.stringify(checks.jobBlock.choices) === JSON.stringify(["Every run", "repo:octo/hello:ref:refs/heads/main · octo/hello release #12"])
   && checks.jobBlock.run.ok && checks.jobBlock.run.last.badge === "1 run blocked", checks.jobBlock);
 checks.jobBlock.heights.push(await cardHeights(trustRow));
 expect("cloud jobs: a block keeps the card's height", JSON.stringify(checks.jobBlock.heights[0]) === JSON.stringify(checks.jobBlock.heights[1]), checks.jobBlock.heights);
@@ -5568,7 +6252,7 @@ expect("cloud jobs: a late GET passes through the closing interceptor",
   lateJobRouteContinued && lateJobReply.ok && typeof lateJobReply.body === "string",
   { continued: lateJobRouteContinued, ok: lateJobReply.ok, error: lateJobReply.error });
 while (jobBlockHandlers.size > 0) await Promise.all(jobBlockHandlers);
-await page.unroute(jobBlockURL, jobBlockRoute);
+await clearRoute(jobBlockURL);
 await openLink("#audit");
 checks.blockAudit = await settle(() => text("#audit-list .audit-what"), (t) => t.includes("Block started") && t.includes("Block lifted"));
 expect("audit: a block's start and lift", checks.blockAudit.ok, checks.blockAudit.last);
@@ -5646,6 +6330,127 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   }
 }
 
+// ---- release, custom and delete requests (docs/design/credential-prompts.md §4, §5) ----
+{
+  const resultOf = async (ask) => (await agentJSON("/v1/credential-requests/result", { request_id: ask.body.request_id })).body;
+  const laptop = async () => (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-claude");
+  const setUV = (isUserVerified) => cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified });
+  const waiting = async () => {
+    await openLink("#credentials");
+    await page.waitForSelector("#keys-waiting:not([hidden]) li", { timeout: 15000 });
+    return text("#keys-waiting-list li");
+  };
+
+  // A release alone: rejected once, then signed. The old route changes nothing.
+  const releaseId = (await laptop()).credentials[0];
+  const old = await agentJSON("/v1/credential-releases", { names: [releaseId] });
+  expect("release: the route that took no tap refuses", old.status === 409 && old.body.error === "approval_required" && (await laptop()).credentials.includes(releaseId), old);
+  const releaseAsk = await agentJSON("/v1/credential-requests", { release: [releaseId] });
+  checks.releaseWaiting = await waiting();
+  expect("release: Waiting names the change", checks.releaseWaiting.some((t) => t.startsWith("laptop-claude asks to release a credential")), [releaseAsk, checks.releaseWaiting]);
+  await openLink(`#request=${releaseAsk.body.request_id}`);
+  await page.waitForSelector("#change-creds-view:not([hidden]) #cc-save:not([disabled])", { timeout: 15000 });
+  checks.releaseScreen = { button: (await text("#cc-save"))[0], legends: await text("#change-creds-main legend"), line: (await text("#cc-line"))[0], ticked: await page.locator("#change-creds-main fieldset input:checked").count() };
+  expect("release: the screen shows what goes, and its tap is the release alone", checks.releaseScreen.button === "Remove 1 with passkey"
+    && JSON.stringify(checks.releaseScreen.legends) === '["Remove"]' && checks.releaseScreen.ticked === 1 && /^laptop-claude stops using .+\. The vault keeps it\.$/.test(checks.releaseScreen.line), checks.releaseScreen);
+  await capture("release-request");
+  await page.click("#cc-reject");
+  await page.waitForSelector('#change-creds-view[data-state="rejected"] #cc-done');
+  await capture("release-rejected");
+  const releaseRejected = await resultOf(releaseAsk);
+  expect("release: a rejected one changes nothing and tells the agent", releaseRejected.rejected === true && releaseRejected.state === "decided" && (await laptop()).credentials.includes(releaseId), releaseRejected);
+  await page.click("#cc-done button[data-close]");
+  // The same ask reads the rejection and asks no one again, so the signed release names another credential.
+  const releaseSame = await agentJSON("/v1/credential-requests", { release: [releaseId] });
+  expect("release: the same ask again reads the rejection", releaseSame.status === 200 && releaseSame.body.request_id === releaseAsk.body.request_id, releaseSame);
+  const nextReleaseId = (await laptop()).credentials[1];
+  const releaseAgain = await agentJSON("/v1/credential-requests", { release: [nextReleaseId] });
+  await openLink(`#request=${releaseAgain.body.request_id}`);
+  await page.waitForSelector("#change-creds-view:not([hidden]) #cc-save:not([disabled])", { timeout: 15000 });
+  await page.click("#cc-save");
+  await page.waitForSelector('#change-creds-view[data-state="done"] #cc-done', { timeout: 15000 });
+  const released = await resultOf(releaseAgain);
+  expect("release: the tap takes it off the token", released.state === "decided" && released.matched === true && !(await laptop()).credentials.includes(nextReleaseId), released);
+  await page.click("#cc-done button[data-close]");
+
+  // A custom key: everything proposed is red, then a paste and a tap.
+  const custom = { hosts: ["api.browser-custom.example"], allow: [{ host: "api.browser-custom.example", methods: ["GET"], path: "/v1/**" }],
+    deny: [{ host: "api.browser-custom.example", methods: ["GET"], path: "/v1/secrets/**" }],
+    inject: [{ host: "api.browser-custom.example", scheme: "header", name: "x-api-key" }], label: "Browser custom" };
+  const askCustom = (more = {}) => agentJSON("/v1/credential-requests", { custom: { ...custom, ...more }, env: ["BROWSER_CUSTOM_API_KEY"] });
+  const customAsk = await askCustom({ label: "First try" });
+  checks.customWaiting = await waiting();
+  expect("custom: Waiting names the host", checks.customWaiting.some((t) => t.startsWith("laptop-claude asks for a custom key for api.browser-custom.example")), [customAsk, checks.customWaiting]);
+  await openLink(`#request=${customAsk.body.request_id}`);
+  await keyAt("waitingForKey");
+  checks.customScreen = { label: (await text("#key-main .agent-text-body"))[0], red: await text("#key-main .tap-danger .danger"), terms: await text("#key-main .tap-danger dt") };
+  expect("custom: the label is marked as the agent's, and hosts, rules, how the key is sent and names show in red before the paste field",
+    checks.customScreen.label === "First try" && ["api.browser-custom.example", "/v1/**", "/v1/secrets/**", "x-api-key", "BROWSER_CUSTOM_API_KEY"].every((want) => checks.customScreen.red.some((t) => t.includes(want)))
+    && (await visible("#key-paste")) && !(await page.locator("#key-store").count()), checks.customScreen);
+  await capture("custom-request");
+  await page.click("#key-request-reject");
+  await keyAt("rejected");
+  await capture("custom-rejected");
+  const customRejected = await resultOf(customAsk);
+  expect("custom: a rejected request tells the agent", customRejected.state === "rejected", customRejected);
+  await page.click("#key-done button[data-close]");
+  const customAgain = await askCustom();
+  await openLink(`#request=${customAgain.body.request_id}`);
+  await keyAt("waitingForKey");
+  await page.fill("#key-paste", "browser-custom-key-0000");
+  await page.click("#key-paste-use");
+  await keyAt("ready");
+  await page.waitForSelector("#key-widen");
+  checks.customStore = { label: await page.inputValue("#key-label"), disabled: await page.locator("#key-store").isDisabled(), reject: await visible("#key-actions #key-request-reject, .key-foot #key-request-reject") };
+  await capture("custom-store");
+  await page.check("#key-widen");
+  await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+  await page.click("#key-store");
+  await keyAt("done");
+  const customStored = await resultOf(customAgain);
+  expect("custom: the store tap waits for the red confirmation, keeps the proposed label, and answers the request",
+    checks.customStore.label === "Browser custom" && checks.customStore.disabled && checks.customStore.reject && customStored.state === "answered"
+    && JSON.stringify(customStored.env) === '["BROWSER_CUSTOM_API_KEY"]' && (await laptop()).credentials.includes(customStored.credential_id), [checks.customStore, customStored]);
+  await page.click('#key-done button:has-text("Done")');
+
+  // A delete request: the reason, the machines, cancel, reject, then the tap.
+  const doomed = customStored.credential_id;
+  const askDelete = (reason = "The test service was shut down") => agentJSON("/v1/credential-requests", { delete: doomed, reason });
+  // A cloud job that uses it too: the delete takes it from the job.
+  const trustsURL = "https://broker.test/v1/jwt-trusts";
+  const trusts = await vaultRead("/v1/jwt-trusts");
+  await setRoute(trustsURL, (route) => route.fulfill({ json: { ...trusts, jwt_trusts: [{ id: "nightly-job", agent_id: "nightly", credentials: [doomed] }] } }));
+  const deleteAsk = await askDelete();
+  checks.deleteWaiting = await waiting();
+  expect("delete: Waiting names the credential", checks.deleteWaiting.some((t) => t.startsWith(`laptop-claude asks to delete ${doomed}`)), [deleteAsk, checks.deleteWaiting]);
+  await openLink(`#request=${deleteAsk.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  checks.deleteTap = { rows: await text("#tap .facts-dl"), agent: await text("#tap .agent-text-body"), button: (await text("#tap-approve"))[0], red: await page.locator("#tap.deletes").count() };
+  expect("delete: the tap names the cloud jobs that lose it", /Cloud jobs\s*nightly-job drops it/.test(checks.deleteTap.rows[0]), checks.deleteTap);
+  await clearRoute(trustsURL);
+  expect("delete: the tap shows the reason as the agent's text, each machine that loses it, and a red button",
+    checks.deleteTap.agent.includes("The test service was shut down") && checks.deleteTap.rows[0].includes("laptop-claude") && checks.deleteTap.rows[0].includes(doomed)
+    && checks.deleteTap.button === "Delete with passkey" && checks.deleteTap.red === 1, checks.deleteTap);
+  await capture("delete-request");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#tap:not([open])", { state: "attached" });
+  expect("delete: leaving the tap keeps the request open", (await resultOf(deleteAsk)).state === "asked");
+  await openLink(`#request=${deleteAsk.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  await page.click("#tap-decline");
+  checks.deleteRejected = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Rejected.")));
+  const deleteRejected = await resultOf(deleteAsk);
+  expect("delete: Reject keeps the credential and tells the agent", checks.deleteRejected.ok && deleteRejected.state === "rejected" && (await laptop()).credentials.includes(doomed), deleteRejected);
+  const deleteAgain = await askDelete("Nothing calls the service any more");
+  await openLink(`#request=${deleteAgain.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  await setUV(true);
+  await tapApprove();
+  checks.deleted = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith(`Credential ${doomed} deleted.`)));
+  const deleteDone = await resultOf(deleteAgain);
+  expect("delete: the tap deletes it for every machine and answers the request", checks.deleted.ok && deleteDone.state === "answered" && !(await laptop()).credentials.includes(doomed), deleteDone);
+}
+
 // ---- a pending passkey change: the banner, Finish and Cancel (C289) ----
 const laptopId = "AAAAAAAAAAAAAAAAAAAAAA";
 const hoursFromNow = (h) => new Date(Date.now() + h * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -5681,14 +6486,14 @@ await offeredBy();
 await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
 await capture("security-change");
 // The cancel itself, stubbed so the stubbed change stays.
-await page.route("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) }));
+await setRoute("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) }));
 await page.click(`${addChangeEl} button:has-text('Cancel')`);
 await tapApprove();
 checks.addChange.cancelled = (await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Cancelled:")))).last;
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 // The audit record of the started add.
 const auditRoute = /^https:\/\/broker\.test\/v1\/audit\?/;
-await page.route(auditRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [
+await setRoute(auditRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [
   { kind: "security.start", time: hoursFromNow(-1), passkey_id: state.passkey.id, action: { kind: "passkey.add", credential_id: addChange.target, name: addedName } }] }) }));
 await openLink("#audit");
 await page.waitForSelector("#audit:not([hidden]) #audit-list li .agent-text", { timeout: 15000 });
@@ -5697,7 +6502,7 @@ checks.addChange.audit = await page.evaluate(() => {
   return { meta: li.querySelector(".meta[translate]").textContent, unchecked: [...li.querySelectorAll(".agent-text > p")].map((p) => p.textContent) };
 });
 await capture("audit-started-add");
-await page.unroute(auditRoute);
+await clearRoute(auditRoute);
 // Pagination: Show older appends older pages without duplicating records, stops at End of audit log, resets on view change, and fits 320px/390px light/dark.
 {
   const auditCalls = [];
@@ -5705,7 +6510,7 @@ await page.unroute(auditRoute);
   const r2 = mkRec(2, "vault.unlock", "p2");
   const r1 = mkRec(1, "vault.lock", "p1");
   const r0 = mkRec(0, "vault.setup", "");
-  await page.route(auditRoute, (route) => {
+  await setRoute(auditRoute, (route) => {
     const url = new URL(route.request().url());
     auditCalls.push(url.search);
     const fetchMode = url.searchParams.get("fetch");
@@ -5753,7 +6558,7 @@ await page.unroute(auditRoute);
   await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-status")?.textContent === "Showing 1 · End of audit log", null, { timeout: 15000 });
   await page.selectOption("#audit-view", "exclude");
   await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-more")?.hidden === false, null, { timeout: 15000 });
-  await page.unroute(auditRoute);
+  await clearRoute(auditRoute);
   expect("audit pagination: Show older loads older page, deduplicates, preserves newest-first order, shows End of audit log, resets on filter change, and fits 320px/390px",
     beforeMore.status === "Showing 2"
     && JSON.stringify(beforeMore.items) === JSON.stringify(["Vault unlocked", "Vault locked"])
@@ -5764,12 +6569,12 @@ await page.unroute(auditRoute);
     { beforeMore, afterMore, moreBoxPhone, overflow320, auditCalls });
 }
 // While the vault is locked, Cancel still works and Finish waits for an unlock (C-cancel-while-locked).
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await stubStatus({ vault: "locked", security_changes: [dueChange] });
 await openLink("#vault");
 await page.waitForSelector("#security-changes:not([hidden])", { timeout: 15000 });
 checks.lockedChange = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#security-changes .security-change button")].map((b) => [b.textContent, !b.disabled])));
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await openLink("#vault");
 expect("security change: while the vault is locked, Cancel works and Finish waits for an unlock",
   checks.lockedChange.Cancel === true && checks.lockedChange.Finish === false, checks.lockedChange);
@@ -5777,13 +6582,13 @@ expect("security change: the banner says who started removing which passkey; Fin
   checks.change.text.includes(`laptop started removing passkey ${state.name}`) && /Not you\? Cancel it\./.test(checks.change.text)
   && JSON.stringify(checks.change.finish) === JSON.stringify([laptopId]) && JSON.stringify(checks.change.cancel) === JSON.stringify([state.passkey.id]), checks.change);
 const nameNote = (note) => JSON.stringify([note, "scro checked this⟨U+202E⟩"]);
-expect("security change: a waiting add's banner, Cancel tap, notice and audit record show the name it adds only as text scro did not check",
+expect("security change: a waiting add's banner, Cancel tap, notice and audit record show the name it adds only as unverified text",
   checks.addChange.strong === `${state.name} started adding a passkey` && !/scro checked/.test(checks.addChange.own)
-  && JSON.stringify(checks.addChange.unchecked) === nameNote("Name scro did not check")
+  && JSON.stringify(checks.addChange.unchecked) === nameNote("Unverified name")
   && JSON.stringify(checks.addChange.tap.rows.slice(0, 2).map(([k]) => k)) === JSON.stringify(["Change", "Passkey name"])
-  && checks.addChange.tap.rows[0][1] === `${state.name} adding a passkey` && JSON.stringify(checks.addChange.tap.unchecked) === nameNote("Text scro did not check")
+  && checks.addChange.tap.rows[0][1] === `${state.name} adding a passkey` && JSON.stringify(checks.addChange.tap.unchecked) === nameNote("Unverified name")
   && checks.addChange.cancelled.some((t) => t === `Cancelled: ${state.name} adding a passkey.`)
-  && checks.addChange.audit.meta === `by ${state.name}` && JSON.stringify(checks.addChange.audit.unchecked) === nameNote("Name scro did not check"), checks.addChange);
+  && checks.addChange.audit.meta === `by ${state.name}` && JSON.stringify(checks.addChange.audit.unchecked) === nameNote("Unverified name"), checks.addChange);
 
 await openLink("#passkeys");
 const recoveryRow = page.locator("#passkey-list li").filter({ hasText: `id ${state.passkey.id.slice(0, 16)}` });
@@ -5838,7 +6643,7 @@ expect("ca.replace: replaces the proxy CA in place, updates /v1/status and /v1/c
 await page.keyboard.press("Escape");
 // CA command dialog: offers direct and forwarder refresh commands, and withholds the forwarder refresh command with a retry button when /v1/ca.pem fails, redirects, or returns malformed/mismatched certificate bytes.
 let caPemMode = "error";
-await page.route("**/v1/ca.pem", async (route) => {
+await setRoute("**/v1/ca.pem", async (route) => {
   if (caPemMode === "error") {
     await route.fulfill({ status: 500, contentType: "text/plain", body: "unavailable" });
     return;
@@ -5901,7 +6706,7 @@ expect("ca command: rejects malformed/mismatched PEM whose DER hash does not mat
 
 caPemMode = "ok";
 let tamperStatusSha = true;
-await page.route("**/v1/status", async (route) => {
+await setRoute("**/v1/status", async (route) => {
   if (!tamperStatusSha) {
     await route.continue();
     return;
@@ -5927,7 +6732,7 @@ expect("ca command: withholds copyable commands and any raw download when /v1/st
   && caCmdMismatchedStatus.hasRetryButton, caCmdMismatchedStatus);
 
 tamperStatusSha = false;
-await page.unroute("**/v1/status");
+await clearRoute("**/v1/status");
 await page.click("#setup-dialog-body button:has-text('Retry reading proxy CA')");
 await page.waitForSelector('#setup-dialog-body pre[aria-label="Command that refreshes the token forwarder CA"]', { timeout: 15000 });
 const caCmdRecovered = {
@@ -5967,7 +6772,7 @@ const caSectionRecovered = {
 expect("setup lines caSection: retry recovers both the direct CA command and the agent-scoped forwarder refresh command",
   caSectionRecovered.directCopyCount === 1
   && caSectionRecovered.forwarderCommand === `sudo scro setup forwarder --user NAME --refresh-ca ${caAfter.ca_sha256} --agent laptop-claude`, caSectionRecovered);
-await page.unroute("**/v1/ca.pem");
+await clearRoute("**/v1/ca.pem");
 await page.keyboard.press("Escape");
 
 // Stale-tab CA rotation across different OpenSSL subjects: the page's cached status still holds caAfter.ca_hash,
@@ -5989,8 +6794,8 @@ await page.keyboard.press("Escape");
     /^[0-9a-f]{8}$/.test(rotatedHash) && rotatedHash !== caAfter.ca_hash && rotatedSha !== caAfter.ca_sha256,
     { rotatedHash, cachedHash: caAfter.ca_hash, rotatedSha, cachedSha: caAfter.ca_sha256 });
 
-  await page.route("**/v1/ca.pem", (route) => route.fulfill({ status: 200, contentType: "application/x-pem-file", body: rotatedPem }));
-  await page.route("**/v1/status", (route) => route.fulfill({
+  await setRoute("**/v1/ca.pem", (route) => route.fulfill({ status: 200, contentType: "application/x-pem-file", body: rotatedPem }));
+  await setRoute("**/v1/status", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
     body: JSON.stringify({ ...caAfter, ca_sha256: rotatedSha, ca_hash: rotatedHash }),
@@ -6029,8 +6834,8 @@ await page.keyboard.press("Escape");
     { staleSectionDirect, staleSectionForwarder, rotatedHash, cachedHash: caAfter.ca_hash });
   await page.keyboard.press("Escape");
 
-  await page.unroute("**/v1/ca.pem");
-  await page.unroute("**/v1/status");
+  await clearRoute("**/v1/ca.pem");
+  await clearRoute("**/v1/status");
 }
 await page.click('#nav a[href="#vault"]');
 
@@ -6364,10 +7169,10 @@ await page.click('#nav a[href="#vault"]');
     diagnostics: {},
   };
   const enabledStatus = { ...(await vaultRead("/v1/status")), breach_canaries_enabled: true };
-  await page.route("**/v1/status", (route) =>
+  await setRoute("**/v1/status", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(enabledStatus) }),
   );
-  await page.route("**/v1/canaries", (route) =>
+  await setRoute("**/v1/canaries", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canaryFixture) }),
   );
   await page.goto("about:blank");
@@ -6395,8 +7200,8 @@ await page.click('#nav a[href="#vault"]');
   const reflowPolicy = await checkNoHorizontalOverflow(page);
   expect("canary policy sheet has zero overflow at 320px", reflowPolicy.ok, reflowPolicy);
   await back("#canary-policy-dialog");
-  await page.unroute("**/v1/canaries");
-  await page.unroute("**/v1/status");
+  await clearRoute("**/v1/canaries");
+  await clearRoute("**/v1/status");
 }
 
 // ---- mobile overflow, touch-target and axe regression checks (390x844 and 320x640) ----
@@ -6473,6 +7278,18 @@ await page.click('#nav a[href="#vault"]');
   await page.waitForSelector('button[data-fold-for="ceremony-signed"]', { timeout: 15000 });
   await checkMobile("ceremony-bundle-activate");
 
+  // An agent's request to remove a template: the reason and what ends show before the button, and one tap removes it.
+  await open("#bundle-remove=bdr_CCCCCCCCCCCCCCCCCCCCCC");
+  await page.waitForSelector("#bundle-remove-title", { timeout: 15000 });
+  await checkMobile("ceremony-bundle-remove");
+  await capture("ceremony-bundle-remove");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#ceremony-approve");
+  await page.waitForSelector("#ceremony-done, #ceremony-error:not([hidden])", { timeout: 30000 });
+  checks.bundleRemoved = { done: await text("#ceremony-done"), error: await visible("#ceremony-error") ? await text("#ceremony-error") : null };
+  expect("bundle removal: one tap removes the template and says what ended", /Removed template \S+ v\d+ and ended 1 active bundle\./.test(checks.bundleRemoved.done ?? ""), checks.bundleRemoved);
+  await capture("ceremony-bundle-remove-done");
+
   // F4: Tab bar links (incl. Vault) keep >=44px touch target width at 320px when icons hide.
   await page.goto("about:blank");
   await page.goto("https://broker.test/#vault");
@@ -6481,7 +7298,7 @@ await page.click('#nav a[href="#vault"]');
 
   // PG named-ops Vault #approval= (3-slot .lead-box, collapsed More fields & Arguments, Approve above fold on 390x844).
   const pgRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
-  await page.route(pgRecordURL, (route) => route.fulfill({
+  await setRoute(pgRecordURL, (route) => route.fulfill({
     json: {
       gate: "pg",
       agent_id: "laptop-claude",
@@ -6517,13 +7334,13 @@ await page.click('#nav a[href="#vault"]');
     }
     await checkMobile("ceremony-pg-approval");
   } finally {
-    await page.unroute(pgRecordURL);
+    await clearRoute(pgRecordURL);
   }
 
   // PG named-ops Vault #pg-target=<offer_id> enrollment dialog (8-digit code, Tier-1 private-endpoint warning, Enroll button).
   const pgOfferId = "pgOffer0123456789abcdA";
-  await page.route(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
-    safeFulfill(route, {
+  await setRoute(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
+    route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
@@ -6575,7 +7392,7 @@ await page.click('#nav a[href="#vault"]');
     }
   }
   await checkMobile("ceremony-pg-target");
-  await page.unroute(`**/v1/pg-target-offers/${pgOfferId}`);
+  await clearRoute(`**/v1/pg-target-offers/${pgOfferId}`);
   await page.keyboard.press("Escape");
 }
 
@@ -6584,11 +7401,47 @@ await page.click('#nav a[href="#vault"]');
   const stagedMsg = "gate upstream absent or failed R21 staged admission";
   const waitPage = await context.newPage();
   try {
+    // C-brand-loaders: a hand-off that still reads shows its wait, whose motion under reduced motion is a pulse alone.
+    let releaseReads;
+    const readsReleased = new Promise((resolve) => { releaseReads = resolve; });
+    await setTargetRoute(waitPage, "**/v1/**", async (route) => {
+      await readsReleased;
+      await route.continue();
+    });
+    await waitPage.setViewportSize({ width: 390, height: 844 });
+    await waitPage.goto("https://broker.test/#approval=apr_once000000000000");
+    await waitPage.waitForSelector("#ceremony-main .wait-page .loader");
+    for (const reducedMotion of ["reduce", "no-preference"]) {
+      await waitPage.emulateMedia({ reducedMotion });
+      const motion = await waitPage.evaluate(() => {
+        const el = document.querySelector("#ceremony-main .loader");
+        return { kind: el.dataset.kind, hidden: el.getAttribute("aria-hidden"), names: el.getAnimations({ subtree: true }).map((a) => a.animationName) };
+      });
+      expect(`C-brand-loaders: the hand-off's wait moves as its kind says, ${reducedMotion}`,
+        motion.hidden === "true" && (reducedMotion === "reduce" ? motion.names.join() === "loader-pulse" : motion.names.some((n) => n.startsWith(`loader-${motion.kind}`))),
+        motion);
+      if (keepShots) for (const colorScheme of ["light", "dark"]) {
+        await waitPage.emulateMedia({ colorScheme, reducedMotion });
+        await waitPage.evaluate(() => Promise.all(document.querySelector("#ceremony-main .loader").getAnimations().map((a) => a.finished)).then(() => undefined));
+        await waitPage.screenshot({ path: `${out}/ceremony-reading-phone-${colorScheme}-${reducedMotion}.png` });
+      }
+    }
+    await waitPage.setViewportSize({ width: 1280, height: 900 });
+    const centers = await waitPage.evaluate(() => [".loader", ""].map((s) => {
+      const box = document.querySelector(`#ceremony-main ${s}`).getBoundingClientRect();
+      return Math.round(box.left + box.width / 2);
+    }));
+    expect("C-brand-loaders: on a desktop the loader stands in the middle of its view", Math.abs(centers[0] - centers[1]) <= 1, centers);
+    if (keepShots) await waitPage.screenshot({ path: `${out}/ceremony-reading-desktop.png` });
+    await waitPage.setViewportSize({ width: 390, height: 844 });
+    releaseReads();
+    await clearTargetRoute(waitPage, "**/v1/**");
+    await waitPage.goto("about:blank");
     let attempts = 0;
-    await waitPage.route("**/v1/passkey-offers", (route) => {
+    await setTargetRoute(waitPage, "**/v1/passkey-offers", (route) => {
       attempts += 1;
       if (attempts <= 2) {
-        return safeFulfill(route, {
+        return route.fulfill({
           status: 503,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
@@ -6597,7 +7450,11 @@ await page.click('#nav a[href="#vault"]');
       return route.continue();
     });
     await waitPage.goto("https://broker.test/#vault");
-    await waitPage.waitForSelector("#startup-wait:not([hidden])", { timeout: 10000 });
+    await waitPage.waitForSelector("#startup-wait:not([hidden]) .loader", { timeout: 10000 });
+    if (keepShots) {
+      await waitPage.evaluate(() => Promise.all(document.querySelector("#startup-wait .loader").getAnimations().map((a) => a.finished)).then(() => undefined));
+      await waitPage.screenshot({ path: `${out}/startup-wait.png` });
+    }
     const waitInfo = await waitPage.evaluate(() => {
       const el = document.querySelector("#startup-wait");
       const err = document.querySelector("#error");
@@ -6623,6 +7480,7 @@ await page.click('#nav a[href="#vault"]');
       attempts >= 3 && recovered.errorHidden && /Credentials/.test(recovered.overviewText),
       { attempts, ...recovered });
   } finally {
+    await clearAllTargetRoutes(waitPage);
     await waitPage.close();
   }
 
@@ -6633,7 +7491,7 @@ await page.click('#nav a[href="#vault"]');
     let attempts = 0;
     let resolveNextAttempt = null;
     await retryPage.clock.install();
-    await retryPage.route("**/v1/passkey-offers", (route) => {
+    await setTargetRoute(retryPage, "**/v1/passkey-offers", (route) => {
       attempts += 1;
       if (resolveNextAttempt) {
         const done = resolveNextAttempt;
@@ -6641,7 +7499,7 @@ await page.click('#nav a[href="#vault"]');
         done();
       }
       if (blockOffers) {
-        return safeFulfill(route, {
+        return route.fulfill({
           status: 503,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
@@ -6685,6 +7543,7 @@ await page.click('#nav a[href="#vault"]');
     await retryPage.waitForSelector("#overview li", { timeout: 10000 });
     expect("startup wait exhausted: Retry recovers cleanly", /Credentials/.test(await retryPage.textContent("#overview") || ""), attempts);
   } finally {
+    await clearAllTargetRoutes(retryPage);
     await retryPage.close();
   }
 
@@ -6696,9 +7555,9 @@ await page.click('#nav a[href="#vault"]');
     const denyPage = await context.newPage();
     try {
       let hits = 0;
-      await denyPage.route("**/v1/passkey-offers", (route) => {
+      await setTargetRoute(denyPage, "**/v1/passkey-offers", (route) => {
         hits += 1;
-        return safeFulfill(route, {
+        return route.fulfill({
           status: statusCode,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message }),
@@ -6713,6 +7572,7 @@ await page.click('#nav a[href="#vault"]');
       }));
       expect(`startup wait skips retry on ${label}`, hits === 1 && state.waitHidden && !state.hasRetry, { hits, ...state });
     } finally {
+      await clearAllTargetRoutes(denyPage);
       await denyPage.close();
     }
   }
@@ -6739,16 +7599,16 @@ await page.click('#nav a[href="#vault"]');
     const p = await context.newPage();
     const net = { down: new Set(down), hits: {}, dismissed: false };
     if (clock) await p.clock.install();
-    await p.route("**/v1/**", (route) => {
+    await setTargetRoute(p, "**/v1/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       net.hits[path] = (net.hits[path] || 0) + 1;
       if (route.request().method() === "DELETE") {
         net.dismissed = dismiss.status === 200;
-        return safeFulfill(route, dismiss);
+        return route.fulfill(dismiss);
       }
-      if (net.down.has(path)) return safeFulfill(route, blocked);
+      if (net.down.has(path)) return route.fulfill(blocked);
       if (path === "/v1/machine-offers") {
-        return safeFulfill(route, { status: 200, contentType: "application/json", body: JSON.stringify({ offers: net.dismissed ? [] : [waitingMachine] }) });
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ offers: net.dismissed ? [] : [waitingMachine] }) });
       }
       return route.continue();
     });
@@ -6814,6 +7674,7 @@ await page.click('#nav a[href="#vault"]');
         recovered && /^Not done: /.test(after.error || "") && after.wait === null && !startupWords.test(after.error), { recovered, ...after });
       await bothSizes(p, "startup-action-recovered");
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6835,6 +7696,7 @@ await page.click('#nav a[href="#vault"]');
         /^No answer: .*may be stored: check before you try again/.test(dropped.error || "") && buttons === 0, { ...dropped, buttons });
       await bothSizes(p, "action-dropped-after-send");
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6853,6 +7715,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => p.locator("#audit-list > li").count(), (n) => n > 0);
       expect("startup wait: the late read's retry fills the page", ok, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6872,6 +7735,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.error === null && b.wait === null);
       expect("startup wait: Retry on a loaded page refreshes it and clears the message", ok, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6902,6 +7766,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => boxes(p), (b) => b.machines > 0);
       expect("startup wait: the page loads and the unrelated error stays", ok && /already answered/.test(last.error || "") && last.wait === null, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6909,11 +7774,11 @@ await page.click('#nav a[href="#vault"]');
   // A retry whose status read a newer one overtakes still ends the wait.
   {
     const { p, net } = await startupPage(["/v1/credentials"], { clock: true });
+    let release = null;
     try {
       await p.waitForSelector("#startup-wait:not([hidden])");
       net.down.clear();
-      let release = null;
-      await p.route("**/v1/status", async (route) => {
+      await setTargetRoute(p, "**/v1/status", async (route) => {
         if (release) return route.fallback();
         await new Promise((resolve) => { release = resolve; });
         return route.fallback();
@@ -6934,6 +7799,8 @@ await page.click('#nav a[href="#vault"]');
       expect("startup wait: a retry overtaken by a newer status read is tried again", held.ok && after.machines > 0 && after.wait === null && after.error === null, after);
       await bothSizes(p, "startup-overtaken");
     } finally {
+      release?.();
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6941,11 +7808,11 @@ await page.click('#nav a[href="#vault"]');
   // The same, for the read that the person's Retry starts.
   {
     const { p, net } = await startupPage(["/v1/audit"], { clock: true });
+    let release = null;
     try {
       await p.waitForSelector("#token-list > li");
       await retries(p, async () => (await boxes(p)).error !== null);
-      let release = null;
-      await p.route("**/v1/status", async (route) => {
+      await setTargetRoute(p, "**/v1/status", async (route) => {
         if (release) return route.fallback();
         await new Promise((resolve) => { release = resolve; });
         return route.fallback();
@@ -6963,6 +7830,8 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.wait === null);
       expect("startup wait: a Retry overtaken by a newer status read is tried again", held.ok && ok, last);
     } finally {
+      release?.();
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -6990,6 +7859,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => boxes(p), (b) => b.error === null && b.wait === null);
       expect("startup wait: after the last retry its Retry refreshes and never repeats the action", /^Not up to date: /.test(spent.error || "") && ok && deletes === 1, { spent, last, deletes });
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7002,10 +7872,10 @@ await page.click('#nav a[href="#vault"]');
     await page.waitForSelector("#read-needed:not([hidden])");
     let refusing = true;
     let refusals = 0;
-    await page.route("**/v1/credentials", (route) => {
+    await setRoute("**/v1/credentials", (route) => {
       if (!refusing) return route.fallback();
       refusals += 1;
-      return safeFulfill(route, blocked);
+      return route.fulfill(blocked);
     });
     await page.click("#read-button");
     await page.waitForSelector("#tap[open]");
@@ -7017,7 +7887,7 @@ await page.click('#nav a[href="#vault"]');
     refusing = false;
     const { ok, last } = await settle(() => page.evaluate(() => ({ rows: document.querySelectorAll("#credential-list > li").length, view: document.getElementById("credentials").checkVisibility(), hash: location.hash, unread: document.body.classList.contains("unread"), wait: !document.getElementById("startup-wait").hidden })), (v) => v.rows > 0 && !v.wait, 15000);
     expect("startup wait: the lists load once the signed action's refresh works", ok, last);
-    await page.unroute("**/v1/credentials");
+    await clearRoute("**/v1/credentials");
   }
 }
 
@@ -7030,9 +7900,9 @@ await page.click('#nav a[href="#vault"]');
   const intercept = async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return safeFulfill(route, reply({}));
-    if (path === "/v1/canaries") return safeFulfill(route, reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
-    if (path === "/v1/status") return safeFulfill(route, reply({ ...status, breach_canaries_enabled: true }));
+    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return route.fulfill(reply({}));
+    if (path === "/v1/canaries") return route.fulfill(reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
+    if (path === "/v1/status") return route.fulfill(reply({ ...status, breach_canaries_enabled: true }));
     return route.continue();
   };
   const outcome = async () => {
@@ -7040,7 +7910,7 @@ await page.click('#nav a[href="#vault"]');
     await settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
     return page.evaluate(() => ({ notice: document.getElementById("notice").textContent, error: document.getElementById("error").hidden ? null : document.getElementById("error").textContent }));
   };
-  await page.route("**/v1/**", intercept);
+  await setRoute("**/v1/**", intercept);
   try {
     await page.goto("about:blank");
     await page.goto("https://broker.test/#tokens");
@@ -7061,7 +7931,7 @@ await page.click('#nav a[href="#vault"]');
     expect("breach detection: a saved policy reads as done", saved.error === null && /breach detection set to/.test(saved.notice), saved);
     await page.waitForLoadState("networkidle");
   } finally {
-    await page.unroute("**/v1/**", intercept);
+    await clearRoute("**/v1/**");
   }
 }
 
@@ -7101,7 +7971,7 @@ await page.click('#nav a[href="#vault"]');
         sent += 1;
         if (answer === null) return route.abort();
         if (answer.status === 200) removed = true;
-        return safeFulfill(route, answer);
+        return route.fulfill(answer);
       }
       if (req.method() !== "GET") return route.continue();
       let reply = null;
@@ -7110,7 +7980,7 @@ await page.click('#nav a[href="#vault"]');
         reply = json({ ...real, [k.list]: [...items, ...names.slice(removed ? 1 : 0).map((n) => k.like(items[0] || {}, n))] });
       }
       if (holding) await new Promise((go) => held.push({ path, go }));
-      return reply ? safeFulfill(route, reply) : route.fallback();
+      return reply ? route.fulfill(reply) : route.fallback();
     };
     const state = () => page.evaluate(({ rows, count, gone }) => {
       const list = document.querySelector(rows);
@@ -7133,7 +8003,7 @@ await page.click('#nav a[href="#vault"]');
       await page.waitForSelector("#tap:not([open])", { state: "attached" });
     };
     const idle = () => settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
-    await page.route("**/v1/**", intercept);
+    await setRoute("**/v1/**", intercept);
     try {
       await page.goto("about:blank");
       await page.goto(`https://broker.test/${k.hash}`);
@@ -7185,7 +8055,7 @@ await page.click('#nav a[href="#vault"]');
       expect(`remove: an older read never brings the ${k.what} back, and the focus stays`, older.ok && !later.listed && !later.cameBack && later.focus.includes(names[1]), later);
     } finally {
       release();
-      await page.unroute("**/v1/**", intercept);
+      await clearRoute("**/v1/**");
     }
   }
 }

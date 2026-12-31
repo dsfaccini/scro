@@ -16,7 +16,7 @@ var (
 	// NeverFetch are the operations a fetch never names, as
 	// {service model}:{Operation}, sorted: every operation of the gate's
 	// data-read and minting rows and the reads whose output holds a secret
-	// member, at botocore 1.44.15, the gate's pin. The gate's model script
+	// member, at botocore 1.45.8, the gate's pin. The gate's model script
 	// writes them to docs/testdata/aws_floor.json, and TestNeverFetchFile pins
 	// this list to that file.
 	NeverFetch = []string{
@@ -64,11 +64,13 @@ var (
 		"sts:AssumeRoleWithSAML",
 		"sts:AssumeRoleWithWebIdentity",
 		"sts:AssumeRoot",
+		"sts:GetCertificate",
 		"sts:GetDelegatedAccessToken",
 		"sts:GetFederationToken",
 		"sts:GetScopedCredentials",
 		"sts:GetSessionToken",
 		"sts:GetWebIdentityToken",
+		"sts:IssueWorkloadIdentityContext",
 	}
 	// FetchSubresources are the S3 subresources a fetch GET may name: the
 	// bucket configuration reads GET /{Bucket}?{key}, sorted. torrent, for

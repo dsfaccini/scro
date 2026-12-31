@@ -181,8 +181,8 @@ cited as R§) shaped this revision; each section names the findings it takes.
   `/accounts/…` twin, 133 also a `/zones/…` one: 271 twins (R§13, verified).
   The generator drops the 138.
 - **Out of scope:**
-  - The R2 S3 API (`{account}.r2.cloudflarestorage.com`, SigV4 with R2
-    keys). It can join later as a row of the sigv4 host table.
+  - Every operation of the R2 S3 API but the five that upload one object
+    (§7.8).
   - AI Gateway (`gateway.ai.cloudflare.com`).
   - Tail, live-tail and DevTools WebSockets: the proxy process carries no
     WebSocket for a credential with a gate, nor on `api.cloudflare.com`
@@ -223,7 +223,7 @@ cited as R§) shaped this revision; each section names the findings it takes.
   request is refused; one match is the candidate whatever the request
   carries (C93). So the gate always sees one candidate, and a token that
   holds a gated and an ungated Cloudflare credential still reaches each
-  (`proxy/internal/proxy` `match`, `pickPlaceholder`). Built (step 1);
+  (`proxy/internal/proxy` `match`, `byPlaceholder`). Built (step 1);
   `TestCloudflareGatedBesideUngated` drives a credential of the preset and
   one stored before the gate through one token (step 3).
   `chooseCredential` takes the one candidate and denies a call with
@@ -476,6 +476,72 @@ two operations are not available through scro.
   matches the escaped path, with no percent-encoding in the account or the
   bucket.
 
+### 7.8 The R2 S3 host
+
+`api.cloudflare.com` takes an R2 object only as one request, and the proxy
+process holds at most 64 MiB of a body. A larger object goes through R2's S3
+API, `{account}.r2.cloudflarestorage.com`, or its `eu` or `fedramp`
+jurisdiction's host (C-r2-s3-uploads, issue #156).
+
+**Custody.** The preset `cloudflare-r2` holds the S3 key pair of an R2 API
+token, for one account, as `{access key id}:{secret access key}`, 32 and 64
+lowercase hex digits. It carries the gate `cloudflare` and signs with `sigv4`,
+the region `auto` and the service `s3` (`internal/sigv4` `LookupR2`). The hosts
+are not on the sigv4 host table, so the AWS gate, the mint guard and the
+read-through fetch never apply to them. The agent holds a placeholder in
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`; whatever key signed the agent's
+request, the proxy process drops that signature and signs with the vaulted
+pair. It refuses the R2 key headers of §7.6 here too, query authentication,
+`aws-chunked` framing, and any `x-amz-*` header outside
+`proxy/docs/testdata/r2_headers.json`, which the gate's list must equal.
+
+**Operations.** The gate classifies five requests, path style, by method and
+query, and refuses every other one, object reads, lists, copies and deletes
+among them:
+
+| S3 operation | Request | Action |
+|---|---|---|
+| `PutObject` | `PUT /{bucket}/{key}` | `r2.object_create` |
+| `CreateMultipartUpload` | `POST …?uploads` | `r2.upload_start` |
+| `UploadPart` | `PUT …?partNumber=N&uploadId=…` | `r2.upload_part` |
+| `CompleteMultipartUpload` | `POST …?uploadId=…` | `r2.object_create` |
+| `AbortMultipartUpload` | `DELETE …?uploadId=…` | `r2.upload_abort` |
+
+- **Create-only.** `PutObject` and `CompleteMultipartUpload` need
+  `If-None-Match: *`, so R2 answers `412` where the key holds an object. No
+  request on this host replaces or deletes one.
+- **Bound to one upload.** The signed intent names the account, the bucket
+  with its jurisdiction, the object key and the upload id. A grant exists only
+  for `r2.upload_part`, at the width `exact`: any part of that upload id,
+  1 h and 1,000 uses. No grant reaches another upload, object or bucket.
+- **Streamed bodies.** A `PutObject` or `UploadPart` with a `Content-Length`
+  and its body's SHA-256, in `x-amz-content-sha256` or
+  `x-amz-checksum-sha256`, streams: the proxy process asks the gate before it
+  reads the body and holds none of it, so the 64 MiB limit and the body budget
+  do not apply. It signs the declared digest, hashes the bytes as they pass,
+  and withholds the last of them unless they match, so R2 gets a request
+  shorter than its `Content-Length` and stores nothing. The agent gets `400`.
+- **Buffered bodies.** With no digest (`UNSIGNED-PAYLOAD`) the body is held and hashed as any other, up to 64 MiB; a larger one
+  gets `413`, which says how to send the digest. The preset's setup lines set
+  `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: without it the AWS clients
+  frame the body as `aws-chunked`.
+- **What the approval shows.** The object, the upload id, the part's number,
+  and the digest of a streamed body. A digest is public information about a
+  body, which elsewhere the gate keeps only as an HMAC; here the request
+  record's HMAC covers no body, so the signed intent names the digest the
+  proxy process enforces.
+- **What scro does not check.** The parts list a completion names, and the
+  whole object's size and digest: each part's bytes are checked, and the
+  completion has its own approval.
+- **Refusals** on this host, the gate's and the proxy process's, are S3's
+  error XML in the AWS shape, with the codes `AccessDenied`,
+  `ScroApprovalPending` and, for the proxy process's own `5xx`,
+  `ServiceUnavailable` (`proxy/docs/formats.md` "Deny shapes").
+
+Tests, not a TLA+ model, cover this: the digest check reads one request's
+bytes in order, and which upload a request may act on is a field comparison.
+No property depends on the order of several requests.
+
 ## 8. The gate
 
 ### 8.1 Model data
@@ -620,7 +686,7 @@ As A§3 "Parser spec", R§5:
   JSON body.
 - **Zone settings:** the single-setting `PATCH` reads `{setting_id}` from
   the path, and the bulk `PATCH /zones/{zone_id}/settings` reads each
-  `[{id, value}]` item. Each id picks its row: `ssl`, `security_level`,
+  `{items: [{id, value}]}` item. Each id picks its row: `ssl`, `security_level`,
   `min_tls_version`, `always_use_https`, `waf` and the other protections
   `security.write`, the rest `zone.settings_write`. A bulk `PATCH` gives one
   action per item. An id on neither list (`cloudflareSecuritySettings`,
@@ -641,7 +707,33 @@ As A§3 "Parser spec", R§5:
   action per request, with the key count and the first ten keys, since
   Wrangler sends 1000 keys per request (`BATCH_KEY_MAX`, verified).
 - **GraphQL:** the document's operation types; a `mutation` or a
-  `subscription` is `Unclassified`.
+  `subscription` is `Unclassified`, and a non-null non-string
+  `operationName` or non-null non-object `variables` is refused as
+  `bad-value`. The executed query operation's
+  `accounts(filter: { accountTag | accountTag_in })` and
+  `zones(filter: { zoneTag | zoneTag_in })` selections (at root or under
+  `viewer`, through named and inline fragments, walking all selections even
+  when annotated with `@skip`/`@include`) resolve statically from string
+  literals, `variables`, and declared defaults against canonical lowercase
+  32-hex IDs (`/^[0-9a-f]{32}$/`). Direct selections under `accounts` and
+  `zones` are walked too (expanding fragments per level across `root`,
+  `viewer`, `account`, and `zone`): nested `zones` or `accounts` under either
+  scope leave `account` and `zone` unknown. One valid `accountTag` sets
+  `account` with `unknown: []` only when every direct field under `accounts`
+  is in the strictly non-zone allowlist (`accountTag`, `__typename`,
+  `d1QueriesAdaptiveGroups`, `d1AnalyticsAdaptiveGroups`,
+  `d1StorageAdaptiveGroups`); any other direct field (such as
+  `httpRequests*`, `firewallEvents*`, or `workersInvocationsAdaptive`) leaves
+  `"zone"` in `unknown` so `zone`-scoped `deny`/`ask` rules still match and
+  timed grants stay disabled while account-scoped allows still match. One
+  valid `zoneTag` sets `zoneId` and triggers a zone lookup. Ambiguous
+  operations, mixed anonymous and named operations, non-executable
+  definitions, fragment cycles or unknown/duplicate fragments, duplicate
+  variable definitions or AST object fields, enum literals, unknown root or
+  `viewer` fields, mixed `accounts` and `zones` selections,
+  `OR`/`AND`/negated/empty/dynamic filters, non-canonical tags, extra
+  arguments, excessive nesting, missing selection sets, and multiple distinct
+  tags leave `account` and `zone` unknown.
 - **Other reads:** account update `settings.enforce_twofactor`; R2 public
   access `enabled`; Logpush `destination_conf`'s scheme and host; email
   routing `actions[]` of type `forward` and their addresses; tunnel
@@ -677,6 +769,23 @@ As A§3 "Parser spec", R§5:
   Object the Worker implements is a `durable_object_namespace` binding with
   no `script_name`, or with its own (inference). Built (step 3,
   `lookup.ts`).
+- **D1 database name (advisory, ask-only):** on `ask` when opening an
+  approval with a single asked D1 action (`d1.query`, `d1.write`, `d1.delete`)
+  whose `resource` starts with `d1/`, with one candidate credential, a
+  non-empty credential stamp, a 32-hex account id and a plain-segment
+  database id, the gate fetches
+  `GET /accounts/{account_id}/d1/database/{database_id}` through
+  `stampedResolver` and caches valid names for 5 minutes (at most 1,000
+  entries, keyed by credential, credential stamp, account and database id).
+  It requires `result.uuid === database_id`, non-empty text of at most 128
+  characters, and no control or invisible format characters. A failure,
+  mismatch or invalid name soft-fails silently to the UUID alone: it never
+  sets `lookupFailed`, adds to `unknown`, changes `action.resource`, enters
+  `cloudflareSignedKeys`, or runs on allowed, grant-covered, or joined calls.
+  The name is kept as the signed advisory fact `cloudflare:d1-name`, shown as
+  "Name from Cloudflare" under `Resource` on the approval view, and replaces
+  `d1/<uuid>` inline in single-action approval summaries (`d1.query on
+  d1/app-db`) (C-cloudflare-target-widening).
 - **R2 bucket:** `bucket/{jurisdiction}/{name}`, the jurisdiction from
   `cf-r2-jurisdiction`, `default` when absent.
 - **Fetch budget:** a call needs at most one zone lookup and 50 record
@@ -690,17 +799,19 @@ As A§3 "Parser spec", R§5:
   limit, which the person's agents and dashboard share; 60 spends a quarter.
 - **Fetch paths:** `SCRO_PROXY_GATE_CLOUDFLARE_FETCH_PATHS` lists
   `cloudflareFetchPaths` (`gate/packages/core/src/cloudflare/lookup.ts`):
-  the six lookups, `/client/v4/zones/*`,
+  the seven lookups, `/client/v4/zones/*`,
   `/client/v4/zones/*/dns_records/*`,
   `/client/v4/accounts/*/workers/workers/*`,
   `/client/v4/accounts/*/workers/scripts/*/settings`,
-  `/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings`
-  and `/client/v4/accounts/*/workers/services/*/environments/*/settings`;
+  `/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings`,
+  `/client/v4/accounts/*/workers/services/*/environments/*/settings`
+  and `/client/v4/accounts/*/d1/database/*`;
   and `/client/v4/accounts`, which no call reads: the store choice reads a
   new key's accounts there (§9, C370).
   The generic fetch `GET` serves them with the chosen credential's bearer
   token, with no query and no `%2F` (`proxy/internal/fetch`
-  `TestCloudflareFetch` checks the first four and the accounts path). The
+  `TestCloudflareFetch` checks the first four lookups, the D1 database
+  metadata lookup, and the accounts path). The
   proxy process refuses the variable while no preset names the gate
   `cloudflare`, so the list
   joined `gate/deploy/proxy-gate.env.example` with the preset's gate (step
@@ -723,20 +834,46 @@ A rule is `{action, account, zone, resource, when, mode}`:
 - `resource`: `{kind}/{name}`: `record/api.example.com`, `worker/api`,
   `bucket/default/assets`, `kv/{namespace id}`, `d1/{database id}`,
   `project/{Pages project}`, `queue/{queue id}`, `tunnel/{tunnel id}`,
-  `app/{Access app id}`; also `worker/{dispatch namespace}/{script}` for a
+  `app/{Access app id}`, or `access/{name}` for the create of an Access app on
+  an account, which has no id yet; also `worker/{dispatch namespace}/{script}` for a
   Workers for Platforms script, `store/{Secrets Store id}`, `model/{Workers
   AI model}`, `container/{container application id}`, `registry/{image
-  registry domain}` and `setting/{zone setting id}`. The first collection in the
-  path that names one gives it; a path that names none gives `""`.
+  registry domain}`, `setting/{zone setting id}`, and path-parameterized
+  resources such as `ruleset-phase/{ruleset phase}`,
+  `ruleset-rule/{ruleset id}/{rule id}`, `ruleset/{ruleset id}`,
+  `snippet/{snippet name}`, `route/{route id}`, `logpush/{job id}`,
+  `custom-hostname/{custom hostname id}`, `gateway-rule/{rule id}`, and
+  `firewall-rule/{rule id}`. The first collection in the path that names one
+  gives it; any other path carrying extra path parameters beyond
+  `{account_id}` and `{zone_id}` falls back to `{prefix}/{param...}` so no
+  parameterized target collapses to `""`. Only a path with no extra path
+  parameters and no body-named resource gives `""`
+  (C-cloudflare-path-resource-scoping).
 - `when`: `agent`, `recordType` (`A`, `CNAME`, `MX`, …) and
   `secretBindings` (`false` matches a deploy whose code can read no secret,
   as far as the body and the lookup show).
 
-Grants scope by action, account, zone and resource, as G§4.4, at up to
-four widths: `exact`, this operation on these targets; `anyOperation`,
-any operation of the same action on the same targets, offered only where
-the action names a resource; and, for `ai.invoke` model calls with a
-pinned account (`resource` starting with `model/`), `modelFamily`
+Grants scope by action, account, zone and resource, as G§4.4. A D1 database
+create also offers `teardown`, only the delete of the database it makes
+(C-tracked-create-teardown). The other widths are up to
+five: `exact`, this operation on these targets; `anyOperation`,
+any operation of the same action on the same targets (including
+`recordType` on `dns.record_write` and `dns.record_delete`, where
+type-changing or renaming writes offer `exact` only), or on several Workers
+the person picks (§8.7, C-observed-values), offered only where
+the action names a resource. A bundle member of the same Worker actions may
+name `worker/<prefix>*` instead, every Worker of the pinned account whose name
+starts with the prefix, and a `worker.route_write` member may name its zone without the zone id
+(C-cloudflare-worker-prefix-grants). `anyResource` is offered on the four v1 data-plane
+actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
+pinned account and a kind- and jurisdiction-pinned wildcard resource
+(`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
+uses (`d1.write`: 15 min and 10 uses), never preselected, never covering
+empty-resource creates (`d1-create-database`,
+`workers-kv-namespace-create-a-namespace`), and excluding
+`d1-time-travel-restore` (C-cloudflare-target-widening); and, for
+`ai.invoke` model calls with a pinned account (`resource` starting with
+`model/`), `modelFamily`
 (`targets.resource` set to `model/@cf/<vendor>/*` or
 `model/@hf/<vendor>/*`, derived structurally with no static catalog) and
 `anyModel` (`targets.resource` omitted, matching only `model/*` calls
@@ -777,19 +914,23 @@ the floor denies says so.
 | `analytics.query` | ask | 8 h, 200 | `POST /graphql` with `query` operations; `analytics_engine/sql`, `analytics/sql`. Loophole warning: answers can hold visitor addresses, paths and user agents (`firewallEventsAdaptive`, verified, R§6) | account, zone |
 | `secret.read` | ask, H | 15 min, 5 | The reads whose answer holds a secret (§8.6): Access apps and identity providers, Turnstile widgets, secondary DNS TSIGs, Stream live inputs and their outputs (`streamKey`), RealtimeKit meetings, recordings and livestreams (`stream_key`), MoQ relay tokens, origin TLS client certificates, Logpush job reads, Workers observability destinations (`headers`) | resource |
 | `data.read` | ask | 1 h, 100 | KV `values/{key_name}` `GET`, `metadata/{key_name}`, `bulk/get`; R2 object `GET`s; D1 `export` and its polls; Queues `pull`, `peek`, `preview`; `logs/received`, `logs/rayids/{ray_id}`; AI Gateway logged requests and responses; email security `raw` and `preview`; packet capture downloads; Images `blob`; Workflows instance reads; Workers Logs `telemetry/query`; Vectorize `query` and `get_by_ids`; AI Search `search` (R§6) | resource |
-| `d1.query` | ask | 1 h, 100 | `query`, `raw`: SQL may read or write | database |
-| `d1.write` | ask | 1 h, 20 | Database create, `PATCH`, `PUT`, `import` (with its `init`, `ingest` and poll steps), `time_travel/restore` (finding: overwrites), `undelete` | database |
+| `d1.query` | ask | 1 h, 100 (`anyResource`: 15 min, 25) | `query`, `raw`: SQL may read or write | database |
+| `d1.write` | ask | 1 h, 20 (`anyResource`: 15 min, 10; excludes create and `time_travel/restore`) | Database create, `PATCH`, `PUT`, `import` (with its `init`, `ingest` and poll steps), `time_travel/restore` (finding: overwrites), `undelete` | database |
 | `d1.delete` | ask | 1 h, 5 | Database `DELETE`: `undelete` brings it back (verified) | database |
-| `kv.write` | ask | 1 h, 100 | `values/{key_name}` `PUT`, `bulk` `PUT`; namespace create and rename | namespace |
+| `kv.write` | ask | 1 h, 100 (`anyResource`: 15 min, 25; excludes create) | `values/{key_name}` `PUT`, `bulk` `PUT`; namespace create and rename | namespace |
 | `kv.delete` | ask | 1 h, 20 | `values/{key_name}` `DELETE`, `bulk` `DELETE`, `bulk/delete` | namespace |
-| `r2.object_write` | ask | 1 h, 100 | `objects/{object_key+}` `PUT` | bucket, object |
+| `r2.object_write` | ask | 1 h, 100 (`anyResource`: 15 min, 25) | `objects/{object_key+}` `PUT` | bucket, object |
+| `r2.object_create` | ask | none | On the R2 S3 host (§7.8): `PutObject` and `CompleteMultipartUpload`, each with `If-None-Match: *` | bucket, object, upload |
+| `r2.upload_start` | ask | none | On the R2 S3 host: `CreateMultipartUpload` | bucket, object |
+| `r2.upload_part` | ask | `exact` only: 1 h, 1,000 | On the R2 S3 host: `UploadPart` | bucket, object, upload |
+| `r2.upload_abort` | ask | none | On the R2 S3 host: `AbortMultipartUpload` | bucket, object, upload |
 | `r2.object_delete` | ask | 1 h, 20 | `objects` `DELETE`, `objects/{object_key+}` `DELETE` | bucket, object |
 | `r2.bucket_write` | ask | 1 h, 20 | Bucket create and `PATCH`, CORS, lock, local uploads, event notifications, Sippy, migration jobs | bucket |
 | `r2.bucket_delete` | ask | 1 h, 5 | Bucket `DELETE`: "the bucket must have no objects" (verified) | bucket |
 | `r2.lifecycle_write` | ask | 1 h, 5 | `lifecycle` `PUT`; finding: a rule that deletes objects | bucket |
 | `r2.public_write` | ask, H | none | `domains/managed` (the `r2.dev` URL), `domains/custom`, `custom_domains`: anyone can read the bucket | bucket |
 | `queue.write` | ask | 1 h, 100 | Queue create, update and delete, consumers; `messages`, `messages/batch`, `ack`, `purge` | queue |
-| `worker.deploy` | ask, H | 15 min, 5 | Script `PUT`, `content` `PUT`, `deployments` `POST`, `versions` `POST`, the Workers v2 versions and deployments, the legacy environment `content` and `settings`, the Workers for Platforms dispatch script `PUT`, `content`, `secrets` and `settings`; container registry credentials (§7.2); container applications `POST` and `PATCH` and their rollouts (C389); `workflows/{workflow_name}` and `triggers/{script_name}` `PUT` (R§9) | worker; bindings |
+| `worker.deploy` | ask, H | 15 min, 20 | Script `PUT`, `content` `PUT`, `deployments` `POST`, `versions` `POST`, the Workers v2 versions and deployments, the legacy environment `content` and `settings`, the Workers for Platforms dispatch script `PUT`, `content`, `secrets` and `settings`; container registry credentials (§7.2); container applications `POST` and `PATCH` and their rollouts (C389); `workflows/{workflow_name}` and `triggers/{script_name}` `PUT` (R§9) | worker; bindings |
 | `worker.preview` | ask | 1 h, 200 | The `dev --remote` previews (§8.2): each save uploads a preview that runs with the Worker's bindings | worker |
 | `worker.settings_write` | ask, H | 15 min, 5 | `settings`, `script-settings` `PATCH` (bindings, tail consumers, Logpush, observability), `schedules` `PUT`, `subdomain` `POST` and `DELETE`, `tags`, `usage-model`: a settings `PATCH` can give live code a new secret or store (verified, R§11 d) | worker |
 | `secret.write` | ask | 1 h, 20 | Worker `secrets` `PUT`, `secrets-bulk` `PATCH`, `secrets/{secret_name}` `DELETE`; Secrets Store secret writes; AI Search tokens, Workers Builds tokens and vulnerability scanner credentials, each a credential the request carries for the product to use | worker, store |
@@ -812,7 +953,7 @@ the floor denies says so.
 | `email.routing_write` | ask, H | 15 min, 5 | Zone email routing (`enable`, `disable`, `dns`, `rules`, `catch_all`), account destination addresses: a forward receives the domain's password resets | zone |
 | `logs.export_write` | ask, H | 15 min, 5 | Logpush jobs create and update, `logpush/ownership`: request logs, with visitor addresses and headers, go to a destination outside | zone, account |
 | `tunnel.write` | ask, H | 15 min, 5 | Tunnel create and update without `tunnel_secret`, delete, `configurations` `PUT` (each ingress hostname and the internal service it reaches), `connections` `DELETE`, private network routes, WARP connectors | tunnel |
-| `access.app_write` | ask, H | 15 min, 5 | Self-hosted Access app create and update, app and reusable policies, bookmarks, MCP server portals (`access/ai-controls`). Findings: an include of `everyone`, an email domain, an IP range or `any_valid_service_token` (R§11 a) | app, account |
+| `access.app_write` | ask, H | 15 min, 5 | Self-hosted Access app create and update, app and reusable policies, bookmarks, MCP server portals (`access/ai-controls`). Findings: an include of `everyone`, an email domain, an IP range or `any_valid_service_token` (R§11 a) | app (by name on an account create), account |
 | `access.app_delete` | deny, H | none | Access app `DELETE`: the hostname it protected opens to anyone | app |
 | `access.revoke` | ask | 1 h, 20 | Access `revoke_tokens`, `revoke_user`, seat removal, Access user, MFA authenticator and passkey deletes, IdP federation grant deletes, removing a user from a population, member removal: they take access away (§7.2) | app, account |
 | `access.grant` | **locked** | none | Identity providers and IdP federation grants, SCIM, Access users and user populations, SAML certificate rotation, Access groups and organizations, short-lived certificate CAs (`apps/{app_id}/ca`), the Gateway SSH CA (`access/gateway_ca`), mTLS roots (`access/certificates`), members and roles create and update, invites (`/user/invites/**`), account organizations (`/organizations/**`), IAM user groups, resource groups and permission policies: each decides who the account trusts | account |
@@ -920,9 +1061,9 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   past 64 KiB keeps `body_sha256`, which a rerun never matches: the form
   boundary is random per run (inference).
 - **So a deploy's approval page opens with a grant picked** on that one
-  Worker at the row's cap (15 min, 5 uses), at the width `anyOperation`; the
+  Worker at the row's cap (15 min, 20 uses), at the width `anyOperation`; the
   vault page shows what the page stored, so a link the agent writes approves
-  once (C287, C386). A late approval then lets the rerun through,
+  once (C287, C386, C-cloudflare-worker-deploy-uses). A late approval then lets the rerun through,
   and the other steps of one `wrangler deploy`, the triggers and the
   Workflows `PUT`, pass under the same grant where they share its action.
   A Worker with containers adds steps on other resources, each opening with
@@ -938,22 +1079,61 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   deploy's script-settings, workers.dev and schedules steps share one
   settings grant, and its route and custom-domain steps share one route
   grant; the account-level Worker route and custom-domain routes (`PUT
-  …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`) scope their
-  grants to `{account, resource}` even though they carry no zone id (C519).
+  …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`, and `PUT
+  …/workers/domains` by its body's `service`) scope their grants to
+  `{account, resource}` when they carry no zone id (C519). The scope then also
+  holds `zone: "(unknown)"`, and a bundle member for such a call must too.
   A `worker.tail` approval preselects the same width at its
   row's cap (1 h, 20 uses), so `wrangler tail`'s `DELETE` of its session on
   exit passes under it (C379).
+- **One grant for several Workers (C-observed-values).** The approval of a
+  `worker.deploy`, `worker.settings_write`, `worker.route_write`,
+  `assets.upload`, `secret.write` or `worker.tail` that names `worker/<name>`
+  offers the account's other Workers scro knows: the ones the person signed
+  for, and the ones the same agent's waiting requests name. The request's own
+  Worker is always part of the grant, the others start unticked, and the
+  account and zone stay pinned. The scope then holds
+  `resources: ["worker/api","worker/web"]`, sorted, 2 to 16, in place of
+  `targets.resource`. A waiting request the grant covers settles with it.
+  `worker.delete` offers none.
 - **D1 export polls** (a `POST` with `current_bookmark`) and import steps
   (`action` `poll`) match their start's action and target, and the start's
   approval preselects a grant at the row's cap and the width `exact`, since
   Cloudflare cancels an export that is not polled continuously (verified,
   R§9).
+- **R2 upload parts** (§7.8): the approval of an `r2.upload_part` opens with
+  the `exact` grant picked at the row's cap. It holds the upload id, so the
+  upload's other parts pass whatever their bytes, and no other upload does.
+  The start, the completion and the abort offer no grant, and none of the
+  four offers "from now on". A signed policy rule may still name them.
+- **Per-width cap negotiation:** `GET /api/health` advertises
+  `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` alongside legacy
+  `choice_cap_v1: true`, and `approval.begin` accepts optional
+  `supports_choice_cap?: boolean` (mapped strictly to `choice_cap_v1`, never
+  `teardown_v1`) and `client_capabilities?: string[]` (up to 32 entries matching
+  `^[a-z0-9_]{1,64}$`; unknown names are ignored). Clients without
+  `choice_cap_v1` receive no `anyResource` choice, no per-choice `cap` field,
+  no `chosen.uses` field, and `offer.cap` lowered to the elementwise minimum of
+  kept choices' effective caps; clients without `teardown_v1` receive no
+  `teardown` choice, and clients without `grant_durations_v1` no
+  `grant.durations` (C-policy-grant-durations). A stored pick whose width was omitted (or whose `minutes`
+  or `uses` exceeds the lowered legacy `offer.cap`) drops to `chosen: null`
+  (or `grant: null` if no other choice remains), and an omitted picked width
+  prepends an unsigned info context line explaining the approve-once fallback,
+  kept before context truncation. The vault page sends `supports_choice_cap:
+  true` and `client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]`, falling
+  back on `400 bad_request` to `supports_choice_cap: true` alone and then to
+  the bare body during rolling upgrades. `approval.finish`
+  (`checkedCloudflareGrant`) enforces `widthCaps` unconditionally
+  (C-cloudflare-target-widening, C-explicit-client-capabilities).
 - **The presenter** points into the signed intent, as A§4: the zone and
   record before and after, the Worker and its secret bindings, the
-  findings. The vault page needs no new code (C15).
+  findings. The vault page needs no Cloudflare-specific code (C15).
 - **The policy page** gains a Cloudflare tab and `CloudflarePolicyPanel`,
   after the Google Cloud one. Both edit the policy as JSON in
-  `JsonPolicyPanel`.
+  `JsonPolicyPanel`. Once scro knows a Worker, the Cloudflare tab also shows
+  "Rules for several Workers" (`WorkerRulesCard`): the person ticks known
+  Workers, types others, and reviews one rule for each.
 - Built (step 3): `intent.ts`, `present.ts`, `grant.ts` and the web gate's
   `pages.ts`. The approval page offers every gate's approval options
   (`docs/design/gate-parity.md` G1, G2; C386). `gate.test.ts`
@@ -989,20 +1169,33 @@ report.
 - **The preset `cloudflare`** names the gate `cloudflare`, and its floor
   narrows as §7.2 says. Built (step 3, C355). The secret page is built
   (C311).
+- **The preset `cloudflare-r2`** (§7.8) is the R2 S3 key pair of one account,
+  under the same gate. The vault page and `scro key add cloudflare-r2
+  --account ACCOUNT_ID` ask for the account id and the pair's two parts.
 - **The proxy's host table** gains the pass routes (§7.3), the declared and
   refused headers (§7.6) and `EncodedSlash` (§7.7).
-- **The vault page:** the store screen and the credential form offer the
-  store choice for a new Cloudflare key: **Ask me before changes**, the
-  default, which leaves gate setup to the defaults and real asks (§8.7),
-  or **Let agents do what this token allows** (C365). With the second, once
-  the key is stored, the page goes on to the gate app's
+- **The vault page:** before showing the store choice for a new Cloudflare
+  key, `POST /v1/check-key` reads the token's account and, for a single-account
+  token when a gate process is configured, queries
+  `GET /v1/internal/cloudflare/store-choice` for the account's active policy
+  state (C-cloudflare-store-choice-policy-state). When the active policy
+  already allows every store-choice action on that account, the store screen
+  and credential form state that directly with a link to `/policy?gate=cloudflare`
+  to narrow rules, omit the radio choice, and skip the post-store asks warning
+  and sign button. Otherwise they show the current policy state when known and
+  offer **Ask me before changes**, the default, which leaves gate setup to the
+  defaults and real asks (§8.7), or **Let agents do what this token allows**
+  (C365), with its account-wide, all-machines scope, denied exceptions, and
+  `/policy?gate=cloudflare` link stated directly on the choice. With the
+  second, once the key is stored, the page goes on to the gate app's
   `/onboarding/cloudflare/<credential id>`, which reads the token's
   accounts with `GET /accounts`, has the person pick one when it lists
   several, and hands off the version that adds one `allow` rule per action
   on that account, never `*`, which would tie with each default; the
-  `deny` rows stay denied, and GraphQL analytics, user routes and other
-  accounts keep their defaults (C369 to C372,
-  `docs/design/service-onboarding.md` §6.7). A Cloudflare
+  `deny` rows stay denied, and GraphQL analytics queries whose target scro
+  cannot read, user routes and other accounts keep their defaults (C369 to
+  C372, C-cloudflare-graphql-targets, `docs/design/service-onboarding.md`
+  §6.7). A Cloudflare
   credential with no gate gets a notice: it skips the gate, and Edit rules
   or Replace stores it with the gate and the preset's current rules (C315,
   C366). The `.env` import and the intake store a Cloudflare token on its
@@ -1029,7 +1222,9 @@ each scenario.
   and a jurisdiction, a D1 query and an export with polls, whose signed URL
   it serves on loopback outside scro, as R2's presigned host is, GraphQL, an
   Access policy create, a token create, and a Turnstile widget read that
-  answers a secret. It takes only the vaulted API token on the API and only
+  answers a secret. Its R2 S3 host (`fake-r2.ts`) computes each request's
+  SigV4 signature with the vaulted key pair, and keeps parts, uploads and
+  objects. It takes only the vaulted API token on the API and only
   an upload token it minted on the upload routes, so an upload with the API
   token fails there.
 - **The joint run,** `gate/e2e/src/cloudflare.test.ts`, drives `cf`
@@ -1148,6 +1343,9 @@ is `…/workers/scripts/{name}` and `{p}` is `…/pages/projects/{name}`.
 - `decisions`, `approvals` and `deny_reasons` key by gate id and action
   name, and `grants_created` and `grants_active` by grant width, so they count
   the gate `cloudflare` with no new counter.
+- `credentials_by_preset` gains `cloudflare-r2`, and `proxy_refusals` gains
+  `cloudflare_r2_credential`, `cloudflare_r2_digest` and
+  `cloudflare_r2_body_too_large` (§7.8).
 - `credentials_skipping_gate` counts the Cloudflare credentials stored
   before the gate that still skip it (C358).
 - `store_choices` counts the versions signed from "Let agents do what this
@@ -1238,10 +1436,15 @@ Each step lands on `main` with its folder's check green.
    encoded `.`, a second `metadata` part, an unknown query key, a GraphQL
    mutation, a batch over the 50 by-id cap, a cut body on an `allow` row).
    Since built: the weekly model job, `cloudflare-models.md` (C354, §8.1),
-   with the upkeep checks that read the model in `upkeep.ts`. Still to
-   build: reading a GraphQL document's `zoneTag` and `accountTag`, which
-   leave a query's account and zone unknown; and a route publish's zone from
-   its body.
+   with the upkeep checks that read the model in `upkeep.ts`, reading a
+   GraphQL document's single canonical `zoneTag` or `accountTag`
+   (`classify.ts`), which resolves `analytics.query` targets for scoped rules
+   (and timed grants on `zoneTag` queries or `accounts` queries limited to the
+   five allowlisted non-zone fields; unlisted `accounts` fields keep
+   `unknown: ["zone"]`, and nested `zones`/`accounts` leave both unknown), and
+   reading an account-level route publish's `zone_id` (lookup) or display-only
+   `zone_name` (leaving `zone` unknown) from its body (`accountRoute` in
+   `classify.ts`).
 3. **Gate module:** built (`gate/packages/core/src/cloudflare/`
    `lookup.ts`, `policy.ts`, `grant.ts`, `intent.ts`, `present.ts`,
    `recheck.ts`, `policy-diff.ts`, `proposal.ts`;
@@ -1361,7 +1564,7 @@ companion design is in `docs/design/google-cloud.md` §11.
    placeholder for the shared env name, as for `GH_TOKEN`.
 2. **Candidate selection on `api.cloudflare.com`
    (`proxy/internal/proxy/terminated.go`):** add a Cloudflare-specific
-   `hitPick` mode (leaving `pickPlaceholder` unchanged for `fly`) with hybrid
+   `hitPick` mode (leaving default `byPlaceholder` unchanged) with hybrid
    matching:
    - One matching credential → send `[c]` (C93 unchanged).
    - Several matching credentials, and the request's bearer matches one
@@ -1456,8 +1659,8 @@ lookups (`dns_records/{id}`, Worker settings):
 `GET /client/v4/user/tokens/verify`, `GET /client/v4/user`,
 `GET /client/v4/accounts` (which `wrangler whoami` and `wrangler` without
 `account_id` call), `GET /client/v4/zones` without `account.id`,
-`GET /client/v4/memberships`, and `POST /client/v4/graphql` (until `accountTag`
-/ `zoneTag` parsing in §14 item 2 lands).
+`GET /client/v4/memberships`, and `POST /client/v4/graphql` queries whose
+`account` and `zone` scro cannot determine from the document and variables.
 
 - **Single-candidate fallback:** when `candidates.length === 1` and that
   credential is not mapped to a different account/zone, allow as today —

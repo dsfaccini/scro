@@ -34,13 +34,34 @@ import { type ExternalNoticeFenceState, NoticeFence, SignedNoticeStore } from ".
 const here = dirname(fileURLToPath(import.meta.url))
 const fixturePath = join(here, "vectors", "signed-notice-v1.json")
 const fixtureRaw = readFileSync(fixturePath, "utf8")
-const expectedFixtureSha = "bc6e4ce15f8f2a2f92ede1d78a2c6fd0d8f707274ba3374f5fdf2bef08d637eb"
+const expectedFixtureSha = "bf590f34910c8cf5c12c3df7bf72067d589b9cdeb3b6a3f556099951a99cddcf"
 
 const SharedVectorSchema = Schema.Struct({
   context: Schema.Struct({
     last_sequence: Schema.String,
     last_waiting_revision: Schema.String,
     now_s: Schema.String,
+  }),
+  lapse_alert: Schema.Struct({
+    notice: Schema.String,
+    expected: Schema.Struct({
+      epoch: Schema.String,
+      sequence: Schema.String,
+      revision: Schema.String,
+      issued_at_s: Schema.String,
+      expires_at_s: Schema.String,
+      key_id: Schema.String,
+      namespace: Schema.String,
+      recipient_fingerprint: Schema.String,
+      plaintext_utf8: Schema.String,
+      alert: Schema.Struct({
+        purpose: Schema.Literal("alert"),
+        title: Schema.String,
+        body: Schema.String,
+        url: Schema.String,
+        waits: Schema.Array(Schema.String),
+      }),
+    }),
   }),
   pin: Schema.Struct({
     epoch: Schema.String,
@@ -146,6 +167,38 @@ describe("signed-notice-v1 canonical vector & crypto", () => {
       hpkeBytes: frame.hpkeBytes,
     })
     assert.strictEqual(Buffer.from(opened).toString("utf8"), fixture.positive.expected.plaintext_utf8)
+  })
+
+  it("verifies the lapse_alert vector and opens exact 5-key iOS 1.0 alert plaintext", async () => {
+    const frame = decodeSignedNoticeFrame(fixture.lapse_alert.notice)
+    assert.isDefined(frame)
+    if (frame === undefined) return
+    assert.strictEqual(frame.namespace, fixture.pin.namespace)
+    assert.strictEqual(frame.keyId, fixture.pin.key_id)
+    assert.strictEqual(frame.recipientFingerprint, fixture.recipient.fingerprint)
+    assert.strictEqual(String(frame.epoch), fixture.lapse_alert.expected.epoch)
+    assert.strictEqual(String(frame.sequence), fixture.lapse_alert.expected.sequence)
+    assert.strictEqual(String(frame.revision), fixture.lapse_alert.expected.revision)
+    assert.isTrue(verifyNoticeFrameSignature(fixture.pin.public_key, frame))
+    assert.isTrue(checkNoticeFrameFreshness(frame, BigInt(fixture.context.now_s)))
+
+    const opened = await openBaseP384({
+      recipientPrivateScalar: new Uint8Array(Buffer.from(fixture.recipient.private_scalar, "base64url")),
+      recipientPublicKey: new Uint8Array(Buffer.from(fixture.recipient.public_key, "base64url")),
+      info: noticeHpkeInfo,
+      aad: new Uint8Array(0),
+      hpkeBytes: frame.hpkeBytes,
+    })
+    const plaintext = Buffer.from(opened).toString("utf8")
+    assert.strictEqual(plaintext, fixture.lapse_alert.expected.plaintext_utf8)
+    const parsed: unknown = JSON.parse(plaintext)
+    assert.deepStrictEqual(parsed, {
+      purpose: "alert",
+      title: "Notifications will stop soon",
+      body: "Open scro to keep getting approval requests on this iPhone.",
+      url: "https://gate.example.test/passkeys",
+      waits: [],
+    })
   })
 
   it("rejects every negative vector at its documented stage", async () => {

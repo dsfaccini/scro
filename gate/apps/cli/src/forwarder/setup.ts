@@ -17,6 +17,13 @@ import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
 import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
+import { VerificationError } from "../attestation/encoding"
+import {
+  type SetupAttestationOptions,
+  parseAttestationHttpsOrigin,
+  verifyLiveAttestation,
+  verifyPreEnrollAttestation,
+} from "../attestation/live"
 import { type ConfinementMode } from "../confinement/config"
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
@@ -26,6 +33,7 @@ import { AgentMachine, displayPath } from "../intake/source"
 import {
   capabilityTokenAgentsOf,
   capabilityTokenPairsOf,
+  capabilityTokenUrlOf,
   envFileText,
   hasCapabilityTokenLine,
   hasForwarderLine,
@@ -36,6 +44,7 @@ import {
 } from "../keys/env-file"
 import { Clipboard, KeyInput } from "../keys/key-input"
 import { pinnedProxyCA } from "../keys/proxy-ca"
+import { type MachineTokenStatus, machineTokenStatus } from "../proxy-refusal"
 import { caLines, parseSetupLine, proxyUrl as setupProxyUrlPattern } from "../keys/setup-proxy"
 import { keyPaths, SetupLinesReply } from "../keys/wire"
 import { UsageError } from "../operations"
@@ -65,8 +74,8 @@ import {
 } from "./canaries"
 import { pickInactiveCanaryPaths } from "./canary-paths"
 import { sendForwarderCanaryRequest } from "./canary-report"
-import { keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
-import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, tokenIdFromCapabilityToken, writeMachineKeyFile } from "./keys"
+import { type EnrollFetch, keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
+import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, tokenIdFromCapabilityToken } from "./keys"
 import { startForwarderServer } from "./server"
 import {
   agentRecordPath,
@@ -169,6 +178,52 @@ export const parseSudoRights = (result: CommandResult): SudoRights => {
   if (result.code === 0 && /may run the following commands/i.test(combined)) return "password"
   return "unknown"
 }
+
+/** What the machine says of `--user NAME` that decides how much the token forwarder keeps from NAME's agents (`docs/design/token-forwarder.md` §5). */
+export interface ForwarderIsolation {
+  readonly sudo: SudoRights
+  /** The group that makes NAME an administrator, if one does. */
+  readonly adminGroup: string | undefined
+  /** NAME is the person's own login: the console user, the user who ran sudo, or the owner of a graphical session. */
+  readonly ownLogin: boolean
+  /** macOS's sudo takes Touch ID in place of the password. */
+  readonly touchIdSudo: boolean
+}
+
+/** The groups whose members are administrators: sudo, or a dialog of macOS or polkit, makes them root for their password. */
+const adminGroups = (platform: string): ReadonlyArray<string> => (platform === "darwin" ? ["admin"] : ["sudo", "wheel"])
+
+/** Whether a PAM config of sudo has an active `pam_tid.so` line. */
+export const hasTouchIdSudo = (pam: string): boolean => pam.split("\n").some((line) => /^\s*auth\s.*\bpam_tid\.so\b/.test(line.replace(/#.*/, "")))
+
+/** One sentence that says why the token forwarder protects little for NAME, or `undefined` when it does protect NAME's agents' token. */
+export const weakIsolationWarning = (user: string, found: ForwarderIsolation): string | undefined => {
+  const isAdmin = found.sudo === "password" || found.adminGroup !== undefined
+  if (!isAdmin && !found.ownLogin) return undefined
+  const reasons = [
+    ...(found.ownLogin ? ["is your own login user"] : []),
+    ...(found.sudo === "password"
+      ? [`has sudo with a password${found.touchIdSudo ? " or Touch ID" : ""}`]
+      : found.adminGroup === undefined
+        ? []
+        : [`is an administrator (group ${found.adminGroup})`]),
+  ]
+  const risk = isAdmin
+    ? `one prompt you approve lets an agent running as ${user} read the token store`
+    : `an agent running as ${user} shares your login session and can act as you there`
+  return `the token forwarder protects little here: ${user} ${reasons.join(" and ")}, so ${risk}.`
+}
+
+/** The steps to an OS user of the agents' own, for whom the token forwarder does protect the token. */
+export const separateUserSteps = (platform: string, enroll: boolean): string =>
+  [
+    "To protect the token, run your agents as an OS user of their own, with no sudo and in no administrator or root-equivalent group:",
+    platform === "darwin"
+      ? "  sudo sysadminctl -addUser agents -password -"
+      : "  sudo useradd --create-home --shell /bin/bash agents",
+    `  sudo scro setup forwarder ${enroll ? "--enroll --user agents --vault URL" : "--user agents"}`,
+    "Then start the agents as that user.",
+  ].join("\n")
 
 const xmlEscape = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
@@ -503,6 +558,7 @@ export const fetchSetupLinesViaForwarder = (input: {
                   host: "scro.agent",
                   accept: "application/json",
                   "user-agent": `scro-cli/${packageJson.version}`,
+                  "x-scro-no-proxy-hosts": "1",
                   connection: "close",
                 },
                 createConnection: () => tls,
@@ -637,6 +693,45 @@ const copyBinarySafely = async (src: string, dest: string, targetUser: OsUserInf
   return true
 }
 
+/**
+ * Whether `user` is the person's own login: the user who ran sudo, macOS's
+ * console user, or the owner of a graphical session on Linux.
+ */
+const isOwnLogin = (user: string) =>
+  Effect.gen(function* () {
+    const sys = yield* ForwarderSystem
+    if (sys.sudoUser() === user) return true
+    if (sys.platform === "darwin") {
+      const owner = yield* sys.run(["stat", "-f", "%Su", "/dev/console"])
+      return owner.code === 0 && owner.stdout.trim() === user
+    }
+    const display = yield* sys.run(["loginctl", "show-user", user, "--property=Display", "--value"])
+    const session = display.stdout.trim()
+    if (display.code !== 0 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(session)) return false
+    const type = yield* sys.run(["loginctl", "show-session", session, "--property=Type", "--value"])
+    return type.code === 0 && ["x11", "wayland", "mir"].includes(type.stdout.trim())
+  })
+
+/** Whether macOS's sudo takes Touch ID: `sudo_local` holds the local changes to `sudo`. */
+const readTouchIdSudo = Effect.gen(function* () {
+  const sys = yield* ForwarderSystem
+  if (sys.platform !== "darwin") return false
+  for (const path of ["/etc/pam.d/sudo_local", "/etc/pam.d/sudo"]) {
+    const pam = yield* sys.readSystemFile(path)
+    if (pam !== undefined && hasTouchIdSudo(pam)) return true
+  }
+  return false
+})
+
+/** What to say of a direct machine token that the env file held before setup, by whether it still works. */
+const oldTokenWarning = (shownEnv: string, agent: string, state: MachineTokenStatus): string | undefined => {
+  if (state === "inactive") return undefined
+  const held = `${shownEnv} previously held a direct machine token for ${agent}`
+  return state === "active"
+    ? `${held}, which is still active. Once forwarding works, revoke that old token on the vault page so agents that read it can no longer use it.`
+    : `${held}. scro could not check whether it is still active. If you chose Revoke it with the same tap on the vault page, it is already revoked. If you chose Keep it, check that forwarding works, then revoke that old token on the vault page.`
+}
+
 /** Injectable host operations for `scro setup forwarder`, `scro forwarder`, and `scro doctor`. */
 export class ForwarderSystem extends Context.Service<
   ForwarderSystem,
@@ -678,6 +773,13 @@ export class ForwarderSystem extends Context.Service<
       readonly secret: string
       readonly caPem: string
     }) => Effect.Effect<ReadonlyArray<string> | undefined>
+    readonly enrollFetch?: EnrollFetch | undefined
+    /** The user who ran sudo (`SUDO_USER`). */
+    readonly sudoUser: () => string | undefined
+    /** A system config file's text, or `undefined` when it cannot be read. */
+    readonly readSystemFile: (path: string) => Effect.Effect<string | undefined>
+    /** Whether the machine token in `proxyUrl` still works, asked of its proxy listener under the proxy CA `caPem`. */
+    readonly tokenStatus: (proxyUrl: URL, caPem: string) => Effect.Effect<MachineTokenStatus>
   }
 >()("@scro/cli/forwarder/ForwarderSystem") {
   static readonly layer = Layer.sync(ForwarderSystem, () => {
@@ -738,6 +840,9 @@ export class ForwarderSystem extends Context.Service<
             : loopbackPortAnswers(port, timeoutMillis).then((started) => ({ started })),
         ),
       fetchSetupLines: fetchSetupLinesViaForwarder,
+      sudoUser: () => process.env["SUDO_USER"],
+      readSystemFile: (path) => Effect.promise(() => readFile(path, "utf8").catch(() => undefined)),
+      tokenStatus: machineTokenStatus,
     })
   })
 }
@@ -1624,6 +1729,9 @@ export const setupForwarder = (input: {
   readonly canaryPolicy?: string | undefined
   readonly rotateCanaries?: boolean | undefined
   readonly disableCanaries?: boolean | undefined
+  readonly attest?: SetupAttestationOptions | undefined
+  /** Shows a warning at once, so the person reads it before the setup line or the tap; without it, the result's `warnings` hold it. */
+  readonly warnNow?: ((warnings: ReadonlyArray<string>) => Effect.Effect<void>) | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
@@ -1665,6 +1773,26 @@ export const setupForwarder = (input: {
         message: "--enroll, --new-secret, --refresh-ca, --upgrade, --remove, --rotate-canaries and --disable-canaries are mutually exclusive",
       })
     }
+    const isStandaloneCanary =
+      modes === 0 &&
+      !input.stdin &&
+      input.vault === undefined &&
+      input.replace === undefined &&
+      (input.canaries === true || input.canaryPolicy !== undefined)
+    if (
+      input.attest !== undefined &&
+      (input.newSecret ||
+        refreshCa !== undefined ||
+        input.upgrade ||
+        input.remove ||
+        input.rotateCanaries === true ||
+        input.disableCanaries === true ||
+        isStandaloneCanary)
+    ) {
+      return yield* new UsageError({
+        message: "--attest-* flags can only be used when installing or enrolling a forwarder",
+      })
+    }
     if (enroll && input.stdin) {
       return yield* new UsageError({ message: "--enroll cannot be combined with --stdin" })
     }
@@ -1696,6 +1824,27 @@ export const setupForwarder = (input: {
         const parsedProxy = parseEnrollProxyHostPort(input.proxy)
         if (typeof parsedProxy === "string") return yield* new UsageError({ message: parsedProxy })
         enrollProxyEndpoint = parsedProxy
+      }
+    }
+    if (enroll && input.attest !== undefined && hasVault && input.vault !== undefined) {
+      const parsedVault = yield* Effect.try({
+        try: () => parseAttestationHttpsOrigin(input.vault ?? "", "--vault"),
+        catch: (error) =>
+          new UsageError({
+            message: error instanceof VerificationError ? error.message : "--vault must be a valid https:// origin URL when used with --attest-manifest",
+          }),
+      })
+      const parsedAttestVault = yield* Effect.try({
+        try: () => parseAttestationHttpsOrigin(input.attest?.vaultUrl ?? "", "--attest-vault"),
+        catch: (error) =>
+          new UsageError({
+            message: error instanceof VerificationError ? error.message : "--attest-vault must be a valid https:// origin URL",
+          }),
+      })
+      if (parsedVault.origin !== parsedAttestVault.origin) {
+        return yield* new UsageError({
+          message: `--attest-vault (${parsedAttestVault.origin}) must match --vault (${parsedVault.origin}) during --enroll`,
+        })
       }
     }
     if (!enroll && (input.vault !== undefined || input.replace !== undefined)) {
@@ -1775,7 +1924,20 @@ export const setupForwarder = (input: {
           message: `refused: could not verify sudo rights for ${input.user} (sudo -l -U exited ${sudoCheck.code}): ${sudoCheck.stderr.trim() || sudoCheck.stdout.trim() || "unexpected output"}`,
         })
       }
-      if (rights === "password") {
+      const installs = modes === 0 ? !isStandaloneCanary : enroll
+      if (installs) {
+        const weak = weakIsolationWarning(input.user, {
+          sudo: rights,
+          adminGroup: adminGroups(sys.platform).find((g) => (targetUser.groups ?? []).includes(g)),
+          ownLogin: yield* isOwnLogin(input.user),
+          touchIdSudo: rights === "password" && (yield* readTouchIdSudo),
+        })
+        if (weak !== undefined) {
+          const warning = `${weak}\n${separateUserSteps(sys.platform, enroll)}`
+          if (input.warnNow === undefined) warnings.push(warning)
+          else yield* input.warnNow([warning])
+        }
+      } else if (rights === "password") {
         warnings.push(
           `${input.user} has sudo with a password: any command run with sudo can read the token store.`,
         )
@@ -2019,7 +2181,7 @@ export const setupForwarder = (input: {
               `Other machines for ${input.user} at ${target.proxy_host}:${target.proxy_port} still need their own refresh: ${stalePeers.map((r) => r.agent_id).join(", ")} (pass --agent ID).`,
             ]
           : []),
-        "New connections use the new proxy CA once the forwarder reloads the store (no service restart needed). Restart long-running clients that retain proxy trust (such as MCP servers and running agents); reload the env file in open shells so ca-bundle.pem rebuilds.",
+        "New connections use the new proxy CA once the forwarder reloads the store (no service restart needed). Restart long-running clients that retain proxy trust (such as MCP servers and running agents); new commands via scro run rebuild ca-bundle.pem automatically (reload the env file in open shells that sourced it directly).",
       ]
       return { action: "refreshed-ca", user: input.user, warnings, lines } satisfies ForwarderSetupResult
     }
@@ -2417,6 +2579,7 @@ export const setupForwarder = (input: {
     let host: string
     let proxyPort: number
     let caSha256: string
+    let attestedCaSha256: string | undefined
     let rawSetupLine: string | undefined
     let enrolledKey: { readonly file: StoredKeyFile; readonly tier: KeyTier; readonly publicKey: string; readonly tokenId: string } | undefined
 
@@ -2456,8 +2619,7 @@ export const setupForwarder = (input: {
               }),
           ),
         )
-      const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
-      let enrollFetch: ReturnType<typeof makeProxyEnrollFetch> | undefined
+      let enrollFetch: EnrollFetch | undefined = sys.enrollFetch
       if (enrollProxyEndpoint !== undefined && input.caSha256 !== undefined) {
         const pinnedEnrollCa = yield* pinnedProxyCA({
           host: enrollProxyEndpoint.host,
@@ -2472,12 +2634,39 @@ export const setupForwarder = (input: {
               }),
           ),
         )
+        if (input.attest !== undefined) {
+          const preEnrollAttest = yield* verifyLiveAttestation({
+            ...input.attest,
+            proxyCaSha256: input.caSha256,
+          })
+          if (preEnrollAttest.status === "fail") {
+            return yield* new UsageError({
+              message: `Attestation verification failed: ${preEnrollAttest.message} Nothing was written`,
+            })
+          }
+          for (const warning of preEnrollAttest.warnings) {
+            warnings.push(warning)
+          }
+          attestedCaSha256 = input.caSha256
+        }
         enrollFetch = makeProxyEnrollFetch({
           proxyHost: enrollProxyEndpoint.host,
           proxyPort: enrollProxyEndpoint.port,
           caPem: pinnedEnrollCa,
         })
+      } else if (input.attest !== undefined) {
+        const preEnroll = yield* verifyPreEnrollAttestation(input.attest)
+        if (preEnroll.result.status === "fail") {
+          return yield* new UsageError({
+            message: `Attestation verification failed: ${preEnroll.result.message} Nothing was written`,
+          })
+        }
+        for (const warning of preEnroll.result.warnings) {
+          warnings.push(warning)
+        }
+        attestedCaSha256 = preEnroll.proxyCaSha256
       }
+      const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
       const created = yield* Effect.tryPromise({
         try: () =>
           createMachineKey({
@@ -2524,6 +2713,11 @@ export const setupForwarder = (input: {
       if (resolvedHost === undefined || resolvedCaSha256 === undefined) {
         return yield* new UsageError({
           message: "vault admitted the machine but did not return proxy_host or ca_sha256",
+        })
+      }
+      if (attestedCaSha256 !== undefined && resolvedCaSha256 !== attestedCaSha256) {
+        return yield* new UsageError({
+          message: `Vault enrollment returned proxy CA SHA-256 ${resolvedCaSha256}, which does not match the attested proxy_ca_sha256 ${attestedCaSha256}. Nothing was written`,
         })
       }
       agent = admitted.agentId.toLowerCase()
@@ -2587,6 +2781,20 @@ export const setupForwarder = (input: {
           }),
       ),
     )
+    if (input.attest !== undefined && attestedCaSha256 !== caSha256) {
+      const attResult = yield* verifyLiveAttestation({
+        ...input.attest,
+        proxyCaSha256: caSha256,
+      })
+      if (attResult.status === "fail") {
+        return yield* new UsageError({
+          message: `Attestation verification failed: ${attResult.message} Nothing was written`,
+        })
+      }
+      for (const warning of attResult.warnings) {
+        warnings.push(warning)
+      }
+    }
 
     yield* lockForwarderSetup
     const existingRecord = yield* readOwnedRecord
@@ -2639,9 +2847,17 @@ export const setupForwarder = (input: {
           message: `refused: ${displayPath(envPath, targetUser.home)} already holds this machine token, so agents running as ${input.user} could already read it. Make a new token on the vault page, revoke the old one, and paste the new setup line`,
         })
       }
-      warnings.push(
-        `${displayPath(envPath, targetUser.home)} previously held a direct machine token for ${agent}; revoke that old token on the vault page so agents that read it can no longer use it.`,
-      )
+      const normHost = (h: string) => h.replace(/^\[(.*)\]$/, "$1").toLowerCase()
+      const maxOldTokenProbes = 5
+      let probed = 0
+      for (const old of new Map(existingTokens.map((pair) => [pair.token, pair])).values()) {
+        // The pinned proxy CA vouches for this endpoint only: the old token goes to no other.
+        const url = capabilityTokenUrlOf(existingEnvText, old.token)
+        const sameEndpoint = url !== undefined && normHost(url.hostname) === normHost(host) && Number(url.port || "443") === proxyPort
+        const state = sameEndpoint && probed < maxOldTokenProbes ? (probed++, yield* sys.tokenStatus(url, caPem)) : "unknown"
+        const warning = oldTokenWarning(displayPath(envPath, targetUser.home), old.agent, state)
+        if (warning !== undefined) warnings.push(warning)
+      }
     }
 
     yield* Effect.tryPromise({
@@ -2691,10 +2907,12 @@ export const setupForwarder = (input: {
     let keyFileName: string | undefined
     if (enrolledKey !== undefined) {
       keyFileName = `${agent}.key`
-      yield* writeMachineKeyFile(sys.paths.storeDir, agent, enrolledKey.file, {
-        uid: forwarderUser.uid,
-        gid: forwarderUser.gid,
-      }).pipe(Effect.mapError((m) => new UsageError({ message: `machine key file could not be written: ${m}` })))
+      yield* sys
+        .writeStoreJson(join(sys.paths.storeDir, keyFileName), enrolledKey.file, 0o600, {
+          uid: forwarderUser.uid,
+          gid: forwarderUser.gid,
+        })
+        .pipe(Effect.mapError((m) => new UsageError({ message: `machine key file could not be written: ${m}` })))
     }
     yield* sys
       .writeStoreJson(

@@ -25,6 +25,8 @@ const grantTargetPhrases = (targets: GrantTargets): ReadonlyArray<string> => {
   if (targets.context !== undefined) phrases.push(`status check ${shown(targets.context)}`)
   if (targets.state !== undefined) phrases.push(`state ${shown(targets.state)}`)
   if (targets.secret !== undefined) phrases.push(`secret ${shown(targets.secret)}`)
+  if (targets.kind !== undefined) phrases.push(targets.kind === "minimize" ? "minimize" : "permanent delete")
+  if (targets.author !== undefined) phrases.push(`by ${shown(targets.author)}`)
   if (targets.base !== undefined) phrases.push(`into ${shown(targets.base)}`)
   if (targets.pr !== undefined) {
     phrases.push(targets.headSha === undefined ? `on #${targets.pr}` : `on #${targets.pr} at head ${short(targets.headSha)}`)
@@ -43,6 +45,11 @@ export const grantTargetText = (targets: GrantTargets): string => grantTargetPhr
  * no issue or PR says it covers any, fork PRs and PRs opened later included.
  */
 export const grantScopeText = (scope: Pick<GrantScope, "action" | "repo" | "wholeRepo" | "targets">): string => {
+  if (scope.action === "repo.create") {
+    if (scope.repo.endsWith("/*")) return `repo.create under ${scope.repo}`
+    if (scope.repo.endsWith("*")) return `repo.create matching ${scope.repo}`
+    return `repo.create ${scope.repo}`
+  }
   const text = grantTargetText(scope.targets)
   const still = grantStillAsks(scope)
   const asks = still.length === 0 ? "" : `; still asks: ${still.join(", ")}`
@@ -61,7 +68,7 @@ export const grantReach = (
   switch (action) {
     case "git.push":
       return scope.wholeRepo || targets.branch === undefined
-        ? `push to any branch of ${repo} but its default branch`
+        ? `push to any branch of ${repo} but its default branch or release/*`
         : `push to ${shown(targets.branch)} of ${repo}`
     case "pr.merge":
       return targets.pr === undefined
@@ -78,6 +85,23 @@ export const grantReach = (
       if (targets.workflow !== undefined && targets.pr !== undefined) return `rerun ${shown(targets.workflow)}${event} on #${targets.pr} of ${repo}`
       return `do ${grantScopeText(scope)}`
     }
+    case "comment.delete": {
+      if (scope.wholeRepo) return `delete or minimize any comment in ${repo}`
+      const verb = targets.kind === "minimize" ? "minimize" : targets.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const by = targets.author === undefined ? "" : ` by ${shown(targets.author)}`
+      const on = targets.pr === undefined ? "" : ` on #${targets.pr}`
+      return `${verb} comments${by}${on} in ${repo}`
+    }
+    case "review.dismiss": {
+      if (scope.wholeRepo) return `dismiss or delete any review of any pull request in ${repo}`
+      const by = targets.author === undefined ? "" : ` by ${shown(targets.author)}`
+      const on = targets.pr === undefined ? " of any pull request" : ` of pull request ${targets.pr}`
+      return `dismiss or delete any review${by}${on} in ${repo}`
+    }
+    case "repo.create":
+      if (repo.endsWith("/*")) return `create repositories under ${repo.slice(0, -2)}`
+      if (repo.endsWith("*")) return `create repositories matching ${repo}`
+      return `create repository ${repo}`
     default:
       return `do ${grantScopeText(scope)}`
   }
@@ -106,6 +130,10 @@ export const stillAsksWords = (action: string, key: StillAsksKey): string => {
       return "ask labels"
     case "humanReviewer":
       return "reviews by people"
+    case "permanentDelete":
+      return "permanent comment deletions"
+    case "otherAuthors":
+      return action === "review.dismiss" ? "reviews by other people" : "comments by other people"
   }
 }
 

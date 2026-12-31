@@ -77,6 +77,13 @@ export interface RailwayAction {
   readonly resource: string | undefined
   /** The service is one the request creates, shown as new. */
   readonly newService?: true
+  /**
+   * The answer's `id` is the created resource's own: the document is one
+   * mutation of one field, whose answer picks a plain `id` and no alias. An
+   * agent writes the selection, so with an alias `id` could name another
+   * resource, such as the environment a new one was copied from.
+   */
+  readonly answersCreatedId?: true
   /** The service as the request names it, by name: a change set's address. The project lookup names its id. */
   readonly serviceName?: string
   /** The variable names a variable write sets or deletes (§8.7): never a value. */
@@ -121,6 +128,10 @@ export type RailwayFinding =
   | { readonly kind: "shared-variable-enabled"; readonly services: ReadonlyArray<string> }
   /** Public HTTP domains published on a new sandbox. */
   | { readonly kind: "sandbox-public-domains"; readonly domains: ReadonlyArray<{ readonly port: number; readonly prefix?: string }> }
+  /** Durable volume instances forked into a new sandbox, whose exec can read their data. */
+  | { readonly kind: "sandbox-volume-fork"; readonly volumeInstance: string; readonly mountPath: string }
+  /** Bucket object expiry rules that permanently delete matching files after `days`. */
+  | { readonly kind: "bucket-expiry"; readonly bucket: string; readonly rules: ReadonlyArray<{ readonly prefix: string; readonly days: number }> }
 
 // ---------------------------------------------------------------- refusals
 

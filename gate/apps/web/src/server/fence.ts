@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { canonicalJson } from "@scro/core"
-import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Layer, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ApprovalSignals } from "./approvals/signals"
 import { WebConfig } from "./config"
@@ -22,7 +22,7 @@ import {
   registerDurableHealthReader,
   setGateHealthState,
 } from "./health"
-import { ProxyDevices, type ProxyDeviceError } from "./proxy-devices"
+import { expectedCommitPurposeForOpKind, ProxyDevices, type ProxyDeviceError } from "./proxy-devices"
 import {
   type CommitClass,
   commitChainGenesis,
@@ -1614,36 +1614,6 @@ const verifyZeroAllocationGenesis = (input: {
   }
 }
 
-const expectedCommitPurposeForOpKind = (
-  commitClass: "historic_decision" | "live_publication",
-  opKind: string,
-): { readonly relayName: string | null; readonly purpose: string; readonly scopedDeny: boolean } | undefined => {
-  if (commitClass === "historic_decision") {
-    if (opKind === "approval.deny_scoped") {
-      return { relayName: "approval.deny_scoped", purpose: "relay.finish:approval.deny_scoped", scopedDeny: true }
-    }
-    if (
-      opKind === "approval.finish" ||
-      opKind === "approvals.finish" ||
-      opKind === "policy.finish" ||
-      opKind === "unfreeze.finish" ||
-      opKind === "audit_export.finish" ||
-      opKind === "bundle_template.finish" ||
-      opKind === "bundle_activate.finish"
-    ) {
-      return { relayName: opKind, purpose: `relay.finish:${opKind}`, scopedDeny: false }
-    }
-    return undefined
-  }
-  if (opKind === "signin.finish") {
-    return { relayName: null, purpose: "gate.signin_finish", scopedDeny: false }
-  }
-  if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
-    return { relayName: null, purpose: "gate.push_write", scopedDeny: false }
-  }
-  return undefined
-}
-
 const isRecordWithString = (obj: Readonly<Record<string, unknown>>, key: string): string | undefined => {
   const val = obj[key]
   return typeof val === "string" ? val : undefined
@@ -1854,7 +1824,10 @@ export class GateFence extends Context.Service<
     /**
      * Enforced `(1, W)` background witness refresh with transactional local-basis recheck on BOTH
      * positive (harmless `vault.unlock` witness advance) and negative (unexplained allocation / rollback)
-     * outcomes so own in-flight first commits are never falsely fenced.
+     * outcomes so own in-flight first commits are never falsely fenced. Calls run one at a time
+     * and coalesce waiting callers into a single follow-up read, so the Proxy read behind a call's
+     * result always starts after that call: a poll that read an older witness cannot make a later
+     * call lose its write, and concurrent bursts cannot build an unbounded serial RPC queue.
      */
     refreshInitialGenesisWitness(): Effect.Effect<{ readonly refreshed: boolean }, FenceError>
     /**
@@ -1880,6 +1853,13 @@ export class GateFence extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const config = yield* WebConfig
       const authority = yield* DeviceAuthority
+      const fenceScope = yield* Effect.scope
+      let fenceScopeClosed = false
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          fenceScopeClosed = true
+        }),
+      )
       const replayCache = new ProofReplayCache()
       const seenAbortProvenanceNonces = new Set<string>()
       // Ephemeral per-boot staged witness: ALWAYS starts `null` on every process boot / layer init,
@@ -6975,7 +6955,11 @@ export class GateFence extends Context.Service<
           syncGateHealth(yield* meta, { expectedRevision: preReopenRev })
         })
 
-      const refreshInitialGenesisWitness = (): Effect.Effect<{ readonly refreshed: boolean }, FenceError> =>
+      type GenesisRefreshResult = { readonly refreshed: boolean }
+      let inFlightGenesisRefresh: Deferred.Deferred<GenesisRefreshResult, FenceError> | undefined
+      let nextGenesisRefresh: Deferred.Deferred<GenesisRefreshResult, FenceError> | undefined
+
+      const runGenesisRefreshOnce = (): Effect.Effect<GenesisRefreshResult, FenceError> =>
         Effect.gen(function* () {
           const cur = yield* meta
           if (
@@ -7141,6 +7125,59 @@ export class GateFence extends Context.Service<
           return { refreshed: updated }
         })
 
+      const drainGenesisRefresh = (
+        initial: Deferred.Deferred<GenesisRefreshResult, FenceError>,
+      ): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          let active: Deferred.Deferred<GenesisRefreshResult, FenceError> | undefined = initial
+          while (active !== undefined) {
+            const current = active
+            const exit = yield* Effect.exit(runGenesisRefreshOnce())
+            Deferred.doneUnsafe(current, exit)
+            if (nextGenesisRefresh !== undefined) {
+              active = nextGenesisRefresh
+              inFlightGenesisRefresh = active
+              nextGenesisRefresh = undefined
+            } else {
+              inFlightGenesisRefresh = undefined
+              active = undefined
+            }
+          }
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (!Exit.isFailure(exit)) return
+              const fail = Exit.failCause(exit.cause)
+              if (inFlightGenesisRefresh !== undefined) {
+                Deferred.doneUnsafe(inFlightGenesisRefresh, fail)
+                inFlightGenesisRefresh = undefined
+              }
+              if (nextGenesisRefresh !== undefined) {
+                Deferred.doneUnsafe(nextGenesisRefresh, fail)
+                nextGenesisRefresh = undefined
+              }
+            }),
+          ),
+        )
+
+      const refreshInitialGenesisWitness = (): Effect.Effect<GenesisRefreshResult, FenceError> =>
+        Effect.suspend(() => {
+          if (fenceScopeClosed) {
+            return Effect.succeed({ refreshed: false })
+          }
+          if (inFlightGenesisRefresh === undefined) {
+            const batch = Deferred.makeUnsafe<GenesisRefreshResult, FenceError>()
+            inFlightGenesisRefresh = batch
+            return Effect.forkIn(drainGenesisRefresh(batch), fenceScope).pipe(
+              Effect.andThen(Deferred.await(batch)),
+            )
+          }
+          if (nextGenesisRefresh === undefined) {
+            nextGenesisRefresh = Deferred.makeUnsafe<GenesisRefreshResult, FenceError>()
+          }
+          return Deferred.await(nextGenesisRefresh)
+        })
+
       return GateFence.of({
         meta,
         replayCache,
@@ -7196,7 +7233,7 @@ export const parseSignedRelayHeader = (
 /**
  * Shared §5.3 Class 1 external-witness linearization guard for privileged relay finishes
  * (`approval.finish`, `approvals.finish`, `policy.finish`, `unfreeze.finish`, `audit_export.finish`,
- * `bundle_template.finish`, `bundle_activate.finish`).
+ * `bundle_template.finish`, `bundle_activate.finish`, `bundle_remove.finish`).
  * In staged mode (`enforcement_generation === 0`) runs `applyEffect` directly.
  */
 export const linearizeRelayFinish = <A, E, R>(input: {
@@ -7208,6 +7245,7 @@ export const linearizeRelayFinish = <A, E, R>(input: {
     | "audit_export.finish"
     | "bundle_template.finish"
     | "bundle_activate.finish"
+    | "bundle_remove.finish"
   readonly ceremonyId: string
   readonly targetScope: string
   readonly signerCredentialId: string

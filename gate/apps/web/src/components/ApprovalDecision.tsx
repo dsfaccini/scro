@@ -1,11 +1,14 @@
 import { formatInstanceScope, revealInvisible, sentenceText } from "@scro/core"
 import { hetznerNameMatchesPrefix, isValidHetznerPrefix } from "@scro/core/hetzner"
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Ok } from "../lib/api"
 import type { ApprovalDetail, ForAWhileWidth } from "../lib/approval-api"
 import {
   axisName,
   countChoices,
+  customTimePick,
+  effectiveCapReason,
+  formatCount,
   type FormChoice,
   formParts,
   isPairedDeleteWidth,
@@ -16,6 +19,8 @@ import {
   requestParts,
   stillAsksLine,
   stillAsksOf,
+  spokenSelection,
+  takesSeveral,
   timeChoices,
   whoChoices,
   widthCapOf,
@@ -23,10 +28,12 @@ import {
 import { machineFragment, postJson, vaultHref, httpVaultUrl } from "../lib/client"
 import { alwaysAllowHref, type BotCommand } from "../lib/draft"
 import { chipWords, endsAbout, otherUnit, parseDurationInput, spanWords } from "../lib/duration"
-import { gateName } from "../lib/gate-name"
 import type { ApprovalPick } from "../ui-flows/approval"
 import { DisplayHint } from "./AgentBlock"
+import { AgentWaitIndicator } from "./AgentWaitIndicator"
 import { Icon } from "./icons"
+import { ProviderLabel } from "./ProviderIcon"
+import { SeveralWord } from "./SeveralWord"
 import { Ago, Button, ErrorBanner, Field, Hint } from "./ui"
 
 /**
@@ -78,6 +85,9 @@ const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undef
 }
 
 const custom = "custom"
+const notOfferedSuffix = " (not offered)"
+
+const withPeriod = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`)
 
 /** A long name breaks after a slash before it breaks inside a word. */
 const breakable = (text: string): ReactNode =>
@@ -177,11 +187,20 @@ function OtherTime({ cap, minutes, disabled, onMinutes }: { readonly cap: number
   )
 }
 
-/** A line under the sentence with an icon: a warning, or what a wider yes does. */
-export function AskNote({ children, className = "" }: { readonly children: ReactNode; readonly className?: string }) {
+/** A line under the sentence: calm `info` has no warning icon; `warning` uses amber; `danger` uses red. */
+export function AskNote({
+  tone = "warning",
+  children,
+  className = "",
+}: {
+  readonly tone?: "info" | "warning" | "danger"
+  readonly children: ReactNode
+  readonly className?: string
+}) {
+  const toneClass = tone === "info" ? "ask-note-info is-calm" : tone === "danger" ? "ask-note-danger" : ""
   return (
-    <div className={`ask-note ${className}`.trim()}>
-      <Icon name="alert" />
+    <div className={`ask-note ${toneClass} ${className}`.trim()} role={tone === "danger" ? "alert" : undefined}>
+      {tone !== "info" && <Icon name="alert" />}
       <p>{children}</p>
     </div>
   )
@@ -210,7 +229,7 @@ function LastPick({ detail, pick, disabled, onPick }: { readonly detail: Approva
   return (
     <div className="ask-last" role="region" aria-label="Last pick">
       <p>
-        On {shortDate(remembered.signedAt)} you picked {width.chip} for {spanWords(minutes)}, {uses === 1 ? "once" : `up to ${uses} times`}.
+        On {shortDate(remembered.signedAt)} you picked {width.chip} for {spanWords(minutes)}, {uses === 1 ? "once" : `up to ${formatCount(uses)} times`}.
       </p>
       <div className="ask-last-actions">
         <button type="button" className="ask-link" disabled={disabled} onClick={() => {
@@ -323,7 +342,7 @@ export function DenyForm({
         )}
         {error !== null && <ErrorBanner>{error}</ErrorBanner>}
       </div>
-      <div className="ask-foot">
+      <div className="ask-foot is-sticky">
         <div className="ask-buttons">
           <Button size="lg" className="ask-grey" disabled={held} onClick={onCancel}>
             Cancel
@@ -333,7 +352,7 @@ export function DenyForm({
               {busy ? "Denying…" : reach === "hour" ? `Deny ${until}` : "Deny"}
             </Button>
           ) : reach === "block" ? (
-            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`))}>
+            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`, detail.instanceId))}>
               Go to the block
             </a>
           ) : (
@@ -409,13 +428,48 @@ export function ApprovalDecision({
   const [note, setNote] = useState("")
   const [otherTime, setOtherTime] = useState(false)
   const [picked, setPicked] = useState(false)
+  const [footSticky, setFootSticky] = useState(false)
   const denyButton = useRef<HTMLButtonElement>(null)
+  const topRef = useRef<HTMLDivElement>(null)
+  const footRef = useRef<HTMLDivElement>(null)
   const cancelled = useRef(false)
   const factsId = useId()
   useEffect(() => {
     if (!denying && cancelled.current) denyButton.current?.focus()
     cancelled.current = denying
   }, [denying])
+
+  useLayoutEffect(() => {
+    if (denying) return
+    const phoneQuery = typeof window.matchMedia === "function" ? window.matchMedia("(width < 45rem)") : null
+    const measure = () => {
+      if (phoneQuery !== null && !phoneQuery.matches) {
+        setFootSticky(false)
+        return
+      }
+      const top = topRef.current
+      const foot = footRef.current
+      if (top === null || foot === null) return
+      const topBottom = top.getBoundingClientRect().bottom + window.scrollY
+      const footHeight = foot.getBoundingClientRect().height
+      setFootSticky(topBottom + 12 <= window.innerHeight - footHeight)
+    }
+    measure()
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    if (observer !== null) {
+      if (topRef.current !== null) observer.observe(topRef.current)
+      if (footRef.current !== null) observer.observe(footRef.current)
+      const main = topRef.current?.closest("main")
+      if (main != null) observer.observe(main)
+    }
+    window.addEventListener("resize", measure)
+    phoneQuery?.addEventListener("change", measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", measure)
+      phoneQuery?.removeEventListener("change", measure)
+    }
+  }, [denying, pick, error, detail.id])
 
   if (denying) {
     return (
@@ -454,27 +508,66 @@ export function ApprovalDecision({
   const opensWider = pick._tag === "ForAWhile" && preselected?.key === pick.key && preselected.minutes === pick.minutes ? preselected.why : undefined
   const cap = options?.forAWhile == null || width === undefined ? null : widthCapOf(options.forAWhile, width).minutes
   const machine = pick._tag === "StopAsking" ? reach?.machines?.find((m) => m.reach === pick.machine) : undefined
-  const times = count.count === 1 ? "1 time" : `${count.count} times`
-  const spoken = `Let ${who.text} ${sentenceText(parts)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
+  const times = count.count === 1 ? "1 time" : `${formatCount(count.count)} times`
+  const spoken = `Let ${who.text} ${sentenceText(parts)}${spokenSelection(options, pick)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
   const customTime = () => {
-    const first = pick._tag === "ForAWhile" ? null : time.choices.find((c) => c.pick?._tag === "ForAWhile")?.pick
+    const first = customTimePick(options, pick, time.choices)
     if (first != null) onPick(first)
     setOtherTime(true)
   }
   const instance = detail.instanceId == null ? null : formatInstanceScope(detail.instanceId)
   const locked = notOffered(detail)
+  const activeLockedTexts = new Set(
+    parts.flatMap((part) =>
+      part.choices.length < 2
+        ? []
+        : part.choices.flatMap((choice) =>
+            choice.pick === null && choice.text.endsWith(notOfferedSuffix)
+              ? [choice.text.slice(0, -notOfferedSuffix.length)]
+              : [],
+          ),
+    ),
+  )
+  const activeLocked = locked.filter(({ text }) => activeLockedTexts.has(text))
   const noTime = options?.forAWhile == null ? detail.noGrant : null
-  const capReason = options?.forAWhile?.capReason ?? null
+  const capReason = effectiveCapReason(options?.forAWhile, width)
+  const scopeSubtitle = pick._tag === "Once" ? undefined : (width?.scopeDetail ?? reach?.scopeDetail)
 
   return (
-    <div className="approval ask">
-      <div className="ask-body">
+    <div className="approval ask" data-foot={footSticky ? "sticky" : "inline"}>
+      <div className="ask-top" ref={topRef}>
         <div className="ask-anchor">
+          <div className="ask-head">
+            <span className="ask-head-meta">
+              <ProviderLabel gate={detail.gate} providerHint={detail.targetChips} />
+              <span className="ask-head-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                asked <Ago millis={detail.createdAt} />
+              </span>
+              {instance !== null && (
+                <>
+                  {" "}
+                  by {instance.kind} <code translate="no">{revealInvisible(instance.short)}</code>
+                </>
+              )}
+              {detail.displayHint != null && detail.displayHint !== "" && (
+                <>
+                  {" "}
+                  <DisplayHint hint={detail.displayHint} />
+                </>
+              )}
+            </span>
+            <AgentWaitIndicator waiting={detail.waiting} once={pick._tag === "Once"} />
+          </div>
           <h1 className="ask-sentence">
             Let <Word label="Who" text={who.text} choices={who.choices} disabled={held} onPick={choose} />{" "}
             {parts.map((part, i) =>
               part.kind === "word" ? (
                 <Fragment key={i}>{part.text}</Fragment>
+              ) : options !== null && takesSeveral(options, pick, part) ? (
+                <SeveralWord key={i} text={part.text} options={options} pick={pick} choices={part.choices} disabled={held} onPick={choose} />
               ) : (
                 <Word key={i} label={axisName(part.axis ?? "")} text={part.text} choices={part.choices} disabled={held} onPick={choose} />
               ),
@@ -503,6 +596,9 @@ export function ApprovalDecision({
               </>
             )}
           </h1>
+          {scopeSubtitle !== undefined && (
+            <p className="ask-scope-detail">{revealInvisible(scopeSubtitle)}</p>
+          )}
           <p className="visually-hidden" role="status">
             {picked ? spoken : ""}
           </p>
@@ -511,23 +607,6 @@ export function ApprovalDecision({
               <code translate="no">{revealInvisible(detail.summary)}</code>
             </p>
           )}
-          <p className="muted">
-            {gateName(detail.gate)}.{" "}
-            {detail.waiting ? "It is waiting now." : pick._tag === "Once" ? "It stopped waiting. Approving lets one retry through within 15 min." : "It stopped waiting, so the agent has to try again."} Asked <Ago millis={detail.createdAt} />
-            {instance !== null && (
-              <>
-                {" "}
-                by {instance.kind} <code translate="no">{revealInvisible(instance.short)}</code>
-              </>
-            )}
-            {detail.displayHint != null && detail.displayHint !== "" && (
-              <>
-                {" "}
-                <DisplayHint hint={detail.displayHint} />
-              </>
-            )}
-            .
-          </p>
           {also}
           {context !== null && <p>{context}</p>}
         </div>
@@ -566,19 +645,56 @@ export function ApprovalDecision({
             </AskNote>
           )}
           {pick._tag === "ForAWhile" && isPairedDeleteWidth(width) && (
-            <AskNote>Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others.</AskNote>
+            <AskNote>
+              Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others. Keeps the approved image, SSH keys, and other create settings pinned.
+            </AskNote>
           )}
           {warnings}
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}
           {stillAsks.length > 0 && !stillAsksSaid && <p className="muted">{stillAsksLine(stillAsks)}</p>}
           {opensWider !== undefined && <p className="muted">{opensWider}</p>}
+          {noTime !== null && (
+            <p className="muted">
+              {options?.stopAsking == null ? "Only once" : "No timed grant"}: {withPeriod(noTime)}
+            </p>
+          )}
+          {activeLocked.map(({ text, reason }) => (
+            <p key={text} className="muted">
+              Not offered ({text}): {withPeriod(reason)}
+            </p>
+          ))}
         </div>
+      </div>
 
-        {facts !== null && (
-          <section className="ask-facts" aria-label="About this request" id={factsId}>
-            {facts}
-          </section>
+      {facts !== null && (
+        <section className="ask-facts" aria-label="About this request" id={factsId}>
+          {facts}
+        </section>
+      )}
+
+      <div
+        className={footSticky ? "ask-foot is-sticky" : "ask-foot is-inline"}
+        ref={footRef}
+        role="group"
+        aria-label="Your decision"
+      >
+        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+        {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
+          <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
+            Review and approve all {detail.group.length}
+          </Button>
         )}
+        <div className="ask-buttons">
+          <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
+            Deny
+          </Button>
+          <Button size="lg" variant="primary" disabled={held || prefixError !== null} aria-busy={opening || undefined} onClick={onApprove}>
+            {approveWords(pick)}
+          </Button>
+        </div>
+      </div>
+
+      <div className="ask-after">
         {alwaysAllow !== undefined && (
           <div className="ask-always">
             <a className="ask-link" href={alwaysAllowHref(alwaysAllow)}>
@@ -639,23 +755,6 @@ export function ApprovalDecision({
             {details}
           </div>
         </details>
-      </div>
-
-      <div className="ask-foot" role="group" aria-label="Your decision">
-        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
-        {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
-          <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
-            Review and approve all {detail.group.length}
-          </Button>
-        )}
-        <div className="ask-buttons">
-          <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
-            Deny
-          </Button>
-          <Button size="lg" variant="primary" disabled={held || prefixError !== null} aria-busy={opening || undefined} onClick={onApprove}>
-            {approveWords(pick)}
-          </Button>
-        </div>
       </div>
     </div>
   )

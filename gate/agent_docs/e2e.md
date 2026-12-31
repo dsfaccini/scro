@@ -172,7 +172,7 @@ matching request. Start a new fixture to reset the clock and Waiting items.
 | 17 | `timeout 5 gh pr comment` mentioning `@claude` | held, the intent shows the comment as the text the bot reads; `timeout` kills gh, the proxy process aborts the call (proxy D120) and the approval stops waiting; approved then, it is `approved`, not used, and nothing reached upstream; the retry posts the comment once |
 | 18 | policy version 2 with an `ask` rule for dispatches on `e2e-staging`; `git push` to it, `timeout 5 gh api -X POST …/dispatches -f ref=e2e-staging`, then another push to it and the retry | the approval shows the ref's head and offers no grant; approved after `timeout` killed gh, the retry after the second push is denied 409 naming both commits, the approval expires, and nothing is dispatched (spar-10 §1a) |
 | 19 | `timeout 5 git push --quiet` to the default branch, then `git push --progress` | the push asks; `timeout` kills git and it is approved after the hold ends; the retry from the other shell, whose body leaves `quiet` out, rides the approval: it lands once and the approval is `consumed` (C199) |
-| 20 | `git push` to a new `release/e2e`, then to `release/e2e-next`, which the fake GitHub already has at the default branch's head | the first push asks and is approved with the whole-repo grant ("Any branch"), whose scope names only `forced` and `sensitive` as `false`; the second goes out under the grant, unasked (C214) |
+| 20 | `git push` to a new `release/e2e`, then a second commit to `release/e2e` | the first push asks with only `exact` offered (no whole-repo grant on `release/*`, C-github-grant-scoping) and is approved with `exact`, whose scope names `branch`, `forced: false`, and `sensitive: false`; the second goes out under the grant, unasked |
 | 22 | `gh pr merge --match-head-commit` until its first hold runs out, then `scro wait apr_X --timeout 5m` through one proxy restart, two proxy restarts, and a gate restart. The resends that leave an approval pending on the shared stack use `timeout 5`. | `gh` names the initial approval. After a proxy restart the vault state gives `locked` by `start`, a new request gets "vault locked: scro restarted" and nothing reaches upstream, and `scro wait` keeps waiting. After unlock, the restart check ends the approval within one poll, the approval page and History say scro restarted before the person decided, and `scro wait` exits 4. The resend opens a fresh approval that `scro approvals --pending` lists. The person approves it, `scro wait` exits 0, and the next resend merges once with the vaulted credential. Another resend asks again. After a gate restart the approval stays approvable and `scro wait` exits 0 once approved (C442, C443). |
 | 23 | `gh pr merge --match-head-commit`, then a vault lock and an unlock while the gate holds it, an approval, and the same command again | the lock ends the first command at once with "vault locked: the person locked the vault" and leaves the approval pending; after one tap the second command merges |
 
@@ -369,7 +369,9 @@ mapped as the other fakes are. It takes only the vaulted API token on the
 API, and on the upload routes only an upload token it minted, so an upload
 that carried the API token fails there as an API call with the placeholder
 does. It records each request, which credential it carried and its own
-answer: `stack.fakeCloudflare.kinds(kind, mark)`.
+answer: `stack.fakeCloudflare.kinds(kind, mark)`. The same listener answers the
+account's R2 S3 host (`fake-r2.ts`), which takes only requests signed with the
+vaulted R2 key pair. boto3 comes from the fake AWS's uv environment.
 
 The clients are `cf` 1.0.0-rc.6 and Wrangler 4.169.0, pinned in
 `e2e/cloudflare-clients/package.json` and its `bun.lock`, a package of its
@@ -379,7 +381,8 @@ there beside the stack's start; nothing installs them globally.
 Before the scenarios, the person pastes the fake's API token into the vault
 page's credential form (`VaultActions.add` of the preset `cloudflare`, which
 names the gate `cloudflare`) and mints a machine token for `e2e-cf-agent`
-that holds only it. The machine runs `scro setup env` with that
+that holds only it and the fake's R2 key pair, stored with the preset
+`cloudflare-r2`. The machine runs `scro setup env` with that
 token's proxy line on `localhost`: Node's fetch sends a proxy's host as the
 TLS server name, and refuses one that is an IP address. Every client runs
 under `scro run`, with Wrangler's metrics and banner and `cf`'s telemetry
@@ -410,7 +413,11 @@ Cloudflare.
 | m | `cf turnstile widgets get` | asks as `secret.read`; denied while held, the widget's secret is in no output and nothing went upstream |
 | n | `cf zero-trust access policies create` | asks as `access.app_write`; approved, one policy |
 | o | `cf user tokens create` | the preset's floor refuses it `403` with code `9403` in Cloudflare's envelope; no gate decision, nothing upstream |
-| p | — | the vaulted API token is in no file under the agent's home, no environment or command line of an agent process while a call held, nothing the agent printed, no request record, no signed intent and no log |
+| p | boto3, 145 MiB in three parts to the R2 S3 host | the start asks as `r2.upload_start`; the first part streams, asks as `r2.upload_part` with an `exact` grant preselected, and the grant covers the other two; the completion asks as `r2.object_create`; the object holds the bytes, and the fake verified each signature |
+| q | boto3 `put_object` of 145 MiB, then again at the same key | each asks as `r2.object_create`; the first streams, the second gets R2's `412` and replaces nothing |
+| r | curl of a part whose last byte differs from its declared SHA-256, then boto3's abort | approved, the proxy process cuts the upload short with `400`, and the fake stores no part; the abort asks as `r2.upload_abort` on that upload id |
+| s | boto3 with no `If-None-Match`, a delete, a list and an R2 key header | each refused in S3's error XML; nothing upstream |
+| t | — | neither the R2 key pair nor the vaulted API token is in any file under the agent's home, any environment or command line of an agent process while a call held, anything the agent printed, any request record, any signed intent or any log |
 
 The D1 export's signed URL points at a second, plain HTTP listener of the
 fake on loopback, as R2's presigned host lies outside scro; the setup lines'

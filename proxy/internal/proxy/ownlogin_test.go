@@ -65,6 +65,8 @@ func TestCarriesOwnLogin(t *testing.T) {
 			http.Header{"Authorization": {"Bearer sk-ant-oat01-scro-claude-code-main"}}, false},
 		{"placeholder Basic password", []store.Credential{credentialOf("anthropic-main", presets.Anthropic())}, anthropicAPI,
 			http.Header{"Authorization": {basic("x", "scro")}}, false},
+		{"placeholder Basic username", []store.Credential{credentialOf("anthropic-main", presets.Anthropic())}, anthropicAPI,
+			http.Header{"Authorization": {basic("scro-custom-k3n9x2ab", "x")}}, false},
 		// A placeholder holds "scro" as a word, or is a stored one; a real
 		// token whose random part holds "scro" stays an own login.
 		{"own key that holds scro", []store.Credential{credentialOf("anthropic-main", presets.Anthropic())}, anthropicAPI,
@@ -100,7 +102,7 @@ func TestCarriesOwnLogin(t *testing.T) {
 			http.Header{"Authorization": {"Bearer own"}}, false},
 	} {
 		h.setCredentials(tc.creds...)
-		if got := h.proxy.carriesOwnLogin(tc.header, tc.host); got != tc.want {
+		if got := h.proxy.carriesOwnLogin(&http.Request{Header: tc.header}, tc.host); got != tc.want {
 			t.Errorf("%s: carriesOwnLogin = %v, want %v", tc.name, got, tc.want)
 		}
 	}

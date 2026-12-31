@@ -7,9 +7,10 @@
  * - `POST /api/bundles/revoke` — session-only one-click End of active bundle
  * - `POST /api/bundles/proposals/reject` — reject a pending template proposal
  * - `POST /api/bundles/activations/deny` — deny a pending activation request
+ * - `POST /api/bundles/removals/reject` — keep a template an agent asks to remove
  */
 import { Clock, Effect, Option, Schema } from "effect"
-import { BundleName, BundleActivationId, BundleProposalId } from "@scro/core"
+import { BundleName, BundleActivationId, BundleProposalId, BundleRemovalId } from "@scro/core"
 import { GrantBundles } from "./store"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
@@ -25,6 +26,10 @@ const RevokeBundleRequest = Schema.Struct({
 
 const RejectProposalRequest = Schema.Struct({
   proposalId: BundleProposalId,
+})
+
+const RejectRemovalRequest = Schema.Struct({
+  removalId: BundleRemovalId,
 })
 
 /** `GET /api/bundles/templates`. */
@@ -68,7 +73,9 @@ export const removeSavedTemplate = (request: Request) =>
         version: body.version,
         removedBy: session.passkeyId,
         now,
-      })
+      }).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!res.removed) {
         return yield* new ApiError({ status: 404, message: `Bundle template ${body.name} v${body.version} is not active.` })
       }
@@ -99,7 +106,9 @@ export const rejectBundleProposal = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(RejectProposalRequest, request)
-      const ok = yield* (yield* GrantBundles).rejectProposal(body.proposalId)
+      const ok = yield* (yield* GrantBundles).rejectProposal(body.proposalId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle template proposal is no longer pending." })
       }
@@ -112,9 +121,26 @@ export const denyBundleActivation = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(RevokeBundleRequest, request)
-      const ok = yield* (yield* GrantBundles).denyActivation(body.activationId)
+      const ok = yield* (yield* GrantBundles).denyActivation(body.activationId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle activation request is no longer pending." })
+      }
+      return Response.json({ ok: true })
+    }),
+  )
+
+/** `POST /api/bundles/removals/reject`: keeps the template; it changes nothing an agent may do, so no passkey signs it. */
+export const rejectBundleRemoval = (request: Request) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(RejectRemovalRequest, request)
+      const ok = yield* (yield* GrantBundles).rejectRemoval(body.removalId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
+      if (!ok) {
+        return yield* new ApiError({ status: 409, message: "This request to remove a bundle template is no longer pending." })
       }
       return Response.json({ ok: true })
     }),

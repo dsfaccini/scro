@@ -1,10 +1,10 @@
 /** The Slack gate's presentation, grant offer and "From now on" drafts. */
 import { Result, Schema } from "effect"
 import type { GatePresenter, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
-import { boundText, type ContextLine, contextLine, type GrantOffer, renderBounds, type ViewItem, type ViewSection } from "../render-model"
+import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem, type ViewSection } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
 import { unshownContext } from "../unshown"
 import {
@@ -30,16 +30,41 @@ const isDetail = (key: string): boolean => /^slack:(?:does|text:topic|text:works
 const isMessage = (key: string): boolean => /^slack:text:(?:message|attachments|previews|notification)$/.test(key)
 
 const approvalSections = (intent: SlackIntent): ReadonlyArray<ViewSection> => {
-  const items = intent.facts.flatMap((f, i): ReadonlyArray<ViewItem & { readonly key: string }> =>
-    hidden.has(f.key) ? [] : [{ key: f.key, label: f.label, ref: `/facts/${i}/value`, style: f.key.startsWith("slack:text:") ? "agent" : f.code ? "code" : "plain" }],
+  const problemSuffixes = new Set(
+    intent.facts.flatMap((f) => {
+      const m = /^slack:problem(:\d+)?$/.exec(f.key)
+      return m === null ? [] : [m[1] ?? ""]
+    }),
   )
-  const pick = (wanted: (key: string) => boolean): ReadonlyArray<ViewItem> => items.filter(({ key }) => wanted(key)).map(({ label, ref, style }) => ({ label, ref, style }))
+  const isRedundantUnknownAudience = (key: string, value: string): boolean => {
+    const m = /^slack:audience(:\d+)?$/.exec(key)
+    return m !== null && value === slackAudienceWords.unknown && problemSuffixes.has(m[1] ?? "")
+  }
+  const items = intent.facts.flatMap((f, i): ReadonlyArray<ViewItem & { readonly key: string; readonly detail: boolean }> =>
+    hidden.has(f.key)
+      ? []
+      : [
+          {
+            key: f.key,
+            label: f.label,
+            ref: `/facts/${i}/value`,
+            style: f.key.startsWith("slack:text:") ? "agent" : f.code ? "code" : "plain",
+            detail: isDetail(f.key) || isRedundantUnknownAudience(f.key, f.value),
+          },
+        ],
+  )
+  const pick = (wanted: (item: { readonly key: string; readonly detail: boolean }) => boolean): ReadonlyArray<ViewItem> =>
+    items.filter(wanted).map(({ label, ref, style }) => ({ label, ref, style }))
   const isAudience = (key: string) => /^slack:(?:audience|notifies|replaces)(?::|$)/.test(key)
-  const hero = [...pick(isAudience), ...pick(isMessage), ...pick((key) => !isAudience(key) && !isMessage(key) && !isDetail(key))]
+  const hero = [
+    ...pick((x) => !x.detail && isAudience(x.key)),
+    ...pick((x) => !x.detail && isMessage(x.key)),
+    ...pick((x) => !x.detail && !isAudience(x.key) && !isMessage(x.key)),
+  ]
   const url: ViewItem = "sentUrl" in intent.request ? { label: "URL as sent", ref: "/request/sentUrl", style: "code" } : { label: "URL", ref: "/request/url", style: "code" }
   const details: ReadonlyArray<ViewItem> = [
-    ...pick(isDetail),
-    { label: "Machine name", ref: "/agentId", style: "code" },
+    ...pick((x) => x.detail),
+    { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
     { label: "Credential", ref: "/credential/id", style: "code" },
     { label: "Method", ref: "/request/method", style: "code" },
     url,
@@ -50,28 +75,35 @@ const approvalSections = (intent: SlackIntent): ReadonlyArray<ViewSection> => {
 
 // ---------------------------------------------------------------- grants
 
+const isDmScope = (scope: SlackGrantScope): boolean =>
+  scope.audience === "dm" ||
+  (scope.conversation !== undefined &&
+    (scope.conversation.startsWith("D") || scope.conversation.startsWith("U") || scope.conversation.startsWith("W")))
+
 /** What a grant lets its agent do, after "may". `place` names its conversation as the person knows it. */
 export const slackGrantReach = (scope: SlackGrantScope, place: string | undefined): string => {
   const where = place ?? scope.conversation ?? "the conversation"
   const does = scope.postAndEdit === true ? "post and edit messages" : slackActionReach[scope.action]
   const also = scope.broadcast === true ? ", group notifications included" : ""
+  const dm = isDmScope(scope)
+  const prep = dm ? (scope.action === "message.post" ? "to" : "with") : "in"
   switch (slackPlaceOf(scope.width)) {
     case "thread":
-      return revealInvisible(`reply in this thread of ${where}`)
+      return revealInvisible(dm ? `reply in this thread with ${where}` : `reply in this thread of ${where}`)
     case "anyPublic":
       return revealInvisible(`${does} in any public channel`)
     case "conversation":
-      return revealInvisible(`${does} in ${where}${also}`)
+      return revealInvisible(`${does} ${prep} ${where}${also}`)
     case "method": {
       const item = scope.file ?? scope.resource
-      return revealInvisible(`call ${scope.method ?? scope.action}${scope.conversation === undefined ? "" : ` in ${where}`}${item === undefined ? "" : ` on ${item}`}`)
+      return revealInvisible(`call ${scope.method ?? scope.action}${scope.conversation === undefined ? "" : ` ${prep} ${where}`}${item === undefined ? "" : ` on ${item}`}`)
     }
   }
 }
 
 const item = (label: string, ref: string, style: ViewItem["style"] = "code"): ViewItem => ({ label, ref, style })
 
-const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPresentation => {
+const grantView = (intent: object, scope: SlackGrantScope, place: string | undefined): GrantPresentation => {
   const reach = slackGrantReach(scope, place)
   return {
     label: boundText(`${reach.charAt(0).toUpperCase()}${reach.slice(1)}`, renderBounds.label),
@@ -87,7 +119,7 @@ const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPres
       ...(scope.file === undefined ? [] : [item("File", "/file")]),
       ...(scope.resource === undefined ? [] : [item("Item", "/resource")]),
       ...(scope.broadcast === undefined ? [] : [item("May notify a group", "/broadcast", "plain")]),
-      item("Machine name", "/agentId"),
+      item(agentIdLabel(intent), "/agentId"),
       item("Width", "/width"),
       item("Minutes", "/limit/minutes", "plain"),
       item("Uses", "/limit/uses", "plain"),
@@ -97,7 +129,7 @@ const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPres
 
 export const slackPresenter: GatePresenter<SlackGateTypes> = {
   approval: approvalSections,
-  grant: (intent, _width, scope) => grantView(scope, slackIntentPlace(intent)),
+  grant: (intent, _width, scope) => grantView(intent, scope, slackIntentPlace(intent)),
   policyChange: slackPolicyChangePresentation,
   changes: {},
 }
@@ -105,6 +137,7 @@ export const slackPresenter: GatePresenter<SlackGateTypes> = {
 export const slackGrantOffer = (policy: SlackPolicy, intent: SlackIntent): GrantOffer | null => {
   const action = slackAskedAction(intent)
   if (action === undefined) return null
+  if (slackGrantCapFor(policy, action.action) === "none") return null
   const place = slackIntentPlace(intent)
   const choices = slackGrantWidthsFor(action).flatMap((width) => {
     const limit = slackWidthCapFor(policy, action.action, width)
@@ -113,15 +146,20 @@ export const slackGrantOffer = (policy: SlackPolicy, intent: SlackIntent): Grant
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
-    const shown = grantView(scope, place)
-    return Result.isFailure(text) ? [] : [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    if (Result.isFailure(text)) return []
+    const shown = grantView(intent, scope, place)
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: limit }]
   })
-  const cap = slackGrantCapFor(policy, action.action)
-  const group = grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined)
-  return cap === "none" || choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({
+    action: action.action,
+    choices,
+    group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
+  })
 }
 
 export const slackNoGrantReason = (policy: SlackPolicy, intent: SlackIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = slackAskedAction(intent)
   if (action === undefined) return undefined
   if (slackGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`
@@ -138,12 +176,20 @@ export const slackApprovalContext = (policy: SlackPolicy, intent: SlackIntent, o
   const shownAs = slackFact(intent, "text:shown_as")
   const reason = offer === null ? slackNoGrantReason(policy, intent) : undefined
   const unread = has((t) => t.audience === "unknown")
+  const problem = slackFact(intent, "problem")
+  const scopeHint = problem !== undefined && problem.includes("lacks the scope") ? " Add it to the app at api.slack.com/apps." : ""
   // One line when the unread audience is also why there is no grant.
   const unreadReason = unread && reason?.startsWith("scro could not read who sees this") === true ? reason : undefined
+  const unreadText =
+    unreadReason !== undefined
+      ? `${unreadReason}.`
+      : problem !== undefined
+        ? `${slackAudienceWords.unknown}: ${problem}.${scopeHint}`
+        : `${slackAudienceWords.unknown}.`
   return [
     ...line(has((t) => t.audience === "external"), "Outside your company", `${slackAudienceWords.external}.`),
     ...line(has((t) => t.audience === "everyone"), "Everyone", "Everyone in the workspace sees it."),
-    ...line(unread, "Not read", `${unreadReason ?? slackAudienceWords.unknown}.`),
+    ...line(unread, "Not read", unreadText),
     ...line(has((t) => t.broadcast === true), "Notifies a group", "Notifies everyone in the channel or in a user group."),
     ...line(has((t) => t.replyBroadcast === true), "In the channel", "Also shows this thread reply in the channel."),
     ...line(sendsAt !== undefined, "Later", `Sends at ${sendsAt ?? ""}.`),
@@ -175,7 +221,7 @@ export const slackStopAskingDrafts = (policy: SlackPolicy, intent: SlackIntent, 
   if (action === undefined || slackGrantIssue(action) !== undefined) return []
   const { workspace, conversation, audience, broadcast } = action.targets
   if (workspace === undefined || audience === "unknown" || slackFact(intent, "problem") !== undefined) return []
-  if (conversation === undefined && action.operation === undefined) return []
+  if (conversation === undefined && action.operation === undefined && action.action !== "message.search") return []
   const pattern = action.operation === undefined ? action.action : `${action.action}:${action.operation}`
   const facts = { ...(audience === undefined ? {} : { audience }), ...(broadcast === undefined ? {} : { broadcast }) }
   const when = Object.keys(facts).length === 0 ? {} : { when: facts }

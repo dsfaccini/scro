@@ -7,8 +7,7 @@
  *   service and resource by id, the names the project lookup read beside
  *   them, the reference a written value holds, and the kinds it leaves
  *   unknown;
- * - `facts`: each finding of §8.6, the staged patch's among them, and each
- *   loophole warning of an action the request carries.
+ * - `facts`: each finding of §8.6, the staged patch's among them.
  *
  * No secret reaches the intent: the classifier reads variable names and
  * references, never a value, and the body stays its HMAC.
@@ -23,7 +22,7 @@ import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { unshownFact } from "../unshown"
 import { type RailwayActionName, railwayActions } from "./actions"
 import { type RailwayFinding, railwayTargetKinds } from "./classified"
@@ -55,6 +54,8 @@ export const RailwayIntentAction = Schema.Struct({
   resource: Schema.optionalKey(Schema.String),
   /** The service is one the request creates. */
   newService: Schema.optionalKey(Schema.Literal(true)),
+  /** The answer's `id` is the created resource's own (`RailwayAction.answersCreatedId`). */
+  answersCreatedId: Schema.optionalKey(Schema.Literal(true)),
   /** The service as the request names it, by name. */
   serviceName: Schema.optionalKey(Schema.String),
   /** The variable names a variable write sets or deletes, never a value. */
@@ -102,32 +103,44 @@ export const railwayRetryRequest = (_call: AuthorizeRequest): RetryRequest | und
 export const railwayFindingText = (finding: RailwayFinding): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "variables-replaced":
-      return { label: "Replaces every variable", text: "every other variable of the service is deleted" }
+      return { label: "Replaces every variable", text: "Every other variable of the service is deleted" }
     case "redeploys":
-      return { label: "Redeploys", text: "the services redeploy with the change" }
+      return { label: "Redeploys", text: "The services redeploy with the change" }
     case "variable-reference":
-      return { label: "Variable reference", text: `a value references ${quoteSuppliedText(finding.reference)}, another service's or the shared variables` }
+      return { label: "Variable reference", text: `A value references ${quoteSuppliedText(finding.reference)}, another service's or the shared variables` }
     case "tcp-proxy":
       return {
         label: "TCP proxy",
-        text: `opens a TCP port${finding.service === undefined ? "" : ` of service ${quoteSuppliedText(finding.service)}`} to the internet; on a database, the database`,
+        text: `Opens a TCP port${finding.service === undefined ? "" : ` of service ${quoteSuppliedText(finding.service)}`} to the internet; on a database, the database`,
       }
     case "authentication-off":
-      return { label: "Railway Authentication off", text: "anyone on the internet can reach the service" }
+      return { label: "Railway Authentication off", text: "Anyone on the internet can reach the service" }
     case "volume-attached":
-      return { label: "Volume attached", text: `the code of service ${quoteSuppliedText(finding.service)} reads the volume's data` }
+      return { label: "Volume attached", text: `The code of service ${quoteSuppliedText(finding.service)} reads the volume's data` }
     case "environment-copied":
-      return { label: "Environment copied", text: `copies the services, volumes and variables of environment ${quoteSuppliedText(finding.source)}` }
+      return { label: "Environment copied", text: `Copies the services, volumes and variables of environment ${quoteSuppliedText(finding.source)}` }
     case "pr-deploys":
-      return { label: "Pull request deploys", text: "every pull request's branch deploys into an environment built from the base" }
+      return { label: "Pull request deploys", text: "Every pull request's branch deploys into an environment built from the base" }
     case "compose-unread":
-      return { label: "Compose file not read", text: "images, commands and environment from a compose file scro does not read" }
+      return { label: "Compose file not read", text: "Images, commands and environment from a compose file scro does not read" }
     case "shared-variable-enabled":
-      return { label: "Shared variables handed out", text: `services ${finding.services.map(quoteSuppliedText).join(", ")} get the shared variables` }
+      return { label: "Shared variables handed out", text: `Services ${finding.services.map(quoteSuppliedText).join(", ")} get the shared variables` }
     case "sandbox-public-domains":
       return {
         label: "Public domains",
-        text: `publishes the sandbox on the internet: ${finding.domains.map((d) => (d.prefix === undefined ? `port ${d.port}` : `${quoteSuppliedText(d.prefix)} (port ${d.port})`)).join(", ")}`,
+        text: `Publishes the sandbox on the internet: ${finding.domains.map((d) => (d.prefix === undefined ? `port ${d.port}` : `${quoteSuppliedText(d.prefix)} (port ${d.port})`)).join(", ")}`,
+      }
+    case "sandbox-volume-fork":
+      return {
+        label: "Durable volume forked into sandbox",
+        text: `Forks volume instance ${quoteSuppliedText(finding.volumeInstance)} into the sandbox at ${quoteSuppliedText(finding.mountPath)}, where sandbox commands can read its data`,
+      }
+    case "bucket-expiry":
+      return {
+        label: "Bucket expiry rules",
+        text: `Permanently deletes files in ${finding.bucket === "" ? "the bucket" : quoteSuppliedText(finding.bucket)}: ${finding.rules
+          .map((r) => `${r.prefix === "" ? "every file" : `prefix ${quoteSuppliedText(r.prefix)}`} after ${r.days}d`)
+          .join(", ")}`,
       }
   }
 }
@@ -148,16 +161,11 @@ const distinctFindings = (findings: ReadonlyArray<RailwayFinding>): ReadonlyArra
   })
 }
 
-/** The facts a Railway approval signs: the findings of the request and of the staged patch, and the loophole warnings. */
-export const railwayFacts = (findings: ReadonlyArray<RailwayFinding>, actions: ReadonlyArray<RailwayCallAction>): ReadonlyArray<IntentFact> => [
-  ...distinctFindings([...findings, ...actions.flatMap((a) => a.findings ?? [])])
+/** The facts a Railway approval signs: the findings of the request and of the staged patch. */
+export const railwayFacts = (findings: ReadonlyArray<RailwayFinding>, actions: ReadonlyArray<RailwayCallAction>): ReadonlyArray<IntentFact> =>
+  distinctFindings([...findings, ...actions.flatMap((a) => a.findings ?? [])])
     .map(railwayFindingText)
-    .map(({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false })),
-  ...railwayTriggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = railwayActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
-]
+    .map(({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }))
 
 /** Why an ask cannot be shown (§8.3): a lookup failed, or no lookup names its project, environment or service. */
 export const railwayUnreviewable = (action: RailwayCallAction): string | undefined => {
@@ -200,6 +208,7 @@ export const railwayIntentActionOf = (action: RailwayCallAction, mode: Mode): Ra
   ...(action.service === undefined ? {} : { service: action.service }),
   ...(action.resource === undefined ? {} : { resource: action.resource }),
   ...(action.newService === true ? { newService: true } : {}),
+  ...(action.answersCreatedId === true ? { answersCreatedId: true } : {}),
   ...(action.serviceName === undefined ? {} : { serviceName: action.serviceName }),
   ...(action.variables === undefined ? {} : { variables: action.variables }),
   ...(action.reference === undefined
@@ -256,6 +265,7 @@ export const railwayIntentAction = (intent: RailwayIntent, index: number): Railw
     service: a.service,
     resource: a.resource,
     ...(a.newService === undefined ? {} : { newService: a.newService }),
+    ...(a.answersCreatedId === undefined ? {} : { answersCreatedId: a.answersCreatedId }),
     ...(a.serviceName === undefined ? {} : { serviceName: a.serviceName }),
     ...(a.variables === undefined ? {} : { variables: a.variables }),
     ...(a.reference === undefined ? {} : { reference: { service: a.reference.service, text: a.reference.text } }),

@@ -161,6 +161,18 @@ func TestSecretPage(t *testing.T) {
 	if got := GoogleWorkspace().SecretPage; got != "https://console.cloud.google.com/auth/clients" {
 		t.Errorf("Google Workspace secret page = %s", got)
 	}
+	if got := GoogleSearchConsole().SecretPage; got != "https://console.cloud.google.com/iam-admin/serviceaccounts" {
+		t.Errorf("Google Search Console secret page = %s", got)
+	}
+	if got := FishAudio().SecretPage; got != "https://fish.audio/app/api-keys/" {
+		t.Errorf("Fish Audio secret page = %s", got)
+	}
+	if got := Scaleway().SecretPage; got != "https://console.scaleway.com/iam/api-keys" {
+		t.Errorf("Scaleway secret page = %s", got)
+	}
+	if got := Meta().SecretPage; got != "https://dev.meta.ai/docs/models" {
+		t.Errorf("Meta secret page = %s", got)
+	}
 	if got := Azure().SecretPage; got != "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" {
 		t.Errorf("Azure secret page = %s", got)
 	}
@@ -185,15 +197,15 @@ func TestSecretPage(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "cloudflare-r2", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta", "npm", "pypi", "testpypi", "crates-io"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
 }
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
-// Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, Cloudflare's is cloudflare, both Railway presets'
-// is railway, Fly.io's is fly, both Slack presets' is slack, no other preset has one, every gate is a gate id, and a host belongs to one
+// Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, both Cloudflare presets' is cloudflare, both Railway presets'
+// is railway, Fly.io's is fly, both Slack presets' is slack, ss-broker's is ssbroker, no other preset has one, every gate is a gate id, and a host belongs to one
 // gate at most but Google's token host, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
 	gateOf := map[string]string{}
@@ -201,7 +213,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "cloudflare-r2": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "polar": "polar", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -213,8 +225,8 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,railway,slack" {
-		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp railway slack]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,polar,railway,slack,ssbroker" {
+		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp polar railway slack ssbroker]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -227,18 +239,19 @@ func TestGates(t *testing.T) {
 		"aiplatform.googleapis.com:443": "gcp", "storage.googleapis.com:443": "gcp", "iam.googleapis.com:443": "gcp",
 		"cloudresourcemanager.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
 		"aiplatform.us.rep.googleapis.com:443": "gcp", "aiplatform.eu.rep.googleapis.com:443": "gcp",
+		"speech.googleapis.com:443": "gcp", "us-speech.googleapis.com:443": "gcp", "eu-speech.googleapis.com:443": "gcp",
 		"management.azure.com:443": "azure", "login.microsoftonline.com:443": "azure",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
-		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack",
+		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack", "api.polar.sh:443": "polar",
 		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 	} {
 		if hosts[h] != want {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 25 {
-		t.Errorf("GatedHosts() = %v, want 25 gated hosts", hosts)
+	if len(hosts) != 29 {
+		t.Errorf("GatedHosts() = %v, want 29 gated hosts", hosts)
 	}
 }
 
@@ -251,38 +264,40 @@ var (
 // placeholder value and setup lines a preset needs (D160, D163).
 func TestPresetEnv(t *testing.T) {
 	want := map[string]string{
-		"github":           "GH_TOKEN",
-		"aws":              "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
-		"gcp":              "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
-		"google-workspace": "GOG_ACCESS_TOKEN GOOGLE_WORKSPACE_CLI_TOKEN",
-		"azure":            "AZURE_CLIENT_SECRET",
-		"openai":           "OPENAI_API_KEY",
-		"anthropic":        "ANTHROPIC_API_KEY",
-		"claude-code":      "CLAUDE_CODE_OAUTH_TOKEN",
-		"gemini":           "GEMINI_API_KEY GOOGLE_API_KEY",
-		"groq":             "GROQ_API_KEY",
-		"mistral":          "MISTRAL_API_KEY",
-		"cohere":           "COHERE_API_KEY CO_API_KEY",
-		"openrouter":       "OPENROUTER_API_KEY",
-		"huggingface":      "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
-		"deepseek":         "DEEPSEEK_API_KEY",
-		"cerebras":         "CEREBRAS_API_KEY",
-		"fireworks":        "FIREWORKS_API_KEY",
-		"together":         "TOGETHER_API_KEY",
-		"deepinfra":        "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
-		"moonshotai":       "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
-		"xai":              "XAI_API_KEY",
-		"zai":              "ZAI_API_KEY",
-		"minimax":          "MINIMAX_API_KEY",
-		"typesafe":         "TYPESAFE_API_KEY",
-		"logfire":          "LOGFIRE_TOKEN",
-		"tavily":           "TAVILY_API_KEY",
-		"tinify":           "TINIFY_KEY",
-		"pinecone":         "PINECONE_API_KEY",
+		"github":                "GH_TOKEN",
+		"aws":                   "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
+		"gcp":                   "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
+		"google-workspace":      "GOG_ACCESS_TOKEN GOOGLE_WORKSPACE_CLI_TOKEN",
+		"google-search-console": "GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN",
+		"azure":                 "AZURE_CLIENT_SECRET",
+		"openai":                "OPENAI_API_KEY",
+		"anthropic":             "ANTHROPIC_API_KEY",
+		"claude-code":           "CLAUDE_CODE_OAUTH_TOKEN",
+		"gemini":                "GEMINI_API_KEY GOOGLE_API_KEY",
+		"groq":                  "GROQ_API_KEY",
+		"mistral":               "MISTRAL_API_KEY",
+		"cohere":                "COHERE_API_KEY CO_API_KEY",
+		"openrouter":            "OPENROUTER_API_KEY",
+		"huggingface":           "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
+		"deepseek":              "DEEPSEEK_API_KEY",
+		"cerebras":              "CEREBRAS_API_KEY",
+		"fireworks":             "FIREWORKS_API_KEY",
+		"together":              "TOGETHER_API_KEY",
+		"deepinfra":             "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
+		"moonshotai":            "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
+		"xai":                   "XAI_API_KEY",
+		"zai":                   "ZAI_API_KEY",
+		"minimax":               "MINIMAX_API_KEY",
+		"typesafe":              "TYPESAFE_API_KEY",
+		"logfire":               "LOGFIRE_TOKEN",
+		"tavily":                "TAVILY_API_KEY",
+		"tinify":                "TINIFY_KEY",
+		"pinecone":              "PINECONE_API_KEY",
 
-		"elevenlabs": "ELEVENLABS_API_KEY",
-		"cloudflare": "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
-		"tailscale":  "TS_API_KEY",
+		"elevenlabs":    "ELEVENLABS_API_KEY",
+		"cloudflare":    "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
+		"cloudflare-r2": "R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY",
+		"tailscale":     "TS_API_KEY",
 
 		"hetzner-cloud": "HCLOUD_TOKEN",
 
@@ -295,11 +310,25 @@ func TestPresetEnv(t *testing.T) {
 		"slack":      "SLACK_BOT_TOKEN",
 		"slack-user": "SLACK_USER_TOKEN",
 
+		"ss-broker": "SS_BROKER_ADMIN_TOKEN",
+
 		"e2b": "E2B_API_KEY",
 		"mcp": "MCP_API_KEY",
 
-		"polar":         "POLAR_ACCESS_TOKEN",
-		"polar-sandbox": "POLAR_ACCESS_TOKEN",
+		"polar":          "POLAR_ACCESS_TOKEN",
+		"polar-sandbox":  "POLAR_ACCESS_TOKEN",
+		"fal":            "FAL_KEY",
+		"vercel":         "VERCEL_TOKEN",
+		"planetscale":    "PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID",
+		"scrapecreators": "SCRAPECREATORS_API_KEY",
+		"agent37":        "AGENT37_API_KEY",
+		"fishaudio":      "FISH_API_KEY",
+		"scaleway":       "SCW_SECRET_KEY",
+		"meta":           "META_API_KEY",
+		"npm":            "NODE_AUTH_TOKEN NPM_CONFIG_TOKEN NPM_TOKEN",
+		"pypi":           "TWINE_PASSWORD UV_PUBLISH_TOKEN",
+		"testpypi":       "TWINE_PASSWORD UV_PUBLISH_TOKEN",
+		"crates-io":      "CARGO_REGISTRY_TOKEN",
 
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",
@@ -374,7 +403,7 @@ func TestGitHubInjections(t *testing.T) {
 		t.Fatalf("injections: %+v", p.Inject)
 	}
 	for _, in := range p.Inject {
-		if in != want[in.Host] {
+		if in.Host != want[in.Host].Host || !store.SameInjection(in, want[in.Host]) {
 			t.Errorf("injection %+v, want %+v", in, want[in.Host])
 		}
 	}
@@ -496,7 +525,10 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 	a := All()
 	for _, p := range a {
 		if len(p.Allow) > 0 {
-			p.Allow[0].Methods[0] = "GET"
+			p.Allow[0].Methods[0] = "MUTATED"
+		}
+		if len(p.Ask) > 0 {
+			p.Ask[0].Methods[0] = "MUTATED"
 		}
 		if len(p.Deny) > 0 {
 			p.Deny[0].Path = "/x"
@@ -510,7 +542,7 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "GET" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
+		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "MUTATED" || len(p.Ask) > 0 && p.Ask[0].Methods[0] == "MUTATED" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
 			t.Fatalf("%s shares state between calls", p.Name)
 		}
 	}
@@ -630,5 +662,15 @@ func TestPresetNamesPinned(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &pinned); err != nil || !slices.Equal(pinned.Names, names) {
 		t.Fatalf("%s = %v, want %v (go test -run TestPresetNamesPinned -update rewrites it)", presetNamesPath, pinned.Names, names)
+	}
+}
+
+// The vault page reads each list of GET /v1/presets as an array, and a nil
+// slice is null in JSON.
+func TestNoPresetListIsNil(t *testing.T) {
+	for _, p := range All() {
+		if p.Allow == nil || p.Deny == nil || p.Inject == nil || p.Env == nil {
+			t.Errorf("%s: a nil list: allow %t, deny %t, inject %t, env %t", p.Name, p.Allow == nil, p.Deny == nil, p.Inject == nil, p.Env == nil)
+		}
 	}
 }

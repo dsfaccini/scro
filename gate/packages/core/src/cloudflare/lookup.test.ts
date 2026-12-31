@@ -5,11 +5,12 @@
  * proxy process, several candidates.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Result } from "effect"
+import { Effect, Result, Schema } from "effect"
+import providerFixturesRaw from "../../../../../proxy/docs/testdata/provider_responses.json"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
-import { gatherCloudflareIntent } from "./intent"
-import { type CloudflareCallAction, cloudflareFetchPaths, CloudflareResolver, classifyCloudflareWithLookups, qualifiedName, unavailableCloudflareResolver } from "./lookup"
+import { buildCloudflareIntent, cloudflareD1NameFactKey, cloudflareD1NameOf, cloudflareIntentSummary, gatherCloudflareIntent } from "./intent"
+import { type CloudflareCallAction, cloudflareFetchPaths, CloudflareResolver, classifyCloudflareWithLookups, makeCloudflareD1NameCache, makeCloudflareZoneCache, qualifiedName, resolveCloudflareD1Name, unavailableCloudflareResolver } from "./lookup"
 import { cloudflareDefaultPolicy, type CloudflarePolicy, type CloudflareRule, evaluateCloudflare } from "./policy"
 import { A, account, api, authorize, envelope, errorEnvelope, fakeCloudflare, form, formHeaders, metadata, module, stamp, Z, zone, zoneAnswer } from "./requests.fixture"
 
@@ -72,13 +73,13 @@ describe("the zone lookup", () => {
     )
   })
 
-  it.effect("resolves zone_id from an account-level worker.route_write body and fails closed on account mismatch", () =>
+  it.effect("resolves zone_id from an account-level worker.route_write body and fails closed on account, zone_name, or hostname mismatch", () =>
     Effect.gen(function* () {
       const fake = fakeCloudflare()
       const route = authorize({
         method: "PUT",
         url: `${A}/workers/scripts/api/routes`,
-        body: [{ pattern: "api.example.com/*", zone_id: zone, zone_name: "evil.com" }],
+        body: [{ pattern: "api.example.com/*", zone_id: zone, zone_name: "Example.COM." }],
       })
       const a = oneOf(yield* actionsOf(route, fake))
       assert.deepInclude(a, { action: "worker.route_write", zoneId: zone, zone: "example.com", account, resource: "worker/api", unresolved: [], unknown: [] })
@@ -95,6 +96,49 @@ describe("the zone lookup", () => {
       assert.strictEqual(failedAction.zone, undefined)
       assert.include(failedAction.lookupFailed ?? "", "another account")
       assert.strictEqual(evaluateCloudflare(policy, { agentId: "laptop", actions: [failedAction] }).mode, "ask")
+
+      // Conflicting zone_id + zone_name fails closed with bad-value.
+      const stagingZone = answering({ [`${api}/zones/${zone}`]: envelope({ id: zone, name: "staging.example", account: { id: account } }) })
+      const mismatchName = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/domains`,
+          body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "prod.example" },
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(mismatchName))
+      if (Result.isFailure(mismatchName)) {
+        assert.strictEqual(mismatchName.failure.code, "bad-value")
+        assert.include(mismatchName.failure.message, "zone_name")
+      }
+
+      // Out-of-zone hostname alongside zone_id (without zone_name) fails closed with bad-value.
+      const outOfZoneHost = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/domains`,
+          body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone },
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(outOfZoneHost))
+      if (Result.isFailure(outOfZoneHost)) {
+        assert.strictEqual(outOfZoneHost.failure.code, "bad-value")
+        assert.include(outOfZoneHost.failure.message, "hostname or pattern")
+      }
+
+      // Out-of-zone pattern on script routes alongside zone_id fails closed with bad-value.
+      const outOfZonePattern = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/scripts/api/routes`,
+          body: [{ pattern: "login.prod.example/*", zone_id: zone }],
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(outOfZonePattern))
+      if (Result.isFailure(outOfZonePattern)) assert.strictEqual(outOfZonePattern.failure.code, "bad-value")
     }),
   )
 })
@@ -259,8 +303,206 @@ describe("the fetch paths", () => {
       }
       assert.isAbove(fake.seen.length, 5)
       assert.deepStrictEqual(fake.seen.filter((url) => !globbed(url)), [])
-      assert.isTrue(fake.seen.includes(`${api}/accounts/${account}/workers/services/api/environments/staging/settings`))
+      assert.include(fake.seen, `${api}/accounts/${account}/workers/services/api/environments/staging/settings`)
+      assert.include(cloudflareFetchPaths, "/client/v4/accounts/*/d1/database/*")
+      assert.isTrue(globbed(`${api}/accounts/${account}/d1/database/e2e0d1d1-0000-4000-8000-00000000d1d1`))
       assert.strictEqual(stamp.length, 32)
     }),
   )
+})
+
+describe("advisory D1 database name lookup", () => {
+  const dbId = "e2e0d1d1-0000-4000-8000-00000000d1d1"
+  const dbUrl = `${api}/accounts/${account}/d1/database/${dbId}`
+  const queryCall = authorize({ method: "POST", url: `${A}/d1/database/${dbId}/query`, body: { sql: "SELECT 1" } })
+
+  it.effect("populates advisory display name on ask while keeping action.resource as d1/<uuid>, and caches with TTL", () =>
+    Effect.gen(function* () {
+      const cache = makeCloudflareD1NameCache(10, 5 * 60_000)
+      const seen: Array<string> = []
+      const resolver = CloudflareResolver.of({
+        zones: makeCloudflareZoneCache(),
+        d1Names: cache,
+        fetch: (_cred, url) => {
+          seen.push(url)
+          return Effect.succeed(envelope({ uuid: dbId, name: "app-db" }))
+        },
+      })
+      const classified = yield* Effect.provideService(classifyCloudflareWithLookups(queryCall), CloudflareResolver, resolver)
+      // Pre-policy classify triggers ZERO D1 name lookups.
+      assert.deepStrictEqual(seen, [])
+      const decision = evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "laptop", actions: classified.actions })
+      assert.strictEqual(decision.mode, "ask")
+      const gathered = yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, resolver)
+      assert.deepStrictEqual(gathered.unreviewable, [])
+      assert.deepStrictEqual(seen, [dbUrl])
+      assert.strictEqual(gathered.facts.find((f) => f.key === cloudflareD1NameFactKey)?.value, "app-db")
+      const intent = buildCloudflareIntent({ call: queryCall, url: queryCall.url, decision, gathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
+      assert.strictEqual(intent.actions[0]?.resource, `d1/${dbId}`)
+      assert.strictEqual(cloudflareD1NameOf(intent), "app-db")
+      assert.strictEqual(cloudflareIntentSummary(intent), "d1.query on d1/app-db")
+
+      // Second ask hits cache; zero extra GET.
+      yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, resolver)
+      assert.deepStrictEqual(seen, [dbUrl])
+
+      // Allowed d1.query triggers ZERO D1 name lookups.
+      const allowPolicy: CloudflarePolicy = { rules: [...cloudflareDefaultPolicy.rules, { action: "d1.query", account, mode: "allow" }], grantCaps: [] }
+      const allowDecision = evaluateCloudflare(allowPolicy, { agentId: "laptop", actions: classified.actions })
+      assert.strictEqual(allowDecision.mode, "allow")
+      const seenAllow: Array<string> = []
+      const allowResolver = CloudflareResolver.of({
+        zones: makeCloudflareZoneCache(),
+        fetch: (_cred, url) => {
+          seenAllow.push(url)
+          return Effect.succeed(envelope({ uuid: dbId, name: "app-db" }))
+        },
+      })
+      yield* Effect.provideService(gatherCloudflareIntent(queryCall, allowDecision), CloudflareResolver, allowResolver)
+      assert.deepStrictEqual(seenAllow, [])
+
+      // TTL expiry drops cached entry.
+      cache.set("k", "old", 1_000)
+      assert.strictEqual(cache.get("k", 1_000 + 5 * 60_000 - 1), "old")
+      assert.isUndefined(cache.get("k", 1_000 + 5 * 60_000))
+    }),
+  )
+
+  it.effect("soft-fails on UUID mismatch, stamp mismatch, HTTP errors, malformed JSON, control/invisible chars, and overlong names", () =>
+    Effect.gen(function* () {
+      const badAnswers: ReadonlyArray<readonly [string, ReturnType<typeof envelope> | undefined]> = [
+        ["missing", undefined],
+        ["uuid mismatch", envelope({ uuid: "00000000-0000-4000-8000-000000000000", name: "evil-db" })],
+        ["stamp mismatch", { ...envelope({ uuid: dbId, name: "app-db" }), stamp: "d2".repeat(16) }],
+        ["403", errorEnvelope(403, [10000])],
+        ["404", errorEnvelope(404, [7404])],
+        ["500", errorEnvelope(500, [10013])],
+        ["malformed json", { status: 200, stamp, body: utf8("{bad") }],
+        ["control char", envelope({ uuid: dbId, name: "app\u0007db" })],
+        ["bidi format char", envelope({ uuid: dbId, name: "app\u202edb" })],
+        ["overlong", envelope({ uuid: dbId, name: "a".repeat(129) })],
+      ]
+      for (const [label, answer] of badAnswers) {
+        const fake = fakeCloudflare((url) => (url === dbUrl ? answer : undefined))
+        const name = yield* Effect.provideService(resolveCloudflareD1Name(queryCall, account, dbId), CloudflareResolver, fake.resolver)
+        assert.isUndefined(name, label)
+        const classified = yield* Effect.provideService(classifyCloudflareWithLookups(queryCall), CloudflareResolver, fake.resolver)
+        const decision = evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "laptop", actions: classified.actions })
+        const gathered = yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, fake.resolver)
+        assert.deepStrictEqual(gathered.unreviewable, [], label)
+        assert.isUndefined(gathered.facts.find((f) => f.key === cloudflareD1NameFactKey), label)
+        assert.strictEqual(classified.actions[0]?.resource, `d1/${dbId}`, label)
+        assert.isUndefined(classified.actions[0]?.lookupFailed, label)
+        assert.deepStrictEqual(classified.actions[0]?.unknown, [], label)
+      }
+    }),
+  )
+})
+
+const FixtureResponse = Schema.Struct({
+  status: Schema.Int,
+  content_type: Schema.String,
+  body: Schema.String,
+})
+
+const FixtureScenario = Schema.Struct({
+  provider: Schema.String,
+  token: Schema.String,
+  responses: Schema.Record(Schema.String, FixtureResponse),
+})
+
+const ProviderResponseFixtures = Schema.Struct({
+  recorded_at: Schema.String,
+  source: Schema.String,
+  scenarios: Schema.Record(Schema.String, FixtureScenario),
+})
+
+const providerFixtures = Schema.decodeUnknownSync(ProviderResponseFixtures)(providerFixturesRaw)
+
+const scenarioFake = (name: string) => {
+  const sc = providerFixtures.scenarios[name]
+  if (sc === undefined) throw new Error(`missing scenario ${name}`)
+  return fakeCloudflare((url) => {
+    const rec = sc.responses[`GET ${url}`]
+    return rec === undefined ? undefined : { status: rec.status, stamp, body: utf8(rec.body) }
+  })
+}
+
+describe("scrubbed provider response fixtures", () => {
+  const workerV2Id = "e8f70fdbc8b1fb0b8ddb1af166186758"
+
+  it.effect("cf_heavy_account: resolves Worker v2 name and bindings, and fails closed when Zone Read is missing", () =>
+    Effect.gen(function* () {
+      const fake = scenarioFake("cf_heavy_account")
+      const removeV2 = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/workers/${workerV2Id}` }), fake))
+      assert.deepInclude(removeV2, { action: "store.destroy", resource: "worker/example-worker-001", unknown: [], unresolved: [] })
+
+      const keepSecret = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/example-worker-001`,
+        body: form([metadata({ main_module: "index.js", bindings: [], keep_bindings: ["secret_text"] }), module]),
+        headers: formHeaders,
+      })
+      const deployed = oneOf(yield* actionsOf(keepSecret, fake))
+      assert.strictEqual(deployed.action, "worker.deploy")
+      assert.strictEqual(deployed.worker?.secretBindings, true)
+      assert.deepStrictEqual(deployed.kept, [{ type: "secret_text", name: "API_KEY" }])
+
+      const dnsCreate = authorize({ method: "POST", url: `${Z}/dns_records`, body: { name: "api", type: "A", content: "198.51.100.4" } })
+      const refused = oneOf(yield* actionsOf(dnsCreate, fake))
+      assert.include(refused.unknown, "zone")
+      assert.include(refused.lookupFailed ?? "", "403 (code 10000)")
+      assert.include(refused.lookupFailed ?? "", "Zone Read")
+    }),
+  )
+
+  it.effect("cf_all_groups: resolves zone, DNS record, Worker settings, and 404 code 10222 first deploy", () =>
+    Effect.gen(function* () {
+      const fake = scenarioFake("cf_all_groups")
+      const delRecord = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/dns_records/${recordId}` }), fake))
+      assert.deepInclude(delRecord, {
+        action: "dns.record_delete",
+        zone: "example.com",
+        account,
+        resource: "record/api.example.com",
+        unknown: [],
+        unresolved: [],
+      })
+
+      const firstDeploy = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/example-first-deploy`,
+        body: form([metadata({ main_module: "index.js", bindings: [], keep_bindings: ["secret_text"] }), module]),
+        headers: formHeaders,
+      })
+      const first = oneOf(yield* actionsOf(firstDeploy, fake))
+      assert.deepInclude(first, { action: "worker.deploy", kept: [], unknown: [] })
+      assert.strictEqual(first.worker?.secretBindings, false)
+
+      const delWorker = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/scripts/example-api` }), fake))
+      assert.strictEqual(delWorker.action, "store.destroy")
+    }),
+  )
+
+  for (const name of ["cf_user_scoped", "cf_zone_only"]) {
+    it.effect(`${name}: resolves zone and DNS lookups, and fails closed on Worker settings with Workers Scripts Read`, () =>
+      Effect.gen(function* () {
+        const fake = scenarioFake(name)
+        const delRecord = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/dns_records/${recordId}` }), fake))
+        assert.deepInclude(delRecord, {
+          action: "dns.record_delete",
+          zone: "example.com",
+          account,
+          resource: "record/api.example.com",
+          unknown: [],
+          unresolved: [],
+        })
+
+        const delWorker = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/scripts/example-api` }), fake))
+        assert.strictEqual(delWorker.action, "store.destroy")
+        assert.include(delWorker.lookupFailed ?? "", "403 (code 10000)")
+        assert.include(delWorker.lookupFailed ?? "", "Workers Scripts Read")
+      }),
+    )
+  }
 })

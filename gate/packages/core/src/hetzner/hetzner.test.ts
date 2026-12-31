@@ -25,6 +25,7 @@ import {
   hasDuplicateJsonKeys,
   hetznerAgentProposalIssue,
   hetznerApprovalContext,
+  hetznerCredentialChoice,
   hetznerDefaultPolicy,
   hetznerDiffLoosens,
   hetznerEditsWithoutEffect,
@@ -33,6 +34,7 @@ import {
   hetznerGrantCovers,
   hetznerGrantOffer,
   hetznerGrantScopeFor,
+  hetznerIntentActions,
   hetznerIntentSummary,
   HetznerLookupFailed,
   hetznerNameMatchesPrefix,
@@ -131,8 +133,9 @@ describe("Hetzner Cloud gate core", () => {
       assert.deepStrictEqual(offer?.choices.map((c) => [c.width, c.label]), [["server", "Deletes of bltest-vm"]])
 
       const drafts = hetznerStopAskingDrafts(hetznerDefaultPolicy, intent)
-      assert.strictEqual(drafts.length, 1)
+      assert.strictEqual(drafts.length, 2)
       assert.deepStrictEqual(drafts[0]?.rule, { action: "server.delete", server: "bltest-vm", mode: "allow" })
+      assert.deepStrictEqual(drafts[1]?.rule, { action: "server.delete", server: "bltest-*", mode: "allow" })
 
       // Grant by server name covers a new integer id (99) for the same name, not another server (77).
       const grant: HetznerGrant = {
@@ -363,11 +366,15 @@ describe("Hetzner Cloud gate core", () => {
       const offer = hetznerGrantOffer(hetznerDefaultPolicy, intent)
       assert.isNotNull(offer)
       assert.deepStrictEqual(offer?.cap, { minutes: 60, uses: 20 })
-      assert.deepStrictEqual(offer?.choices.map((c) => [c.width, c.label]), [["server", "This exact create of bltest-vm again"]])
+      assert.deepStrictEqual(offer?.choices.map((c) => [c.width, c.label]), [
+        ["server", "This exact create of bltest-vm again"],
+        ["teardown", "Create server bltest-vm, then delete only that server"],
+      ])
 
       const drafts = hetznerStopAskingDrafts(hetznerDefaultPolicy, intent)
-      assert.strictEqual(drafts.length, 1)
+      assert.strictEqual(drafts.length, 2)
       assert.deepStrictEqual(drafts[0]?.rule, { action: "server.create", server: "bltest-vm", mode: "allow" })
+      assert.deepStrictEqual(drafts[1]?.rule, { action: "server.create", server: "bltest-*", mode: "allow" })
 
       const legacyGrant = Schema.decodeUnknownSync(HetznerGrant)({
         id: "grt_create",
@@ -531,6 +538,34 @@ describe("Hetzner Cloud gate core", () => {
       assert.isFalse(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"name":"nested"}}'))
       assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","server_type":"cx23","server_type":"cx99"}'))
       assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"env":"a","env":"b"}}'))
+      assert.isTrue(hasDuplicateJsonKeys(`${"[".repeat(50)}0${"]".repeat(50)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${"[".repeat(4000)}0${"]".repeat(4000)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(50)}0${"}".repeat(50)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`))
+
+      const resolver = HetznerResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) })
+      const putDup = Effect.runSync(
+        Effect.result(
+          classifyHetznerWithLookups(callOf("PUT", "https://api.hetzner.cloud/v1/servers/42", '{"name":"bltest-1","name":null}')),
+        ).pipe(Effect.provideService(HetznerResolver, resolver)),
+      )
+      assert.isTrue(Result.isFailure(putDup))
+      if (Result.isFailure(putDup)) assert.strictEqual(putDup.failure.code, "bad_body")
+
+      for (const payload of [
+        `${"[".repeat(50)}0${"]".repeat(50)}`,
+        `${"[".repeat(4000)}0${"]".repeat(4000)}`,
+        `${'{"a":'.repeat(50)}0${"}".repeat(50)}`,
+        `${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`,
+      ]) {
+        const postDeep = Effect.runSync(
+          Effect.result(
+            classifyHetznerWithLookups(callOf("POST", "https://api.hetzner.cloud/v1/servers", payload)),
+          ).pipe(Effect.provideService(HetznerResolver, resolver)),
+        )
+        assert.isTrue(Result.isFailure(postDeep))
+        if (Result.isFailure(postDeep)) assert.strictEqual(postDeep.failure.code, "bad_body")
+      }
 
       const canon = canonicalBodyWithoutName({ name: "bltest-1", server_type: "cx23", labels: { name: "keep-nested" } })
       assert.isTrue(Result.isSuccess(canon))
@@ -640,6 +675,123 @@ describe("Hetzner Cloud gate core", () => {
           ),
         )
         assert.isTrue(Result.isFailure(res))
+      }),
+    )
+
+    it.effect("preserves serverInfo and createdAt on delete/rename, warns on empty ssh_keys, and labels datacenter consistently", () =>
+      Effect.gen(function* () {
+        const createdIso = "2026-12-20T09:15:00+00:00"
+        const withCreated = utf8(
+          JSON.stringify({
+            server: {
+              id: 42,
+              name: "bltest-vm",
+              status: "running",
+              created: createdIso,
+              server_type: { name: "cx23" },
+              location: { name: "fsn1" },
+              public_net: { ipv4: { ip: "198.51.100.42" }, ipv6: null },
+            },
+          }),
+        )
+        const resolver = HetznerResolver.of({
+          fetch: () => Effect.succeed({ status: 200, body: withCreated }),
+          selfAddresses: Effect.succeed([]),
+          hmacBodyWithoutName: () => Effect.succeed(hmacA),
+        })
+
+        // Delete preserves serverInfo (including location & createdAt) in hetznerAskedAction.
+        const delCall = callOf("DELETE", "https://api.hetzner.cloud/v1/servers/42")
+        const delClass = yield* classifyHetznerWithLookups(delCall).pipe(Effect.provideService(HetznerResolver, resolver))
+        const delDec = evaluateHetzner(hetznerDefaultPolicy, { agentId: delCall.agent_id, actions: delClass.actions })
+        const delGath = yield* gatherHetznerIntent(delCall, delDec)
+        assert.strictEqual(delGath.facts.find((f) => f.key === "hetzner:server:created")?.value, "2026-12-20 09:15 UTC")
+        const delIntent = buildHetznerIntent({
+          call: delCall,
+          url: delClass.url,
+          decision: delDec,
+          gathered: delGath,
+          credential: { id: "hetzner-cloud-k3n9x2ab" },
+          bodyHmac: hmacB,
+        })
+        const delAsked = hetznerIntentActions(delIntent)[0]
+        assert.strictEqual(delAsked?.serverInfo?.location, "fsn1")
+        assert.strictEqual(delAsked?.serverInfo?.serverType, "cx23")
+        assert.strictEqual(delAsked?.serverInfo?.createdAt, Date.parse("2026-12-20 09:15 UTC"))
+        const delHero = hetznerPresenter.approval(delIntent)[0]?.items ?? []
+        assert.isTrue(delHero.some((i) => i.label === "Created from Hetzner Cloud"))
+
+        // Create with datacenter + no ssh_keys labels datacenter consistently and warns about root password.
+        const createCall = callOf(
+          "POST",
+          "https://api.hetzner.cloud/v1/servers",
+          JSON.stringify({ name: "bltest-1", server_type: "cx23", image: "ubuntu-24.04", datacenter: "fsn1-dc14" }),
+        )
+        const createClass = yield* classifyHetznerWithLookups(createCall).pipe(Effect.provideService(HetznerResolver, resolver))
+        const createDec = evaluateHetzner(hetznerDefaultPolicy, { agentId: createCall.agent_id, actions: createClass.actions })
+        const createGath = yield* gatherHetznerIntent(createCall, createDec)
+        assert.strictEqual(createGath.facts.find((f) => f.key === "hetzner:server:location")?.label, "Datacenter")
+        const createIntent = buildHetznerIntent({
+          call: createCall,
+          url: createClass.url,
+          decision: createDec,
+          gathered: createGath,
+          credential: { id: "hetzner-cloud-k3n9x2ab" },
+          bodyHmac: hmacB,
+        })
+        const reqItems = hetznerPresenter.approval(createIntent)[1]?.items ?? []
+        assert.isTrue(reqItems.some((i) => i.label === "Pinned datacenter"))
+        assert.isFalse(reqItems.some((i) => i.label === "Pinned location"))
+        const offer = hetznerGrantOffer(hetznerDefaultPolicy, createIntent)
+        assert.deepStrictEqual(offer?.cap, { minutes: 1440, uses: 100 })
+        assert.deepStrictEqual(offer?.choices.find((c) => c.width === "server")?.cap, { minutes: 60, uses: 20 })
+        const prefixChoice = offer?.choices.find((c) => c.width === "namePrefix")
+        assert.isUndefined(prefixChoice?.cap)
+        assert.isTrue(prefixChoice?.view.some((i) => i.label === "Pinned datacenter"))
+        const ctx = hetznerApprovalContext(hetznerDefaultPolicy, createIntent, offer)
+        assert.isTrue(ctx.some((c) => c.label === "No SSH key" && c.tone === "warning" && c.text.includes("root password")))
+      }),
+    )
+
+    it.effect("refuses multiple Hetzner candidates before read-through lookups and in hetznerCredentialChoice", () =>
+      Effect.gen(function* () {
+        assert.deepStrictEqual(hetznerCredentialChoice(["hetzner-dev"]), { _tag: "Chosen", credential: { id: "hetzner-dev" } })
+        const refused = hetznerCredentialChoice(["hetzner-dev", "hetzner-prod"])
+        assert.strictEqual(refused._tag, "Refused")
+        if (refused._tag === "Refused") {
+          assert.include(refused.message, "placeholder")
+        }
+
+        let fetches = 0
+        const resolver = HetznerResolver.of({
+          fetch: () => {
+            fetches++
+            return Effect.fail(new HetznerLookupFailed({ detail: "must not be called" }))
+          },
+          selfAddresses: Effect.succeed([]),
+        })
+        const multiDel: AuthorizeRequest = {
+          ...callOf("DELETE", "https://api.hetzner.cloud/v1/servers/42"),
+          credential_ids: ["hetzner-dev", "hetzner-prod"],
+          credential_stamps: { "hetzner-dev": "a".repeat(32), "hetzner-prod": "b".repeat(32) },
+        }
+        const delResult = yield* Effect.result(classifyHetznerWithLookups(multiDel).pipe(Effect.provideService(HetznerResolver, resolver)))
+        assert.isTrue(Result.isFailure(delResult))
+        if (Result.isFailure(delResult)) {
+          assert.strictEqual(delResult.failure.code, "several_credentials")
+          assert.include(delResult.failure.message, "placeholder")
+        }
+        const multiRename: AuthorizeRequest = {
+          ...callOf("PUT", "https://api.hetzner.cloud/v1/servers/42", JSON.stringify({ name: "renamed-vm" })),
+          credential_ids: ["hetzner-dev", "hetzner-prod"],
+          credential_stamps: { "hetzner-dev": "a".repeat(32), "hetzner-prod": "b".repeat(32) },
+        }
+        const renameResult = yield* Effect.result(classifyHetznerWithLookups(multiRename).pipe(Effect.provideService(HetznerResolver, resolver)))
+        assert.isTrue(Result.isFailure(renameResult))
+        if (Result.isFailure(renameResult)) {
+          assert.strictEqual(renameResult.failure.code, "several_credentials")
+        }
+        assert.strictEqual(fetches, 0)
       }),
     )
   })
@@ -763,6 +915,68 @@ describe("Hetzner Cloud gate core", () => {
       assert.isTrue(alphaDiff.tooLargeToCompare)
       assert.isTrue(hetznerDiffLoosens(alphaDiff))
       assert.deepStrictEqual(hetznerAgentProposalIssue(hetznerDefaultPolicy, exhausted), { _tag: "TooLarge" })
+    })
+
+    it("detects HighImpact loosening when removing a scoped rule shadowing wildcard allow on unresolved server", () => {
+      const scopedAsk: HetznerRule = { action: "server.delete", server: "prod-*", mode: "ask" }
+      const wildcardAllow: HetznerRule = { action: "server.delete", server: "*", mode: "allow" }
+      const before: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow, scopedAsk],
+      }
+      const after: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow],
+      }
+      const diff = hetznerPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some(
+          (m) => m.action === "server.delete" && m.server === "(unresolved)" && m.before === "ask" && m.after === "allow" && m.loosens,
+        ),
+      )
+      const issue = hetznerAgentProposalIssue(before, after)
+      assert.strictEqual(issue?._tag, "HighImpact")
+      if (issue?._tag === "HighImpact") assert.strictEqual(issue.kind, "allow")
+
+      const scopedDeny: HetznerRule = { action: "server.delete", server: "prod-*", mode: "deny" }
+      const beforeDeny: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow, scopedDeny],
+      }
+      const denyIssue = hetznerAgentProposalIssue(beforeDeny, after)
+      assert.strictEqual(denyIssue?._tag, "HighImpact")
+    })
+
+    it("detects api.call:<op> operation-qualified rule diffs once without server duplication or server.create unresolved noise", () => {
+      const before: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "api.call:volumes.delete", mode: "deny" }],
+      }
+      const after: HetznerPolicy = { ...hetznerDefaultPolicy }
+      const diff = hetznerPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      const opRows = diff.modes.filter(
+        (m) => m.action === "api.call" && m.server === "api.call:volumes.delete" && m.before === "deny" && m.after === "allow" && m.loosens,
+      )
+      assert.strictEqual(opRows.length, 1)
+
+      const createBefore: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.create", server: "*", mode: "allow" },
+          { action: "server.create", server: "prod-*", mode: "ask" },
+        ],
+      }
+      const createAfter: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.create", server: "*", mode: "allow" }],
+      }
+      const createDiff = hetznerPolicyDiff(createBefore, createAfter)
+      assert.isFalse(createDiff.modes.some((m) => m.server === "(unresolved)"))
     })
   })
 })

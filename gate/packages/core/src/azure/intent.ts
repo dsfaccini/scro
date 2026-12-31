@@ -6,7 +6,7 @@
  *   the `az` command it says it runs, hints the agent sets;
  * - each action's RBAC operation, resource and the kinds it leaves `unknown`;
  * - `facts`: what the request holds that the person needs to judge it, the
- *   lookups, the findings, and the loophole warnings that apply.
+ *   lookups, and the findings.
  *
  * No secret's value reaches the intent: the approval names the body's other
  * members instead (`../unshown.ts`). A script a `code.run` action runs is
@@ -19,9 +19,8 @@ import { isJsonObject, type JsonObject, parseStrictJson } from "../github/classi
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { truncatedFact, truncatedKey, type Unshown, unshownFact, unshownLimit, unshownOfBody } from "../unshown"
-import { azureActions } from "./actions"
 import { type AzureAction, type AzureFinding, azureTargetKinds } from "./classify"
 import { type AzureClassified, type AzureResolver, classifyAzure, lookUpGroup, lookUpSubscriptionName } from "./lookup"
 import { AzureActionNameSchema, AzureCredential, type AzureDecision, type AzurePolicy } from "./policy"
@@ -86,19 +85,19 @@ export const azureRetryRequest = (call: Pick<AuthorizeRequest, "headers">): Retr
 export const azureFindingText = (finding: AzureFinding): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "any-address":
-      return { label: "Open to any address", text: "a rule lets in traffic from any address on the internet" }
+      return { label: "Open to any address", text: "A rule lets in traffic from any address on the internet" }
     case "data-holder":
-      return { label: "Holds data", text: "the resource holds data, which the delete can lose for good" }
+      return { label: "Holds data", text: "The resource holds data, which the delete can lose for good" }
     case "first-boot":
-      return { label: "Runs at first boot", text: "it sets data or an extension that machines run, which this page does not show" }
+      return { label: "Runs at first boot", text: "It sets data or an extension that machines run, which this page does not show" }
     case "confidential-policy":
-      return { label: "Confidential container policy", text: "it sets the policy that decides what may run in a confidential container" }
+      return { label: "Confidential container policy", text: "It sets the policy that decides what may run in a confidential container" }
     case "complete-mode":
-      return { label: "Complete mode", text: "the deployment deletes every resource in the resource group that the template leaves out" }
+      return { label: "Complete mode", text: "The deployment deletes every resource in the resource group that the template leaves out" }
     case "stack-deletes":
-      return { label: "Stack deletes", text: "the stack deletes what it managed before and no longer names" }
+      return { label: "Stack deletes", text: "The stack deletes what it managed before and no longer names" }
     case "template-reads-keys":
-      return { label: "Template reads keys", text: `the template calls ${finding.calls.join(", ")}, so the deployment can hand out keys that work without scro` }
+      return { label: "Template reads keys", text: `The template calls ${finding.calls.join(", ")}, so the deployment can hand out keys that work without scro` }
   }
 }
 
@@ -141,10 +140,6 @@ export const azureFacts = (call: AuthorizeRequest, classified: AzureClassified):
   ...classified.findings.map((finding, i): IntentFact => {
     const { label, text } = azureFindingText(finding)
     return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-  }),
-  ...[...new Set(classified.actions.map((a) => a.action))].flatMap((action): ReadonlyArray<IntentFact> => {
-    const { loophole } = azureActions[action]
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
   }),
 ]
 

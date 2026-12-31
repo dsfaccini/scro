@@ -26,9 +26,19 @@ import {
   maxBundleMemberScopeBytes,
   strictestMode,
   toBundleLoophole,
+  teardownWidth,
 } from "@scro/core"
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
-import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules } from "@scro/core/cloudflare"
+import {
+  type CloudflareConditionKey,
+  type CloudflareFactKey,
+  CloudflareGrantScope,
+  CloudflarePolicy,
+  cloudflareFactsRules,
+  cloudflareUnknownText,
+  cloudflareWorkerPrefixSamples,
+  isCloudflareWorkerPrefix,
+} from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
 import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
 import { GcpGrantScope, GcpPolicy, gcpFactsRules } from "@scro/core/gcp"
@@ -49,12 +59,15 @@ import {
   workspacePolicyRules,
 } from "@scro/core/googleworkspace"
 import { HetznerGrantScope, HetznerPolicy, hetznerPolicyRules, hetznerWidthCapFor } from "@scro/core/hetzner"
+import { PolarGrantScope, PolarPolicy, polarPolicyRules } from "@scro/core/polar"
 import { SlackGrantScope, SlackPolicy, slackPolicyRules, slackWidthCapFor } from "@scro/core/slack"
+import { SsbrokerGrantScope, SsbrokerPolicy, ssbrokerPolicyRules, ssbrokerUnnamedTargets } from "@scro/core/ssbroker"
 import { McpGrantScope, McpPolicy, mcpPolicyRules } from "@scro/core/mcp"
 import { RailwayGrantScope, RailwayPolicy, railwayFactsRules } from "@scro/core/railway"
 import { Effect, Option, Result, Schema } from "effect"
 import type { ServedGate } from "../authorize/served-gate"
 import type { AnyGate, GateServices } from "../gate-registry"
+import type { ProxyCredentials } from "../proxy-credentials"
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 const optString = (obj: Record<string, unknown>, key: string): string | undefined => {
@@ -62,6 +75,17 @@ const optString = (obj: Record<string, unknown>, key: string): string | undefine
   return typeof val === "string" ? val : undefined
 }
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length
+
+/**
+ * `scope` without the credential a gate binds at activation
+ * (`ApprovalPages.bindBundleScope`), so a template copied from a grant
+ * outlives a key stored again.
+ */
+const withoutBinding = <T extends GateTypes, R>(served: ServedGate<T, R>, scope: Record<string, unknown>): Record<string, unknown> => {
+  if (served.pages.bindBundleScope === undefined) return scope
+  const { credential: _, ...rest } = scope
+  return rest
+}
 
 /** Removes `agentId`, `groupId`, and `limit` so template member scopes stay activation-independent. */
 export const stripActivationFields = (scope: Record<string, unknown>): Record<string, unknown> => {
@@ -94,6 +118,16 @@ const decodeWith = <A>(schema: Schema.Codec<A, unknown>, value: unknown): Option
     onFailure: () => Option.none(),
   })
 
+const githubScopeTargets = (scope: typeof GithubGrantScope.Type) => {
+  if (scope.action === "repo.create") {
+    const owner = scope.repo.slice(0, scope.repo.indexOf("/"))
+    if (scope.repo.endsWith("/*")) return { owner, ...scope.targets }
+    const sampleRepo = scope.repo.endsWith("*") ? scope.repo.slice(0, -1) : scope.repo
+    return { owner, repo: sampleRepo, ...scope.targets }
+  }
+  return { repo: scope.repo, ...scope.targets }
+}
+
 /**
  * Evaluates a grant member's standing policy mode using the exact same
  * `evaluateActionWorkWith` engine as match time (zero casts, strict schema
@@ -113,10 +147,7 @@ export const evaluateScopeMode = (
       const s = decodeWith(GithubGrantScope, full)
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
-      const targets = {
-        repo: scope.repo,
-        ...scope.targets,
-      }
+      const targets = githubScopeTargets(scope)
       const initial = evaluateActionWorkWith(githubPolicyRules, p.value, agentId, {
         action: scope.action,
         targets,
@@ -175,20 +206,38 @@ export const evaluateScopeMode = (
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
       const targets = scope.targets
-      return evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
-        action: scope.action,
-        ...(scope.operationId === undefined ? {} : { operation: scope.operationId }),
-        unresolved: [],
-        facts: {
-          account: targets.account === undefined ? [] : [targets.account],
-          zone: targets.zone === undefined ? [] : [targets.zone],
-          resources: targets.resource === undefined ? [] : [targets.resource],
-          recordTypes: targets.recordType === undefined ? [] : [targets.recordType],
-          secretBindings: targets.secretBindings === "false" ? false : targets.secretBindings === "true" ? true : undefined,
-          unknown: [],
-          names: targets.recordType === undefined ? [] : ["recordType"],
-        },
-      }).decision.mode
+      const knownTarget = (value: string | undefined): ReadonlyArray<string> =>
+        value === undefined || value === cloudflareUnknownText || value === "(none)" ? [] : [value]
+      const modeOf = (resource: string | undefined): Mode => {
+        const unknown: Array<CloudflareFactKey> = []
+        if (targets.account === cloudflareUnknownText) unknown.push("account")
+        if (targets.zone === cloudflareUnknownText) unknown.push("zone")
+        if (resource === cloudflareUnknownText) unknown.push("resource")
+        if (targets.recordType === cloudflareUnknownText) unknown.push("recordType")
+        if (targets.secretBindings === cloudflareUnknownText) unknown.push("secretBindings")
+        const names: Array<CloudflareConditionKey> = []
+        if (targets.recordType !== undefined) names.push("recordType")
+        if (targets.secretBindings !== undefined) names.push("secretBindings")
+        return evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
+          action: scope.action,
+          ...(scope.operationId === undefined ? {} : { operation: scope.operationId }),
+          unresolved: [],
+          facts: {
+            account: knownTarget(targets.account),
+            zone: knownTarget(targets.zone),
+            resources: knownTarget(resource),
+            recordTypes: knownTarget(targets.recordType),
+            secretBindings: targets.secretBindings === "false" ? false : targets.secretBindings === "true" ? true : undefined,
+            unknown,
+            names,
+          },
+        }).decision.mode
+      }
+      // Of several Workers or a name prefix, the strictest answer counts: one the policy denies denies the scope.
+      const workers = isCloudflareWorkerPrefix(targets.resource) ? cloudflareWorkerPrefixSamples(p.value, targets.resource) : (scope.resources ?? [targets.resource])
+      if (workers === undefined) return null
+      const modes = workers.map(modeOf)
+      return modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow"
     }
     case "fly": {
       const p = decodeWith(FlyPolicy, policy)
@@ -316,6 +365,40 @@ export const evaluateScopeMode = (
         unresolved: [],
       }).decision.mode
     }
+    case "ssbroker": {
+      const p = decodeWith(SsbrokerPolicy, policy)
+      const s = decodeWith(SsbrokerGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const scope = s.value
+      const enroll = scope.action === "broker.machine.enroll"
+      return evaluateActionWorkWith(ssbrokerPolicyRules, p.value, agentId, {
+        action: scope.action,
+        broker: scope.broker,
+        host: scope.host,
+        targets: { broker: scope.broker, host: scope.host, ...(enroll ? { tier: scope.tier } : {}) },
+        unresolved: [],
+        unnamed: ssbrokerUnnamedTargets(scope.action),
+        unshown: [],
+      }).decision.mode
+    }
+    case "polar": {
+      const p = decodeWith(PolarPolicy, policy)
+      const s = decodeWith(PolarGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const { action, credential, customer, product, benefit, change } = s.value
+      return evaluateActionWorkWith(polarPolicyRules, p.value, agentId, {
+        action,
+        targets: {
+          credential,
+          route: "",
+          ...(customer === undefined ? {} : { customer }),
+          ...(product === undefined ? {} : { product }),
+          ...(benefit === undefined ? {} : { benefit }),
+          ...(change === undefined ? {} : { change }),
+        },
+        unresolved: [],
+      }).decision.mode
+    }
     case "mcp": {
       const p = decodeWith(McpPolicy, policy)
       const s = decodeWith(McpGrantScope, full)
@@ -385,9 +468,10 @@ const memberMetaFlags = <T extends GateTypes, R>(
     const s = decodeWith(GithubGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })
     if (Option.isSome(s)) {
       const gh = s.value
-      const ex = grantExclusions({ action: gh.action, targets: { repo: gh.repo, ...gh.targets } })
+      const ghTargets = githubScopeTargets(gh)
+      const ex = grantExclusions({ action: gh.action, targets: ghTargets })
       const droppedSensitive = ex.optional.includes("sensitive") && gh.targets.sensitive !== false
-      const highImpact = onlyThePerson({ action: gh.action, targets: { repo: gh.repo, ...gh.targets } }) || droppedSensitive
+      const highImpact = onlyThePerson({ action: gh.action, targets: ghTargets }) || droppedSensitive
       const loophole = toBundleLoophole(grantLoophole(gh))
       return { highImpact, loophole }
     }
@@ -426,7 +510,10 @@ export const validateTemplateMember = (input: {
       if (meta.locked) {
         return fail("locked", `${served.module.id} ${action} is locked and can never be granted.`)
       }
-      const cleanScope = stripActivationFields(input.scope)
+      const cleanScope = withoutBinding(served, stripActivationFields(input.scope))
+      if (optString(cleanScope, "width") === teardownWidth) {
+        return fail("teardown_excluded", "A teardown grant deletes what one approved create makes, so a bundle cannot hold it.")
+      }
       // Validate Hetzner v1 restriction before cap/schema.
       if (served.module.id === "hetzner" && optString(cleanScope, "width") === "namePrefix") {
         return fail("hetzner_prefix_excluded", "Hetzner namePrefix grants are excluded from grant bundles in v1; use width \"server\".")
@@ -454,11 +541,17 @@ export const validateTemplateMember = (input: {
       if (Result.isFailure(decoded)) {
         return fail("invalid_scope", decoded.failure)
       }
-      // Enforce GitHub exclusions (forced, fork, tagRun fixed; sensitive opt-in).
+      // Enforce GitHub exclusions (forced, fork, tagRun fixed; sensitive opt-in) and disallow wholeRepo widening on repo-scaffolding actions.
       if (served.module.id === "github") {
         const gh = decodeWith(GithubGrantScope, { ...cleanScope, agentId: input.agentId, limit: maxLimit })
         if (Option.isNone(gh)) return fail("invalid_scope", "Invalid GitHub grant scope.")
-        const ex = grantExclusions({ action: gh.value.action, targets: { repo: gh.value.repo, ...gh.value.targets } })
+        if (
+          gh.value.wholeRepo &&
+          (gh.value.action === "repo.create" || gh.value.action === "repo.settings" || gh.value.action === "repo.protection")
+        ) {
+          return fail("invalid_scope", `GitHub ${action} cannot use wholeRepo widening; set wholeRepo: false.`)
+        }
+        const ex = grantExclusions({ action: gh.value.action, targets: githubScopeTargets(gh.value) })
         for (const key of ex.fixed) {
           if (gh.value.targets[key] !== false) {
             return fail("exclusion_required", `GitHub ${action} must keep exclusion ${key}: false.`)
@@ -497,7 +590,8 @@ export const validateTemplateMember = (input: {
     }),
   )
 
-const decodeFullScopeFor = <T extends GateTypes, R>(
+/** A template member's scope as the gate reads a grant's, for the agent and limit given. */
+export const decodeFullScopeFor = <T extends GateTypes, R>(
   served: ServedGate<T, R>,
   cleanScope: Record<string, unknown>,
   agentId: string,
@@ -594,11 +688,16 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
     readonly groupId: string | undefined
     readonly limit: GrantLimit
     readonly now: number
+    /**
+     * The scope this member's signed activation holds, when one is checked
+     * again before its grants are stored; `null` when it holds none.
+     */
+    readonly signedScope?: Readonly<Record<string, unknown>> | null | undefined
   },
 ): Effect.Effect<
   Result.Result<BundleActivationMember, { readonly code: "template_stale" | "policy_floor_failed" | "standing_deny"; readonly violation: BundleFloorViolation }>,
   never,
-  R
+  R | ProxyCredentials
 > =>
   Effect.gen(function* () {
     const { member, policy, agentId, groupId, limit, now } = input
@@ -621,6 +720,9 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
       return failFloor("locked", `${member.gate} ${member.action} is locked.`)
     }
     const cleanScope = stripActivationFields(member.scope)
+    if (optString(cleanScope, "width") === teardownWidth) {
+      return failFloor("teardown_excluded", "A teardown grant deletes what one approved create makes, so a bundle cannot hold it.")
+    }
     if (served.module.id === "hetzner" && optString(cleanScope, "width") === "namePrefix") {
       return failFloor("hetzner_prefix_excluded", "Hetzner namePrefix grants are excluded from grant bundles in v1.")
     }
@@ -641,11 +743,17 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
         `${member.gate} ${member.action} limit (${limit.minutes} min, ${limit.uses} uses) exceeds current grant cap (${cap.minutes} min, ${cap.uses} uses).`,
       )
     }
-    // Check GitHub fixed exclusions strictly.
+    // Check GitHub fixed exclusions strictly and disallow wholeRepo widening on repo-scaffolding actions.
     if (served.module.id === "github") {
       const gh = decodeWith(GithubGrantScope, { ...cleanScope, agentId, limit })
       if (Option.isNone(gh)) return failFloor("invalid_scope", "Invalid GitHub grant scope.")
-      const ex = grantExclusions({ action: gh.value.action, targets: { repo: gh.value.repo, ...gh.value.targets } })
+      if (
+        gh.value.wholeRepo &&
+        (gh.value.action === "repo.create" || gh.value.action === "repo.settings" || gh.value.action === "repo.protection")
+      ) {
+        return failFloor("invalid_scope", `GitHub ${member.action} cannot use wholeRepo widening; set wholeRepo: false.`)
+      }
+      const ex = grantExclusions({ action: gh.value.action, targets: githubScopeTargets(gh.value) })
       for (const key of ex.fixed) {
         if (gh.value.targets[key] !== false) {
           return failFloor("exclusion_required", `GitHub ${member.action} must keep exclusion ${key}: false.`)
@@ -673,8 +781,20 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
     if (mode === "deny") {
       return failFloor("policy_denied", `${member.gate} ${member.action} is denied by the standing policy.`)
     }
+    // A grant this activation would mint names what the gate binds it to; one checked again keeps what the person signed.
+    const bind = served.pages.bindBundleScope
+    const bound: Result.Result<Record<string, unknown>, string> =
+      mode === "allow" || bind === undefined
+        ? Result.succeed(cleanScope)
+        : input.signedScope === null
+          ? Result.fail("its policy changed since you opened this page. Open the activation again.")
+          : input.signedScope !== undefined
+          ? Result.succeed(stripActivationFields(input.signedScope))
+          : yield* bind({ policy, agentId, scope: cleanScope })
+    if (Result.isFailure(bound)) return failFloor("unbound_scope", `${member.gate} ${member.action}: ${bound.failure}`)
+    const boundScope = bound.success
     // Check active 1-hour standing denies.
-    const denies = yield* memberStandingDenies(served, { policy, agentId, scope: cleanScope, limit, now })
+    const denies = yield* memberStandingDenies(served, { policy, agentId, scope: boundScope, limit, now })
     if (denies.length > 0) {
       return Result.fail({
         code: "standing_deny" as const,
@@ -699,7 +819,7 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
       })
     }
     const fullCandidate = {
-      ...cleanScope,
+      ...boundScope,
       agentId,
       ...(groupId === undefined ? {} : { groupId }),
       limit,

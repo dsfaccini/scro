@@ -28,7 +28,6 @@ const pullWords: Partial<Readonly<Record<GrantScope["action"], { readonly any: s
   "review.comment": { any: "comment on or review, without approving, or edit or delete a pending review of," },
   "review.request_changes": { any: "request changes on", once: "request changes on" },
   "review.approve": { any: "approve", once: "approve" },
-  "review.dismiss": { any: "dismiss or delete any review of" },
   "review.resolve_thread": { any: "resolve or reopen review threads of" },
 }
 
@@ -37,8 +36,29 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
   const { action, targets } = scope
   const repo = fact(scope.repo)
   switch (action) {
+    case "repo.create":
+      if (scope.repo.endsWith("/*")) return sentence`create repositories under ${fact(scope.repo.slice(0, -2))}`
+      if (scope.repo.endsWith("*")) return sentence`create repositories matching ${fact(scope.repo)}`
+      return sentence`create repository ${fact(scope.repo)}`
     case "git.push":
-      return sentence`push to ${choice("branch", scope.wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch)} of ${repo}`
+      return sentence`push to ${choice("branch", scope.wholeRepo || targets.branch === undefined ? "any branch but the default branch or release/*" : targets.branch)} of ${repo}`
+    case "branch.delete":
+      return sentence`delete ${choice("target", scope.wholeRepo || targets.branch === undefined ? "any branch" : `branch ${shownName(targets.branch)}`)} of ${repo}`
+    case "tag.push": {
+      const commit = scope.wholeRepo || targets.sha === undefined ? [] : sentence` at commit ${fact(targets.sha.slice(0, 7))}`
+      return sentence`push ${choice("target", scope.wholeRepo || targets.tag === undefined ? "any tag" : `tag ${shownName(targets.tag)}`)}${commit} to ${repo}`
+    }
+    case "tag.delete":
+      return sentence`delete ${choice("target", scope.wholeRepo || targets.tag === undefined ? "any tag" : `tag ${shownName(targets.tag)}`)} in ${repo}`
+    case "label.manage": {
+      if (scope.wholeRepo || targets.label === undefined) {
+        return sentence`create, rename or delete ${choice("target", "any label")} in ${repo}`
+      }
+      const verb = request
+        ? operation.replace(/\b(?:a\s+)?(?:repo\s+)?label\b$/i, "").trim() || "manage"
+        : "create, rename or delete"
+      return sentence`${choice("operation", verb)} ${choice("target", `label ${shownName(targets.label)}`)} in ${repo}`
+    }
     case "pr.merge":
       return sentence`merge ${pullRequest(targets.pr)} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "pr.auto_merge":
@@ -63,6 +83,32 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
               ? "any branch"
               : targets.ref
       return sentence`rerun ${choice("workflow", workflow)}${{ kind: "word", text: event }} on ${choice("ref", on)} of ${repo}`
+    }
+    case "comment.delete": {
+      if (scope.wholeRepo) {
+        return sentence`delete or minimize ${choice("target", "any comment")} in ${repo}`
+      }
+      const verb =
+        targets.kind === "minimize" ? "minimize" : targets.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const what = request ? "a comment" : "comments"
+      const by = targets.author === undefined ? [] : sentence` by ${fact(shownName(targets.author))}`
+      const on = targets.pr === undefined ? [] : sentence` on ${item(targets.pr)}`
+      return sentence`${choice("operation", verb)} ${{ kind: "word", text: what }}${by}${on} in ${repo}`
+    }
+    case "review.dismiss": {
+      if (scope.wholeRepo) {
+        return sentence`dismiss or delete any review of ${choice("target", "any pull request")} in ${repo}`
+      }
+      const by = targets.author === undefined ? [] : sentence` by ${fact(shownName(targets.author))}`
+      if (request) {
+        const on = targets.pr === undefined ? [] : sentence` on ${choice("target", `pull request ${targets.pr}`)}`
+        return sentence`${choice("operation", operation)}${by}${on} in ${repo}`
+      }
+      const of =
+        targets.pr === undefined
+          ? sentence` of ${choice("target", "any pull request")}`
+          : sentence` of ${choice("target", `pull request ${targets.pr}`)}`
+      return sentence`${choice("operation", "dismiss or delete any review")}${by}${of} in ${repo}`
     }
   }
   const words = pullWords[action]
@@ -98,7 +144,23 @@ export const requestSentence = (intent: Intent): Sentence | undefined => {
       ? undefined
       : sentence`create the ${fact(visibility)} repository ${fact(shownName(repo))}`
   }
-  if (action.targets.variable !== undefined) return undefined
+  if (action.action === "variable.write") {
+    const { variable, repo, owner, environment, variableStore } = action.targets
+    if (variable === undefined) return undefined
+    const where = repo ?? owner
+    if (where === undefined) return undefined
+    const verb =
+      intent.request.method === "DELETE"
+        ? "delete"
+        : intent.request.method === "POST"
+          ? "create"
+          : intent.request.method === "PATCH"
+            ? "update"
+            : "set"
+    const store = variableStore === "actions" ? "Actions " : variableStore === "agents" ? "agent " : ""
+    const env = environment === undefined ? [] : sentence` in environment ${fact(shownName(environment))}`
+    return sentence`${choice("operation", `${verb} ${store}variable`)} ${fact(shownName(variable))}${env} in ${fact(where)}`
+  }
   const scope = grantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
   if (scope === undefined) return undefined
   return scopeSentence(scope, titleWords(approvalTitle(intentOperationWords(intent), actions[action.action].description)), true)

@@ -49,7 +49,7 @@ import {
   highImpactPushBranches,
   isHighImpact,
 } from "./actions"
-import type { ClassifiedAction, Targets } from "./classified-action"
+import type { ClassifiedAction, RepoName, Targets } from "./classified-action"
 import { fold } from "../fold"
 import type { Mode } from "../mode"
 import {
@@ -61,12 +61,14 @@ import {
   type ChatopsMatch,
   chatopsKey,
   chatopsMatchOf,
+  chatopsWordReposOf,
   agentWordCommands,
   defaultBranchToken,
   evaluateActionWork,
   exclusionFact,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   grantCapFor,
   matchRule,
   type Policy,
@@ -84,7 +86,7 @@ const unknownDefault = "unknown"
 const anyValue = "*"
 const anyRepo = "*/*"
 
-export type DiffDimension = "agent" | (typeof targetConditionKeys)[number] | "defaultBranch" | ExclusionKey
+export type DiffDimension = "agent" | (typeof targetConditionKeys)[number] | "defaultBranch" | "viewer" | ExclusionKey
 type DimensionKey = DiffDimension | "repo"
 
 export interface ModeChange {
@@ -150,7 +152,8 @@ interface Dimension {
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
 
-const isToken = (p: string) => p === defaultBranchToken || p === gateLabelToken || p === botAuthorToken
+const isToken = (p: string) =>
+  p === defaultBranchToken || p === gateLabelToken || p === botAuthorToken || p === selfAuthorToken
 
 const noop = () => undefined
 
@@ -362,6 +365,53 @@ const defaultBranchDimension = (key: "base" | "branch" | "ref", usesDefault: boo
   },
 })
 
+/**
+ * Whether `author` is the vaulted GitHub account (`~SELF`). Applies only to a
+ * request that names an author; `unknown` is a viewer the lookup did not give,
+ * which a `~SELF` rule cannot decide.
+ */
+const viewerDimension = (usesSelf: boolean): Dimension => ({
+  key: "viewer",
+  samplesAt: (point) => {
+    const value = point.targets.author
+    if (value === undefined) return [{ label: undefined, absent: false, apply: noop }]
+    return [
+      { label: "no", absent: false, apply: (p) => (p.targets.viewer = `${fold(value)}-other`) },
+      ...(usesSelf
+        ? [
+            { label: "yes", absent: false, apply: (p: Point) => (p.targets.viewer = fold(value)) },
+            { label: unknownDefault, absent: true, apply: noop },
+          ]
+        : []),
+    ]
+  },
+  valueLabels: usesSelf ? ["no", "yes"] : ["no"],
+  absentLabel: usesSelf ? unknownDefault : undefined,
+  classOf: (point) => {
+    const value = point.targets.author
+    if (value === undefined) return undefined
+    const viewer = point.targets.viewer
+    if (!usesSelf) return { label: "no", absent: false }
+    if (viewer === undefined) return { label: unknownDefault, absent: true }
+    return { label: fold(viewer) === fold(value) ? "yes" : "no", absent: false }
+  },
+})
+
+/** Closed 2-value dimension for `comment.delete` (`delete` vs `minimize`); every classified `comment.delete` sets `kind`. */
+const kindDimension = (): Dimension => {
+  const values: ReadonlyArray<Sample> = [
+    { label: "delete", absent: false, apply: (p) => (p.targets.kind = "delete") },
+    { label: "minimize", absent: false, apply: (p) => (p.targets.kind = "minimize") },
+  ]
+  return {
+    key: "kind",
+    samplesAt: () => values,
+    valueLabels: ["delete", "minimize"],
+    absentLabel: undefined,
+    classOf: (point) => ({ label: point.targets.kind ?? "delete", absent: false }),
+  }
+}
+
 /** Sets an exclusion's fact on a sample: a PR's head in the repo or in another one for `fork`. */
 const setFact = (point: Point, key: ExclusionKey, value: boolean) => {
   if (key === "fork") {
@@ -406,6 +456,10 @@ const dimensionsFor = (
     if (!actions[name].conditions.includes(key)) continue
     const patterns = rules.flatMap((r) => r.when?.[key] ?? [])
     const absentLabel = patterns.length > 0 ? none : undefined
+    if (key === "kind") {
+      dims.push(kindDimension())
+      continue
+    }
     const access = {
       set: (p: Point, v: string) => (p.targets[key] = v),
       get: (p: Point) => p.targets[key],
@@ -422,6 +476,7 @@ const dimensionsFor = (
     }
     if (key === "author") {
       dims.push(authorDimension(patterns, access, absentLabel))
+      dims.push(viewerDimension(patterns.includes(selfAuthorToken)))
       continue
     }
     if (key === "bot" || key === "command") {
@@ -828,8 +883,11 @@ const withoutEdit = (
     }
     case "AddChatopsCommand": {
       const key = chatopsKey(edit.chatops.command)
-      const chatops = policy.chatops.filter((c) => chatopsKey(c.command) !== key)
-      return chatops.length === policy.chatops.length ? undefined : { ...policy, chatops }
+      const original = inForce.chatops.find((c) => chatopsKey(c.command) === key)
+      const index = policy.chatops.findIndex((c) => chatopsKey(c.command) === key)
+      if (index < 0) return undefined
+      if (original !== undefined) return { ...policy, chatops: policy.chatops.with(index, original) }
+      return { ...policy, chatops: policy.chatops.filter((_, i) => i !== index) }
     }
     case "RemoveChatopsCommand": {
       const key = chatopsKey(edit.chatops.command)
@@ -843,7 +901,16 @@ const withoutEdit = (
       const known = policy.chatops[index]
       if (known === undefined || chatopsMatchOf(known) !== edit.match) return undefined
       const { command, action } = known
-      return { ...policy, chatops: policy.chatops.with(index, edit.match === "word" ? { command, action } : { command, action, match: "word" }) }
+      const wordRepos = chatopsWordReposOf(known)
+      return {
+        ...policy,
+        chatops: policy.chatops.with(index, {
+          command,
+          action,
+          ...(edit.match === "word" ? {} : { match: "word" }),
+          ...(wordRepos.length === 0 ? {} : { wordRepos }),
+        }),
+      }
     }
     case "SetGrantCap":
     case "RemoveGrantCap": {
@@ -926,14 +993,28 @@ export interface ChatopsChange {
   /** How the command matches (`chatopsMatchOf`), or `null` where the policy has no such command. */
   readonly beforeMatch: ChatopsMatch | null
   readonly afterMatch: ChatopsMatch | null
+  /** Exact repos where the command matches as a whole word (skipping inline code), when non-empty (C-chatops-word-repos). */
+  readonly beforeWordRepos?: ReadonlyArray<RepoName>
+  readonly afterWordRepos?: ReadonlyArray<RepoName>
   /**
-   * A removed or remapped command, or one that goes from `anywhere` to `word`
-   * (C187): texts carrying it get looser.
+   * A removed or remapped command, one that goes from `anywhere` to `word`
+   * (C187), or one that adds any repo to `wordRepos` (C-chatops-word-repos):
+   * texts carrying it get looser.
    */
   readonly loosens: boolean
 }
 
-/** Every chatops command added, removed, mapped to another action or matched another way; loosening first. */
+const sortedRepos = (repos: ReadonlyArray<RepoName>): ReadonlyArray<RepoName> => [...repos].sort()
+
+const sameRepoList = (a: ReadonlyArray<RepoName>, b: ReadonlyArray<RepoName>): boolean =>
+  a.length === b.length && a.every((repo, i) => repo === b[i])
+
+const addedWordRepos = (change: ChatopsChange): ReadonlyArray<RepoName> => {
+  const before = new Set(change.beforeWordRepos ?? [])
+  return (change.afterWordRepos ?? []).filter((repo) => !before.has(repo))
+}
+
+/** Every chatops command added, removed, mapped to another action, matched another way or scoped to other repos; loosening first. */
 export const diffChatops = (before: Policy, after: Policy): ReadonlyArray<ChatopsChange> => {
   const index = (policy: Policy) => new Map(policy.chatops.map((c) => [chatopsKey(c.command), c]))
   const b = index(before)
@@ -944,17 +1025,23 @@ export const diffChatops = (before: Policy, after: Policy): ReadonlyArray<Chatop
     const now = a.get(command)
     const beforeMatch = was === undefined ? null : chatopsMatchOf(was)
     const afterMatch = now === undefined ? null : chatopsMatchOf(now)
+    const beforeWordRepos = was === undefined ? [] : sortedRepos(chatopsWordReposOf(was))
+    const afterWordRepos = now === undefined ? [] : sortedRepos(chatopsWordReposOf(now))
     const wasAction = was?.action ?? null
     const nowAction = now?.action ?? null
-    if (wasAction === nowAction && beforeMatch === afterMatch) continue
+    if (wasAction === nowAction && beforeMatch === afterMatch && sameRepoList(beforeWordRepos, afterWordRepos)) continue
     const toWord = beforeMatch === "anywhere" && afterMatch === "word"
+    const beforeRepoSet = new Set(beforeWordRepos)
+    const addsWordRepo = afterWordRepos.some((repo) => !beforeRepoSet.has(repo))
     changes.push({
       command,
       before: wasAction,
       after: nowAction,
       beforeMatch,
       afterMatch,
-      loosens: wasAction !== null && (nowAction !== wasAction || toWord),
+      ...(beforeWordRepos.length === 0 ? {} : { beforeWordRepos }),
+      ...(afterWordRepos.length === 0 ? {} : { afterWordRepos }),
+      loosens: wasAction !== null && (nowAction !== wasAction || toWord || addsWordRepo),
     })
   }
   return changes.sort((x, y) => Number(y.loosens) - Number(x.loosens) || x.command.localeCompare(y.command))
@@ -1113,7 +1200,7 @@ const changeText = (change: ModeChange): string => {
  * proposed on its own (one edit per proposal) and requires the person's red
  * confirmation on the proposal review before signing.
  */
-export type GithubHighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "grant-cap"
+export type GithubHighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "chatops-scope" | "grant-cap"
 
 /** A high-impact change in `proposed` over `inForce`, or a comparison past its budget. */
 export type AgentProposalIssue =
@@ -1126,7 +1213,8 @@ const agentMayLoosen = (change: ChatopsChange): boolean =>
   change.after === "bot.invoke" &&
   change.beforeMatch === "anywhere" &&
   change.afterMatch === "word" &&
-  agentWordCommands.includes(change.command)
+  agentWordCommands.includes(change.command) &&
+  addedWordRepos(change).length === 0
 
 /**
  * Flags a high-impact change from `inForce` to `proposed` (D177, spar-07 H4,
@@ -1181,7 +1269,17 @@ export const agentProposalIssue = (
   if (allowedGateLabel !== undefined) {
     return { _tag: "HighImpact", kind: "gate-label", change: `${changeText(allowedGateLabel)} would become allow` }
   }
-  const loosened = diffChatops(inForce, proposed).find((c) => c.loosens && !agentMayLoosen(c))
+  const chatopsChanges = diffChatops(inForce, proposed)
+  const scoped = chatopsChanges.find((c) => addedWordRepos(c).length > 0)
+  if (scoped !== undefined) {
+    const added = addedWordRepos(scoped)
+    return {
+      _tag: "HighImpact",
+      kind: "chatops-scope",
+      change: `the chatops command ${JSON.stringify(scoped.command)} would match only as a whole word (skipping inline code) in ${added.join(", ")}, which only the person can set on the policy page`,
+    }
+  }
+  const loosened = chatopsChanges.find((c) => c.loosens && !agentMayLoosen(c))
   if (loosened !== undefined && loosened.before !== null) {
     const command = JSON.stringify(loosened.command)
     if (loosened.after !== loosened.before) {

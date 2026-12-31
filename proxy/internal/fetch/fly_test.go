@@ -16,7 +16,7 @@ import (
 // SCRO_PROXY_GATE_FLY_FETCH_PATHS lists (docs/design/fly.md §6.3); any other
 // path is refused.
 func TestFlyFetch(t *testing.T) {
-	hs := newHarness(t, "SCRO_PROXY_GATE_FLY_FETCH_PATHS=/v1/apps/*,/v1/apps/*/volumes/*")
+	hs := newHarness(t, "SCRO_PROXY_GATE_FLY_FETCH_PATHS=/v1/apps/*,/v1/apps/*/volumes,/v1/apps/*/volumes/*,/v1/tokens/current")
 	cfg := hs.h.cfg
 	dial := cfg.Dial
 	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -34,7 +34,7 @@ func TestFlyFetch(t *testing.T) {
 	hs.state.creds = append(hs.state.creds, store.Credential{ID: "fly-org", Gate: fly.Gate, Ciphertext: []byte("sealed fly-org"), Allow: p.Allow, Deny: p.Deny, Inject: p.Inject})
 	hs.state.secrets["fly-org"] = "fm2_realpermission,fm2_realdischarge"
 	hs.state.mu.Unlock()
-	for i, path := range []string{"/v1/apps/shop", "/v1/apps/shop/volumes/vol_1"} {
+	for i, path := range []string{"/v1/apps/shop", "/v1/apps/shop/volumes", "/v1/apps/shop/volumes/vol_1", "/v1/tokens/current"} {
 		resp, _ := decode(t, hs.do(t, seamSecret, fetchBody("fly-org", "GET", "https://"+fly.MachinesHost+path, "")))
 		hit := hs.aws.received()[i]
 		if resp.Status != http.StatusOK || hit.uri != path || hit.header.Get("Authorization") != "FlyV1 fm2_realpermission,fm2_realdischarge" {

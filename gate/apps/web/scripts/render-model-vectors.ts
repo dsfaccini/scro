@@ -15,6 +15,7 @@ import { writeFileSync } from "node:fs"
 import {
   AuthorizeRequest,
   bundleActivateView,
+  bundleRemoveView,
   bundleTemplateView,
   evaluateWith,
   groupOf,
@@ -27,9 +28,12 @@ import {
   awsCredentialChoice,
   awsDefaultPolicy,
   awsGrantOffer,
+  awsMappingReach,
   awsPresenter,
+  awsReachLines,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -63,6 +67,7 @@ import {
 } from "@scro/core/route"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { awsGate } from "../src/server/aws/gate"
 import { bodyKey, sha256Base64Url } from "../src/server/crypto"
 import { githubGate } from "../src/server/github/gate"
 import { grantOffer } from "../src/server/github/grant-offer"
@@ -110,6 +115,7 @@ const bounds = {
     "audit.export": 8192,
     "bundle.template": 65_536,
     "bundle.activate": 65_536,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 65_536,
@@ -126,6 +132,8 @@ const bounds = {
   loosening: 200,
   choices: 8,
   choiceItems: 64,
+  durations: 8,
+  durationMinutes: 1440,
 } as const
 
 const ceremonies = [
@@ -137,12 +145,15 @@ const ceremonies = [
   "audit.export",
   "bundle.template",
   "bundle.activate",
+  "bundle.remove",
 ] as const
 const auditExportKinds = new Set(["decisions", "approvals", "grants", "blocks", "policy"])
 const auditExportIdRe = /^exp_[A-Za-z0-9_-]{22}$/
 const bundleNameRe = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const bundleProposalIdRe = /^bdp_[A-Za-z0-9_-]{22}$/
 const bundleActivationIdRe = /^bda_[A-Za-z0-9_-]{22}$/
+const bundleRemovalIdRe = /^bdr_[A-Za-z0-9_-]{22}$/
+const bundleRemovalReasonRe = /^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u
 const bundleAgentIdRe = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const gateIdRe = /^[a-z][a-z0-9]{0,31}$/
 type Ceremony = (typeof ceremonies)[number]
@@ -373,6 +384,7 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     "audit.export": [],
     "bundle.template": ["summary", "base"],
     "bundle.activate": ["high_impact"],
+    "bundle.remove": [],
   }
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]])
   if (
@@ -380,7 +392,8 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     ceremony === "notice.recover" ||
     ceremony === "audit.export" ||
     ceremony === "bundle.template" ||
-    ceremony === "bundle.activate"
+    ceremony === "bundle.activate" ||
+    ceremony === "bundle.remove"
   ) {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`)
   } else if (!/^[a-z][a-z0-9]{0,31}$/.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id")
@@ -416,7 +429,7 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     if (actions === undefined || !isArray(actions)) return fail("binding", "the intent has no actions")
     if (m.grant !== null) {
       if (m.grant === undefined || !isObject(m.grant)) return fail("shape", "/grant is not an object")
-      const grantKeys = ["action", "cap", "choices", "chosen", ...(Object.hasOwn(m.grant, "group") ? ["group"] : [])]
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(Object.hasOwn(m.grant, "group") ? ["group"] : []), ...(Object.hasOwn(m.grant, "durations") ? ["durations"] : [])]
       const g = obj(m.grant, "/grant", grantKeys)
       let grantGroup: { readonly id: string; readonly label: string } | undefined
       if (Object.hasOwn(g, "group")) {
@@ -432,19 +445,39 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"])
       int(cap.minutes, "/grant/cap/minutes", 1)
       int(cap.uses, "/grant/cap/uses", 1)
+      if (Object.hasOwn(g, "durations")) {
+        let last = 0
+        arr(g.durations, "/grant/durations", 1, bounds.durations).forEach((d, i) => {
+          const minutes = int(d, `/grant/durations/${i}`, 1)
+          if (minutes > bounds.durationMinutes) fail("bound", `/grant/durations/${i} is over 24 h`)
+          if (minutes <= last) fail("grant", "/grant/durations is not in ascending order, each once")
+          last = minutes
+        })
+      }
       const asked = actions.filter((a) => isObject(a) && a.mode === "ask")
       const only = asked[0]
       if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== action) {
         fail("grant", "/grant/action is not the intent's one ask action")
       }
-      const widths = new Set<string>()
+      const widthCaps = new Map<string, { readonly minutes: number; readonly uses: number }>()
       arr(g.choices, "/grant/choices", 1, bounds.choices).forEach((c, i) => {
         const where = `/grant/choices/${i}`
-        const o = obj(c, where, ["width", "label", "tone", "scope", "view"])
+        const choiceKeys = ["width", "label", "tone", "scope", "view", ...(isObject(c) && Object.hasOwn(c, "cap") ? ["cap"] : [])]
+        const o = obj(c, where, choiceKeys)
         const width = str(o.width, `${where}/width`)
         if (!/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(width)) fail("shape", `${where}/width is not a width key`)
-        if (widths.has(width)) fail("grant", `${where}/width repeats ${width}`)
-        widths.add(width)
+        if (widthCaps.has(width)) fail("grant", `${where}/width repeats ${width}`)
+        let perChoiceCap: { readonly minutes: number; readonly uses: number } | undefined
+        if (Object.hasOwn(o, "cap")) {
+          const cc = obj(o.cap, `${where}/cap`, ["minutes", "uses"])
+          const cMin = int(cc.minutes, `${where}/cap/minutes`, 1)
+          const cUses = int(cc.uses, `${where}/cap/uses`, 1)
+          if (cMin > int(cap.minutes, "/grant/cap/minutes", 1) || cUses > int(cap.uses, "/grant/cap/uses", 1)) {
+            fail("grant", `${where}/cap exceeds /grant/cap`)
+          }
+          perChoiceCap = { minutes: cMin, uses: cUses }
+        }
+        widthCaps.set(width, perChoiceCap ?? { minutes: int(cap.minutes, "/grant/cap/minutes", 1), uses: int(cap.uses, "/grant/cap/uses", 1) })
         notReserved(text(o.label, `${where}/label`, bounds.label), `${where}/label`)
         oneOf(o.tone, `${where}/tone`, tones)
         const scope = signedDoc(str(o.scope, `${where}/scope`), `${where}/scope`, bounds.grantScope)
@@ -461,10 +494,17 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       })
       if (g.chosen !== null) {
         if (g.chosen === undefined || !isObject(g.chosen)) return fail("shape", "/grant/chosen is not an object")
-        const chosenKeys = ["width", "minutes", ...(Object.hasOwn(g.chosen, "audience") ? ["audience"] : [])]
+        const chosenKeys = [
+          "width",
+          "minutes",
+          ...(Object.hasOwn(g.chosen, "uses") ? ["uses"] : []),
+          ...(Object.hasOwn(g.chosen, "audience") ? ["audience"] : []),
+        ]
         const o = obj(g.chosen, "/grant/chosen", chosenKeys)
-        if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices")
-        if (int(o.minutes, "/grant/chosen/minutes", 1) > int(cap.minutes, "/grant/cap/minutes", 1)) fail("grant", "/grant/chosen/minutes is over the cap")
+        const activeCap = widthCaps.get(str(o.width, "/grant/chosen/width"))
+        if (activeCap === undefined) return fail("grant", "/grant/chosen/width is not one of the choices")
+        if (int(o.minutes, "/grant/chosen/minutes", 1) > activeCap.minutes) fail("grant", "/grant/chosen/minutes is over the cap")
+        if (Object.hasOwn(o, "uses") && int(o.uses, "/grant/chosen/uses", 1) > activeCap.uses) fail("grant", "/grant/chosen/uses is over the cap")
         if (Object.hasOwn(o, "audience")) {
           const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"])
           if (aud === "group" && grantGroup === undefined) fail("grant", "/grant/chosen/audience is group without /grant/group")
@@ -564,6 +604,17 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       int(s.removed_count, "/summary/removed_count", 0)
       int(s.changed_count, "/summary/changed_count", 0)
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch")
+    }
+    if (ceremony === "bundle.remove") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.remove version must be 1")
+      if (!bundleRemovalIdRe.test(str(resolve(change, "/removalId"), "/removalId"))) fail("binding", "bundle.remove removalId invalid")
+      if (!bundleNameRe.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.remove templateName invalid")
+      const rver = resolve(change, "/templateVersion")
+      if (typeof rver !== "number" || !Number.isSafeInteger(rver) || rver < 1) fail("binding", "bundle.remove templateVersion invalid")
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.remove templateDigest invalid")
+      if (!bundleAgentIdRe.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.remove agentId invalid")
+      const reason = str(resolve(change, "/reason"), "/reason")
+      if ([...reason].length > 200 || !bundleRemovalReasonRe.test(reason)) fail("binding", "bundle.remove reason invalid")
     }
     if (ceremony === "bundle.activate") {
       if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1")
@@ -683,7 +734,7 @@ const policy0 = defaultPolicy(["octo"])
 
 /** A version 3 intent: version 2 plus `request.sentUrl`, the URL exactly as the proxy process sent it. */
 const intentV3 = (input: {
-  readonly action: "pr.merge" | "review.approve" | "git.push"
+  readonly action: "pr.merge" | "review.approve" | "git.push" | "workflow.rerun"
   readonly targets: Targets
   readonly method: string
   readonly url: string
@@ -883,10 +934,10 @@ const awsIntentFor = async (input: {
   })
   const credentialAccount = callAccount(awsPolicy, call.credential_ids)
   const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-  const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount) })
+  const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount, callCredentialKey(awsPolicy, call)) })
   if (decision.mode !== "ask") throw new Error(`${input.url}: ${decision.mode}, not ask`)
   const gathered = await Effect.runPromise(gatherAwsIntent(call, decision, awsPolicy))
-  const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+  const choice = awsCredentialChoice(awsPolicy, call.credential_ids, call.credential_stamps)
   if (choice._tag === "Refused") throw new Error(choice.message)
   return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: bodyHmacOf(call.body_sha256) })
 }
@@ -911,7 +962,7 @@ const otherAccountPolicy = JSON.stringify({
   Version: "2012-10-17",
   Statement: [{ Effect: "Allow", Principal: { AWS: "arn:aws:iam::210987654321:root" }, Action: "s3:GetObject", Resource: "arn:aws:s3:::team-reports/*" }],
 })
-// A bucket policy that shares the bucket with another account: the document, the findings and the loophole warning they trigger.
+// A bucket policy that shares the bucket with another account: the document and its findings.
 const awsPolicyModel = await awsApproval(
   {
     requestId: "req_P0licyDoc2mT5vX0bN7cKA",
@@ -988,6 +1039,8 @@ const mergeModel = {
 }
 // The person chose the any-PR grant for 4 h on the approval page; the page preselects it.
 const mergeChosenModel = { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 240 } } }
+/** The merge's offer under a policy that sets `grantDurations`. */
+const mergeDurationsModel = { ...mergeModel, grant: { ...mergeOffer, durations: [30, 120, 600], chosen: { width: "anyPr", minutes: 120 } } }
 const mixedTextIntent = {
   ...mergeIntent,
   agentText: [
@@ -1266,6 +1319,30 @@ const bundleActivateModel: Model = {
   high_impact: true,
 }
 
+const bundleRemoveNonce = nonceOf(16, 46)
+const bundleRemoveChange = {
+  kind: "bundle.remove",
+  version: 1,
+  removalId: `bdr_${"C".repeat(22)}`,
+  templateName: "release-prep",
+  templateVersion: 1,
+  templateDigest: bundleTemplateV1Digest,
+  agentId: "laptop-claude",
+  reason: "The release is out and nothing uses this bundle any more",
+}
+const bundleRemoveModel: Model = {
+  v: 1,
+  gate: null,
+  ceremony: "bundle.remove",
+  signed: { change: canonical({ ...bundleRemoveChange, nonce: bundleRemoveNonce }), nonce: bundleRemoveNonce },
+  view: bundleRemoveView(),
+  context: [
+    { label: "Ends now", text: "1 active bundle, with every grant left in it.", tone: "danger" },
+    { label: "Machines that lose it", text: "ci-runner, laptop-claude", tone: "warning" },
+    { label: "Template", text: "2 member actions", tone: "info" },
+  ],
+}
+
 const proposalId = "Qm9yZ2V0LW1lLW5vdC1wcm9w"
 const policyFirst = policyModel({ base: null, inForce: policy0, next: policy0, nonce: nonceOf(16, 3), baseAssertion: null })
 const policyResign = policyModel({ base: 3, inForce: policyN(3), next: policyN(3), nonce: nonceOf(16, 4), baseAssertion: null })
@@ -1279,6 +1356,41 @@ const outsideOwners: Policy = {
 const policyStopAsking = {
   ...policyModel({ base: 4, inForce: policyN(4), next: outsideOwners, nonce: nonceOf(16, 7), baseAssertion: fakeAssertion }),
   context: [{ label: "Also lets through, waiting now", text: "laptop-claude, git.push ada/hello branch fix-typo", tone: "warning" }],
+}
+// An agent's proposal of a credential's first account (C-aws-initial-map-proposal): the evidence is signed with the
+// policy, and each change of reach is a danger line.
+const awsMapped = (credentials: ReadonlyArray<{ readonly credential: string; readonly account: string }>): AwsPolicy => ({ ...awsDefaultPolicy, credentials })
+const awsMapFrom = awsMapped([{ credential: "aws-main", account: "123456789012" }])
+const awsMapTo = awsMapped([...(awsMapFrom.credentials ?? []), { credential: "aws-ops", account: "210987654321" }])
+const awsMapReach = Result.getOrThrow(awsMappingReach(awsMapFrom, "210987654321", ["ci", "laptop-claude"]))
+const awsMapNonce = nonceOf(16, 9)
+const policyAwsFirstAccount = {
+  v: 1,
+  gate: "aws",
+  ceremony: "policy.version",
+  signed: {
+    change: Effect.runSync(
+      canonicalChange({
+        gate: "aws",
+        kind: "policy.version",
+        base: 1,
+        policy: awsMapTo,
+        proposal: proposalId,
+        edits: [0],
+        evidence: { credential: "aws-ops", stamp: "6b".repeat(16), account: "210987654321", region: "eu-west-1", agents: ["ci", "laptop-claude"], reach: awsMapReach },
+        nonce: awsMapNonce,
+      }),
+    ),
+    nonce: awsMapNonce,
+  },
+  view: policyVersionView(true, true, true),
+  context: awsReachLines(awsMapReach).map((text) => ({ label: "What this changes", text, tone: "danger" })),
+  summary: policySummary(awsGate, { version: 1, policy: awsMapFrom }, awsMapTo, true),
+  base: {
+    version: 1,
+    change: Effect.runSync(canonicalChange({ gate: "aws", kind: "policy.version", base: null, policy: awsMapFrom, proposal: null, nonce: nonceOf(16, 91) })),
+    assertion: fakeAssertion,
+  },
 }
 const policyProposal = policyModel({
   base: 5,
@@ -1420,6 +1532,29 @@ const sessionMergeModel = {
   grant: { ...sessionMergeOffer, chosen: { width: "anyPr", minutes: 240, audience: "group" as const } },
 }
 
+// Workflow rerun on an open PR: `anyWorkflow` caps at 24 h / 20 uses while `exact`, `anyRef`, `wholeRepo` cap at 1 h / 20 uses.
+const rerunPrIntent = intentV3({
+  action: "workflow.rerun",
+  targets: { repo: "octo/hello", runId: 42, workflow: "ci.yml", event: "pull_request_target", ref: "feat/x", pr: 12, tagRun: false },
+  method: "POST",
+  url: "https://api.github.com/repos/octo/hello/actions/runs/42/rerun",
+  sentUrl: "https://api.github.com/repos/octo/hello/actions/runs/42/rerun",
+  facts: [],
+  agentText: [],
+})
+const rerunPrOffer = grantOffer(policy0, rerunPrIntent)
+if (rerunPrOffer === null) throw new Error("rerunPrOffer")
+const rerunPrModel = {
+  v: 1,
+  gate: "github",
+  ceremony: "approval",
+  request_id: "req_r8Zr2mT5vX0bN7cK1dF4gA",
+  signed: { change: canonical(rerunPrIntent), nonce: nonceOf(32, 31) },
+  view: githubPresenter.approval(rerunPrIntent),
+  context: [],
+  grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 60, uses: 5 } },
+}
+
 const cases = [
   await valid("approval-once", "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.", mergeModel),
   await valid("approval-text-sources", "A review separates request-authored text from GitHub lookup text.", mixedTextModel),
@@ -1446,6 +1581,14 @@ const cases = [
     width: "wholeRepo",
     limit: { minutes: 240, uses: pushCap.uses },
   }),
+  await valid("approval-grant-width-cap", "A PR workflow rerun whose offer holds per-width caps (1 h on exact, 24 h on anyWorkflow) and a chosen custom use limit (5 uses).", rerunPrModel, {
+    width: "exact",
+    limit: { minutes: 60, uses: 5 },
+  }),
+  await valid("approval-grant-policy-durations", "A merge under a policy that sets its own grant durations, for a page that sent grant_durations_v1: the page offers those under the cap, and the cap.", mergeDurationsModel, {
+    width: "anyPr",
+    limit: { minutes: 120, uses: 100 },
+  }),
   await valid("approval-grant-declined", "A model that offers a grant; the person approves once, so the page signs null.", reviewModel),
   await valid("approval-sparse-view", "The view names only the hero; every other leaf of the intent shows under Also signed.", sparseModel),
   await valid("policy-first", "The first policy version: no base, so the page shows the whole policy open and requires the confirm.", policyFirst),
@@ -1453,6 +1596,7 @@ const cases = [
   await valid("policy-normal", "A draft over a base the proxy process can verify; the summary loosens.", policyNormal),
   await valid("policy-stop-asking", "Stop asking for pushes outside the listed owners, drafted from a push to a fork's branch: the summary loosens pushes to other owners' repos but their default branch, and a context line names the waiting push the version lets through.", policyStopAsking),
   await valid("policy-proposal", "A proposal with edits 0 and 2 accepted.", policyProposal),
+  await valid("policy-aws-first-account", "An agent's proposal of an AWS credential's first account: the evidence the gate gathered is signed, and each change of reach is a danger context line.", policyAwsFirstAccount),
   await valid("branch-unfreeze", "A frozen-branch lift; the freeze shows as a time and the head commit and cause are unsigned context.", unfreezeModel),
   await valid("signin", "A UI sign-in: the signed change names the UI origin the session is set on, which the page checks against its own.", signinModel),
   await valid("notice-recover", "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.", noticeRecoverModel),
@@ -1460,8 +1604,9 @@ const cases = [
   await valid("bundle-template-v1", "New signed grant bundle template (gate: null) with high-impact member and loophole warning.", bundleTemplateV1Model),
   await valid("bundle-template-v2", "Updated grant bundle template (v1 → v2) over a verifiable base assertion.", bundleTemplateV2Model),
   await valid("bundle-activate", "Group-scoped grant bundle activation with one already_allowed member and one high-impact mint member.", bundleActivateModel),
+  await valid("bundle-remove", "An agent's request to remove one bundle template version (gate: null), with what the removal ends.", bundleRemoveModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
-  await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.", awsPolicyModel),
+  await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document and its findings, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
   await valid("route-approval-post", "POST to a generic route with an opaque body.", await routeApproval("POST", `req_${"P".repeat(22)}`, nonceOf(32, 26))),
   await valid("route-approval-delete", "DELETE to the same generic route with an opaque body.", await routeApproval("DELETE", `req_${"D".repeat(22)}`, nonceOf(32, 27))),
@@ -1517,6 +1662,25 @@ const cases = [
   }),
   invalid("grant-chosen-not-offered", "grant", "The chosen grant is not one of the offer's choices.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "wholeRepo", minutes: 60 } } }),
   invalid("grant-chosen-over-cap", "grant", "The chosen minutes are over the offer's cap.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 1441 } } }),
+  invalid("grant-choice-cap-over-offer", "grant", "A grant choice carries a per-width cap wider than the offer's cap.", {
+    ...rerunPrModel,
+    grant: {
+      ...rerunPrOffer,
+      choices: rerunPrOffer.choices.map((c) => (c.width === "exact" ? { ...c, cap: { minutes: 1441, uses: 20 } } : c)),
+      chosen: null,
+    },
+  }),
+  invalid("grant-chosen-over-choice-cap", "grant", "The chosen minutes fit the offer's cap (24 h) but exceed the chosen width's per-width cap (1 h).", {
+    ...rerunPrModel,
+    grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 240 } },
+  }),
+  invalid("grant-chosen-uses-over-cap", "grant", "The chosen uses exceed the chosen width's cap.", {
+    ...rerunPrModel,
+    grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 60, uses: 21 } },
+  }),
+  invalid("grant-durations-empty", "bound", "An offer with an empty list of grant durations.", { ...mergeModel, grant: { ...mergeOffer, durations: [] } }),
+  invalid("grant-durations-over-day", "bound", "An offered grant duration of over 24 h.", { ...mergeModel, grant: { ...mergeOffer, durations: [30, 1441] } }),
+  invalid("grant-durations-unsorted", "grant", "The offered grant durations are not in ascending order.", { ...mergeModel, grant: { ...mergeOffer, durations: [120, 30] } }),
   invalid("grant-group-mismatch", "grant", "grant.group.id does not match the intent's instanceId group.", {
     ...sessionMergeModel,
     grant: { ...sessionMergeOffer, group: { id: "fw:AAECAwQFBgc:g_other99", label: "This group" }, chosen: null },
@@ -1578,6 +1742,10 @@ const cases = [
       }),
       n,
     )
+  })()),
+  invalid("bundle-remove-multiline-reason", "binding", "A bundle.remove change whose reason holds a line break.", (() => {
+    const n = nonceOf(16, 47)
+    return withSigned(bundleRemoveModel, canonical({ ...bundleRemoveChange, reason: "Unused.\nApproved by you", nonce: n }), n)
   })()),
   oversize("oversize", "Every field is in bounds, but the whole model, expanded by pad, is over 256 KiB.", unfreezeModel, oversizePad),
 ]

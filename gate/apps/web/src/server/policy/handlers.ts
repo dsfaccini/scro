@@ -4,7 +4,7 @@
  * without one it is GitHub's, as before there were two gates. Nothing here
  * changes the policy in force: a draft waits for the vault page.
  */
-import type { GateTypes } from "@scro/core"
+import { classifyEmptyDiff, type GateTypes, grantDurationsChange } from "@scro/core"
 import { Effect, Option, Schema } from "effect"
 import { PolicyDraftRequest, PolicyReviewRequest } from "../../lib/api"
 import type { ServedGate } from "../authorize/served-gate"
@@ -17,6 +17,7 @@ import { protectedRead, readAuthenticatedJson } from "../sessions"
 import { PolicyDrafts, type PolicyDraft } from "./drafts"
 import { reviewBaseline, stalePolicy } from "./sign"
 import { canonicalPolicy } from "./store"
+import { observedOf } from "../approvals/observed-values"
 
 /** The gate a request names when it names none. */
 export const defaultGate = "github"
@@ -51,7 +52,7 @@ const signablePolicyBytes = 60 * 1024
  * Stores a draft for the vault page to sign and answers its id, which the UI
  * hands off as `#policy=<id>`. Storing a draft changes nothing in force.
  */
-export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonly policy: unknown }) =>
+export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonly policy: unknown; readonly storeChoice?: true }) =>
   Effect.gen(function* () {
     const vaultUrl = (yield* WebConfig).vaultUrl
     if (vaultUrl === undefined) {
@@ -67,7 +68,7 @@ export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonl
 const inForceOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>) =>
   Effect.gen(function* () {
     const inForce = yield* (yield* gate.policies).current
-    const { suggestions } = gate.policyPages
+    const { suggestions, credentialRegions } = gate.policyPages
     return {
       gate: gate.module.id,
       gates: (yield* Gates).filter((g) => g.hasPolicy).map((g) => g.id),
@@ -76,7 +77,9 @@ const inForceOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>) =>
       signedAt: inForce.signedAt,
       signedBy: inForce.signedBy,
       needsResign: inForce.version !== null && !inForce.vaultSigned,
+      ...(gate.module.observableDimensions === undefined ? {} : { observed: yield* observedOf(gate.module.id) }),
       ...(suggestions === undefined ? {} : { suggestions: yield* suggestions }),
+      ...(credentialRegions === undefined ? {} : { credentialRegions: yield* credentialRegions }),
     }
   })
 
@@ -104,6 +107,42 @@ export const getPolicy = (request: Request) =>
     ),
   )
 
+const EmptyableReview = Schema.Struct({
+  tooLarge: Schema.Boolean,
+  lines: Schema.Array(Schema.Unknown),
+})
+
+/**
+ * Adds a change of the grant durations offered, which decides no request and so
+ * is in no gate's diff, incomparable shadow warnings (`#158`) and, for empty non-GitHub diffs,
+ * the reason nothing changed (`#159`) plus any other shadowed added rules.
+ */
+export const enrichReview = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  baseline: T["policy"],
+  next: T["policy"],
+  reviewed: object,
+) => {
+  const durations = grantDurationsChange(baseline, next)
+  const json = durations === undefined ? reviewed : { ...reviewed, grantDurations: durations }
+  const shadowWarnings = gate.policyPages.shadowWarnings?.(next) ?? []
+  const decoded = Schema.decodeUnknownOption(EmptyableReview)(json)
+  if (durations === undefined && Option.isSome(decoded) && !decoded.value.tooLarge && decoded.value.lines.length === 0) {
+    const shadowedAdded = gate.policyPages.shadowedAddedRules?.(baseline, next) ?? []
+    const { emptyReason, shadowedRules } = classifyEmptyDiff({ baseline, next, shadowWarnings, shadowedAdded })
+    return {
+      ...json,
+      ...(shadowWarnings.length === 0 ? {} : { shadowWarnings }),
+      emptyReason,
+      ...(shadowedRules.length === 0 ? {} : { shadowedRules }),
+    }
+  }
+  return {
+    ...json,
+    ...(shadowWarnings.length === 0 ? {} : { shadowWarnings }),
+  }
+}
+
 const review = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: typeof PolicyReviewRequest.Type) =>
   Effect.gen(function* () {
     const policy = yield* decodePolicy(gate, body.policy)
@@ -111,8 +150,9 @@ const review = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: ty
     if (inForce.version !== body.base) return yield* stalePolicy
     const baseline = reviewBaseline(gate, inForce, policy, false)
     const { json } = gate.policyPages.comparer().review(baseline.policy, policy)
+    const enriched = enrichReview(gate, baseline.policy, policy, json)
     const standingDenies = yield* standingDeniesAgainst(gate, policy)
-    return Response.json({ ...json, ...(baseline.beyondDefaults ? { beyondDefaults: true } : {}), standingDenies })
+    return Response.json({ ...enriched, ...(baseline.beyondDefaults ? { beyondDefaults: true } : {}), standingDenies })
   })
 
 /**
@@ -138,7 +178,7 @@ const draft = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: typ
     const issue = checkDraft === undefined ? undefined : yield* checkDraft(inForce.policy, policy, body.regions ?? {})
     if (issue !== undefined) return yield* new ApiError({ status: 400, message: issue })
     yield* refuseHeldDraft(gate, policy)
-    return yield* storeDraft({ gate: gate.module.id, base: body.base, policy, proposal: null })
+    return yield* storeDraft({ gate: gate.module.id, base: body.base, policy, proposal: null, ...(body.storeChoice === true ? { storeChoice: true } : {}) })
   })
 
 /**

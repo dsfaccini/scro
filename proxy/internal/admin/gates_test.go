@@ -5,11 +5,18 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 // TestGateRules checks the three refusals of C4 over two gates, which the
 // built-in presets do not have yet.
+// An account's R2 S3 hosts, of the default and the eu jurisdiction.
+const (
+	r2Host   = "023e105f4ecef8ad9ca31a8372d0c353.r2.cloudflarestorage.com"
+	r2EUHost = "023e105f4ecef8ad9ca31a8372d0c353.eu.r2.cloudflarestorage.com"
+)
+
 func TestGateRules(t *testing.T) {
 	t.Parallel()
 	g := gateRules{
@@ -65,24 +72,27 @@ func TestGateRules(t *testing.T) {
 // gate googleworkspace, an Azure table host and Entra's token host carry gate
 // azure, api.cloudflare.com carries gate
 // cloudflare, backboard.railway.com carries gate railway, Fly.io's four
-// hosts carry gate fly, Slack's two carry gate slack, and those are the gates. The preset aws's two global hosts are its only hosts that are not
+// hosts carry gate fly, Slack's two carry gate slack, api.polar.sh carries gate polar, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
 	t.Parallel()
-	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack" || len(presetGates.hosts) != 25 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,polar,railway,slack,ssbroker" || len(presetGates.hosts) != 29 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
 		"api.github.com:443": "github", "uploads.github.com:443": "github", "github.com:443": "github",
 		"iam.amazonaws.com:443": "aws", "sts.eu-west-1.amazonaws.com:443": "aws", "bedrock-runtime.us-east-1.amazonaws.com:443": "aws",
 		"aiplatform.googleapis.com:443": "gcp", "europe-west4-aiplatform.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
+		"speech.googleapis.com:443": "gcp", "us-speech.googleapis.com:443": "gcp", "eu-speech.googleapis.com:443": "gcp", "us-central1-speech.googleapis.com:443": "gcp",
 		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 		"management.azure.com:443": "azure", "my-vault.vault.azure.net:443": "azure", "login.microsoftonline.com:443": "azure", "graph.microsoft.com:443": "",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
 		"api.hetzner.cloud:443": "hetzner",
-		"slack.com:443":         "slack", "files.slack.com:443": "slack", "www.slack.com:443": "",
+		"api.polar.sh:443":      "polar", "sandbox-api.polar.sh:443": "",
+		"slack.com:443": "slack", "files.slack.com:443": "slack", "www.slack.com:443": "",
 		"mcp.cloudflare.com:443": "", "mcp.railway.com:443": "", "mcp.fly.io:443": "", "api.githubcopilot.com:443": "",
+		r2Host + ":443": "cloudflare", r2EUHost + ":443": "cloudflare",
 		"my-bucket.s3.amazonaws.com:443": "aws", "iam.amazonaws.com:8443": "", "bedrock-runtime.us-east-1.api.aws:443": "", "api.openai.com:443": "",
 	} {
 		if gate, _ := presetGates.gateOf(h); gate != want {
@@ -137,6 +147,12 @@ func TestCheckSigV4(t *testing.T) {
 		"no sigv4, no table host":    {inj("api.openai.com", "bearer"), "", ""},
 		"bearer on a table host":     {inj("bedrock-runtime.us-east-1.amazonaws.com", "bearer"), "aws", "its injection must be sigv4"},
 		"header on an S3 host":       {inj("s3.amazonaws.com", "header"), "aws", "its injection must be sigv4"},
+		"sigv4 on R2 hosts":          {inj(r2Host, "sigv4", r2EUHost, "sigv4"), "cloudflare", ""},
+		"bearer on an R2 host":       {inj(r2Host, "bearer"), "cloudflare", "its injection must be sigv4"},
+		"an R2 host with gate aws":   {inj(r2Host, "sigv4"), "aws", "an R2 S3 host takes gate cloudflare"},
+		"an R2 host with no gate":    {inj(r2Host, "sigv4"), "", "an R2 S3 host takes gate cloudflare"},
+		"R2 and api.cloudflare.com":  {inj(r2Host, "sigv4", "api.cloudflare.com", "bearer"), "cloudflare", "must be sigv4"},
+		"an R2 bucket's own host":    {inj("uploads."+r2Host, "sigv4"), "cloudflare", "only on a host of the sigv4 host table"},
 		"sigv4 off the table":        {inj("bedrock-runtime-fips.us-east-1.amazonaws.com", "sigv4"), "aws", "only on a host of the sigv4 host table"},
 		"sigv4 on another port":      {inj("iam.amazonaws.com:8443", "sigv4"), "aws", "only on a host of the sigv4 host table"},
 		"sigv4 on a gate's host":     {inj("api.github.com", "sigv4"), "github", "only on a host of the sigv4 host table"},
@@ -225,5 +241,89 @@ func TestCheckMCPGateAndSchemes(t *testing.T) {
 	}
 	if err := checkRules(allow("mcp.example.com"), nil, []allowlist.Rule{}, []store.Injection{{Host: "mcp.example.com", Scheme: store.SchemeFlyV1}}, "mcp"); err == nil {
 		t.Fatal("expected refusal for flyv1 scheme with gate mcp")
+	}
+}
+
+func TestCheckInjectionNameKeyScheme(t *testing.T) {
+	t.Parallel()
+	if err := checkInjectionName(store.Injection{Host: "fal.run", Scheme: store.SchemeKey}); err != nil {
+		t.Fatalf("empty name for key scheme refused: %v", err)
+	}
+	if err := checkInjectionName(store.Injection{Host: "fal.run", Scheme: store.SchemeKey, Name: "extra"}); err == nil {
+		t.Fatal("non-empty name for key scheme accepted")
+	}
+}
+
+func TestCheckGoogleSearchConsoleRules(t *testing.T) {
+	t.Parallel()
+	scAllow := []allowlist.Rule{
+		{Host: "searchconsole.googleapis.com", Methods: []string{"GET"}, Path: "/webmasters/v3/sites/**"},
+		{Host: "oauth2.googleapis.com", Methods: []string{"POST"}, Path: "/token"},
+	}
+	scAsk := []allowlist.Rule{
+		{Host: "searchconsole.googleapis.com", Methods: []string{"PUT", "DELETE"}, Path: "/webmasters/v3/sites/*"},
+	}
+	scInject := []store.Injection{
+		{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+		{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+	}
+	if err := checkRules(scAllow, scAsk, []allowlist.Rule{}, scInject, ""); err != nil {
+		t.Fatalf("valid google-search-console rules refused: %v", err)
+	}
+	// Mixing searchconsole.googleapis.com with gate gcp is refused.
+	if err := checkRules(scAllow, nil, []allowlist.Rule{}, scInject, "gcp"); err == nil {
+		t.Fatal("searchconsole.googleapis.com with gate gcp should be refused")
+	}
+	// Mixing searchconsole.googleapis.com with a GCP host is refused.
+	mixedAllow := append(scAllow, allowlist.Rule{Host: "storage.googleapis.com", Methods: []string{"GET"}, Path: "/**"})
+	mixedInject := append(scInject, store.Injection{Host: "storage.googleapis.com", Scheme: store.SchemeGoogleOAuth})
+	if err := checkRules(mixedAllow, nil, []allowlist.Rule{}, mixedInject, "gcp"); err == nil {
+		t.Fatal("mixing searchconsole.googleapis.com and storage.googleapis.com should be refused")
+	}
+	// Bearer on searchconsole.googleapis.com is refused.
+	bearerInject := []store.Injection{
+		{Host: "searchconsole.googleapis.com", Scheme: store.SchemeBearer},
+		{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+	}
+	if err := checkRules(scAllow, nil, []allowlist.Rule{}, bearerInject, ""); err == nil {
+		t.Fatal("bearer on searchconsole.googleapis.com should be refused")
+	}
+	// oauth2.googleapis.com alone without gate gcp is still refused.
+	tokenOnlyAllow := []allowlist.Rule{{Host: "oauth2.googleapis.com", Methods: []string{"POST"}, Path: "/token"}}
+	tokenOnlyInject := []store.Injection{{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth}}
+	if err := checkRules(tokenOnlyAllow, nil, []allowlist.Rule{}, tokenOnlyInject, ""); err == nil {
+		t.Fatal("oauth2.googleapis.com alone without gate gcp should be refused")
+	}
+}
+
+// TestCheckSSBroker checks that a credential with the gate ssbroker names one
+// broker admin host, only admin routes and a bearer injection.
+func TestCheckSSBroker(t *testing.T) {
+	t.Parallel()
+	const host = "broker-admin.example.com"
+	get := func(host, path string) allowlist.Rule {
+		return allowlist.Rule{Host: host, Methods: []string{"GET"}, Path: path}
+	}
+	bearer := func(host string) store.Injection { return store.Injection{Host: host, Scheme: store.SchemeBearer} }
+	filled := presets.SSBroker().ForRegions([]string{host})
+	for name, tc := range map[string]struct {
+		allow  []allowlist.Rule
+		deny   []allowlist.Rule
+		inject []store.Injection
+		err    string
+	}{
+		"the preset":       {filled.Allow, filled.Deny, filled.Inject, ""},
+		"no host filled":   {[]allowlist.Rule{get("10.1.2.3", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer("10.1.2.3")}, "lowercase DNS name"},
+		"a port":           {[]allowlist.Rule{get(host+":8443", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer(host + ":8443")}, "lowercase DNS name"},
+		"two hosts":        {[]allowlist.Rule{get(host, "/v1/admin/audit"), get("b.example.com", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer(host), bearer("b.example.com")}, "one host per credential"},
+		"a data route":     {[]allowlist.Rule{get(host, "/v1/send")}, []allowlist.Rule{}, []store.Injection{bearer(host)}, "under /v1/admin/ only"},
+		"another scheme":   {[]allowlist.Rule{get(host, "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{{Host: host, Scheme: store.SchemeToken}}, "bearer injection only"},
+		"another service":  {[]allowlist.Rule{get("api.github.com", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer("api.github.com")}, "must carry gate github"},
+		"a deny elsewhere": {[]allowlist.Rule{get(host, "/v1/admin/audit")}, []allowlist.Rule{get("b.example.com", "/v1/admin/x")}, []store.Injection{bearer(host)}, "one host per credential"},
+	} {
+		err := checkRules(tc.allow, nil, tc.deny, tc.inject, "ssbroker")
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: checkRules = %v, want %q", name, err, tc.err)
+		}
 	}
 }

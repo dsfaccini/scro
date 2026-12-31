@@ -177,6 +177,7 @@ func TestDenyRulesSpareSocketRoutes(t *testing.T) {
 // a secret or a phone call each have one.
 func TestDenyNotes(t *testing.T) {
 	want := map[string][]string{
+		"aws": {"* bedrock-runtime.{r}.amazonaws.com/model/*/invoke-with-bidirectional-stream"},
 		"openai": {
 			"* api.openai.com/v1/realtime/sessions/**", "* api.openai.com/v1/realtime/transcription_sessions/**",
 			"* api.openai.com/v1/realtime/calls/*/accept/**", "* api.openai.com/v1/realtime/calls/*/reject/**", "* api.openai.com/v1/realtime/calls/*/refer/**",
@@ -194,14 +195,12 @@ func TestDenyNotes(t *testing.T) {
 			"* api.polar.sh/v1/personal_access_tokens/**",
 			"* api.polar.sh/v1/oauth2/**",
 			"POST api.polar.sh/v1/cli/identity-token",
-			"* api.polar.sh/v1/webhooks/endpoints/**",
-			"* api.polar.sh/v1/platforms/webhooks/endpoints/**",
+			"POST,PUT,PATCH,DELETE api.polar.sh/v1/webhooks/endpoints/**",
+			"POST,PUT,PATCH,DELETE api.polar.sh/v1/platforms/webhooks/endpoints/**",
 			"POST api.polar.sh/v1/customer-sessions/**",
 			"POST api.polar.sh/v1/organizations/*/customer-session",
 			"POST,PUT,PATCH,DELETE api.polar.sh/v1/payouts/**",
 			"POST,PUT,PATCH,DELETE api.polar.sh/v1/payout-accounts/**",
-			"POST api.polar.sh/v1/refunds/**",
-			"PATCH api.polar.sh/v1/subscriptions/*",
 		},
 		"slack": {
 			"* slack.com/api/admin", "* slack.com/api/oauth", "* slack.com/api/openid", "* slack.com/api/tooling",
@@ -248,6 +247,86 @@ func TestDenyNotes(t *testing.T) {
 			"* api.e2b.app/unstable/admin/**",
 			"* api.e2b.app/unstable/management/**",
 		},
+		"fal": {
+			"* api.fal.ai/v1/keys/**",
+			"* api.fal.ai/v1/auth/**",
+			"* api.fal.ai/v1/secrets/**",
+			"* api.fal.ai/v1/admin/**",
+			"* api.fal.ai/v1/account/**",
+			"* api.fal.ai/v1/billing/**",
+		},
+		"vercel": {
+			"POST,PUT,PATCH,DELETE api.vercel.com/*/user/tokens/**",
+			"* api.vercel.com/*/oauth/**",
+			"GET api.vercel.com/*/projects/*/env/*",
+			"GET api.vercel.com/*/env/*",
+			"POST,PUT,PATCH,DELETE api.vercel.com/*/teams/*/members/**",
+			"POST,PUT,PATCH,DELETE api.vercel.com/*/teams/*/invites/**",
+			"POST,PUT,PATCH,DELETE api.vercel.com/*/access-groups/**",
+			"DELETE api.vercel.com/*/teams/*",
+			"POST api.vercel.com/*/registrar/domains/*/buy",
+			"POST api.vercel.com/*/registrar/domains/*/transfer",
+			"GET api.vercel.com/*/registrar/domains/*/auth-code",
+			"DELETE api.vercel.com/*/projects/*",
+			"DELETE api.vercel.com/*/domains/*",
+		},
+		"planetscale": {
+			"POST api.planetscale.com/v1/organizations/*/databases/*/branches/*/passwords/**",
+			"POST api.planetscale.com/v1/organizations/*/databases/*/branches/*/roles/**",
+			"* api.planetscale.com/v1/organizations/*/service-tokens/**",
+			"* api.planetscale.com/v1/organizations/*/oauth-applications/**",
+			"* api.planetscale.com/v1/oauth/**",
+			"POST,PUT,PATCH,DELETE api.planetscale.com/v1/organizations/*/members/**",
+			"POST,PUT,PATCH,DELETE api.planetscale.com/v1/organizations/*/invitations/**",
+			"POST,PUT,PATCH,DELETE api.planetscale.com/v1/organizations/*/teams/**",
+			"POST,PUT,PATCH,DELETE api.planetscale.com/v1/organizations/*/databases/*/webhooks/**",
+			"DELETE api.planetscale.com/v1/organizations/*/databases/*",
+		},
+		"agent37": {
+			"* api.agent37.com/v1/keys/**",
+			"* api.agent37.com/v1/api-keys/**",
+			"* api.agent37.com/v1/workspace/**",
+			"* api.agent37.com/v1/billing/**",
+			"POST api.agent37.com/v1/instances/*/public-ports/**",
+			"POST api.agent37.com/v1/instances/*/signed-urls/**",
+		},
+		"meta": {
+			"* api.meta.ai/muse-code/key/**",
+		},
+		"fishaudio": {
+			"* api.fish.audio/v1/auth/tokens/**",
+			"* api.fish.audio/v1/api-keys/**",
+			"* api.fish.audio/wallet/**",
+			"* api.fish.audio/v1/audit-logs/**",
+		},
+		"scaleway": {
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/api-keys/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/jwts/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/policies/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/rules/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/groups/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/users/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/ssh-keys/**",
+			"* api.scaleway.com/secret-manager/**",
+			"* api.scaleway.com/k8s/*/regions/*/clusters/*/kubeconfig",
+		},
+		"npm": {
+			"* registry.npmjs.org/-/npm/v1/tokens/**",
+			"* registry.npmjs.org/-/npm/v1/oidc/**",
+			"POST,PUT,PATCH,DELETE registry.npmjs.org/-/npm/v1/user/**",
+			"* registry.npmjs.org/-/org/**",
+			"* registry.npmjs.org/-/team/**",
+			"* registry.npmjs.org/-/user/**",
+			"POST registry.npmjs.org/-/v1/login",
+			"PUT registry.npmjs.org/-/v1/login",
+		},
+		"testpypi": {"* test.pypi.org/_/oidc/**"},
+		"crates-io": {
+			"PUT crates.io/api/v1/crates/*/owners",
+			"DELETE crates.io/api/v1/crates/*/owners",
+			"* crates.io/api/v1/me/tokens/**",
+			"* crates.io/api/v1/trusted_publishing/**",
+		},
 	}
 	for _, p := range All() {
 		var got []string
@@ -271,6 +350,80 @@ func TestDenyNotes(t *testing.T) {
 		}
 		if !slices.Equal(got, want[p.Name]) {
 			t.Errorf("%s deny notes = %q, want %q", p.Name, got, want[p.Name])
+		}
+	}
+}
+
+// unnotedDenyRules counts, per preset, the deny rules without a deny note.
+// Such a rule refuses with the plain deny-rule refusal, which tells the agent
+// neither why nor what to do instead. A preset not named here notes every
+// deny rule. Lower a count, or drop its preset, when you add notes; never
+// raise one.
+var unnotedDenyRules = map[string]int{
+	"github":        35,
+	"openai":        5,
+	"anthropic":     4,
+	"claude-code":   5,
+	"gemini":        2,
+	"mistral":       5,
+	"openrouter":    13,
+	"huggingface":   5,
+	"fireworks":     23,
+	"together":      5,
+	"deepinfra":     4,
+	"xai":           2,
+	"refuseless":    1,
+	"tavily":        2,
+	"pinecone":      1,
+	"elevenlabs":    14,
+	"cloudflare":    47,
+	"hetzner-cloud": 6,
+	"tailscale":     25,
+	"fly":           11,
+}
+
+// TestDenyNoteParity: every deny rule of every preset has a deny note, but for
+// the ones unnotedDenyRules counts, so a new deny rule needs a note.
+func TestDenyNoteParity(t *testing.T) {
+	named := map[string]bool{}
+	for _, p := range All() {
+		named[p.Name] = true
+		if got, want := len(p.Deny)-len(p.DenyNotes), unnotedDenyRules[p.Name]; got != want {
+			t.Errorf("%s: %d deny notes for %d deny rules leave %d without a note, want %d", p.Name, len(p.DenyNotes), len(p.Deny), got, want)
+		}
+		for _, n := range p.DenyNotes {
+			if strings.TrimSpace(n.Why) == "" {
+				t.Errorf("%s: the deny note on %s gives no reason", p.Name, allowlist.FormatRule(n.Rule))
+			}
+		}
+	}
+	for name := range unnotedDenyRules {
+		if !named[name] {
+			t.Errorf("unnotedDenyRules names %s, which is no preset", name)
+		}
+	}
+}
+
+// TestDenyNoteFor: a preset with host templates finds its note by the rule a
+// credential stores, whose host is a real one, and by no other rule.
+func TestDenyNoteFor(t *testing.T) {
+	stored := AWS().Fill(map[string][]string{RegionParam: {"us-east-1", "eu-west-1"}}, nil).Deny
+	if len(stored) != 2 {
+		t.Fatalf("aws in two regions stores %d deny rules, want 2", len(stored))
+	}
+	for _, r := range stored {
+		if n, ok := AWS().DenyNoteFor(r); !ok || n.Why == "" {
+			t.Errorf("no deny note for the stored rule %s", allowlist.FormatRule(r))
+		}
+	}
+	r := stored[0]
+	for _, other := range []allowlist.Rule{
+		{Host: r.Host, Methods: []string{"POST"}, Path: r.Path},
+		{Host: r.Host, Methods: r.Methods, Path: "/model/*/converse"},
+		{Host: "bedrock.us-east-1.amazonaws.com", Methods: r.Methods, Path: r.Path},
+	} {
+		if _, ok := AWS().DenyNoteFor(other); ok {
+			t.Errorf("a deny note for %s, which the preset does not name", allowlist.FormatRule(other))
 		}
 	}
 }

@@ -1,10 +1,26 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Schema } from "effect"
-import { Hex } from "effect/encoding"
-import { AuthorizeRequest, AuthorizeResponse, allowRequestHash, authorizeRequestBody, requestHash } from "./authorize-request"
+import { Base64Url, Hex } from "effect/encoding"
+import {
+  AuthorizeRequest,
+  AuthorizeResponse,
+  allowRequestHash,
+  authorizeEnvelopeOverheadBytes,
+  authorizeRequestBody,
+  bodyPreviewLimit,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+  maxAuthorizeCallBytes,
+  maxBodyPreviewLimit,
+  minBodyPreviewLimit,
+  requestHash,
+  resolveBodyPreviewLimit,
+} from "./authorize-request"
 import { sha256, utf8 } from "./digest"
 // The proxy process's vectors, read in place: layout egress-broker/v2/request.
 import vectors from "../../../../proxy/docs/testdata/request_hash.json"
+import bodyPreviewVectors from "../../../../proxy/docs/testdata/body_preview_limits.json"
 
 const request = {
   request_id: "req_1",
@@ -197,5 +213,54 @@ describe("the mail preview", () => {
     assert.isFalse(decodes({ ...call, body_truncated: false }))
     assert.isFalse(decodes({ ...call, mail: { ...mail, fingerprint: "" } }))
     assert.isFalse(decodes({ ...call, mail: { ...mail, message: { ...mail.message, to: [{ address: "ana" }] } } }))
+  })
+})
+
+describe("configurable body preview limits", () => {
+  it("matches the shared proxy/docs/testdata/body_preview_limits.json contract vectors", () => {
+    assert.strictEqual(bodyPreviewLimit, bodyPreviewVectors.default_bytes)
+    assert.strictEqual(minBodyPreviewLimit, bodyPreviewVectors.min_bytes)
+    assert.strictEqual(maxBodyPreviewLimit, bodyPreviewVectors.max_bytes)
+    assert.strictEqual(authorizeEnvelopeOverheadBytes, bodyPreviewVectors.envelope_overhead_bytes)
+    assert.strictEqual(maxAuthorizeCallBytes(maxBodyPreviewLimit), bodyPreviewVectors.max_call_bytes_for_max_preview)
+    for (const [gate, want] of Object.entries(bodyPreviewVectors.gate_defaults)) {
+      assert.strictEqual(bodyPreviewLimitOf(gate), want, gate)
+    }
+    for (const tc of bodyPreviewVectors.cases) {
+      assert.strictEqual(
+        resolveBodyPreviewLimit(tc.gate, {
+          ...(tc.default_override > 0 ? { defaultOverride: tc.default_override } : {}),
+          perGate: tc.per_gate,
+        }),
+        tc.want,
+        tc.name,
+      )
+    }
+  })
+
+  it("validates body_preview_limit bounds and decoded body_b64 length against the effective cap", () => {
+    const oversizedForDefault = Base64Url.encode(new Uint8Array(bodyPreviewLimit + 1).fill(0x61))
+    const nonGithub = { ...request, gate: "cloudflare", body_b64: oversizedForDefault, body_truncated: false }
+    // Exceeds default 64 KiB cap without body_preview_limit -> rejected.
+    assert.isFalse(decodes(nonGithub))
+    // Accepted once body_preview_limit is raised above the payload size.
+    const raised = Schema.decodeUnknownSync(AuthorizeRequest)({ ...nonGithub, body_preview_limit: 256 * 1024 })
+    assert.strictEqual(effectiveBodyPreviewLimit(raised), 256 * 1024)
+    // Rejected if payload exceeds the configured body_preview_limit.
+    assert.isFalse(decodes({ ...nonGithub, body_preview_limit: bodyPreviewLimit }))
+    // Boundary values: min and max accepted; out-of-range or non-integer rejected.
+    assert.isTrue(decodes({ ...request, body_preview_limit: minBodyPreviewLimit }))
+    assert.isTrue(decodes({ ...request, body_preview_limit: maxBodyPreviewLimit }))
+    for (const bad of [0, -1, minBodyPreviewLimit - 1, maxBodyPreviewLimit + 1, 65536.5, "65536", null]) {
+      assert.isFalse(decodes({ ...request, body_preview_limit: bad }), String(bad))
+    }
+  })
+
+  it("formats byte caps into human-readable labels matching existing refusal text", () => {
+    assert.strictEqual(formatBodyPreviewLimit(64 * 1024), "64 KiB")
+    assert.strictEqual(formatBodyPreviewLimit(256 * 1024), "256 KiB")
+    assert.strictEqual(formatBodyPreviewLimit(1024 * 1024), "1 MiB")
+    assert.strictEqual(formatBodyPreviewLimit(4 * 1024 * 1024), "4 MiB")
+    assert.strictEqual(formatBodyPreviewLimit(100_000), "100000 bytes")
   })
 })

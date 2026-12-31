@@ -15,6 +15,7 @@ import { Schema } from "effect"
 import { type Browser, chromium, type Page, type Worker } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
 import { authorizeCall, freePort, holdAuthorize, signIn, startServer, stopServer, type VaultPlayer } from "./app"
+import { setRoute } from "./route"
 
 // The headless shell's renderer crashes on the Badging API in a service
 // worker; the worker records the counts instead.
@@ -43,7 +44,7 @@ describe("notifications", () => {
     vault = started.vault
     browser = await chromium.launch()
     const context = await browser.newContext()
-    await context.route(`${origin}/sw.js`, async (route) => {
+    await setRoute(context, `${origin}/sw.js`, async (route) => {
       const response = await route.fetch()
       await route.fulfill({ response, body: badgeRecorder + (await response.text()) })
     })
@@ -84,7 +85,7 @@ describe("notifications", () => {
   it("the root asks the service worker for a sweep on open and on return; the worker reads the waiting list with the session and badges its count", async () => {
     for (const repo of ["octo/web", "octo/api"]) {
       const body = JSON.stringify({ name: "release", description: "", color: "ff0000" })
-      holdAuthorize(origin, authorizeCall("laptop", "POST", `https://api.github.com/repos/${repo}/labels`, body), held.signal)
+      await holdAuthorize(origin, authorizeCall("laptop", "POST", `https://api.github.com/repos/${repo}/labels`, body), held.signal)
     }
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']").nth(1).waitFor()

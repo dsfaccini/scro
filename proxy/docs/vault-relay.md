@@ -39,6 +39,7 @@ name list:
 | `audit_export.begin`, `audit_export.finish` | passkey-approved one-off frozen-snapshot audit export | `#audit-export=<export id>` |
 | `bundle_template.begin`, `bundle_template.finish` | sign a new or updated grant bundle template | `#bundle-template=<proposal id>[&return=<return path>]` |
 | `bundle_activate.begin`, `bundle_activate.finish` | activate a signed grant bundle template | `#bundle-activate=<activation id>[&return=<return path>]` |
+| `bundle_remove.begin`, `bundle_remove.finish` | remove a grant bundle template an agent asked to remove | `#bundle-remove=<removal id>[&return=<return path>]` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
 | `settings.skip_approval_done` | save whether approval signings skip the confirmation screen | — |
 
@@ -110,13 +111,13 @@ relay's own refusals (`404`, `413`, `502`, `503`) use the same shape
 | 409 | `grant_refused` | the grant fails the re-check against the policy in force |
 | 409 | `stale_policy` | the draft's base is no longer the version in force |
 | 409 | `standing_deny` | the version would allow a request the person denied for an hour, and that deny still stands (C273) |
-| 409 | `stale_proposal` | a newer version is in force than the proposal's base |
+| 409 | `stale_proposal` | a newer version is in force than the proposal's base, or the proposal's evidence no longer holds (section 3, `policy.finish`) |
 | 409 | `closed_proposal` | the proposal was applied or rejected |
 | 409 | `loosening_unconfirmed` | the version or bundle template needs the review confirm and `confirm_loosening` is false |
 | 409 | `high_impact_unconfirmed` | the bundle template or activation contains high-impact member action(s) and `confirm_high_impact` is false |
 | 409 | `stale_bundle` | the bundle template changed since the proposal was opened |
 | 409 | `template_stale` | the signed bundle template was removed/replaced or a member's loophole warning or high-impact flag drifted since signing |
-| 409 | `policy_floor_failed` | a bundle member violates a current policy floor (`locked`, `grantCap = none`, limit over cap/maxLimit, missing exclusion, standing deny policy mode) |
+| 409 | `policy_floor_failed` | a bundle member violates a current policy floor (`locked`, `grantCap = none`, limit over cap/maxLimit, missing exclusion, standing deny policy mode), or an AWS member matches no single key pair the machine holds (C-aws-initial-map-proposal) |
 | 409 | `policy_changed` | a served gate's policy changed between `bundle_activate.begin` and `bundle_activate.finish` |
 | 409 | `already_allowed` | every member of the bundle activation is already allowed by standing policy |
 | 409 | `not_frozen` | the freeze ended or changed |
@@ -153,7 +154,7 @@ nothing, but for an `approvals.finish` that stops partway (section 3).
 
 ### Approval, once or with a grant
 
-**`approval.begin`** `{"approval_id": "apr_…"}` →
+**`approval.begin`** `{"approval_id": "apr_…", "supports_choice_cap"?: boolean, "client_capabilities"?: string[]}` →
 `200 {"ceremony_id": "…", "model": <render model, ceremony "approval">}`.
 
 The gate checks that the approval exists (`404`), is pending (`409
@@ -163,7 +164,30 @@ intent text it serves and the approval's fingerprint. The
 model carries the canonical intent as `signed.change`, the nonce, the
 approval's latest `request_id`, and the grant offer: the choices the policy
 in force allows for the one `ask` action (`offeredGrantWidths`,
-`grantCapFor`), or `null` when it allows none.
+`grantCapFor`), or `null` when it allows none. `client_capabilities` accepts
+at most 32 strings matching `^[a-z0-9_]{1,64}$`; unknown capability names are
+ignored for forward compatibility, while malformed or oversized arrays are
+rejected with `400 bad_request`. Legacy `supports_choice_cap: true` maps
+strictly to `choice_cap_v1` (never `teardown_v1`). When `choice_cap_v1` is
+absent, the gate omits `anyResource`, every per-choice `cap` member, and
+`chosen.uses`, and lowers `offer.cap` to the elementwise minimum of kept
+choices' effective caps (`choice.cap ?? offer.cap`) so legacy clients cannot
+build a grant that widens any choice past its server-side cap (`approval.finish`
+still enforces tighter server-side width caps unconditionally). When
+`teardown_v1` is absent, the gate omits `teardown`. With
+`grant_durations_v1`, the grant offer carries `durations`, the
+`grantDurations` of the policy in force, when that policy sets them; without
+it, the gate omits the member, since an older page refuses a member it does
+not know (C-policy-grant-durations). A stored pick whose width
+was omitted (or whose limits exceed the lowered legacy `offer.cap`) drops to
+`chosen: null` (or `grant: null` if no other choice remains), and when a
+stored pick's width was omitted, the gate prepends an unsigned `info` context
+line explaining the approve-once fallback so it is never truncated out. Clients discover supported capabilities
+from `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` (and legacy
+`choice_cap_v1: true`) on `GET /api/health`; the vault page sends
+`supports_choice_cap: true` and `client_capabilities: ["choice_cap_v1",
+"teardown_v1", "grant_durations_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
+true` alone and then to the bare body during rolling upgrades.
 
 The page, before the tap:
 
@@ -182,16 +206,24 @@ The page, before the tap:
    call's `signing`. Any mismatch refuses the tap. The review names the machine
    from the matching record.
 2. Offers the offer's `chosen` grant when the offer holds its width and its
-   minutes fit the cap, else approves once; it offers no other width, since
+   minutes (and optional `uses`) fit the active choice's effective cap
+   (`choice.cap ?? offer.cap`), else approves once; it offers no other width, since
    the gate's lines under the sentence name that grant alone (gate C287,
    C-loophole-warnings-policy-only). When `grant.group` is present, the person may
    keep the chosen audience (`"group"` or `"machine"`, defaulting to `"group"`
    when `chosen.audience` is omitted); `"group"` adds `"groupId": grant.group.id`
    to the signed grant scope so the grant covers only that session group. The
    target, actions, duration and use limit appear before the tap. The time
-   in the sentence is a `<select>` of 15 min, 1 h, 4 h, 8 h and 24 h under the
-   cap, the cap itself and the chosen minutes, which the approval page may have
-   typed, with "another time…" to type one; its uses are the cap's (approval-options §6.3). The button names the pick:
+   in the sentence is a `<select>` of the offer's `durations`, or 15 min, 1 h,
+   4 h, 8 h and 24 h when it has none, under the active choice's minute cap,
+   that cap itself and the chosen minutes, which the approval page may have
+   typed. "another time…" types one: beside the offer's `durations`, when the
+   cap is over 1 min; beside the defaults, when the cap exceeds the largest of
+   15 min, 1 h and 4 h at or below it. The use count in the sentence
+   preselects `chosen.uses` (falling back to `#approval=…&uses=N` clamped to
+   the choice's use cap, else the choice's use cap) and, when the choice's use
+   cap exceeds 1, is an inline `<select>` up to that cap, with "another count…"
+   to type a whole number when the listed steps leave numbers under that cap. The button names the pick:
    "Allow until 18:40 with passkey", with the day when the end is not today.
 3. Builds the grant: `null` to approve once; otherwise the chosen choice's
    `scope`, parsed, with `limit: {minutes, uses}` added (and `groupId` added
@@ -298,6 +330,11 @@ D75 change, exactly as `server/policy/sign.ts` `policyChange` does:
 Every gate but GitHub's adds `"gate": "<gate id>"` (C74), so a signature
 never reads as another gate's version.
 
+A proposal that a gate accepts only on what it read elsewhere adds
+`"evidence": {…}`, today an AWS credential's first account
+(C-aws-initial-map-proposal). The view shows it as `/evidence`, and a
+"What this changes" context line in tone `danger` states each effect.
+
 The model's `context` ends with an "Also lets through, waiting now" line for
 each waiting approval of any agent the version allows, with a count line past
 the 32 (C191), then an "Ends, because …" line for each yes the version ends (C246). The model's `summary` is the effective diff against `reviewBaseline`. Its
@@ -328,7 +365,7 @@ or is too large to compare, as today (gate D76, D258). The page's wider rule
 in step 3 is the page's own. The confirm rides finish, not begin: the page learns
 whether to ask only from the model that begin returns, and it builds the
 assertion options itself, so the gate can no longer withhold them. The check
-stays on the server, as gate D76 requires. The gate then verifies the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks"` (`403 unlocks_required`), and stores the version in one transaction that rechecks the base (`409 stale_policy` or `stale_proposal`), applies the proposal (`finishPolicySignature`) and settles the waiting approvals the version allows.
+stays on the server, as gate D76 requires. The gate then verifies the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks"` (`403 unlocks_required`), gathers a signed `evidence` again and refuses any difference (`409 stale_proposal`), and stores the version in one transaction that rechecks the base (`409 stale_policy` or `stale_proposal`), applies the proposal (`finishPolicySignature`) and settles the waiting approvals the version allows.
 
 ### Frozen-branch lift
 
@@ -410,8 +447,24 @@ Accepts any listed passkey (`verifiedSigner`), enforces `confirm_high_impact`
 server-side, re-verifies each gate's `policySha256` and template digest inside
 `validatePrepareInTx` (`409 policy_changed` / `409 template_stale`), and
 atomically commits minted grants, same-`(agentId, groupId)` replacements, and
-waiting settlements through `linearizeRelayFinish`. Neither bundle ceremony
+waiting settlements through `linearizeRelayFinish`. No bundle ceremony
 honors `skip_approval_done` / `auto_return`.
+
+**`bundle_remove.begin`** `{"removal_id": "bdr_…"}` →
+`200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.remove">}`.
+
+Checks that the request still waits (`409 not_pending`) and that the template
+version it names is still in force (`409 template_stale`). The context lines
+name the active bundles the removal ends and the machines that lose the
+template.
+
+**`bundle_remove.finish`** `{"ceremony_id": "…", "assertion": {…}}` →
+`200 {"ok": true, "name": "…", "version": <int>, "ended": <int>}`.
+
+Accepts any listed passkey (`verifiedSigner`), since a removal only narrows,
+and through `linearizeRelayFinish` removes that template version, ends the
+bundles active from it and settles the request in one transaction. `ended`
+counts those bundles.
 
 ### UI sign-in
 
@@ -525,8 +578,8 @@ A model has exactly the members of its ceremony.
 | Member | Ceremonies | Type and bound |
 |---|---|---|
 | `v` | all | `1`. Any other value refuses the model, whatever else it holds. |
-| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover`, `audit.export`, `bundle.template` and `bundle.activate`, which the core owns |
-| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"`, `"audit.export"`, `"bundle.template"` or `"bundle.activate"` |
+| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover`, `audit.export`, `bundle.template`, `bundle.activate` and `bundle.remove`, which the core owns |
+| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"`, `"audit.export"`, `"bundle.template"`, `"bundle.activate"` or `"bundle.remove"` |
 | `signed` | all | `{"change": <signed text>, "nonce": <string>}` |
 | `view` | all | 1 to 16 sections, 1 to 1024 items in all |
 | `context` | all | 0 to 32 context lines |
@@ -538,7 +591,8 @@ A model has exactly the members of its ceremony.
 | `high_impact` | bundle.activate | boolean |
 
 - `signed.change` bound: approval 192 KiB; policy.version, bundle.template and
-  bundle.activate 64 KiB; branch.unfreeze, ui.session and notice.recover 4 KiB;
+  bundle.activate 64 KiB; branch.unfreeze, ui.session, notice.recover and
+  bundle.remove 4 KiB;
   audit.export 8 KiB.
 - `signed.nonce`: approval `^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`, base64url
   of 32 bytes; otherwise `^[A-Za-z0-9_-]{21}[AQgw]$`, of 16 bytes.
@@ -546,20 +600,26 @@ A model has exactly the members of its ceremony.
 - **Item**: `{"ref": <pointer>, "label": <text ≤ 200>, "style": <style>}`.
 - **Context line**: `{"label": <text ≤ 200>, "text": <text ≤ 500>, "tone": <tone>}`.
 - **Tone**: `"info"`, `"warning"` or `"danger"`.
-- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}}`, 1 to 8 choices.
+- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "uses"?: <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}, "durations"?: [<minutes>, …]}`, 1 to 8 choices.
   `chosen` is the choice the person picked on the gate's approval page, a
-  width of the offer with minutes within the cap (and optional `audience`;
-  `"group"` is valid only when `group` is present, while `"machine"` is
+  width of the offer with minutes (and optional `uses`) within that choice's
+  effective cap (`choice.cap ?? offer.cap`), and optional `audience`
+  (`"group"` is valid only when `group` is present, while `"machine"` is
   accepted with or without `group`), which the page preselects; `null` for
   approve once. The gate stores it from the signed-in session only, so a link
   an agent writes carries none (C192). `group` is offered when the approval's
   verified `/instanceId` names a forwarder session group
   (`fw:<token_id>:g_<group>` or `fw:<token_id>:g_<group>/m_<member>`, whose
   `id` is `fw:<token_id>:g_<group>`) or a cloud-job run
-  (`jwt:<trust_id>:<key>`, whose `id` is that run id).
-- **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …]}`,
+  (`jwt:<trust_id>:<key>`, whose `id` is that run id). `durations` holds the
+  times the signed policy offers, 1 to 8 whole minutes from 1 to 1440. They
+  may be over a cap: the page leaves out those, and the cap alone bounds a
+  grant.
+- **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …], "cap"?: {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}}`,
   1 to 64 items. `width` matches `^[A-Za-z][A-Za-z0-9]{0,31}$` and is
-  distinct within the offer; the gate module names its widths.
+  distinct within the offer; the gate module names its widths. When `cap` is
+  present, its `minutes` and `uses` must each be at most the offer's `cap`,
+  and the choice's effective cap is `choice.cap ?? offer.cap`.
 - **Policy summary**: `{"loosens": <boolean>, "too_large": <boolean>,
   "baseline": "in_force" | "adopted_defaults", "loosening": [<text ≤ 500>, …],
   "loosening_omitted": <safe integer ≥ 0>, "tightening_count": <safe integer ≥ 0>}`,
@@ -618,9 +678,14 @@ refuses it.
   and its `action` equals the offer's `action`. Each choice's `scope` has no
   `limit` member, its `agentId` equals the intent's `/agentId`, its `action`
   equals the offer's `action`, and if it carries `groupId`, that string must
-  equal `groupOf(/instanceId)`. When `grant.group` is present, `grant.group.id`
-  must equal `groupOf(/instanceId)`; `chosen.audience === "group"` is valid
-  only when `grant.group` is present.
+  equal `groupOf(/instanceId)`. When a choice carries `cap`, `choice.cap.minutes`
+  is at most `offer.cap.minutes` and `choice.cap.uses` is at most
+  `offer.cap.uses`. When `chosen` is non-null, `chosen.minutes` is at most the
+  chosen choice's effective cap `minutes` (`choice.cap ?? offer.cap`), and
+  optional `chosen.uses` is at most its effective cap `uses`. When
+  `grant.group` is present, `grant.group.id` must equal `groupOf(/instanceId)`;
+  `chosen.audience === "group"` is valid only when `grant.group` is present.
+  When `durations` is present, each is larger than the one before.
 - **Reserved titles:** no section title or choice label, trimmed and
   lower-cased, equals `also signed` or `from the gate, not signed`: those are
   the page's own boxes.

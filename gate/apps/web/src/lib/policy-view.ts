@@ -1,18 +1,17 @@
 // Read-only views of a policy for the policy, proposal and onboarding pages.
 // Pure functions over core's policy model; the browser and the tests share them.
-import type { ActionMeta } from "@scro/core"
-import { hetznerPolicyRules, type HetznerRule } from "@scro/core/hetzner"
-import { llmPolicyRules, type LlmRule } from "@scro/core/llm"
-import { mcpPolicyRules, type McpRule } from "@scro/core/mcp"
+import type { ActionMeta, GrantDurationsChange } from "@scro/core"
 import {
   type ActionName,
   actionNames,
   actionPatternMatches,
   actions,
+  botAuthorToken,
   canonicalJson,
   type ChatopsCommand,
   type ChatopsMatch,
   chatopsMatchOf,
+  chatopsWordReposOf,
   defaultBranchToken,
   evaluateAction,
   gateLabelToken,
@@ -28,18 +27,13 @@ import {
   type RuleBlocker,
   ruleBlockers,
   ruleFixes,
+  selfAuthorToken,
   type Targets,
   targetConditionKeys,
 } from "@scro/core/github"
-import { awsPolicyRules, type AwsRule, secretSuffixWarning } from "@scro/core/aws"
-import { cloudflarePolicyRules, type CloudflareRule } from "@scro/core/cloudflare"
-import { azurePolicyRules, type AzureRule } from "@scro/core/azure"
-import { gcpPolicyRules, type GcpRule } from "@scro/core/gcp"
-import { workspacePolicyRules, type WorkspaceRule } from "@scro/core/googleworkspace"
-import { flyPolicyRules, type FlyRule } from "@scro/core/fly"
-import { railwayPolicyRules, type RailwayRule } from "@scro/core/railway"
 import { Result } from "effect"
 import type { GateReview, PolicyDiff } from "./api"
+import { spanWords } from "./duration"
 
 export interface ActionCategory {
   readonly title: string
@@ -142,8 +136,13 @@ const plainMode = (policy: Policy, action: ActionName, owner: string | undefined
   if (conditions.includes("owner")) targets.owner = owner ?? fresh
   for (const key of targetConditionKeys) {
     if (!conditions.includes(key)) continue
+    if (key === "kind") {
+      targets.kind = "delete"
+      continue
+    }
     targets[key] = fresh
     if (refKeys.has(key)) targets.defaultBranch = key === "ref" ? fresh : `${fresh}default`
+    if (key === "author") targets.viewer = `${fresh}viewer`
   }
   return evaluateAction(policy, fresh, {
     action,
@@ -209,6 +208,8 @@ const conditionValue = (value: string): string => {
   if (value === "*") return "any"
   if (value === defaultBranchToken) return "the default branch"
   if (value === gateLabelToken) return "a gate label"
+  if (value === botAuthorToken) return "any bot"
+  if (value === selfAuthorToken) return "the vaulted account"
   return revealInvisible(value)
 }
 
@@ -231,9 +232,14 @@ export const capText = (cap: GrantCap): string =>
 /** How a chatops command matches, in words (C187). */
 export const chatopsMatchText = (match: ChatopsMatch): string => (match === "word" ? "whole word" : "anywhere")
 
-/** A command's match in an edit's words: nothing for `anywhere`, as the policy shows it unless marked. */
-const chatopsEditMatch = (command: ChatopsCommand): string =>
-  chatopsMatchOf(command) === "word" ? ` (${chatopsMatchText("word")})` : ""
+/** A command's match and repo scope in an edit's words: nothing for plain `anywhere`. */
+const chatopsEditMatch = (command: ChatopsCommand): string => {
+  const parts: Array<string> = []
+  if (chatopsMatchOf(command) === "word") parts.push(chatopsMatchText("word"))
+  const repos = chatopsWordReposOf(command)
+  if (repos.length > 0) parts.push(`whole word in ${repos.join(", ")}`)
+  return parts.length === 0 ? "" : ` (${parts.join("; ")})`
+}
 
 /** One proposal edit in words: `AddRule allow pr.merge on repo acme/web`. Agent-written values show invisible characters. */
 export const editText = (edit: PolicyEdit): string => {
@@ -278,7 +284,8 @@ const labelText = (key: string, value: string): string => {
 }
 
 const whenText = (when: Readonly<Record<string, string>>): string => {
-  const known = when["defaultBranch"] !== undefined
+  const knownDefault = when["defaultBranch"] !== undefined
+  const knownViewer = when["viewer"] !== undefined
   const parts = Object.entries(when).flatMap(([key, value]) => {
     if (key === "defaultBranch") {
       if (value === "yes") return ["on the default branch"]
@@ -286,8 +293,18 @@ const whenText = (when: Readonly<Record<string, string>>): string => {
       if (value === "unknown") return ["when scro cannot look up the default branch"]
       return ["when scro knows the default branch"]
     }
-    // The default-branch part already says the request names the branch.
-    if (value === "*" && known) return []
+    if (key === "viewer") {
+      if (value === "yes") return ["by the vaulted account"]
+      if (value === "no") return ["by another account"]
+      if (value === "unknown") return ["when scro cannot look up the vaulted account"]
+      return ["when scro knows the vaulted account"]
+    }
+    if (key === "kind") {
+      if (value === "minimize") return ["minimize"]
+      if (value === "delete") return ["permanent delete"]
+    }
+    // The default-branch or viewer part already says the request names the branch or author.
+    if (value === "*" && ((knownDefault && refKeys.has(key)) || (knownViewer && key === "author"))) return []
     return [labelText(key, value)]
   })
   return parts.length === 0 ? "" : ` (${parts.join(", ")})`
@@ -329,27 +346,6 @@ export const actionLoopholeWith = <A extends string>(table: ActionTable<A>, acti
 /** The loophole warnings a GitHub rule needs. */
 export const ruleLoopholes = (rule: Pick<Rule, "action" | "mode">): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(githubPolicyRules, rule)
 
-/** An AWS rule's loophole warnings: an `allow`'s, per action, and an `ask`'s or `deny`'s on a secret named with AWS's suffix. */
-export const awsRuleLoopholes = (rule: AwsRule): ReadonlyArray<ActionLoophole> => {
-  const suffix = secretSuffixWarning(rule)
-  return [...ruleLoopholesWith(awsPolicyRules, rule), ...(suffix === undefined ? [] : [{ action: rule.action, loophole: suffix }])]
-}
-
-/** A Google Cloud rule's loophole warnings: an `allow`'s, per action. */
-export const gcpRuleLoopholes = (rule: GcpRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(gcpPolicyRules, rule)
-
-/** A Cloudflare rule's loophole warnings: an `allow`'s, per action. */
-export const cloudflareRuleLoopholes = (rule: CloudflareRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(cloudflarePolicyRules, rule)
-
-/** An Azure rule's loophole warnings: an `allow`'s, per action. */
-export const azureRuleLoopholes = (rule: AzureRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(azurePolicyRules, rule)
-
-/** A Railway rule's loophole warnings: an `allow`'s, per action. */
-export const railwayRuleLoopholes = (rule: RailwayRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(railwayPolicyRules, rule)
-
-/** A Google Workspace rule's loophole warnings: an `allow`'s, per action. */
-export const workspaceRuleLoopholes = (rule: WorkspaceRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(workspacePolicyRules, rule)
-
 /** The loophole warning a grant of a GitHub `action` needs, if any. */
 export const actionLoophole = (action: ActionName): ReadonlyArray<ActionLoophole> => actionLoopholeWith(githubPolicyRules, action)
 
@@ -357,9 +353,20 @@ export interface ChangeLine {
   readonly key: string
   readonly text: string
   readonly loosens: boolean
+  /** The line changes what a page offers, and no request's answer. */
+  readonly sameAccess?: boolean
   /** The loophole warnings of a loosening that makes an action `allow`. */
   readonly loopholes: ReadonlyArray<ActionLoophole>
 }
+
+/** Grant durations in words: `15 min, 1 h, 4 h`. */
+export const durationsText = (minutes: ReadonlyArray<number>): string => minutes.map(spanWords).join(", ")
+
+/** A change of the grant durations offered, as one line; none when they stay. It gives agents no access. */
+export const grantDurationsLines = (change: GrantDurationsChange | undefined): ReadonlyArray<ChangeLine> =>
+  change === undefined
+    ? []
+    : [{ key: "grant-durations", text: `Times offered for a grant: ${durationsText(change.before)} → ${durationsText(change.after)}`, loosens: false, sameAccess: true, loopholes: [] }]
 
 /** Another gate's review as change lines: its own lines, after the line saying it was too large to compare. */
 export const gateChangeLines = (review: GateReview): ReadonlyArray<ChangeLine> => [
@@ -374,11 +381,33 @@ export const gateChangeLines = (review: GateReview): ReadonlyArray<ChangeLine> =
       ]
     : []),
   ...review.lines.map((line, i) => ({ key: `line-${i}`, ...line })),
+  ...grantDurationsLines(review.grantDurations),
 ]
 
 /** Another gate's rule warnings as `LoopholeWarnings` shows them: each under the rule's few words. */
 export const gateRuleWarnings = (review: GateReview): ReadonlyArray<ActionLoophole> =>
   review.ruleWarnings.map(({ change, loophole }) => ({ action: change, loophole }))
+
+/**
+ * Why a non-GitHub policy review has no effective change against its baseline
+ * (`#159`): distinguishes a draft that already matches the policy in force from
+ * one whose new/edited rules are shadowed by existing rules or only reorder/repeat
+ * rules already in force.
+ */
+export const gateEmptyMessage = (name: string, version: number | null, review: GateReview): string => {
+  switch (review.emptyReason) {
+    case "matches_in_force":
+      return version === null
+        ? `No change in effect: matches the ${name} defaults already in force. Sign to record version 1.`
+        : `No change in effect: matches policy version ${version} already in force.`
+    case "shadowed":
+      return "No change in effect: new or edited rules never take effect because existing rules shadow them."
+    case "redundant":
+      return "No change in effect: every added or edited rule repeats modes already in force or only changes rule order."
+    default:
+      return "No change in effect: every request gets the same answer as before."
+  }
+}
 
 /** Every change in a diff as one line, loosening changes first. */
 export const changeLines = (diff: PolicyDiff): ReadonlyArray<ChangeLine> => {
@@ -408,19 +437,43 @@ export const changeLines = (diff: PolicyDiff): ReadonlyArray<ChangeLine> => {
     ...diff.chatops.map((change, i) => {
       // The match shows only where a side is `word`; every other command matches anywhere, as before.
       const marked = change.beforeMatch === "word" || change.afterMatch === "word"
-      const side = (action: string | null, match: ChatopsMatch | null) =>
-        action === null ? "not recognized" : marked && match !== null ? `${action}, ${chatopsMatchText(match)}` : action
+      const beforeRepos = change.beforeWordRepos ?? []
+      const afterRepos = change.afterWordRepos ?? []
+      const side = (action: string | null, match: ChatopsMatch | null, repos: ReadonlyArray<string>) => {
+        if (action === null) return "not recognized"
+        const base = marked && match !== null ? `${action}, ${chatopsMatchText(match)}` : action
+        return repos.length === 0 ? base : `${base} (whole word in ${repos.join(", ")})`
+      }
       const command = `“${revealInvisible(change.command)}”`
-      // A match change alone, in what it does to a text that holds the command inside a longer word.
-      const effect =
-        change.before === null || change.after !== change.before || change.beforeMatch === change.afterMatch
-          ? ""
-          : change.afterMatch === "word"
-            ? `: a ${command} inside a longer word, such as a link, no longer counts as ${change.before}`
-            : `: a ${command} inside a longer word counts as ${change.before} too`
+      const beforeRepoSet = new Set(beforeRepos)
+      const afterRepoSet = new Set(afterRepos)
+      const addedRepos = afterRepos.filter((r) => !beforeRepoSet.has(r))
+      const removedRepos = beforeRepos.filter((r) => !afterRepoSet.has(r))
+      const matchChanged = change.beforeMatch !== change.afterMatch
+      // A match or repo-scope change alone, in what it does to texts holding the command.
+      const effects: Array<string> = []
+      if (change.before !== null && change.after === change.before) {
+        if (matchChanged) {
+          effects.push(
+            change.afterMatch === "word"
+              ? `a ${command} inside a longer word, such as a link, no longer counts as ${change.before}`
+              : `a ${command} inside a longer word counts as ${change.before} too`,
+          )
+        }
+        if (addedRepos.length > 0) {
+          effects.push(
+            `in ${addedRepos.join(", ")}, a ${command} inside a path, URL or inline code no longer counts as ${change.after}`,
+          )
+        } else if (removedRepos.length > 0 && !matchChanged) {
+          effects.push(
+            `in ${removedRepos.join(", ")}, a ${command} inside a path, URL or inline code counts as ${change.after} too`,
+          )
+        }
+      }
+      const effect = effects.length === 0 ? "" : `: ${effects.join("; ")}`
       return {
         key: `chatops-${i}`,
-        text: `chatops command ${command}: ${side(change.before, change.beforeMatch)} → ${side(change.after, change.afterMatch)}${effect}`,
+        text: `chatops command ${command}: ${side(change.before, change.beforeMatch, beforeRepos)} → ${side(change.after, change.afterMatch, afterRepos)}${effect}`,
         loosens: change.loosens,
         loopholes: [],
       }
@@ -546,15 +599,3 @@ export const adoptionSummary = (policy: Policy): Readonly<Record<Mode | "locked"
   }
   return out
 }
-
-/** A Fly rule's loophole warnings: an `allow`'s, per action. */
-export const flyRuleLoopholes = (rule: FlyRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(flyPolicyRules, rule)
-
-/** A Hetzner Cloud rule's loophole warnings: an `allow`'s, per action. */
-export const hetznerRuleLoopholes = (rule: HetznerRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(hetznerPolicyRules, rule)
-
-/** A direct LLM rule's loophole warnings: an `allow`'s, per action. */
-export const llmRuleLoopholes = (rule: LlmRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(llmPolicyRules, rule)
-
-/** An MCP rule's loophole warnings: an `allow`'s, per action. */
-export const mcpRuleLoopholes = (rule: McpRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(mcpPolicyRules, rule)

@@ -265,6 +265,8 @@ const PRESET_BY_ENV = new Map([
   // Bolt reads SLACK_BOT_TOKEN.
   ["SLACK_BOT_TOKEN", "slack"],
   ["SLACK_USER_TOKEN", "slack-user"],
+  // session-syncer's admin client reads SS_BROKER_ADMIN_TOKEN.
+  ["SS_BROKER_ADMIN_TOKEN", "ss-broker"],
   ["TS_API_KEY", "tailscale"],
   // @polar-sh/cli reads POLAR_ACCESS_TOKEN in production and the sandbox; an
   // import takes the gated-by-ask production preset.
@@ -273,6 +275,34 @@ const PRESET_BY_ENV = new Map([
   ["VULTR_API_KEY", "vultr"],
   // e2b-dev/E2B connectionConfig.ts, connection_config.py and cli/src/api.ts read E2B_API_KEY.
   ["E2B_API_KEY", "e2b"],
+  // fal-client and @fal-ai/client read FAL_KEY.
+  ["FAL_KEY", "fal"],
+  // Vercel CLI and REST API clients read VERCEL_TOKEN.
+  ["VERCEL_TOKEN", "vercel"],
+  // PlanetScale service tokens: paired from PLANETSCALE_SERVICE_TOKEN_ID and
+  // PLANETSCALE_SERVICE_TOKEN into <id>:<token> (pairPlanetScale).
+  ["PLANETSCALE_SERVICE_TOKEN", "planetscale"],
+  ["PLANETSCALE_SERVICE_TOKEN_ID", "planetscale"],
+  // ScrapeCreators clients read SCRAPECREATORS_API_KEY.
+  ["SCRAPECREATORS_API_KEY", "scrapecreators"],
+  // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
+  ["AGENT37_API_KEY", "agent37"],
+  // Fish Audio SDKs and API docs read FISH_API_KEY.
+  ["FISH_API_KEY", "fishaudio"],
+  // Scaleway CLI and SDKs read SCW_SECRET_KEY (X-Auth-Token); SCW_ACCESS_KEY is public for Object Storage.
+  ["SCW_SECRET_KEY", "scaleway"],
+  // Pydantic AI MetaProvider and Meta Model API clients read META_API_KEY.
+  ["META_API_KEY", "meta"],
+  // npm's docs name NPM_TOKEN; actions/setup-node's .npmrc reads
+  // NODE_AUTH_TOKEN and bun publish NPM_CONFIG_TOKEN.
+  ["NPM_TOKEN", "npm"],
+  ["NODE_AUTH_TOKEN", "npm"],
+  ["NPM_CONFIG_TOKEN", "npm"],
+  // uv publish and twine. A token for TestPyPI goes by the same names; only
+  // the host tells them apart, so a name alone maps to PyPI.
+  ["UV_PUBLISH_TOKEN", "pypi"],
+  ["TWINE_PASSWORD", "pypi"],
+  ["CARGO_REGISTRY_TOKEN", "crates-io"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server
@@ -286,7 +316,7 @@ const PRESET_BY_ENV = new Map([
 
 // Presets whose hosts credential.put_many refuses (D134, C58): each key is
 // stored on its own with credential.put, which gives it the preset's gate.
-const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "google-workspace"]);
+const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "polar", "google-workspace", "ss-broker"]);
 
 // Keys no agent should reach even through the proxy process, and why: no preset
 // takes them and the import refuses to store them.
@@ -327,7 +357,7 @@ const PATH_SUFFIXES = ["_PATH", "_FILE"];
 function pairedName(map, name) {
   let base = "";
   for (const [k, preset] of map) {
-    if (preset !== AWS_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
+    if (preset !== AWS_PRESET && preset !== PLANETSCALE_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
   }
   return base;
 }
@@ -340,7 +370,22 @@ const PRESET_BY_PREFIX = new Map([["ZAI_CODING_PLAN_", "zai-coding-plan"]]);
 
 const keyKind = (preset) => ({ kind: SINGLE_ONLY.has(preset) ? "single" : "bulk", preset });
 
-// presetForEnv maps an environment variable name, case-sensitive, to
+// REGISTRY_ENTRIES maps the entries scro key import names in a package
+// registry's config file (docs/intake.md §2) to the preset of the registry
+// and the placeholder name the credential takes.
+const REGISTRY_ENTRIES = new Map([
+  ["[registry.npmjs.org] _authToken", { preset: "npm", env: "NPM_TOKEN" }],
+  ["[pypi] password", { preset: "pypi", env: "TWINE_PASSWORD" }],
+  ["[testpypi] password", { preset: "testpypi", env: "TWINE_PASSWORD" }],
+  ["[registry] token", { preset: "crates-io", env: "CARGO_REGISTRY_TOKEN" }],
+]);
+
+// entryEnv is the placeholder name the value of an intake entry answers to: a
+// registry entry's (REGISTRY_ENTRIES), else the entry's own name.
+export const entryEnv = (name) => (REGISTRY_ENTRIES.get(name) || { env: name }).env;
+
+// presetForEnv maps an environment variable name, case-sensitive, or a
+// registry entry's name (REGISTRY_ENTRIES), to
 // {kind: "bulk", preset}, {kind: "single", preset} for a preset only
 // credential.put may store, {kind: "host", preset} for a base URL that sets a
 // preset's host, {kind: "refuse", reason} for a key that must not be stored,
@@ -350,6 +395,7 @@ export function presetForEnv(name) {
   if (REFUSED_BY_ENV.has(name)) return { kind: "refuse", reason: REFUSED_BY_ENV.get(name) };
   if (HOST_BY_ENV.has(name)) return { kind: "host", preset: HOST_BY_ENV.get(name) };
   if (PRESET_BY_ENV.has(name)) return keyKind(PRESET_BY_ENV.get(name));
+  if (REGISTRY_ENTRIES.has(name)) return keyKind(REGISTRY_ENTRIES.get(name).preset);
   const host = pairedName(HOST_BY_ENV, name);
   if (host) return { kind: "host", preset: HOST_BY_ENV.get(host), suffix: name.slice(host.length) };
   const upper = name.toUpperCase();
@@ -444,14 +490,17 @@ export function baseUrlHost(value) {
   return { host };
 }
 
-// rehost returns preset p's allow rules, deny rules and injection with every
+// askMember is the member ask of a credential's rules, absent when it has none.
+export const askMember = (ask) => (ask && ask.length ? { ask } : {});
+
+// rehost returns preset p's allow, ask and deny rules and injection with every
 // host replaced by host, each rule once. It throws when p's injections differ
 // between its hosts, since one host then has no single injection.
 export function rehost(p, host) {
   const once = (rules) => [...new Map(rules.map((r) => [JSON.stringify([r.methods, r.path]), { ...r, host }])).values()];
   if (new Set(p.inject.map((i) => `${i.scheme} ${i.name || ""}`)).size !== 1) throw new Error(`${p.name} injects differently per host`);
   const { scheme, name } = p.inject[0];
-  return { allow: once(p.allow), deny: once(p.deny), inject: [name ? { host, scheme, name } : { host, scheme }] };
+  return { allow: once(p.allow), ...askMember(once(p.ask || [])), deny: once(p.deny), inject: [name ? { host, scheme, name } : { host, scheme }] };
 }
 
 function sameBytes(a, b) {
@@ -575,8 +624,10 @@ export function planImport(entries) {
   const settings = [];
   const hosts = [];
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   for (const l of aws.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
-  for (const e of aws.rest) {
+  for (const l of pscale.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
+  for (const e of pscale.rest) {
     const m = classifyEnv(e.name, e.value);
     if (m.kind === "refuse") refused.push({ name: e.name, line: e.line, reason: m.reason });
     else if (m.kind === "unmapped") unmapped.push({ name: e.name, line: e.line });
@@ -591,6 +642,9 @@ export function planImport(entries) {
   for (const pair of aws.pairs) {
     const regions = [...new Set(["AWS_REGION", "AWS_DEFAULT_REGION"].map((n) => entries.find((e) => e.name === n)).filter(Boolean).map((e) => new TextDecoder().decode(e.value)))];
     credentials.push({ id: AWS_PRESET, preset: AWS_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value, regions });
+  }
+  for (const pair of pscale.pairs) {
+    credentials.push({ id: PLANETSCALE_PRESET, preset: PLANETSCALE_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value });
   }
   const ids = new Set(credentials.map((c) => c.id));
   const own = [...PRESET_BY_ENV.keys()];
@@ -705,6 +759,69 @@ export function profileRegions(p, entries) {
   return out;
 }
 
+// ---- the preset planetscale: its service token pair ----
+
+const PLANETSCALE_PRESET = "planetscale";
+export const PLANETSCALE_ENV = { id: "PLANETSCALE_SERVICE_TOKEN_ID", secret: "PLANETSCALE_SERVICE_TOKEN" };
+
+// hasColonPair reports whether bytes holds a single ':' with non-empty halves,
+// as a combined PlanetScale <SERVICE_TOKEN_ID>:<SERVICE_TOKEN> header value.
+function hasColonPair(bytes) {
+  const first = bytes.indexOf(COLON);
+  return first > 0 && first < bytes.length - 1 && first === bytes.lastIndexOf(COLON);
+}
+
+// pairPlanetScale joins PLANETSCALE_SERVICE_TOKEN_ID and
+// PLANETSCALE_SERVICE_TOKEN from each source into <id>:<token> (new bytes the
+// caller zeroes), or accepts a lone PLANETSCALE_SERVICE_TOKEN that already
+// holds <id>:<token>. A bare PLANETSCALE_SERVICE_TOKEN without ':' and no ID,
+// a lone PLANETSCALE_SERVICE_TOKEN_ID, or a pair whose halves contain ':' are
+// listed with a reason instead of sealing an unusable credential.
+export function pairPlanetScale(entries) {
+  const groups = new Map();
+  const rest = [];
+  for (const e of entries) {
+    const part = e.name === PLANETSCALE_ENV.id ? "id" : e.name === PLANETSCALE_ENV.secret ? "secret" : null;
+    if (!part) {
+      rest.push(e);
+      continue;
+    }
+    const key = e.source ?? "";
+    if (!groups.has(key)) groups.set(key, { source: key, parts: {} });
+    groups.get(key).parts[part] = e;
+  }
+  const pairs = [];
+  const listed = [];
+  for (const g of groups.values()) {
+    const { id, secret } = g.parts;
+    if (id && secret) {
+      if (id.value.length === 0 || secret.value.length === 0 || id.value.includes(COLON) || secret.value.includes(COLON)) {
+        const reason = "PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN must be non-empty without ':' when paired";
+        listed.push({ entry: secret, reason }, { entry: id, reason });
+        continue;
+      }
+      const value = new Uint8Array(id.value.length + 1 + secret.value.length);
+      value.set(id.value);
+      value[id.value.length] = COLON;
+      value.set(secret.value, id.value.length + 1);
+      pairs.push({ source: g.source, entries: [secret, id], value });
+      continue;
+    }
+    if (secret) {
+      if (hasColonPair(secret.value)) {
+        pairs.push({ source: g.source, entries: [secret], value: Uint8Array.from(secret.value) });
+      } else {
+        listed.push({ entry: secret, reason: "the source has no PLANETSCALE_SERVICE_TOKEN_ID, and PLANETSCALE_SERVICE_TOKEN is not in <id>:<token> form" });
+      }
+      continue;
+    }
+    if (id) {
+      listed.push({ entry: id, reason: "the source has no PLANETSCALE_SERVICE_TOKEN, so there is no service token pair to store" });
+    }
+  }
+  return { pairs, listed, rest };
+}
+
 // ---- host templates: a preset's host_params ----
 
 // A host template is a host of a preset that holds host params, each a whole
@@ -723,6 +840,11 @@ export const REGION = "r";
 export const BUCKET = "b";
 export const LOCATION = "l";
 export const VAULT = "v";
+// HOST is the whole host a person names, dots and all, of the preset
+// ss-broker, which runs on a host of its own.
+export const HOST = "h";
+// ACCOUNT is the Cloudflare account id of the preset cloudflare-r2.
+export const ACCOUNT = "a";
 const GLOBAL_REGION = "us-east-1";
 
 // The bucket name suffixes S3 reserves for another kind of resource, which
@@ -731,8 +853,9 @@ export const RESERVED_BUCKET_SUFFIXES = ["-s3alias", "--ol-s3", ".mrap", "--x-s3
 
 // offerParam is the host param a credential offer's regions fill, as the
 // proxy process's presets.Preset.OfferParam: the preset gcp's location {l},
-// the preset azure's vault name {v}, else the preset aws's region {r}.
-export const offerParam = (p) => [LOCATION, VAULT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
+// the preset azure's vault name {v}, the preset ss-broker's host {h}, the
+// preset cloudflare-r2's account id {a}, else the preset aws's region {r}.
+export const offerParam = (p) => [LOCATION, VAULT, HOST, ACCOUNT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; ["", ""] for a literal label.
@@ -747,19 +870,30 @@ function paramOf(label) {
 // hasTemplates reports whether preset p's hosts hold host params.
 export const hasTemplates = (p) => Boolean(p && p.host_params && Object.keys(p.host_params).length);
 
+// anyHost reports whether preset p's hosts are whatever host a person names:
+// its credentials are told by their gate, never by their hosts
+// (presets.Preset.AnyHost in Go).
+export const anyHost = (p) => Boolean(p && p.host_params && p.host_params[HOST]);
+
 // templateService is a host template's first label that is not a whole host
 // param, with a param before its suffix dropped: for the preset aws, its
 // service model; for the preset gcp, aiplatform in {l}-aiplatform.googleapis.com.
 export function templateService(host) {
-  for (const l of host.split(".")) {
+  const labels = host.split(".");
+  for (const l of labels) {
     const [param, suffix] = paramOf(l);
-    if (!param) return l;
+    if (!param) {
+      if (labels.length === 3 && labels[1] === "googleapis" && labels[2] === "com" && (l.startsWith("us-") || l.startsWith("eu-"))) {
+        return l.slice(3);
+      }
+      return l;
+    }
     if (suffix) return suffix.slice(1);
   }
   return "";
 }
 
-const templates = (p) => [...new Set([...p.allow, ...p.deny, ...p.inject].map((r) => r.host))];
+const templates = (p) => [...new Set([...p.allow, ...(p.ask || []), ...p.deny, ...p.inject].map((r) => r.host))];
 
 // presetServices lists the services of p's host templates, in allow order.
 export const presetServices = (p) => [...new Set(p.allow.map((r) => templateService(r.host)))];
@@ -768,6 +902,7 @@ export const presetServices = (p) => [...new Set(p.allow.map((r) => templateServ
 export function paramError(p, param, value) {
   const pattern = p.host_params && p.host_params[param];
   if (!pattern || !new RegExp(pattern).test(value)) return "not a value this field takes";
+  if (param === HOST && value.length > 253) return "not a value this field takes";
   if (param === BUCKET && RESERVED_BUCKET_SUFFIXES.some((x) => value.toLowerCase().endsWith(x))) return "a suffix S3 reserves for another kind of resource";
   return null;
 }
@@ -775,6 +910,10 @@ export function paramError(p, param, value) {
 // bind returns the values host, a host name or host:443 in any case, fills
 // template with, or null; a host that is the template itself binds {}.
 function bind(p, template, host) {
+  if (template === `{${HOST}}`) {
+    const name = String(host).toLowerCase().replace(/:443$/, "");
+    return anyHost(p) && name.length <= 253 && new RegExp(p.host_params[HOST]).test(name) ? { [HOST]: name } : null;
+  }
   const tl = template.split(".");
   const hl = String(host).toLowerCase().replace(/:443$/, "").split(".");
   if (tl.length !== hl.length) return null;
@@ -794,16 +933,19 @@ function bind(p, template, host) {
   return values;
 }
 
-// namesHost reports whether host is one of p's hosts or fills one of its templates.
-export const namesHost = (p, host) => templates(p).some((t) => bind(p, t, host));
+// namesHost reports whether host is one of p's hosts or fills one of its
+// templates; never for a preset that takes any host.
+export const namesHost = (p, host) => !anyHost(p) && templates(p).some((t) => bind(p, t, host));
 
 // paramValues returns, per host param, the distinct values the hosts of
 // rules fill p's templates with, in rule order: the regions and bucket
 // names a credential from the preset aws names.
 export function paramValues(p, rules) {
   const out = {};
+  const all = templates(p);
   for (const r of rules) {
-    for (const t of templates(p)) {
+    if (all.some((t) => !t.includes("{") && bind(p, t, r.host))) continue;
+    for (const t of all) {
       const values = bind(p, t, r.host);
       if (!values) continue;
       for (const [param, v] of Object.entries(values)) {
@@ -844,14 +986,41 @@ function fillHost(p, template, values) {
   return hosts;
 }
 
-// fillPreset returns p's allow rules, deny rules and injections with every
+// fillPreset returns p's allow, ask and deny rules and injections with every
 // host template filled in for values, {param: [value, …]}, on the services
 // named, every service when services is null: the rules a credential from p
 // holds.
 export function fillPreset(p, values, services = null) {
   const keep = (host) => services === null || services.includes(templateService(host));
-  const fill = (rules) => rules.filter((r) => keep(r.host)).flatMap((r) => fillHost(p, r.host, values).map((host) => ({ ...r, host })));
-  return { allow: fill(p.allow), deny: fill(p.deny), inject: fill(p.inject) };
+  const fillRules = (rules) => {
+    const out = [];
+    const seen = new Set();
+    for (const r of rules) {
+      if (!keep(r.host)) continue;
+      for (const host of fillHost(p, r.host, values)) {
+        const key = `${host}\0${(r.methods || []).join(",")}\0${r.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...r, host });
+      }
+    }
+    return out;
+  };
+  const fillInject = (inject) => {
+    const out = [];
+    const seen = new Set();
+    for (const r of inject) {
+      if (!keep(r.host)) continue;
+      for (const host of fillHost(p, r.host, values)) {
+        const key = `${host}\0${r.scheme}\0${r.name || ""}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...r, host });
+      }
+    }
+    return out;
+  };
+  return { allow: fillRules(p.allow), ...askMember(fillRules(p.ask || [])), deny: fillRules(p.deny), inject: fillInject(p.inject) };
 }
 
 // fillSetup returns p's setup lines for credentials whose host params take
@@ -915,21 +1084,26 @@ export function caLines(caHash) {
   ];
 }
 
-// serviceRules returns allow without its rules on Google's token host, which
-// the presets gcp and google-workspace share, unless they are the only ones
-// (presets.Naming in Go).
+// serviceRules returns rules without those on Google's token host, which the
+// presets gcp, google-workspace and google-search-console share, unless they
+// are the only ones (presets.Naming in Go).
 export const serviceRules = (allow) => {
   const other = (allow || []).filter((r) => r && bareHost(r.host) !== "oauth2.googleapis.com");
   return other.length ? other : allow || [];
 };
 
-// presetsNaming returns the presets that name one of credential c's allow
-// hosts, or whose host templates one fills: their setup lines and
-// placeholder value apply to it (D163). Railway's two presets differ in
-// their injection, as presets without a gate do, and Slack's two, which share
-// rules and injection, by c's placeholder (ofSlackKind); another gate's
-// presets stay named by host.
-export const presetsNaming = (presets, c) => (presets || []).filter((p) => serviceRules(c.allow).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
+// presetsNaming returns the presets that name one of credential c's allow or
+// ask hosts, or whose host templates one fills: their setup lines and
+// placeholder value apply to it (D163, presets.Of in Go). Railway's two
+// presets differ in their injection, as presets without a gate do, and Slack's
+// two, which share rules and injection, by c's placeholder (ofSlackKind);
+// another gate's presets stay named by host. A credential with the gate of a
+// preset that takes any host is of that preset alone.
+export const presetsNaming = (presets, c) => {
+  const own = c.gate ? (presets || []).filter((p) => anyHost(p) && p.gate === c.gate) : [];
+  return own.length ? own : presetsOnHosts(presets, c);
+};
+const presetsOnHosts = (presets, c) => (presets || []).filter((p) => serviceRules([...(c.allow || []), ...(c.ask || [])]).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
 
 // SLACK_KIND is what a Slack credential's placeholder starts with: a bot
 // token's or a user token's.
@@ -1010,7 +1184,7 @@ export const skippedGate = (presets, c) => (c.gate ? null
 export const upgradeRules = (p, c) => (hasTemplates(p) ? fillPreset(p, paramValues(p, c.allow), namedServices(p, c.allow))
   : { allow: p.allow, ...((p.ask || []).length ? { ask: p.ask } : {}), deny: p.deny, inject: p.inject });
 
-const ruleKey = (r) => `${(r.methods || []).slice().sort().join(",")} ${r.host} ${r.path}`;
+const ruleKey = (r) => `${(r.methods || []).map((m) => String(m).toUpperCase()).sort().join(",")} ${ruleHost(r.host)} ${r.path}`;
 
 // presetAskUpdate returns a non-gated preset whose ask rules stored credential
 // c does not yet carry (credential-prompts.md §6.2),
@@ -1020,9 +1194,63 @@ export const presetAskUpdate = (presets, c) => {
   if (c.gate) return null;
   const have = new Set((c.ask || []).map(ruleKey));
   return (presets || []).find((p) => !p.gate && (p.ask || []).length > 0
-    && (c.allow || []).some((r) => namesHost(p, r.host))
+    && [...(c.allow || []), ...(c.ask || [])].some((r) => namesHost(p, r.host))
     && p.ask.some((r) => !have.has(ruleKey(r)))) || null;
 };
+
+// askRuleShadowsAllow reports whether ask rule a completely shadows allow rule r
+// under allowlist.MatchWithAsk precedence (deny > ask > allow): same host,
+// every method of r matched by a, and every path of r matched by a.
+export function askRuleShadowsAllow(a, r) {
+  if (ruleHost(a.host) !== ruleHost(r.host)) return false;
+  const askMethods = new Set((a.methods || []).map((m) => String(m).toUpperCase()));
+  const allowMethods = (r.methods || []).map((m) => String(m).toUpperCase());
+  if (!askMethods.size || !allowMethods.length) return false;
+  const methodsCovered = allowMethods.every((m) => {
+    if (m === SOCKET_METHOD) return true;
+    if (m === "*") return askMethods.has("*");
+    return askMethods.has("*") || askMethods.has(m) || (m === "HEAD" && askMethods.has("GET"));
+  });
+  return methodsCovered && pathCovers(a.path, r.path);
+}
+
+// pathCovers reports whether a deny or ask rule's path a matches every path
+// that rule path b matches. A "*" in b stands for any text, so only a "*" in a
+// takes it.
+function pathCovers(a, b) {
+  const aSegs = segments(a);
+  const aRest = aSegs[aSegs.length - 1] === "**";
+  if (aRest) aSegs.pop();
+  const bSegs = segments(b);
+  const bRest = bSegs[bSegs.length - 1] === "**";
+  if (bRest) bSegs.pop();
+  if (!aRest && bRest) return false;
+  if (aRest ? bSegs.length < aSegs.length : bSegs.length !== aSegs.length) return false;
+  return aSegs.every((p, i) => segmentMatches(p, bSegs[i], true));
+}
+
+// presetAskUpdateRules builds the credential.set_rules payload for applying
+// preset's ask rules to stored credential c: adds missing preset ask rules,
+// removes matching deny rules, and removes allow rules completely shadowed by
+// the preset's ask rules so stale "not in preset" allow lines disappear.
+export function presetAskUpdateRules(c, preset) {
+  const presetAsk = preset.ask || [];
+  const askKeys = new Set(presetAsk.map(ruleKey));
+  const existingAsk = c.ask || [];
+  const existingAskKeys = new Set(existingAsk.map(ruleKey));
+  const ask = [...existingAsk, ...presetAsk.filter((r) => !existingAskKeys.has(ruleKey(r)))];
+  const deny = (c.deny || []).filter((r) => !askKeys.has(ruleKey(r)));
+  const storedAllow = c.allow || [];
+  const removedAllow = storedAllow.filter((r) => presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  const keptAllow = storedAllow.filter((r) => !presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  // Keep storedAllow if every allow rule would be dropped: credential.set_rules
+  // audit validation requires at least one allow rule.
+  const allow = keptAllow.length > 0 || storedAllow.length === 0 ? keptAllow : storedAllow;
+  return {
+    rules: { allow, ...(ask.length ? { ask } : {}), deny, inject: c.inject },
+    removedAllow: allow === keptAllow ? removedAllow : [],
+  };
+}
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
 
@@ -1037,17 +1265,65 @@ export const RULE_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "O
 // is none of RULE_METHODS in any case, or null.
 export const unknownMethod = (words) => words.find((m) => !RULE_METHODS.includes(m.toUpperCase())) || null;
 
+const FORBIDDEN_PATH_CHARS = new Set(["%", "\\", "?", "#", ";"]);
+
+// rulePathError says why path is not a valid path glob (allowlist.Validate),
+// or returns null: "*" may stand anywhere in a segment, "**" only as the
+// whole final segment.
+export function rulePathError(path) {
+  if (typeof path !== "string" || !path.startsWith("/")) return 'path must start with "/"';
+  if (path === "/") return null;
+  const segs = path.slice(1).split("/");
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s === "") return "path must not contain empty segments or a trailing slash";
+    if (s === "." || s === "..") return "path must not contain dot segments";
+    if (s === "**") {
+      if (i !== segs.length - 1) return '"**" is allowed only as the final segment';
+    } else if (s.includes("**")) {
+      return '"**" must be a whole segment';
+    }
+    for (let j = 0; j < s.length; j++) {
+      const code = s.charCodeAt(j);
+      const ch = s[j];
+      if (code <= 0x20 || code >= 0x7f || FORBIDDEN_PATH_CHARS.has(ch)) {
+        return `path contains a forbidden character ${JSON.stringify(ch)}`;
+      }
+    }
+  }
+  return null;
+}
+
 const ruleHost = (host) => String(host).toLowerCase().replace(/:443$/, "");
 const segments = (path) => path.split("/").filter(Boolean);
 
+// globMatches reports whether pattern, each "*" of which takes zero or more
+// characters, takes all of s, as allowlist.globMatches does: without
+// backtracking.
+export function globMatches(pattern, s) {
+  const parts = pattern.split("*");
+  if (parts.length === 1) return pattern === s;
+  const first = parts.shift();
+  const last = parts.pop();
+  if (s.length < first.length + last.length || !s.startsWith(first) || !s.endsWith(last)) return false;
+  const end = s.length - last.length;
+  let at = first.length;
+  for (const part of parts) {
+    const i = s.indexOf(part, at);
+    if (i < 0 || i + part.length > end) return false;
+    at = i + part.length;
+  }
+  return true;
+}
+
 // segmentMatches compares one path segment as allowlist.segmentMatches does:
-// "*" takes any segment and a literal itself in any case; a strict (deny or
-// ask) literal also takes itself followed by ".suffix" or ":suffix" (D31,
-// D146).
+// "*" takes any segment and any other pattern what its glob takes, in any
+// case; a strict (deny or ask) pattern also takes that followed by ".suffix"
+// or ":suffix" (D31, D146).
 function segmentMatches(pattern, seg, strict) {
   const p = pattern.toLowerCase();
   const s = seg.toLowerCase();
-  return pattern === "*" || p === s || (strict && s.length > p.length && (s[p.length] === "." || s[p.length] === ":") && s.startsWith(p));
+  return pattern === "*" || globMatches(p, s) || (strict && (globMatches(`${p}.*`, s) || globMatches(`${p}:*`, s)));
 }
 
 // methodMatches compares as allowlist.methodMatches does: SOCKET_METHOD takes
@@ -1088,13 +1364,14 @@ export function rulesAllow(rules, req) {
 
 // routeRequests are requests that stand for every request on route, a
 // method, host and path pattern whose "*" segments take any segment, before
-// rules: each "*" takes in turn every literal segment a rule holds at its
-// place, and "*" itself, which no literal takes.
+// rules: each "*" takes in turn every segment a rule holds at its place, and
+// "*" itself, which no literal takes. A held glob such as "app-*" stands for
+// every segment it takes: only a rule that takes all of them takes it.
 function routeRequests(rules, route) {
   const held = [...(rules.allow || []), ...(rules.ask || []), ...(rules.deny || [])].map((r) => segments(r.path));
   let paths = [[]];
   segments(route.path).forEach((seg, i) => {
-    const choices = seg === "*" ? [...new Set([...held.map((p) => p[i]).filter((s) => s && !s.includes("*")), "*"])] : [seg];
+    const choices = seg === "*" ? [...new Set([...held.map((p) => p[i]).filter((s) => s && s !== "**"), "*"])] : [seg];
     paths = paths.flatMap((p) => choices.map((c) => [...p, c]));
   });
   return paths.map((p) => ({ ...route, path: `/${p.join("/")}` }));
@@ -1134,12 +1411,17 @@ export function mintNoteWarnings(presets, rules, stored = null) {
   return allowedMintNotes(presets, rules).filter((n) => !had.has(noteKey(n))).map(mintNoteText);
 }
 
+// hasSegmentGlob reports whether rule path has a "*" beside other characters.
+const hasSegmentGlob = (path) => segments(path).some((s) => s.includes("*") && s !== "*" && s !== "**");
+
 // presetSocketUpdate returns {preset, rules, sockets} for stored credential c,
 // which keeps the rules it was stored with (C317), when an ungated preset
 // carries WebSockets on its hosts: c's rules plus the preset's socket routes
 // on c's hosts, and in place of each deny rule of c that the preset lacks and
 // that refuses one of those routes or the route of a mint note other than an
-// unbounded one, the preset's deny rules under its path. sockets is whether
+// unbounded one, the preset's deny rules under its path. A deny rule with
+// a glob such as "app-*" stays: the person wrote it, and no preset rule
+// replaces the rest of what it refuses. sockets is whether
 // it adds a socket route. null when that changes nothing. The person applies
 // the rules with credential.set_rules.
 export function presetSocketUpdate(presets, c) {
@@ -1150,7 +1432,7 @@ export function presetSocketUpdate(presets, c) {
     if (!sockets.length) continue;
     const opened = [...sockets.map((r) => ({ method: "GET", host: r.host, path: r.path, socket: true })), ...(p.mint_notes || []).filter((n) => n.kind !== "unbounded")];
     const inPreset = new Set(p.deny.map(ruleKey));
-    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
+    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && !hasSegmentGlob(d.path) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
     const under = (d, r) => ruleHost(d.host) === ruleHost(r.host) && d.path.endsWith("/**") && r.path.startsWith(d.path.slice(0, -2));
     const have = new Set([...c.allow, ...c.deny].map(ruleKey));
     const added = sockets.filter((r) => !have.has(ruleKey(r)));
@@ -1166,6 +1448,14 @@ export function presetSocketUpdate(presets, c) {
 // STORE_CHOICE_GATES are the gates whose key's store screen offers a
 // store-time policy choice beside the default ask mode (C365).
 export const STORE_CHOICE_GATES = new Set(["cloudflare", "mcp"]);
+
+// offersStoreChoice reports whether a credential of gate (and preset name)
+// offers a store-time policy choice on the vault page. cloudflare-r2 carries
+// gate cloudflare for R2 S3 uploads but holds an S3 key pair rather than an
+// api.cloudflare.com token, so the Cloudflare store-choice flow cannot read its
+// accounts and does not apply to it.
+export const offersStoreChoice = (gate, preset = "") =>
+  STORE_CHOICE_GATES.has(gate) && !(gate === "cloudflare" && preset === "cloudflare-r2");
 
 export const LLM_GATE = "llm";
 
@@ -1225,6 +1515,39 @@ export function canToggleLlmGate({ choice, replacing }) {
 export const storeChoicePath = (gate, id) =>
   (STORE_CHOICE_GATES.has(gate) && /^[A-Za-z0-9_-]{1,64}$/.test(String(id)) ? `/onboarding/${gate}/${id}` : null);
 
+// cloudflarePolicyAllows reports whether the gate confirmed that the active
+// Cloudflare policy already allows every store-choice action on the account.
+export const cloudflarePolicyAllows = (cfPolicy) => Boolean(cfPolicy && typeof cfPolicy === "object" && cfPolicy.allows === true);
+
+// cloudflarePolicyStatusText returns the concise policy state line for a
+// Cloudflare account policy read from the gate, or null when unavailable.
+export function cloudflarePolicyStatusText(cfPolicy) {
+  if (!cfPolicy || typeof cfPolicy !== "object" || typeof cfPolicy.allows !== "boolean") return null;
+  if (cfPolicy.allows) {
+    return typeof cfPolicy.policy_version === "number" && Number.isInteger(cfPolicy.policy_version) && cfPolicy.policy_version >= 1
+      ? `This account already lets agents act without asking (policy v${cfPolicy.policy_version}).`
+      : "This account already lets agents act without asking.";
+  }
+  return "This account asks before changes.";
+}
+
+// cloudflareAccountLabel formats the account name/id from a Cloudflare policy
+// read for scope copy on the store screen, falling back to "that account".
+export function cloudflareAccountLabel(cfPolicy) {
+  if (!cfPolicy || typeof cfPolicy !== "object") return "that account";
+  const name = typeof cfPolicy.account_name === "string" ? cfPolicy.account_name.trim() : "";
+  const id = typeof cfPolicy.account_id === "string" ? cfPolicy.account_id.trim() : "";
+  if (name && id) return `${name} (${id})`;
+  return name || id || "that account";
+}
+
+// cloudflarePolicyHref returns the gate app's Cloudflare policy editor URL on
+// uiOrigin, or null when uiOrigin is unset or not an http(s) origin.
+export function cloudflarePolicyHref(uiOrigin) {
+  if (typeof uiOrigin !== "string" || !/^https?:\/\/[^/?#\\@\s]+$/.test(uiOrigin)) return null;
+  return `${uiOrigin}/policy?gate=cloudflare`;
+}
+
 // setupNames are the names the setup lines set themselves, a line that holds
 // a host param such as AWS_REGION={r} among them; a placeholder name must not
 // take one, or its export line would undo that setting.
@@ -1233,15 +1556,15 @@ export function setupNames(presets) {
   return new Set(["HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", ...named.map((m) => m[1])]);
 }
 
-// presetPart is the preset's placeholder for a credential with allow rules
-// allow and injections inject: a Pydantic AI Gateway region's
+// presetPart is the preset's placeholder for a credential with rules, its
+// allow and ask rules, and injections inject: a Pydantic AI Gateway region's
 // (gatewayPlaceholder), else that of the first preset naming it that sets its
 // own, else scro (D163). chosen is the preset the person picked, whose own
 // placeholder comes first when it names the credential too.
-export function presetPart(presets, allow, inject, chosen) {
-  const g = gatewayPlaceholder((allow || []).map((r) => r.host));
+export function presetPart(presets, rules, inject, chosen) {
+  const g = gatewayPlaceholder((rules || []).map((r) => r.host));
   if (g && PLACEHOLDER_VALUE.test(g)) return g;
-  const own = presetsNaming(presets, { allow, inject }).filter((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
+  const own = presetsNaming(presets, { allow: rules, inject }).filter((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
   const p = own.find((q) => q.name === chosen) || own[0];
   return p && PLACEHOLDER_VALUE.test(p.placeholder) ? p.placeholder : DEFAULT_PLACEHOLDER;
 }
@@ -1249,7 +1572,7 @@ export function presetPart(presets, allow, inject, chosen) {
 // placeholderOf is the value the setup lines give credential c's placeholder
 // names: its own placeholder, or for one stored before placeholders, its
 // preset's.
-export const placeholderOf = (presets, c) => (c.placeholder && PLACEHOLDER_VALUE.test(c.placeholder) ? c.placeholder : presetPart(presets, c.allow, c.inject));
+export const placeholderOf = (presets, c) => (c.placeholder && PLACEHOLDER_VALUE.test(c.placeholder) ? c.placeholder : presetPart(presets, [...(c.allow || []), ...(c.ask || [])], c.inject));
 
 // presetLines are the setup lines of preset p for creds, the credentials it
 // applies to, in the shapes the page prints: a line that holds a host param
@@ -1312,16 +1635,26 @@ export const GIT_CREDENTIAL_LINES = Object.freeze([
 // preset a credential is on, once; a comment for each credential with no
 // placeholder names; then one placeholder line per name.
 export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
-  const entries = noProxyEntries(noProxy, credentials.flatMap((c) => (c.allow || []).map((r) => r.host)));
+  const entries = noProxyEntries(
+    noProxy,
+    credentials.flatMap((c) => [...(c.allow || []), ...(c.ask || []), ...(c.deny || []), ...(c.inject || [])].map((r) => r.host)),
+  );
   const lines = [...caLines(caHash), ...(entries.length ? [`export NO_PROXY=${entries.join(",")}`, 'export no_proxy="$NO_PROXY"'] : [])];
   for (const p of [...new Set(credentials.flatMap((c) => presetsNaming(presets, c)))]) {
     for (const line of presetLines(p, credentials.filter((c) => presetsNaming(presets, c).includes(p)))) if (!lines.includes(line)) lines.push(line);
   }
   for (const c of credentials) {
-    if (!(c.env || []).length && CREDENTIAL_ID.test(c.id)) lines.push(`# ${c.id} has no placeholder names: add them with Edit placeholders under Credentials`);
+    if (!(c.env || []).length && CREDENTIAL_ID.test(c.id)) {
+      const add = (c.fields || []).length ? "store it again with env=NAME after a field" : "add them with Edit placeholders under Credentials";
+      lines.push(`# ${c.id} has no placeholder names: ${add}`);
+    }
   }
-  return [...lines, ...placeholderLines(presets, credentials.flatMap((c) => (c.env || []).map((n) => [n, placeholderOf(presets, c)])))];
+  return [...lines, ...placeholderLines(presets, credentials.flatMap((c) => (c.env || []).map((n) => [n, envValue(c, n) || placeholderOf(presets, c)])))];
 }
+
+// envValue is the value a machine sets the variable name to when an
+// identifier field of c names it, "" when the placeholder goes there.
+const envValue = (c, name) => (c.fields || []).find((f) => f.env === name && f.kind === "identifier")?.value || "";
 
 // ---- the Google root (docs/design/google-cloud.md §2.1) ----
 

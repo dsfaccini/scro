@@ -221,7 +221,7 @@ const gsUris = (b: Builder, body: JsonValue): void => {
     }
     const at = object.search(wildcard)
     const named = s.path.at(-1) ?? ""
-    const set = at >= 0 || object === "" || object.endsWith("/") || prefixMember.test(named)
+    const set = at >= 0 || object === "" || object.endsWith("/") || prefixMember.test(named) || s.path.includes("gcsOutputConfig")
     const literal = at >= 0 ? object.slice(0, at) : object
     const resource = gsResource(bucket, literal === "" ? undefined : literal)
     add(b, action, literal === "" ? { bucket } : { bucket, object: literal }, resource, set ? { resourceSet: true } : {})
@@ -320,6 +320,17 @@ const unreadVertexBody = (b: Builder, finding: GcpFinding, method: GcpMethod): v
   add(b, "object.read", {}, undefined, { unknown: ["bucket", "object"] })
   if (method.serviceAccountMembers === true) add(b, "iam.act_as", {}, undefined, { unknown: ["serviceAccount"] })
   if (toolsWalked.test(method.id) || ragStoreWalked.test(method.id)) add(b, "vertex.data_read", {}, undefined)
+}
+
+/** The actions a Speech-to-Text body the gate could not read may hide. */
+const unreadSpeechBody = (b: Builder, finding: GcpFinding, method: GcpMethod): void => {
+  b.findings.push(finding)
+  if (method.id === "speech.projects.locations.recognizers.recognize") {
+    add(b, "object.read", {}, undefined, { unknown: ["bucket", "object"] })
+  } else if (method.id === "speech.projects.locations.recognizers.batchRecognize") {
+    add(b, "object.read", {}, undefined, { unknown: ["bucket", "object"] })
+    add(b, "object.write", {}, undefined, { unknown: ["bucket", "object"] })
+  }
 }
 
 // ---------------------------------------------------------------- Storage
@@ -502,6 +513,8 @@ export const classifyGcpCall = (call: GcpCall): Result.Result<GcpClassification,
         serviceAccounts(b, body.value)
         retrieval(b, method.id, body.value)
       }
+      if (row.api === "speech" && body._tag === "Unread") unreadSpeechBody(b, body.finding, method)
+      if (row.api === "speech" && body._tag === "Json") gsUris(b, body.value)
       if (method.id.endsWith(".setIamPolicy")) {
         if (body._tag === "Json" && hasPublicMember(body.value)) b.findings.push({ kind: "public", where: "IAM policy" })
         if (body._tag === "Unread" && row.api !== "aiplatform") b.findings.push(body.finding)

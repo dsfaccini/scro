@@ -17,14 +17,16 @@ const item = { id: Schema.String, agentId: Schema.NullOr(Schema.String), at: Sch
 export const WaitingLock = Schema.Literals(["window", "start", "upgrade", "error"])
 
 export const WaitingItem = Schema.Union([
+  /** The kind name `approval` must not change: released apps read it to know which waiting rows name approvals. */
   Schema.Struct({ kind: Schema.Literal("approval"), ...item, approval: ApprovalSummary }),
   Schema.Struct({ kind: Schema.Literal("proposal"), ...item, proposalId: Schema.String, gate: Schema.String }),
-  /** A credential offer from `scro add-key`; `sender` is its token label, else its agent id. */
+  /** A credential offer from `scro key add`, or a batch from `scro key add-batch`; `sender` is its token label, else its agent id. */
   Schema.Struct({
     kind: Schema.Literal("offer"),
     ...item,
     offerId: Schema.String,
     title: Schema.String,
+    batch: Schema.Boolean,
     sender: Schema.String,
     code: Schema.String,
     expiresAt: Schema.Number,
@@ -40,15 +42,19 @@ export const WaitingItem = Schema.Union([
     keyTier: Schema.Literals(["secure_enclave", "tpm2", "forwarder"]),
     expiresAt: Schema.Number,
   }),
-  /** A credential request from `scro request-key`. */
+  /** A credential request from `scro key request`, `scro key names`, or `scro key rules propose`. */
   Schema.Struct({
     kind: Schema.Literal("request"),
     ...item,
     requestId: Schema.String,
     title: Schema.String,
-    /** A names request from `scro request-names`: new placeholder names for a stored key. */
+    /** A names request from `scro key names`: new placeholder names for a stored key. */
     names: Schema.Boolean,
-    /** A change-by-ids request from `scro request-key ID... [--release ...]` (docs/design/credential-prompts.md §5.2). */
+    /** A rules request from `scro key rules propose`: proposed allow/ask/deny rule changes for a stored key. */
+    rules: Schema.optionalKey(Schema.Boolean),
+    /** A delete request from `scro key delete`: a stored key to delete for good. */
+    delete: Schema.optionalKey(Schema.Boolean),
+    /** A change-by-ids request from `scro key request ID... [--release ...]` (docs/design/credential-prompts.md §5.2). */
     change: Schema.optionalKey(Schema.Struct({ add: Schema.Int, remove: Schema.Int })),
     expiresAt: Schema.Number,
   }),
@@ -87,6 +93,19 @@ export const WaitingItem = Schema.Union([
     memberCount: Schema.Int,
     gates: Schema.Array(Schema.String),
     highImpact: Schema.Boolean,
+    displayHint: Schema.NullOr(Schema.String),
+  }),
+  /** An agent's pending request to remove a bundle template (`docs/design/grant-bundles.md`). */
+  Schema.Struct({
+    kind: Schema.Literal("bundle_remove"),
+    ...item,
+    removalId: Schema.String,
+    templateName: Schema.String,
+    templateVersion: Schema.Int,
+    /** The agent's words. */
+    reason: Schema.String,
+    /** The active bundles the removal ends. */
+    activeCount: Schema.Int,
     displayHint: Schema.NullOr(Schema.String),
   }),
   /** A capability token at an expiry alert, or expired. `label` is `""` for none. */
@@ -188,6 +207,7 @@ export const waitingId = {
   auditExport: (id: string) => `audit-export:${id}`,
   bundleTemplate: (id: string) => `bundle-template:${id}`,
   bundleActivate: (id: string) => `bundle-activate:${id}`,
+  bundleRemove: (id: string) => `bundle-remove:${id}`,
   token: (token: { readonly id: string; readonly expires_at: string }, stage: TokenStage) => `token:${token.id}@${token.expires_at}:${stage}`,
   locked: (since: string) => `vault:locked@${since}`,
   window: (endsAt: string) => `vault:window@${endsAt}`,

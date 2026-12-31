@@ -1,5 +1,5 @@
 /**
- * SHA-256, HMAC-SHA-256, SHA-1 and UTF-8 through the Web platform APIs, so the same code runs in the
+ * SHA-256, SHA-384, HMAC-SHA-256, SHA-1 and UTF-8 through the Web platform APIs, so the same code runs in the
  * browser and in Node. Core's tsconfig loads no DOM or Node types, so the two
  * globals are declared here, narrowed to what core calls.
  */
@@ -11,7 +11,7 @@ interface HmacKey {
 
 declare const crypto: {
   readonly subtle: {
-    digest(algorithm: "SHA-256" | "SHA-1", data: Uint8Array): Promise<ArrayBuffer>
+    digest(algorithm: "SHA-256" | "SHA-384" | "SHA-1", data: Uint8Array): Promise<ArrayBuffer>
     importKey(
       format: "raw",
       key: Uint8Array,
@@ -33,6 +33,9 @@ export const sha256 = (data: Uint8Array): Effect.Effect<Uint8Array> =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", data)).pipe(
     Effect.map((buffer) => new Uint8Array(buffer)),
   )
+
+export const sha384 = (data: Uint8Array): Effect.Effect<Uint8Array> =>
+  Effect.promise(() => crypto.subtle.digest("SHA-384", data)).pipe(Effect.map((buffer) => new Uint8Array(buffer)))
 
 /** SHA-1, only to check an object id a service computes with it against the object's content. */
 export const sha1 = (data: Uint8Array): Effect.Effect<Uint8Array> =>

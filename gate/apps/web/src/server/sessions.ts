@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { textSizeOf } from "../lib/text-size-cookie"
 import { sessionMaxMillis, WebConfig } from "./config"
 import { randomBase64Url, sha256Base64Url } from "./crypto"
 import {
@@ -18,6 +19,7 @@ import {
 } from "./device-proof"
 import { DeviceAuthority, GateFence, GateSessionKey, type VaultDeviceDecisionResponse } from "./fence"
 import { ApiError, readAtMost, respond } from "./http"
+import { countSession } from "./telemetry/usage"
 
 export interface Session {
   /** SHA-256 of the cookie token. The token itself is never stored. */
@@ -864,6 +866,7 @@ export const requireSession = (
     const defaultPurpose: Exclude<HttpV1Purpose, "vault.read" | "gate.signin_finish"> =
       request.method.toUpperCase() === "GET" ? "gate.read" : "gate.session_action"
     const auth = yield* authorizeGateRequest(request, options.purpose ?? defaultPurpose, options.rawBodyBytes)
+    yield* countSession(auth.session.tokenHash, textSizeOf(request.headers.get("cookie")))
     return auth.session
   })
 
@@ -986,6 +989,7 @@ export const protectedRead = <R>(
 ) =>
   Effect.gen(function* () {
     const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes)
+    yield* countSession(auth.session.tokenHash, textSizeOf(request.headers.get("cookie")))
     if (!auth.enforced || auth.decision === undefined) {
       const response = yield* gather(auth.session)
       const headers = new Headers(response.headers)

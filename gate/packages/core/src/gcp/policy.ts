@@ -10,7 +10,8 @@
  * Doubt fails closed, as on AWS: a project, location or resource the facts
  * cannot tell, or a name the request may hold but the gate cannot read,
  * matches only `*` in an `allow` rule, and matches in an `ask` or `deny`
- * rule. A condition on a kind the action never names matches only `*`. A
+ * rule. A condition on a kind the action does not name never matches an
+ * `allow` rule (even with `*`), and matches `*` in an `ask` or `deny` rule. A
  * resource that names a set, an output prefix or a wildcard URI, matches an
  * `allow` rule only when the pattern covers the whole set, and an `ask` or
  * `deny` rule when the two overlap.
@@ -18,6 +19,7 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
@@ -76,6 +78,8 @@ export const GcpPolicy = Schema.Struct({
   rules: Schema.Array(GcpRule),
   /** Per-action grant caps. An override can only tighten the cap in `gcpActions`. */
   grantCaps: Schema.Array(GcpGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** How much LLM request payload text appears on approvals and in History. Absent: `"redacted"`. */
   payloadVisibility: Schema.optionalKey(PayloadVisibility),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
@@ -146,12 +150,12 @@ const resourceMatches = (pattern: string | undefined, facts: GcpRuleFacts, mode:
   return prefix.startsWith(resource) || (pattern.endsWith("*") && resource.startsWith(prefix))
 }
 
-/** A condition on `key`: the name, doubt, or a kind the action never names, which only `*` matches. */
+/** A condition on `key`: an `allow` with `*` still requires a named (or unknown) target of `key`, so `when: { model: "*" }` never matches endpoint-only calls. */
 export const conditionMatches = (key: GcpConditionKey, pattern: string, facts: GcpRuleFacts, mode: Mode): boolean => {
-  if (pattern === "*") return true
-  if (facts.unknownNames.includes(key)) return mode !== "allow"
+  if (facts.unknownNames.includes(key)) return pattern === "*" || mode !== "allow"
   const name = facts.names[key]
-  return name !== undefined && globMatches(pattern, name)
+  if (name === undefined) return pattern === "*" && mode !== "allow"
+  return pattern === "*" || globMatches(pattern, name)
 }
 
 export const matchFacts = (rule: GcpRule, facts: GcpRuleFacts): RuleMatchOf<never> => {

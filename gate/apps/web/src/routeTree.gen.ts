@@ -29,6 +29,7 @@ import { Route as ApiNowRouteImport } from './routes/api/now'
 import { Route as ApiProposalRouteImport } from './routes/api/proposal'
 import { Route as ApiSessionRouteImport } from './routes/api/session'
 import { Route as ApiSettingsRouteImport } from './routes/api/settings'
+import { Route as ApiTelemetryRouteImport } from './routes/api/telemetry'
 import { Route as ApiWorkflowScanRouteImport } from './routes/api/workflow-scan'
 import { Route as ApprovalsIndexRouteImport } from './routes/approvals.index'
 import { Route as ApprovalsIdRouteImport } from './routes/approvals.$id'
@@ -39,6 +40,7 @@ import { Route as SigninBindRouteImport } from './routes/signin_.bind'
 import { Route as V1ActionOutcomeRouteImport } from './routes/v1/action-outcome'
 import { Route as V1AuthorizeRouteImport } from './routes/v1/authorize'
 import { Route as V1AuthorizeActionRouteImport } from './routes/v1/authorize-action'
+import { Route as V1CreateOutcomeRouteImport } from './routes/v1/create-outcome'
 import { Route as V1StatusRouteImport } from './routes/v1/status'
 import { Route as ApiApprovalsIndexRouteImport } from './routes/api/approvals/index'
 import { Route as ApiApprovalsAskAgainRouteImport } from './routes/api/approvals/ask-again'
@@ -85,6 +87,7 @@ import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
 import { Route as ApiBundlesActivationsDenyRouteImport } from './routes/api/bundles/activations/deny'
 import { Route as ApiBundlesProposalsRejectRouteImport } from './routes/api/bundles/proposals/reject'
+import { Route as ApiBundlesRemovalsRejectRouteImport } from './routes/api/bundles/removals/reject'
 import { Route as ApiBundlesTemplatesIndexRouteImport } from './routes/api/bundles/templates/index'
 import { Route as ApiBundlesTemplatesRemoveRouteImport } from './routes/api/bundles/templates/remove'
 import { Route as ApiPushApnsIndexRouteImport } from './routes/api/push/apns/index'
@@ -93,6 +96,8 @@ import { Route as ApiPushApnsUnregisterRouteImport } from './routes/api/push/apn
 import { Route as ApiPushDevicesIndexRouteImport } from './routes/api/push/devices/index'
 import { Route as ApiPushDevicesStopRouteImport } from './routes/api/push/devices/stop'
 import { Route as V1InternalCanaryEventsWakeRouteImport } from './routes/v1/internal/canary-events/wake'
+import { Route as V1InternalCloudflareStoreChoiceRouteImport } from './routes/v1/internal/cloudflare/store-choice'
+import { Route as V1InternalFenceWitnessRefreshRouteImport } from './routes/v1/internal/fence-witness/refresh'
 import { Route as V1InternalSecurityEventsDestinationsRouteImport } from './routes/v1/internal/security-events/destinations'
 import { Route as V1InternalSecurityEventsWakeRouteImport } from './routes/v1/internal/security-events/wake'
 import { Route as ApiPushApnsV1KeysRouteImport } from './routes/api/push/apns/v1/keys'
@@ -204,6 +209,11 @@ const ApiSettingsRoute = ApiSettingsRouteImport.update({
   path: '/api/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiTelemetryRoute = ApiTelemetryRouteImport.update({
+  id: '/api/telemetry',
+  path: '/api/telemetry',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWorkflowScanRoute = ApiWorkflowScanRouteImport.update({
   id: '/api/workflow-scan',
   path: '/api/workflow-scan',
@@ -252,6 +262,11 @@ const V1AuthorizeRoute = V1AuthorizeRouteImport.update({
 const V1AuthorizeActionRoute = V1AuthorizeActionRouteImport.update({
   id: '/v1/authorize-action',
   path: '/v1/authorize-action',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const V1CreateOutcomeRoute = V1CreateOutcomeRouteImport.update({
+  id: '/v1/create-outcome',
+  path: '/v1/create-outcome',
   getParentRoute: () => rootRouteImport,
 } as any)
 const V1StatusRoute = V1StatusRouteImport.update({
@@ -489,6 +504,12 @@ const ApiBundlesProposalsRejectRoute =
     path: '/api/bundles/proposals/reject',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiBundlesRemovalsRejectRoute =
+  ApiBundlesRemovalsRejectRouteImport.update({
+    id: '/api/bundles/removals/reject',
+    path: '/api/bundles/removals/reject',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiBundlesTemplatesIndexRoute =
   ApiBundlesTemplatesIndexRouteImport.update({
     id: '/api/bundles/templates/',
@@ -530,6 +551,18 @@ const V1InternalCanaryEventsWakeRoute =
   V1InternalCanaryEventsWakeRouteImport.update({
     id: '/v1/internal/canary-events/wake',
     path: '/v1/internal/canary-events/wake',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const V1InternalCloudflareStoreChoiceRoute =
+  V1InternalCloudflareStoreChoiceRouteImport.update({
+    id: '/v1/internal/cloudflare/store-choice',
+    path: '/v1/internal/cloudflare/store-choice',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const V1InternalFenceWitnessRefreshRoute =
+  V1InternalFenceWitnessRefreshRouteImport.update({
+    id: '/v1/internal/fence-witness/refresh',
+    path: '/v1/internal/fence-witness/refresh',
     getParentRoute: () => rootRouteImport,
   } as any)
 const V1InternalSecurityEventsDestinationsRoute =
@@ -610,6 +643,7 @@ export interface FileRoutesByFullPath {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -618,6 +652,7 @@ export interface FileRoutesByFullPath {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -666,11 +701,14 @@ export interface FileRoutesByFullPath {
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
+  '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
@@ -706,6 +744,7 @@ export interface FileRoutesByTo {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -714,6 +753,7 @@ export interface FileRoutesByTo {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals': typeof ApprovalsIndexRoute
   '/proposals': typeof ProposalsIndexRoute
@@ -762,11 +802,14 @@ export interface FileRoutesByTo {
   '/api/waiting': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
+  '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
@@ -803,6 +846,7 @@ export interface FileRoutesById {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -811,6 +855,7 @@ export interface FileRoutesById {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -859,11 +904,14 @@ export interface FileRoutesById {
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
+  '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
@@ -901,6 +949,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -909,6 +958,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -957,11 +1007,14 @@ export interface FileRouteTypes {
     | '/api/waiting/'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
+    | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
@@ -997,6 +1050,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -1005,6 +1059,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals'
     | '/proposals'
@@ -1053,11 +1108,14 @@ export interface FileRouteTypes {
     | '/api/waiting'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
+    | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates'
@@ -1093,6 +1151,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -1101,6 +1160,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -1149,11 +1209,14 @@ export interface FileRouteTypes {
     | '/api/waiting/'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
+    | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
@@ -1190,6 +1253,7 @@ export interface RootRouteChildren {
   ApiProposalRoute: typeof ApiProposalRoute
   ApiSessionRoute: typeof ApiSessionRoute
   ApiSettingsRoute: typeof ApiSettingsRoute
+  ApiTelemetryRoute: typeof ApiTelemetryRoute
   ApiWorkflowScanRoute: typeof ApiWorkflowScanRoute
   ApprovalsIdRoute: typeof ApprovalsIdRoute
   AuditExportsIdRoute: typeof AuditExportsIdRoute
@@ -1198,6 +1262,7 @@ export interface RootRouteChildren {
   V1ActionOutcomeRoute: typeof V1ActionOutcomeRoute
   V1AuthorizeRoute: typeof V1AuthorizeRoute
   V1AuthorizeActionRoute: typeof V1AuthorizeActionRoute
+  V1CreateOutcomeRoute: typeof V1CreateOutcomeRoute
   V1StatusRoute: typeof V1StatusRoute
   ApprovalsIndexRoute: typeof ApprovalsIndexRoute
   ProposalsIndexRoute: typeof ProposalsIndexRoute
@@ -1246,11 +1311,14 @@ export interface RootRouteChildren {
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
   ApiBundlesActivationsDenyRoute: typeof ApiBundlesActivationsDenyRoute
   ApiBundlesProposalsRejectRoute: typeof ApiBundlesProposalsRejectRoute
+  ApiBundlesRemovalsRejectRoute: typeof ApiBundlesRemovalsRejectRoute
   ApiBundlesTemplatesRemoveRoute: typeof ApiBundlesTemplatesRemoveRoute
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
   ApiPushDevicesStopRoute: typeof ApiPushDevicesStopRoute
   V1InternalCanaryEventsWakeRoute: typeof V1InternalCanaryEventsWakeRoute
+  V1InternalCloudflareStoreChoiceRoute: typeof V1InternalCloudflareStoreChoiceRoute
+  V1InternalFenceWitnessRefreshRoute: typeof V1InternalFenceWitnessRefreshRoute
   V1InternalSecurityEventsDestinationsRoute: typeof V1InternalSecurityEventsDestinationsRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
   ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
@@ -1408,6 +1476,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/telemetry': {
+      id: '/api/telemetry'
+      path: '/api/telemetry'
+      fullPath: '/api/telemetry'
+      preLoaderRoute: typeof ApiTelemetryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/workflow-scan': {
       id: '/api/workflow-scan'
       path: '/api/workflow-scan'
@@ -1476,6 +1551,13 @@ declare module '@tanstack/react-router' {
       path: '/v1/authorize-action'
       fullPath: '/v1/authorize-action'
       preLoaderRoute: typeof V1AuthorizeActionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/create-outcome': {
+      id: '/v1/create-outcome'
+      path: '/v1/create-outcome'
+      fullPath: '/v1/create-outcome'
+      preLoaderRoute: typeof V1CreateOutcomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/v1/status': {
@@ -1800,6 +1882,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBundlesProposalsRejectRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/removals/reject': {
+      id: '/api/bundles/removals/reject'
+      path: '/api/bundles/removals/reject'
+      fullPath: '/api/bundles/removals/reject'
+      preLoaderRoute: typeof ApiBundlesRemovalsRejectRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/templates/': {
       id: '/api/bundles/templates/'
       path: '/api/bundles/templates'
@@ -1854,6 +1943,20 @@ declare module '@tanstack/react-router' {
       path: '/v1/internal/canary-events/wake'
       fullPath: '/v1/internal/canary-events/wake'
       preLoaderRoute: typeof V1InternalCanaryEventsWakeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/internal/cloudflare/store-choice': {
+      id: '/v1/internal/cloudflare/store-choice'
+      path: '/v1/internal/cloudflare/store-choice'
+      fullPath: '/v1/internal/cloudflare/store-choice'
+      preLoaderRoute: typeof V1InternalCloudflareStoreChoiceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/internal/fence-witness/refresh': {
+      id: '/v1/internal/fence-witness/refresh'
+      path: '/v1/internal/fence-witness/refresh'
+      fullPath: '/v1/internal/fence-witness/refresh'
+      preLoaderRoute: typeof V1InternalFenceWitnessRefreshRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/v1/internal/security-events/destinations': {
@@ -1950,6 +2053,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiProposalRoute: ApiProposalRoute,
   ApiSessionRoute: ApiSessionRoute,
   ApiSettingsRoute: ApiSettingsRoute,
+  ApiTelemetryRoute: ApiTelemetryRoute,
   ApiWorkflowScanRoute: ApiWorkflowScanRoute,
   ApprovalsIdRoute: ApprovalsIdRoute,
   AuditExportsIdRoute: AuditExportsIdRoute,
@@ -1958,6 +2062,7 @@ const rootRouteChildren: RootRouteChildren = {
   V1ActionOutcomeRoute: V1ActionOutcomeRoute,
   V1AuthorizeRoute: V1AuthorizeRoute,
   V1AuthorizeActionRoute: V1AuthorizeActionRoute,
+  V1CreateOutcomeRoute: V1CreateOutcomeRoute,
   V1StatusRoute: V1StatusRoute,
   ApprovalsIndexRoute: ApprovalsIndexRoute,
   ProposalsIndexRoute: ProposalsIndexRoute,
@@ -2006,11 +2111,14 @@ const rootRouteChildren: RootRouteChildren = {
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
   ApiBundlesActivationsDenyRoute: ApiBundlesActivationsDenyRoute,
   ApiBundlesProposalsRejectRoute: ApiBundlesProposalsRejectRoute,
+  ApiBundlesRemovalsRejectRoute: ApiBundlesRemovalsRejectRoute,
   ApiBundlesTemplatesRemoveRoute: ApiBundlesTemplatesRemoveRoute,
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,
   ApiPushDevicesStopRoute: ApiPushDevicesStopRoute,
   V1InternalCanaryEventsWakeRoute: V1InternalCanaryEventsWakeRoute,
+  V1InternalCloudflareStoreChoiceRoute: V1InternalCloudflareStoreChoiceRoute,
+  V1InternalFenceWitnessRefreshRoute: V1InternalFenceWitnessRefreshRoute,
   V1InternalSecurityEventsDestinationsRoute:
     V1InternalSecurityEventsDestinationsRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,

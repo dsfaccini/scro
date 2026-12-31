@@ -1,4 +1,4 @@
-import { actionNames, defaultBranchToken, defaultPolicy, type Policy, policyDiff, type Rule } from "@scro/core/github"
+import { actionNames, defaultBranchToken, defaultPolicy, type Policy, policyDiff, type Rule, selfAuthorToken } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
 import {
   actionCategories,
@@ -215,6 +215,49 @@ describe("policy view", () => {
     )
   })
 
+  it("C-chatops-word-repos: renders wordRepos loosening and tightening lines", () => {
+    const lines = changeLines({
+      tooLargeToCompare: false,
+      modes: [],
+      grantCaps: [],
+      chatops: [
+        {
+          command: "/deploy",
+          before: "deployment.create",
+          after: "deployment.create",
+          beforeMatch: "anywhere",
+          afterMatch: "anywhere",
+          afterWordRepos: ["acme/docs"],
+          loosens: true,
+        },
+        {
+          command: "/merge",
+          before: "pr.merge",
+          after: "pr.merge",
+          beforeMatch: "anywhere",
+          afterMatch: "anywhere",
+          beforeWordRepos: ["acme/docs"],
+          loosens: false,
+        },
+      ],
+      mergeLabels: [],
+      credentials: [],
+    })
+    assert.deepStrictEqual(
+      lines.map((line) => [line.text, line.loosens]),
+      [
+        [
+          "chatops command “/deploy”: deployment.create → deployment.create (whole word in acme/docs): in acme/docs, a “/deploy” inside a path, URL or inline code no longer counts as deployment.create",
+          true,
+        ],
+        [
+          "chatops command “/merge”: pr.merge (whole word in acme/docs) → pr.merge: in acme/docs, a “/merge” inside a path, URL or inline code counts as pr.merge too",
+          false,
+        ],
+      ],
+    )
+  })
+
   it("spar-06 §1: a diff too large to compare is one loosening line", () => {
     const lines = changeLines({ tooLargeToCompare: true, modes: [], grantCaps: [], chatops: [], mergeLabels: [], credentials: [] })
     assert.deepStrictEqual(
@@ -292,5 +335,26 @@ describe("persona-02 §5: the policy editor", () => {
     assert.isTrue(summary.locked.length > 0)
     const prsAllowed = (policy: Policy) => adoptionSummary(policy).allow.find((s) => s.title === "Pull requests")?.count ?? 0
     assert.isAbove(prsAllowed(acme), prsAllowed(defaultPolicy([])))
+  })
+
+  it("formats comment.delete kind and ~SELF rules and diff lines clearly", () => {
+    const rule: Rule = {
+      action: "comment.delete",
+      repo: "acme/web",
+      when: { kind: "minimize", author: selfAuthorToken },
+      mode: "allow",
+    }
+    assert.strictEqual(ruleScope(rule), "repo acme/web, author the vaulted account, kind minimize")
+    const draft: Policy = { ...acme, rules: [...acme.rules, rule] }
+    assert.deepStrictEqual(actionModes(draft, "comment.delete"), {
+      _tag: "ByOwner",
+      listed: [{ owner: "acme", mode: "ask" }],
+      other: "ask",
+    })
+    const loosening = changeLines(policyDiff(acme, draft)).filter((l) => l.loosens)
+    assert.deepStrictEqual(
+      loosening.map((l) => l.text),
+      ["comment.delete on acme/web (by the vaulted account, minimize): ask → allow"],
+    )
   })
 })

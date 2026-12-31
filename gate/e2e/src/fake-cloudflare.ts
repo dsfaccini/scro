@@ -14,6 +14,8 @@
  * A second, plain HTTP listener serves the D1 export's signed URL, as R2's
  * presigned host would outside scro; the agent reaches it direct, since the
  * setup lines' `NO_PROXY` names loopback.
+ *
+ * The same listener answers the account's R2 S3 host (`fake-r2.ts`).
  */
 import { createHmac, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync } from "node:fs"
@@ -21,6 +23,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server as 
 import { createServer, type Server } from "node:https"
 import { Option, Schema } from "effect"
 import { makeUpstreamCertificates } from "./fake-github/certs"
+import { FakeR2 } from "./fake-r2"
 
 export const cloudflareHost = "api.cloudflare.com"
 
@@ -42,8 +45,11 @@ export const cloudflareWorld = {
   sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT);\nINSERT INTO notes VALUES (1, 'hello from d1');\n",
 } as const
 
+/** The R2 S3 host of the fake's account. */
+export const r2Host = `${cloudflareWorld.account.id}.r2.cloudflarestorage.com`
+
 /** Which credential a request carried as its bearer. */
-export type CarriedCredential = "api-token" | "assets-session" | "assets-completion" | "pages-upload" | "other" | "none"
+export type CarriedCredential = "api-token" | "r2-key" | "assets-session" | "assets-completion" | "pages-upload" | "other" | "none"
 
 /** One request the fake received. No header value but the R2 jurisdiction, and no body. */
 export interface CloudflareRequest {
@@ -149,13 +155,17 @@ export class FakeCloudflare {
   /** The D1 exports started, by bookmark. */
   readonly #exports = new Set<string>()
   readonly #jwtKey = randomBytes(32)
+  /** The account's R2 S3 host, on the same listener. */
+  readonly r2 = new FakeR2()
+  /** The requests that ended before their last byte, which are not in `requests`. */
+  cutShort = 0
 
   private constructor(
     /** The vaulted API token: the only bearer the API takes. */
     readonly apiToken: string,
     private readonly server: Server,
     private readonly dumps: HttpServer,
-    /** `api.cloudflare.com=127.0.0.1:port`, for `SCRO_PROXY_TEST_UPSTREAM`. */
+    /** `api.cloudflare.com` and the R2 S3 host, each `=127.0.0.1:port`, for `SCRO_PROXY_TEST_UPSTREAM`. */
     readonly testUpstream: string,
     readonly caPem: string,
     /** Where the D1 export's signed URLs point. */
@@ -167,7 +177,7 @@ export class FakeCloudflare {
 
   static async start(input: { readonly dir: string }): Promise<FakeCloudflare> {
     mkdirSync(input.dir, { recursive: true, mode: 0o700 })
-    const certs = await makeUpstreamCertificates(input.dir, [cloudflareHost])
+    const certs = await makeUpstreamCertificates(input.dir, [cloudflareHost, r2Host])
     // Cloudflare's API tokens are 40 characters of [A-Za-z0-9_-].
     const apiToken = randomBytes(30).toString("base64url")
     let fake: FakeCloudflare | undefined
@@ -184,7 +194,7 @@ export class FakeCloudflare {
     if (typeof address !== "object" || address === null || typeof dumpAddress !== "object" || dumpAddress === null) {
       throw new Error("the fake Cloudflare has no address")
     }
-    fake = new FakeCloudflare(apiToken, server, dumps, `${cloudflareHost}=127.0.0.1:${address.port}`, certs.caPem, `http://127.0.0.1:${dumpAddress.port}`)
+    fake = new FakeCloudflare(apiToken, server, dumps, [cloudflareHost, r2Host].map((host) => `${host}=127.0.0.1:${address.port}`).join(","), certs.caPem, `http://127.0.0.1:${dumpAddress.port}`)
     return fake
   }
 
@@ -261,12 +271,33 @@ export class FakeCloudflare {
 
   private async handle(request: IncomingMessage, response: ServerResponse) {
     const chunks: Array<Buffer> = []
-    for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    try {
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    } catch {
+      // The proxy process ended the request before its last byte.
+      this.cutShort += 1
+      return
+    }
     const body = Buffer.concat(chunks)
     const raw = request.url ?? "/"
     const at = raw.indexOf("?")
     const path = at < 0 ? raw : raw.slice(0, at)
     const query = at < 0 ? "" : raw.slice(at + 1)
+    if (request.headers.host === r2Host) {
+      const answer = this.r2.answer(request.method ?? "", r2Host, path, query, request.headers, body)
+      this.requests.push({
+        method: request.method ?? "",
+        path,
+        query,
+        credential: answer.kind === "unauthorized" ? "other" : "r2-key",
+        jurisdiction: undefined,
+        parts: [],
+        kind: answer.kind,
+        status: answer.status,
+      })
+      response.writeHead(answer.status, answer.headers).end(answer.body)
+      return
+    }
     const contentType = request.headers["content-type"] ?? ""
     const parts = contentType.startsWith("multipart/form-data") ? multipart(contentType, body) : []
     const carried = this.#carried(request)

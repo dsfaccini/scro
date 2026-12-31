@@ -14,11 +14,14 @@
     "./railway": "./src/railway/index.ts",
     "./fly": "./src/fly/index.ts",
     "./hetzner": "./src/hetzner/index.ts",
+    "./ssbroker": "./src/ssbroker/index.ts",
     "./slack": "./src/slack/index.ts",
+    "./polar": "./src/polar/index.ts",
     "./llm": "./src/llm/index.ts",
     "./mcp": "./src/mcp/index.ts",
     "./pg": "./src/pg/index.ts",
-    "./route": "./src/route/index.ts"
+    "./route": "./src/route/index.ts",
+    "./telemetry": "./src/telemetry/index.ts"
   },
   "scripts": {
     "typecheck": "tsc",

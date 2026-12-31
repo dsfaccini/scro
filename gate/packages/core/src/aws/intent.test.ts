@@ -25,7 +25,7 @@ import {
 import { awsActions } from "./actions"
 import { awsModels } from "./models.gen"
 import { applyAwsEdits } from "./proposal"
-import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, evaluateAws } from "./policy"
+import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, callCredentialKey, evaluateAws } from "./policy"
 import { awsApprovalContext, awsAskedAction, awsGrantOffer, awsPresenter } from "./present"
 import { awsSignedAction } from "./recheck"
 import { bodyText, captured, call as testCall, withBody } from "./read/test-call"
@@ -54,10 +54,10 @@ const intentFor = (c: ReadableCall, p: AwsPolicy = policy) =>
     const call = yield* authorize(c)
     const credentialAccount = callAccount(p, call.credential_ids)
     const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-    const actions = awsCallActions(classified, credentialAccount)
+    const actions = awsCallActions(classified, credentialAccount, callCredentialKey(p, call))
     const decision = evaluateAws(p, { agentId: call.agent_id, actions })
     const gathered = yield* gatherAwsIntent(call, decision, p)
-    const choice = awsCredentialChoice(p, call.credential_ids)
+    const choice = awsCredentialChoice(p, call.credential_ids, call.credential_stamps)
     if (choice._tag === "Refused") throw new Error(choice.message)
     const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
     return { call, actions, decision, gathered, intent, text: Result.getOrThrow(canonicalJson(intent)) }
@@ -199,9 +199,9 @@ describe("the AWS intent", () => {
     Effect.gen(function* () {
       const { intent, text, call } = yield* intentFor(captured("iam CreateRole trusted by another account"))
       assert.deepStrictEqual(intent.request.signing, call.signing)
-      assert.strictEqual(intent.request.userAgent, "Botocore/1.44.15")
+      assert.strictEqual(intent.request.userAgent, "Botocore/1.45.8")
       assert.strictEqual(intent.request.operation, "CreateRole")
-      assert.deepStrictEqual(intent.credential, { id: "aws-main", account })
+      assert.deepStrictEqual(intent.credential, { id: "aws-main", account, stamp: "5a".repeat(16) })
       assert.deepStrictEqual(intent.documents.map((d) => d.key), ["document:AssumeRolePolicyDocument"])
       assert.include(findingKinds(intent), "other-account")
       // The fingerprint keeps the keyed digest; the intent, which the store and the vault page hold, none (spar-13 §4).
@@ -237,7 +237,7 @@ describe("the AWS intent", () => {
         headers: { ...call.headers, "x-amz-expected-bucket-owner": account, "x-amz-meta-__proto__": "fixture marker", "x-amz-meta-format": "text" },
       }))
       for (const body of ["inert media", "inert media".repeat(6500)]) {
-        const buffered = { ...withBody(put, body), body_truncated: body.length > 64 * 1024 }
+        const buffered = { ...withBody(put, body.slice(0, 64 * 1024)), body_truncated: body.length > 64 * 1024 }
         const { intent, text } = yield* intentFor(buffered)
         assert.include(intent.facts.find((fact) => fact.key === "member:Metadata")?.value ?? "", '"__proto__":"fixture marker"')
         assert.strictEqual(awsRetryRequest(buffered)?.headers["x-amz-meta-__proto__"], "fixture marker")
@@ -263,16 +263,16 @@ describe("the AWS intent", () => {
     }),
   )
 
-  it.effect("signs a loophole warning when a finding triggers it, and an always-on warning every time", () =>
+  it.effect("omits loophole facts from single-request intents while keeping policy loophole definitions valid", () =>
     Effect.gen(function* () {
       const put = captured("s3 PutBucketPolicy")
       const own = yield* intentFor(put)
       assert.notInclude(factKeys(own.intent), "loophole:bucket.policy_write")
       const open = yield* intentFor(withBody(put, bodyText(put).replace('"Action"', '"Principal": "*", "Action"')))
-      assert.include(factKeys(open.intent), "loophole:bucket.policy_write")
+      assert.notInclude(factKeys(open.intent), "loophole:bucket.policy_write")
       assert.include(findingKinds(open.intent), "any-principal")
       const read = yield* intentFor(captured("secretsmanager GetSecretValue"))
-      assert.include(factKeys(read.intent), "loophole:secret.read")
+      assert.notInclude(factKeys(read.intent), "loophole:secret.read")
       for (const action of Object.keys(loopholeFindings)) {
         assert.isDefined(Object.entries(awsActions).find(([name, meta]) => name === action && meta.loophole !== undefined), action)
       }

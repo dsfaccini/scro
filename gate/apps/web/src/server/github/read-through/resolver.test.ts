@@ -230,6 +230,63 @@ describe("brokerResolver over the proxy process's read-through fetch", () => {
     }).pipe(Effect.provide(TestConsole.layer)),
   )
 
+  it.live("C-comment-delete-conditions: GETs issue, review and commit comment authors through shipped fetch paths", () =>
+    Effect.gen(function* () {
+      const { broker, resolver } = yield* overBroker((call) => {
+        switch (call.operation) {
+          case "GET /repos/octo/repo/issues/comments/101":
+            return { json: { id: 101, user: { login: "Ada", type: "User" } } }
+          case "GET /repos/octo/repo/pulls/comments/201":
+            return { json: { id: 201, user: { login: "coderabbitai[bot]", type: "Bot" } } }
+          case "GET /repos/octo/repo/comments/301":
+            return { json: { id: 301, user: { login: "octocat", type: "User" } } }
+          case "GET /repos/octo/repo/issues/comments/102":
+            return { json: { id: 102, user: null } }
+          case "GET /repos/octo/repo/issues/comments/103":
+            return { json: { id: 999, user: { login: "wrong", type: "User" } } }
+          default:
+            return { json: { message: "Not Found" }, status: 404 }
+        }
+      })
+      assert.strictEqual(yield* resolver.commentAuthor("octo/repo", "issue", 101), "ada")
+      assert.strictEqual(yield* resolver.commentAuthor("octo/repo", "review", 201), "coderabbitai[bot]")
+      assert.strictEqual(yield* resolver.commentAuthor("octo/repo", "commit", 301), "octocat")
+      assert.strictEqual((yield* failure(resolver.commentAuthor("octo/repo", "issue", 102))).reason, "unavailable")
+      assert.strictEqual((yield* failure(resolver.commentAuthor("octo/repo", "issue", 103))).reason, "unavailable")
+      assert.strictEqual((yield* failure(resolver.commentAuthor("octo/repo", "issue", 404))).reason, "not-found")
+      assert.deepStrictEqual(broker.refused, [])
+    }).pipe(Effect.provide(TestConsole.layer)),
+  )
+
+  it.live("C-comment-delete-conditions: reads comment authors from GraphQL ScroNode fragments", () =>
+    Effect.gen(function* () {
+      const { broker, resolver } = yield* overBroker((call) => {
+        if (call.operation === "ScroNode" && call.variables?.["id"] === "IC_1") {
+          return {
+            json: {
+              data: {
+                node: {
+                  __typename: "IssueComment",
+                  repository: { nameWithOwner: "Octo/Repo" },
+                  issue: { number: 12 },
+                  author: { __typename: "Bot", login: "dependabot" },
+                },
+              },
+            },
+          }
+        }
+        return { json: { data: { node: null } } }
+      })
+      assert.deepStrictEqual(yield* resolver.node("IC_1"), {
+        type: "IssueComment",
+        repo: "octo/repo",
+        number: 12,
+        author: "dependabot[bot]",
+      })
+      assert.deepStrictEqual(broker.refused, [])
+    }).pipe(Effect.provide(TestConsole.layer)),
+  )
+
   it.live("D178: GETs a variable where it lives through a shipped fetch path", () =>
     Effect.gen(function* () {
       const values: Record<string, string> = {
@@ -1270,6 +1327,28 @@ describe("brokerResolver: the credential each lookup reads with (D185)", () => {
       const resolver = yield* resolverFor(url, lookupCredentials({ ...map, readCredential: "github-main" }, credentialId))
       assert.strictEqual((yield* failure(resolver.defaultBranch("bob/x"))).reason, "not-found")
       assert.deepStrictEqual(broker.readWith, ["github-main"])
+    }).pipe(Effect.provide(TestConsole.layer)),
+  )
+
+  it.live("routes viewer(repo) to the credential mapped to the repo's owner and unrouted viewer() to the read credential", () =>
+    Effect.gen(function* () {
+      const logins: Record<string, string> = {
+        "github-acme": "acme-bot",
+        "github-alice": "alice-user",
+        "github-main": "main-reader",
+      }
+      const { broker, url } = yield* fakeBroker(
+        (call, credential) =>
+          call.operation === "ScroViewer"
+            ? { json: { data: { viewer: { login: logins[credential] ?? "unknown" } } } }
+            : { json: { data: null, errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] } },
+        credentials,
+      )
+      const resolver = yield* resolverFor(url, lookupCredentials({ ...map, readCredential: "github-main" }, credentialId))
+      assert.strictEqual(yield* resolver.viewer("acme/web"), "acme-bot")
+      assert.strictEqual(yield* resolver.viewer("alice/x"), "alice-user")
+      assert.strictEqual(yield* resolver.viewer(), "main-reader")
+      assert.deepStrictEqual(broker.readWith, ["github-acme", "github-alice", "github-main"])
     }).pipe(Effect.provide(TestConsole.layer)),
   )
 

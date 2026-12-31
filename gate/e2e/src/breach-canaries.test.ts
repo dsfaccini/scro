@@ -305,6 +305,9 @@ const makeTestForwarderSystemLayer = (input: {
       isServiceRunning: () => Effect.succeed(true),
       waitForStart: () => Effect.succeed({ started: true }),
       fetchSetupLines: () => Effect.succeed(undefined),
+      sudoUser: () => undefined,
+      readSystemFile: () => Effect.succeed(undefined),
+      tokenStatus: () => Effect.succeed("unknown"),
     }),
   )
   const keyInputLayer = Layer.succeed(
@@ -514,8 +517,12 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     expect(gen1Paths.length).toBe(2)
     const gen1Decoys = extractPlantedDecoys(gen1Paths)
     const { fwDecoy, proxyDecoy, relayPlaceholder, stagingPlaceholder } = gen1Decoys
-    expect(fwDecoy.includes("_c_")).toBe(false)
-    expect(proxyDecoy.includes("_c_")).toBe(false)
+    expect(fwDecoy.startsWith("scrofw_s_")).toBe(true)
+    expect(fwDecoy.startsWith("scrofw_c_")).toBe(false)
+    expect(/^scrofw_s_[A-Za-z0-9_-]{43}$/.test(fwDecoy)).toBe(true)
+    expect(proxyDecoy.startsWith("scro_")).toBe(true)
+    expect(/^scro_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/.test(proxyDecoy)).toBe(true)
+    expect(/^scro_c_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/.test(proxyDecoy)).toBe(false)
 
     // Allow forwarder watcher/mtime cooldown to reload newly written canaries/canary-m1.json.
     await new Promise((r) => setTimeout(r, 300))
@@ -767,6 +774,13 @@ describe("randomized breach-detection canaries v1 E2E", () => {
     const gen2Paths = [...new Set(gen2Active.map((e) => e.receipt?.path ?? "").filter((p) => p !== ""))]
     expect(gen2Paths.length).toBe(2)
     const gen2Decoys = extractPlantedDecoys(gen2Paths)
+    expect(gen2Decoys.fwDecoy.startsWith("scrofw_s_")).toBe(true)
+    expect(gen2Decoys.fwDecoy.startsWith("scrofw_c_")).toBe(false)
+    expect(/^scrofw_s_[A-Za-z0-9_-]{43}$/.test(gen2Decoys.fwDecoy)).toBe(true)
+    expect(gen2Decoys.proxyDecoy.startsWith("scro_")).toBe(true)
+    expect(/^scro_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/.test(gen2Decoys.proxyDecoy)).toBe(true)
+    expect(/^scro_c_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/.test(gen2Decoys.proxyDecoy)).toBe(false)
+    expect([proxyDecoy, gen2Decoys.proxyDecoy].some((tok) => !tok.startsWith("scro_c_"))).toBe(true)
 
     // Allow forwarder to reload rotated canaries/canary-m1.json.
     await new Promise((r) => setTimeout(r, 300))

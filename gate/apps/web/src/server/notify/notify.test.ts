@@ -169,6 +169,7 @@ describe("ntfy", () => {
       yield* (yield* ApprovalNotices).opened({
         id: "apr_fixture",
         agentId: "laptop",
+        holdMillis: 90_000,
         summary: 'delete Hetzner server sample "name"\u202e\nsecond line',
         view: [{ title: "Delete a Hetzner server", items: [] }],
       })

@@ -159,7 +159,7 @@ describe.skipIf(!hasDocker())("named PostgreSQL 17 operations (real container E2
 
   afterAll(() => {
     if (containerName !== "") {
-      spawnSync("docker", ["rm", "-f", containerName], { stdio: "ignore" })
+      spawnSync("docker", ["rm", "-f", "-v", containerName], { stdio: "ignore" })
     }
     if (workDir !== "") {
       rmSync(workDir, { recursive: true, force: true })

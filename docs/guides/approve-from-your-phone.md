@@ -23,7 +23,8 @@ approval page.
   approval page's sentence to a time, up to the grant cap of 24 hours and 250
   uses. **another time…** takes a time you type. The sentence then says what
   the grant covers and when it ends, such as "until 18:40", with the day when
-  it ends after today.
+  it ends after today. To list other times there, set **Times offered** under
+  **Grant caps** on the policy page.
 - A push that changes a sensitive path, such as a workflow file, always asks.
   No grant covers a force push.
 - When the 90 seconds run out first, the push fails with
@@ -44,9 +45,12 @@ that also creates a store, a queue consumer or a container asks for those too
 
 - For the Worker's own upload, settings and routes, the approval opens with
   a grant picked: any request of that action on that one Worker, for up to
-  15 minutes and 5 uses. Keep it, and the deploy's other requests of that
-  action go through without asking. You can narrow it to this operation on
-  this Worker, or approve once.
+  15 minutes (20 uses for the upload, 5 for settings and routes). Keep it, and
+  the deploy's other requests of that action go through without asking. You can
+  narrow it to this operation on this Worker, or approve once.
+- To cover several Workers with one grant, tap the Worker's name and tick the
+  others. They share the grant's uses. scro lists the Workers you signed for before and the ones this
+  machine is asking about now, up to 16 in one grant.
 - With a grant picked for the upload or the settings, the vault page, where
   you tap, warns what it reaches: the code can read every secret binding and
   every bound store, and its answers leave Cloudflare without scro.
@@ -56,5 +60,5 @@ that also creates a store, a queue consumer or a container asks for those too
   id. The agent runs `scro approval wait` with that id, and runs
   `wrangler deploy` again once you approved.
 
-[Agent skill](../../gate/skills/scro/SKILL.md), "Work on Cloudflare", is what
+[Agent skill](../../gate/skills/scro/references/cloudflare.md), "Work on Cloudflare", is what
 the agent reads about Cloudflare requests.

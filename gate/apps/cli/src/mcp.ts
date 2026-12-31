@@ -7,6 +7,9 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
+  AgentGrants,
+  AgentProposal,
   AgentProposals,
   CanAnswer,
   editGuide,
@@ -33,9 +36,12 @@ import {
   isGitHubGate,
   listActions,
   listApprovals,
+  listBlocks,
   listGateActions,
+  listGrants,
   listProposals,
   propose,
+  proposePolicy,
   proposeToGate,
   requestAuditExport,
   type UsageError,
@@ -45,8 +51,9 @@ import {
   whoamiWithToken,
   withdrawApproval,
   withdrawAuditExport,
+  withdrawProposal,
 } from "./operations"
-import { skillText } from "./setup/skill"
+import { referenceFiles, skillText } from "./setup/skill-files"
 
 /**
  * scro's messages name CLI commands; an agent that calls these tools reads
@@ -56,7 +63,10 @@ const toolWords: ReadonlyArray<readonly [RegExp, string]> = [
   [/\brun scro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "call wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_approval with id $1$2"],
+  [/\bscro policy withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_proposal with id $1$2"],
   [/\bscro (?:approval list|approvals) --pending\b/g, "the approvals tool with pending: true"],
+  [/\bscro grant list\b/g, "the grants tool"],
+  [/\bscro block list\b/g, "the blocks tool"],
   [/\bscro (?:policy actions|actions)(?: --json)?/g, "the actions tool"],
   [/\bscro (?:policy show|policy)(?: --json)?/g, "the policy tool"],
   [/\bscro (?:policy propose|propose) --help/g, "the propose_policy_change tool's description"],
@@ -92,14 +102,14 @@ export class ToolFailure extends Schema.TaggedError<ToolFailure>()("ToolFailure"
 
 const optionalText = (description: string) => Schema.optionalKey(Schema.String.annotate({ description }))
 
-const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack or mcp")
+const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm or mcp")
 
 /** The gate a tool call names, or `undefined` for GitHub's. */
 const otherGate = (gate: string | undefined): string | undefined => (isGitHubGate(gate) ? undefined : gate)
 
 const whoamiTool = Tool.make("whoami", {
   description:
-    "Who scro thinks you are (the machine name the proxy process signs), your token's credentials, GitHub lookup credentials, and which policy version is in force. Call it first when a GitHub request fails with a scro message, to check your credentials and that your calls go through the proxy process.",
+    "Who scro thinks you are (the machine name the proxy process signs), your token's credentials, GitHub lookup credentials, active blocks on this caller, and which policy versions are in force across all policy-bearing gates. Call it first when a request fails with a scro message, to check your credentials and that your calls go through the proxy process.",
   success: WhoamiOutput,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
@@ -114,7 +124,7 @@ const actionsTool = Tool.make("actions", {
 
 const policyTool = Tool.make("policy", {
   description:
-    "A gate's policy in force, GitHub's without gate, read-only: its rules, grant caps and, for GitHub, listed owners, gate labels and chatops commands; and the loophole warnings the person sees beside its rules (loopholes: the rule's index, the action, the risk and a narrower alternative, which you can propose). Read it before you propose a change with propose_policy_change.",
+    "A gate's policy in force, GitHub's without gate, read-only: its rules, grant caps and, for GitHub, listed owners, gate labels and chatops commands; the loophole warnings beside its rules (loopholes: the rule's index, the action, the risk and a narrower alternative); and shadow warnings (shadowWarnings: rules that never take effect because an incomparable stricter rule matches every request they match, naming the shadowing rule and the missing \"*\" field to add). Read it before you propose a change with propose_policy_change.",
   parameters: Schema.Struct({ gate: gateParameter }),
   success: Schema.Union([PolicyReply, GatePolicyReply]),
   failure: ToolFailure,
@@ -160,12 +170,26 @@ const canRequestTool = Tool.make("can_request", {
 
 const proposeTool = Tool.make("propose_policy_change", {
   description:
-    "Propose a change to a gate's policy, GitHub's without gate, when the policy blocks work the person wants done. The person reviews the effective diff and signs it with a passkey on their device; nothing changes until then. Prefer this over asking the person to edit settings by hand. Propose the narrowest edit that unblocks the work.",
+    "Propose a change to a gate's policy, GitHub's without gate, when the policy blocks work the person wants done. Pass either typed edits or a desired policy JSON body with base_version (from the policy tool). The person reviews the effective diff and signs it with a passkey on their device; nothing changes until then. Prefer this over asking the person to edit settings by hand. Propose the narrowest change that unblocks the work.",
   parameters: Schema.Struct({
     gate: gateParameter,
-    edits: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).annotate({
-      description: `1 to 50 edits applied in order to the gate's policy in force. GitHub's, one of each kind: ${editGuide.map((g) => JSON.stringify(g.example)).join(", ")}. The actions tool with the same gate lists that gate's edit kinds with an example of each, and each action's conditions and built-in grant cap.`,
-    }),
+    edits: Schema.optionalKey(
+      Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+        description: `1 to 50 edits applied in order to the gate's policy in force. GitHub's, one of each kind: ${editGuide.map((g) => JSON.stringify(g.example)).join(", ")}. The actions tool with the same gate lists that gate's edit kinds with an example of each, and each action's conditions and built-in grant cap. Omit when providing policy.`,
+      }),
+    ),
+    policy: Schema.optionalKey(
+      Schema.Record(Schema.String, Schema.Unknown).annotate({
+        description:
+          "Desired full policy JSON body (from the policy tool's policy field) to validate and lower into typed edits against base_version. Provide either edits or policy + base_version, not both.",
+      }),
+    ),
+    base_version: Schema.optionalKey(
+      Schema.NullOr(Schema.Int).annotate({
+        description:
+          "With policy: the exact policy version you read (integer, or null for the default policy before version 1). Stale versions are refused.",
+      }),
+    ),
     reason: Schema.String.annotate({ description: "Why the person should accept it, in one or two sentences" }),
   }),
   success: ProposalCreated,
@@ -174,10 +198,21 @@ const proposeTool = Tool.make("propose_policy_change", {
 
 const proposalsTool = Tool.make("proposals", {
   description:
-    "Your proposals and their state: open, stale (the policy changed since), applied or rejected. A rejected one may carry the person's reason: read it before you propose again.",
+    "Your proposals across all gates (or one gate when gate is set) and their state: open, stale (the policy changed since), applied, rejected or withdrawn. A rejected one may carry the person's reason: read it before you propose again.",
+  parameters: Schema.Struct({ gate: gateParameter }),
   success: AgentProposals,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
+
+const withdrawProposalTool = Tool.make("withdraw_proposal", {
+  description:
+    "Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot.",
+  parameters: Schema.Struct({
+    id: Schema.String.annotate({ description: "The proposal id from the proposals tool" }),
+  }),
+  success: AgentProposal,
+  failure: ToolFailure,
+})
 
 const approvalsTool = Tool.make("approvals", {
   description:
@@ -222,6 +257,23 @@ const withdrawTool = Tool.make("withdraw_approval", {
   success: AgentApproval,
   failure: ToolFailure,
 })
+
+const grantsTool = Tool.make("grants", {
+  description:
+    "Active timed grants covering this agent/session (machine-wide grants plus grants scoped to your session group or run), soonest-expiring first. Use it to see what requests are already temporarily covered without opening a new approval.",
+  parameters: Schema.Struct({
+    gate: optionalText("Only active grants for this gate (e.g. github, aws, cloudflare)"),
+  }),
+  success: AgentGrants,
+  failure: ToolFailure,
+}).annotate(Tool.Readonly, true)
+
+const blocksTool = Tool.make("blocks", {
+  description:
+    "Active blocks, 1-hour standing denies opened by this agent and session, and frozen GitHub branches triggered by this machine. Use it to inspect why requests are currently blocked without retrying.",
+  success: AgentBlocksReply,
+  failure: ToolFailure,
+}).annotate(Tool.Readonly, true)
 
 const requestAuditExportTool = Tool.make("request_audit_export", {
   description:
@@ -280,9 +332,12 @@ export const ScroToolkit = Toolkit.make(
   canRequestTool,
   proposeTool,
   proposalsTool,
+  withdrawProposalTool,
   approvalsTool,
   waitTool,
   withdrawTool,
+  grantsTool,
+  blocksTool,
   requestAuditExportTool,
   collectAuditExportTool,
   withdrawAuditExportTool,
@@ -320,11 +375,31 @@ export const toolHandlers = ScroToolkit.toLayer(
             contentType: content_type,
           }),
         ).pipe(Effect.map(canInToolWords)),
-      propose_policy_change: ({ gate, edits, reason }) => {
+      propose_policy_change: ({ gate, edits, policy, base_version, reason }) => {
+        if (edits !== undefined && policy !== undefined) {
+          return Effect.fail(new ToolFailure({ message: "Provide either edits or policy, not both." }))
+        }
+        if (policy !== undefined) {
+          if (base_version === undefined) {
+            return Effect.fail(
+              new ToolFailure({
+                message: "base_version is required when proposing desired policy JSON (use the version field from the policy tool, or null for the default policy).",
+              }),
+            )
+          }
+          return run(proposePolicy({ gate, baseVersion: base_version, policy, reason }))
+        }
+        if (edits === undefined) {
+          return Effect.fail(new ToolFailure({ message: "Provide either edits or policy with base_version." }))
+        }
+        if (base_version !== undefined) {
+          return Effect.fail(new ToolFailure({ message: "base_version applies only with policy, not with edits." }))
+        }
         const other = otherGate(gate)
         return run(other === undefined ? propose(edits, reason) : proposeToGate(other, edits, reason))
       },
-      proposals: () => run(listProposals),
+      proposals: ({ gate }) => run(listProposals(gate)),
+      withdraw_proposal: ({ id }) => run(withdrawProposal(id)),
       approvals: ({ pending, gate, since, until, before, limit }) =>
         run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
           Effect.map((reply) => ({
@@ -335,6 +410,8 @@ export const toolHandlers = ScroToolkit.toLayer(
       wait_for_approval: ({ id, timeout_seconds }) =>
         run(waitForApproval(id, (timeout_seconds ?? 50) * 1000)).pipe(Effect.map(approvalInToolWords)),
       withdraw_approval: ({ id }) => run(withdrawApproval(id)).pipe(Effect.map(approvalInToolWords)),
+      grants: ({ gate }) => run(listGrants({ gate })),
+      blocks: () => run(listBlocks),
       request_audit_export: ({ reason, since, until, after_approval_id, gates, kinds, all_machines, display_hint, timeout_seconds }) =>
         run(
           Effect.gen(function* () {
@@ -367,9 +444,9 @@ export const skillUri = "skill://scro/SKILL.md"
  * the server's tools. Keep them short, and leave the rest to the skill.
  */
 export const instructions = [
-  "scro gates what you may do on GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, and any credential with ask rules on the generic gate. Your requests to them go through the scro proxy, which asks the gate first.",
+  "scro gates what you may do on GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message broker, Polar, and any credential with ask rules on the generic gate. Your requests to them go through the scro proxy, which asks the gate first.",
   "A request is allowed, denied with a message that starts with scro: and says why, or needs the person's approval with a passkey on their approver device.",
-  `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what each scro message means and what to do.`,
+  `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what to do about scro's messages and which of its reference resources to read for each service.`,
   "Use can before a GitHub step you are unsure of; it covers GitHub only.",
   "When a request names a pending approval, tell the person what to approve, call wait_for_approval, then send the same request again.",
   "To loosen a policy, use propose_policy_change, with gate for a service other than GitHub; never ask the person to change settings by hand.",
@@ -388,7 +465,7 @@ export const mcpLayer = McpServer.layerStdio({
   registrations: Layer.mergeAll(
     McpServer.toolkit(ScroToolkit).pipe(Layer.provide(toolHandlers)),
     // A skill the extension refuses is a build defect, which the tests catch.
-    McpServer.skill({ uri: skillUri, files: { "SKILL.md": skillText } }).pipe(Layer.orDie),
+    McpServer.skill({ uri: skillUri, files: { "SKILL.md": skillText, ...referenceFiles } }).pipe(Layer.orDie),
   ),
 })
 

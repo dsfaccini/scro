@@ -90,7 +90,8 @@ scro setup env --connect
 It reads the proxy CA from the proxy listener and keeps it only when its
 SHA-256 is the line's, then writes what the setup command below writes; on a
 mismatch it writes nothing. Without the CLI, paste the setup command from
-**Show the setup line**, **Without the scro CLI**, into a terminal (bash or zsh).
+**Other ways to set it up**, **Without the scro CLI**, into a
+terminal (bash or zsh).
 For a GitHub token it looks like this:
 
 ```sh
@@ -167,10 +168,11 @@ Node 20 needs a proxy agent in code, and Python's `urllib` cannot reach a TLS
 proxy at all. `GIT_HTTP_PROXY_AUTHMETHOD=basic` sends the token on the first
 `CONNECT`, where anyauth costs a `407` round trip;
 `GH_TOKEN=scro-github-k3n9x2ab` is a placeholder, the credential's own:
-`scro`, then the credential id the vault page assigned. `NO_PROXY`
-names `localhost`, `::1` and every IPv4 range the proxy process never tunnels
-to, such as LAN and tailnet addresses, so a request to such an address goes
-direct, and `127.0.0.1` too, since Node matches no range. The port is the proxy listener's, from `SCRO_PROXY_PROXY_ADDR`. Then,
+`scro`, then the credential id the vault page assigned. `NO_PROXY` names `localhost`, `::1`, every IPv4 range the proxy process never
+tunnels to (such as LAN and tailnet addresses), `127.0.0.1` (since Node matches
+no range), and `release-assets.githubusercontent.com` for direct public GitHub
+release asset downloads (omitted when any stored credential overlaps it), so
+requests to those destinations go direct. The port is the proxy listener's, from `SCRO_PROXY_PROXY_ADDR`. Then,
 with the gate process beside the proxy process, `gh pr list` works as
 before, in a shell that loaded the env file.
 

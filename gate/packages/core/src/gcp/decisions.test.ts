@@ -31,12 +31,13 @@ const planted: GcpMethod = {
 }
 
 describe("Google Cloud model data", () => {
-  it("covers the six documents at their pins", () => {
+  it("covers the seven documents at their pins", () => {
     assert.deepStrictEqual(
       gcpDocuments.map((d) => `${d.name}@${d.revision} ${d.methods.length}`),
       [
         "aiplatform.v1@20261124 1159",
         "aiplatform.v1beta1@20261124 1610",
+        "speech.v2@20261217 26",
         "storage.v1@20261114 86",
         "iam.v1@20261125 137",
         "cloudresourcemanager.v1@20261115 38",

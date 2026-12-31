@@ -12,7 +12,6 @@ import {
   actionV1DecisionSchema,
   bodyHmac,
   canonicalJson,
-  coveringGrantsWith,
   groupOf,
   hasDuplicateJsonKeys,
   maxCanonicalActionBytes,
@@ -21,9 +20,9 @@ import {
 import {
   buildPgIntentFromAction,
   classifyPgActionV1,
+  coveringPgGrants,
   evaluatePgAction,
   pgActionFingerprint,
-  type PgCallAction,
   pgGateId,
   pgIntentSubject,
   pgRecheckDifference,
@@ -54,7 +53,6 @@ import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
 const dispatchWindowMs = 60_000
-const holdMillis = 50_000
 
 const denyDecision = (
   actionId: string,
@@ -497,19 +495,19 @@ export const authorizeAction = (request: Request) =>
       }
 
       // For pg.read configured to ask, honor an active covering pg grant before opening an approval.
-      if (action.operation.kind === "read" && evaluation.mode === "ask") {
+      if (
+        action.operation.kind === "read" &&
+        evaluation.mode === "ask" &&
+        action.authority.grant_mode === "policy_or_grant"
+      ) {
         const grants = yield* pgStores.grants
         const groupId = groupOf(action.identity.instance_id)
         const activeGrants = yield* grants.active(action.identity.agent_id, now, groupId)
-        const uses = coveringGrantsWith(
-          (g, act: PgCallAction) =>
-            g.scope.agentId.toLowerCase() === action.identity.agent_id.toLowerCase() &&
-            g.scope.action === "pg.read" &&
-            g.scope.targetId === act.targetId &&
-            g.scope.operationId === act.operationId &&
-            (g.scope.groupId === undefined || g.scope.groupId === groupId),
+        const uses = coveringPgGrants(
+          currentPolicy.policy,
           { mode: "ask", actions: [{ action: callAction, mode: "ask", because: { _tag: "Rules", rules: [] } }] },
           activeGrants,
+          { agentId: action.identity.agent_id, instanceId: action.identity.instance_id, now },
         )
         if (uses !== undefined && uses.length > 0) {
           const deadlineMs = now + dispatchWindowMs
@@ -586,6 +584,17 @@ export const authorizeAction = (request: Request) =>
                 503,
                 "start-over-uncertain",
                 "scro: authorization basis changed before grant dispatch",
+              ),
+            )
+          }
+          if (grantOutcome === "aborted") {
+            return Response.json(
+              denyDecision(
+                action.operation.action_id,
+                action.operation.request_id,
+                403,
+                "abandoned",
+                "scro: caller disconnected before grant dispatch",
               ),
             )
           }
@@ -797,7 +806,7 @@ export const authorizeAction = (request: Request) =>
             Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
           ).pipe(
             Effect.timeoutOrElse({
-              duration: holdMillis,
+              duration: pgGate.module.holdMillis,
               orElse: () => Effect.succeed<"timeout">("timeout"),
             }),
             Effect.ensuring(

@@ -80,17 +80,30 @@ describe("key notices, from one poll", () => {
       title: "A TypeSafe key from zeppelin-claude waits",
       body: "Code 4821 9930. Store it on the vault page.",
     })
+    assert.deepStrictEqual(keyNoticeText(offer("O3", { preset: "batch", title: "3 credentials" })), {
+      title: "3 credentials from Mac wait",
+      body: "Code 4821 9930. Store them on the vault page.",
+    })
     assert.deepStrictEqual(keyNoticeText(request("R1")), { title: "buildbox asks for a DeepSeek key", body: "Add it on the vault page." })
     const named: KeyNotice = { kind: "credential_request", id: "R2".padEnd(22, "A"), preset: "deepseek", title: "DeepSeek", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", names: true }
     assert.deepStrictEqual(keyNoticeText(named), {
       title: "buildbox asks to rename its DeepSeek key's names",
       body: "Review the names on the vault page.",
     })
+    const rulesReq: KeyNotice = { kind: "credential_request", id: "R4".padEnd(22, "A"), preset: "custom", title: "custom", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", rules: true }
+    assert.deepStrictEqual(keyNoticeText(rulesReq), {
+      title: "buildbox asks to change its custom key's rules",
+      body: "Review the rules on the vault page.",
+    })
     const change: KeyNotice = { kind: "credential_request", id: "R3".padEnd(22, "A"), add: 3, remove: 2, agent_id: "buildbox", token_label: "Mac", expires_at: "2026-11-26T13:14:00Z" }
     assert.deepStrictEqual(keyNoticeText(change), {
       title: "Mac asks to change its credentials",
       body: "Add 3, remove 2 on the vault page.",
     })
+    assert.deepStrictEqual(keyNoticeText({ ...change, add: 0, remove: 1 }), { title: "Mac asks to release a credential", body: "Review it on the vault page." })
+    assert.deepStrictEqual(keyNoticeText({ ...change, add: 0, remove: 2 }), { title: "Mac asks to release 2 credentials", body: "Review it on the vault page." })
+    const deletion: KeyNotice = { kind: "credential_request", id: "R5".padEnd(22, "A"), preset: "deepseek", title: "DeepSeek", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", delete: true }
+    assert.deepStrictEqual(keyNoticeText(deletion), { title: "buildbox asks to delete a DeepSeek key", body: "Review it on the vault page." })
     assert.deepStrictEqual(keyNoticeText(passkeyOffer("P1")), {
       title: "A passkey offer waits",
       body: "Code 0584 9215. Add it on the vault page if the offer printed this code.",

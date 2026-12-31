@@ -19,6 +19,7 @@ import {
   canonicalJson,
   challengeDigest,
   challengeNonceLength,
+  choiceCapOf,
   type ContextLine,
   contextLine,
   type GateTypes,
@@ -29,6 +30,7 @@ import {
   renderBounds,
   renderModelVersion,
   Sha256Hex,
+  teardownWidth,
 } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -36,6 +38,7 @@ import { SqlClient } from "effect/sql"
 import { mergeSameChanges } from "../../lib/change-words"
 import { AgentBlocks } from "../approvals/agent-blocks"
 import { approveApproval, expireOverdue, findApprovalOn, sameRequest } from "../approvals/approvals"
+import { knownValues } from "../approvals/observed-values"
 import { containedYeses, replacesLines, staysDenied, staysDeniedLines } from "../approvals/replace"
 import { alsoLetsThrough, waitingLetThrough } from "../approvals/settle"
 import { outcomeWaitMillis } from "../approvals/handlers"
@@ -48,6 +51,7 @@ import { randomBase64Url } from "../crypto"
 import type { GateServices } from "../gate-registry"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
+import { clientCapabilities } from "../health"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
 import { withChosen } from "./grant-offer"
 import { checkedModel, verifiedSigner } from "./verify"
@@ -140,17 +144,19 @@ const chosenGrantLines = <T extends GateTypes>(
     const parsed = parseCanonicalJson(choice.scope)
     if (Result.isFailure(parsed) || typeof parsed.success !== "object" || parsed.success === null || Array.isArray(parsed.success)) return []
     const groupId = chosen.audience === "group" && offer.group !== undefined ? offer.group.id : undefined
+    const activeCap = choiceCapOf(offer, choice)
+    const rawUses = chosen.uses ?? record.chosen?.uses
     const chosenUses =
-      record.chosen?.uses !== undefined && record.chosen.uses >= 1 && record.chosen.uses <= offer.cap.uses
-        ? record.chosen.uses
-        : offer.cap.uses
+      rawUses !== undefined && rawUses >= 1 && rawUses <= activeCap.uses
+        ? rawUses
+        : activeCap.uses
     const text = canonicalJson({
       ...parsed.success,
       ...(groupId === undefined ? {} : { groupId }),
       limit: { minutes: chosen.minutes, uses: chosenUses },
     })
     if (Result.isFailure(text)) return []
-    const scope = gate.pages.checkedGrant(policy, record.intent, text.success)
+    const scope = gate.pages.checkedGrant(policy, record.intent, text.success, yield* knownValues(gate, record, policy))
     if (Result.isFailure(scope)) return []
     const now = yield* Clock.currentTimeMillis
     const grant: GrantOf<T["grantScope"]> = { id: "chosen", scope: scope.success, createdAt: now, used: 0 }
@@ -174,16 +180,135 @@ export const refuseMovedCredential = <T extends GateTypes>(
     return yield* notPending
   })
 
+const droppedWidthFor = (width: string, capabilities: ReadonlySet<string>): boolean =>
+  (width === "anyResource" && !capabilities.has(clientCapabilities.choiceCapV1)) ||
+  (width === teardownWidth && !capabilities.has(clientCapabilities.teardownV1))
+
+/** Maps legacy `supports_choice_cap` (strictly to `choice_cap_v1`, never `teardown_v1`) and explicit `client_capabilities[]`. */
+export const resolveClientCapabilities = (input?: {
+  readonly supports_choice_cap?: boolean | undefined
+  readonly client_capabilities?: ReadonlyArray<string> | undefined
+}): ReadonlySet<string> => {
+  const caps = new Set<string>()
+  if (input?.supports_choice_cap === true) caps.add(clientCapabilities.choiceCapV1)
+  if (input?.client_capabilities !== undefined) {
+    for (const cap of input.client_capabilities) caps.add(cap)
+  }
+  return caps
+}
+
+/**
+ * Offer shaping for `approval.begin` based on negotiated `client_capabilities`.
+ *
+ * When `choice_cap_v1` is absent, strips `choice.cap` from kept choices and
+ * recomputes `offer.cap` as the elementwise minimum of kept choices' effective
+ * caps (`choice.cap ?? offer.cap`), never widening any choice. Drops `chosen`
+ * to `null` if its width was dropped or if its `minutes`/`uses` exceeds the
+ * lowered legacy `offer.cap`.
+ */
+export const shapeOfferForLegacyClient = (
+  offer: GrantOffer | null,
+  capabilities: ReadonlySet<string>,
+): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean } => {
+  if (offer === null) return { offer: null, droppedWidth: false }
+  const hasChoiceCap = capabilities.has(clientCapabilities.choiceCapV1)
+  const keptChoices = offer.choices.filter((choice) => !droppedWidthFor(choice.width, capabilities))
+  const droppedWidth = keptChoices.length !== offer.choices.length
+  if (keptChoices.length === 0) return { offer: null, droppedWidth }
+
+  let nextCap = offer.cap
+  let choices: ReadonlyArray<GrantOffer["choices"][number]> = keptChoices
+  if (!hasChoiceCap) {
+    nextCap = keptChoices
+      .map((choice) => choice.cap ?? offer.cap)
+      .reduce((acc, cap) => ({
+        minutes: Math.min(acc.minutes, cap.minutes),
+        uses: Math.min(acc.uses, cap.uses),
+      }))
+    choices = keptChoices.map(({ cap: _cap, ...rest }) => rest)
+  } else if (droppedWidth) {
+    nextCap = keptChoices
+      .map((choice) => choice.cap ?? offer.cap)
+      .reduce((acc, cap) => ({
+        minutes: Math.max(acc.minutes, cap.minutes),
+        uses: Math.max(acc.uses, cap.uses),
+      }))
+    choices = keptChoices.map((choice) => {
+      const effective = choice.cap ?? offer.cap
+      if (effective.minutes === nextCap.minutes && effective.uses === nextCap.uses) {
+        const { cap: _cap, ...rest } = choice
+        return rest
+      }
+      return { ...choice, cap: effective }
+    })
+  }
+
+  const rawChosen =
+    offer.chosen === null ||
+    !choices.some((choice) => choice.width === offer.chosen?.width) ||
+    offer.chosen.minutes > nextCap.minutes ||
+    (offer.chosen.uses !== undefined && offer.chosen.uses > nextCap.uses)
+      ? null
+      : offer.chosen
+  const chosen =
+    rawChosen === null || hasChoiceCap
+      ? rawChosen
+      : (() => {
+          const { uses: _uses, ...restChosen } = rawChosen
+          return restChosen
+        })()
+  return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth }
+}
+
+/**
+ * The offer with the policy's own grant durations, for a client that sent
+ * `grant_durations_v1`: any other refuses the member it does not know and
+ * offers the default durations (C-policy-grant-durations).
+ */
+export const withGrantDurations = (
+  offer: GrantOffer | null,
+  grantDurations: GrantOffer["durations"],
+  capabilities: ReadonlySet<string>,
+): GrantOffer | null =>
+  offer === null || grantDurations === undefined || !capabilities.has(clientCapabilities.grantDurationsV1)
+    ? offer
+    : { ...offer, durations: grantDurations }
+
+const legacyFallbackText = (action: string, width: string): string => {
+  if (width === teardownWidth) return "This version of the page cannot allow the delete too. It approves this request once."
+  if (action === "d1.query" || action === "d1.write") {
+    return "This version of the page cannot allow any database. It approves this request once."
+  }
+  if (action === "kv.write") {
+    return "This version of the page cannot allow any KV namespace. It approves this request once."
+  }
+  if (action === "r2.object_write") {
+    return "This version of the page cannot allow any R2 bucket. It approves this request once."
+  }
+  return "This version of the page cannot allow any resource. It approves this request once."
+}
+
 /**
  * The approval's render model and the nonce it carries, after begin's
  * refusals. With `grant` false, for a member of an approval group (C487),
  * it offers no grant, as under a policy that offers none: the tap approves
- * each request once.
+ * each request once. `anyResource`, per-choice `cap` members, and `chosen.uses`
+ * are gated behind `choice_cap_v1`; `teardown` is gated strictly behind
+ * `teardown_v1`. Legacy `supports_choice_cap: true` maps only to
+ * `choice_cap_v1`, never `teardown_v1`. When a client lacks `choice_cap_v1`,
+ * `offer.cap` is lowered to the elementwise minimum of kept choices' effective
+ * caps. A stored pick of an omitted width (or exceeding the lowered cap) drops
+ * to `null` with an unsigned info context line for omitted widths. `withChosen`
+ * and `chosenGrantLines` run against the unstripped offer so per-width cap
+ * validation and preview lines stay accurate for legacy clients too. The
+ * policy's `grantDurations` go out as `grant.durations` only behind
+ * `grant_durations_v1`.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   grant: boolean,
+  options?: { readonly supportsChoiceCap?: boolean; readonly clientCapabilities?: ReadonlySet<string> },
 ) =>
   Effect.gen(function* () {
     if (record.state._tag === "Withdrawn") return yield* withdrawn
@@ -193,8 +318,22 @@ export const approvalModel = <T extends GateTypes>(
     }
     const policy = yield* gate.policy
     yield* refuseMovedCredential(gate, record, policy)
-    const offer = grant ? withChosen(gate.pages.grantOffer(policy, record.intent, record.chosen), record.chosen) : null
-    const context = yield* approvalContext(gate, record, policy, offer)
+    const capabilities =
+      options?.clientCapabilities !== undefined
+        ? options.clientCapabilities
+        : resolveClientCapabilities({ supports_choice_cap: options?.supportsChoiceCap })
+    const rawOffer = grant ? gate.pages.grantOffer(policy, record.intent, record.chosen) : null
+    // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
+    // Keep `uses` through `shapeOfferForLegacyClient` so it can drop picks exceeding lowered legacy `offer.cap.uses` before stripping `uses`.
+    const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: true }) : null
+    const { offer: wireOffer, droppedWidth } = shapeOfferForLegacyClient(checkedOffer, capabilities)
+    const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
+    const fallbackLine =
+      grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
+        ? [contextLine("Grant", legacyFallbackText(rawOffer.action, record.chosen.width), "info")]
+        : []
+    const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
+    const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)
     const nonce = yield* randomBase64Url(challengeNonceLength)
     const model: ApprovalModel = {
       v: renderModelVersion,
@@ -203,16 +342,20 @@ export const approvalModel = <T extends GateTypes>(
       request_id: record.requestId,
       signed: { change: record.intentText, nonce },
       view: gate.module.present.approval(record.intent),
-      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, offer, renderBounds.context - context.length))],
-      grant: offer,
+      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, previewOffer, renderBounds.context - context.length))],
+      grant: withGrantDurations(wireOffer, policy.grantDurations, capabilities),
     }
     yield* checkedModel(model)
     return { model, nonce }
   })
 
-const begin = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
+const begin = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
+  capabilities: ReadonlySet<string>,
+) =>
   Effect.gen(function* () {
-    const { model, nonce } = yield* approvalModel(gate, record, true)
+    const { model, nonce } = yield* approvalModel(gate, record, true, { clientCapabilities: capabilities })
     const ceremonyId = yield* (yield* Ceremonies).begin({
       kind: "approval",
       schema: ApprovalCeremony,
@@ -222,11 +365,18 @@ const begin = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: A
   })
 
 export const approvalBegin = vaultCall(
-  Schema.Struct({ approval_id: Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$/)) }),
-  ({ approval_id }) =>
+  Schema.Struct({
+    approval_id: Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$/)),
+    supports_choice_cap: Schema.optionalKey(Schema.Boolean),
+    client_capabilities: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,64}$/))).check(Schema.isMaxLength(32)),
+    ),
+  }),
+  ({ approval_id, supports_choice_cap, client_capabilities }) =>
     Effect.gen(function* () {
       yield* expireOverdue
-      const begun = yield* findApprovalOn(approval_id, begin)
+      const capabilities = resolveClientCapabilities({ supports_choice_cap, client_capabilities })
+      const begun = yield* findApprovalOn(approval_id, (gate, record) => begin(gate, record, capabilities))
       if (Option.isNone(begun)) return yield* notFound
       return begun.value
     }),
@@ -294,7 +444,7 @@ const finish = <T extends GateTypes>(
     const effectivePolicy = yield* readEffectivePolicy(gate)
     const policy = effectivePolicy.policy
     yield* refuseMovedCredential(gate, record, policy)
-    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(policy, record.intent, input.grant)
+    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(policy, record.intent, input.grant, yield* knownValues(gate, record, policy))
     if (Result.isFailure(checked)) return yield* grantRefused(checked.failure)
     const grantScope = checked.success
     const expectedGrantScopeText = yield* Effect.orDie(Effect.fromResult(canonicalJson(grantScope)))
@@ -396,7 +546,7 @@ const finish = <T extends GateTypes>(
         })
       }
       if (input.grant !== null) {
-        const rechecked = gate.pages.checkedGrant(liveEffective.policy, latest.value.intent, input.grant)
+        const rechecked = gate.pages.checkedGrant(liveEffective.policy, latest.value.intent, input.grant, yield* knownValues(gate, latest.value, liveEffective.policy))
         if (Result.isFailure(rechecked)) {
           return yield* new FenceError({
             status: 409,

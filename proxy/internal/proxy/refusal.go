@@ -17,11 +17,14 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 	"github.com/dsfaccini/scro/proxy/internal/wsframe"
 )
@@ -98,6 +101,8 @@ const (
 	refNotGoogleCredential
 	refGoogleRealRefresh
 	refGoogleQuery
+	refGoogleUnlistedHost
+	refGoogleUnnamedHost
 	refWorkspaceBearer
 	refWorkspacePath
 	refWorkspaceBatch
@@ -108,6 +113,8 @@ const (
 	refWorkspaceMail
 	refWorkspaceRootRefused
 	refNotWorkspaceCredential
+	refSearchConsoleBearer
+	refNotSearchConsoleCredential
 	refAzureBearer
 	refAzureQueryAuth
 	refAzureAuxiliary
@@ -124,6 +131,9 @@ const (
 	refCloudflareHeader
 	refCloudflareR2Key
 	refCloudflareContentEncoding
+	refR2Credential
+	refR2Digest
+	refR2BodyTooLarge
 	refRailwayCredentials
 	refSocketRoute
 	refSocketHost
@@ -139,7 +149,131 @@ const (
 	refE2BSandboxCreate
 	refLifetimeCap
 	refGitHubTokenPermission
+	refGitHubReleaseBody
+	refGitHubReleaseRedirect
 )
+
+// refusalKinds are the kinds telemetry counts refusals by, each on
+// counters.RefusalKinds.
+var refusalKinds = map[refusal]string{
+	refHeaderTooLarge:             "header_too_large",
+	refLengthAndChunked:           "length_and_chunked",
+	refMalformedRequest:           "malformed_request",
+	refMethod:                     "method",
+	refTargetForm:                 "target_form",
+	refHostMismatch:               "host_mismatch",
+	refServerName:                 "server_name",
+	refExpect:                     "expect",
+	refVaultLocked:                "vault_locked",
+	refVaultRestarted:             "vault_restarted",
+	refVaultWindowEnded:           "vault_window_ended",
+	refVaultPersonLocked:          "vault_person_locked",
+	refRestarting:                 "restarting",
+	refTokenInvalid:               "token_unknown",
+	refEphemeralLocked:            "ephemeral_locked",
+	refEphemeralPersonLocked:      "ephemeral_person_locked",
+	refEphemeralEnded:             "ephemeral_ended",
+	refEphemeralRestarting:        "ephemeral_restarting",
+	refNotAllowed:                 "no_rule",
+	refDenyRule:                   "deny_rule",
+	refSeveralCredentials:         "several_credentials",
+	refNoInjection:                "no_injection",
+	refGateNotConfigured:          "gate_not_configured",
+	refDuplicateHeader:            "duplicate_header",
+	refMethodOverride:             "method_override",
+	refTargetNotExact:             "target_not_exact",
+	refMalformedBody:              "malformed_body",
+	refBodyTooLarge:               "body_too_large",
+	refGateUnavailable:            "gate_unavailable",
+	refCredentialUnavailable:      "credential_unavailable",
+	refCredentialChanged:          "credential_changed",
+	refBodyStalled:                "body_stalled",
+	refVaultReopened:              "vault_reopened",
+	refInjectionFailed:            "injection_failed",
+	refUpstreamFailed:             "upstream_failed",
+	refUpstreamEncoding:           "upstream_encoding",
+	refAgentPath:                  "agent_path",
+	refAgentUnavailable:           "agent_unavailable",
+	refAgentEncoding:              "agent_encoding",
+	refNotAWSCredential:           "not_aws_credential",
+	refAWSCredentials:             "aws_credentials",
+	refQueryAuth:                  "query_auth",
+	refAWSChunked:                 "aws_chunked",
+	refContentEncoding:            "content_encoding",
+	refUndeclaredHeader:           "undeclared_header",
+	refReservedBucket:             "reserved_bucket",
+	refQueryString:                "query_string",
+	refNoCanonicalForm:            "no_canonical_form",
+	refMintGuard:                  "mint_guard",
+	refMintGuardTooLarge:          "mint_guard_too_large",
+	refHeaderName:                 "header_name",
+	refRangeOrConditional:         "range_or_conditional",
+	refMintGuardPartial:           "mint_guard_partial",
+	refTokenExpired:               "token_expired",
+	refBlocked:                    "blocked",
+	refBodyBudget:                 "body_budget",
+	refGoogleBearer:               "google_bearer",
+	refGoogleQueryAuth:            "google_query_auth",
+	refGoogleGRPC:                 "google_grpc",
+	refGoogleContentEncoding:      "google_content_encoding",
+	refGoogleEncryptionKey:        "google_encryption_key",
+	refGoogleToken:                "google_token",
+	refGoogleRootRefused:          "google_root_refused",
+	refGoogleExchange:             "google_exchange",
+	refNotGoogleCredential:        "not_google_credential",
+	refGoogleRealRefresh:          "google_real_refresh",
+	refGoogleQuery:                "google_query",
+	refGoogleUnlistedHost:         "google_unlisted_host",
+	refGoogleUnnamedHost:          "google_unnamed_host",
+	refWorkspaceBearer:            "workspace_bearer",
+	refWorkspacePath:              "workspace_path",
+	refWorkspaceBatch:             "workspace_batch",
+	refWorkspaceLegacyToken:       "workspace_legacy_token",
+	refWorkspaceDriveV2:           "workspace_drive_v2",
+	refWorkspaceResumableMail:     "workspace_resumable_mail",
+	refWorkspaceBodyTooLarge:      "workspace_body_too_large",
+	refWorkspaceMail:              "workspace_mail",
+	refWorkspaceRootRefused:       "workspace_root_refused",
+	refNotWorkspaceCredential:     "not_workspace_credential",
+	refSearchConsoleBearer:        "search_console_bearer",
+	refNotSearchConsoleCredential: "not_search_console_credential",
+	refAzureBearer:                "azure_bearer",
+	refAzureQueryAuth:             "azure_query_auth",
+	refAzureAuxiliary:             "azure_auxiliary",
+	refAzureContentEncoding:       "azure_content_encoding",
+	refAzureQuery:                 "azure_query",
+	refAzureToken:                 "azure_token",
+	refAzureScope:                 "azure_scope",
+	refAzureRealSecret:            "azure_real_secret",
+	refAzureRootRefused:           "azure_root_refused",
+	refAzureExchange:              "azure_exchange",
+	refNotAzureCredential:         "not_azure_credential",
+	refAzureUnnamedVault:          "azure_unnamed_vault",
+	refAzureMintGuard:             "azure_mint_guard",
+	refCloudflareHeader:           "cloudflare_header",
+	refCloudflareR2Key:            "cloudflare_r2_key",
+	refR2Credential:               "cloudflare_r2_credential",
+	refR2Digest:                   "cloudflare_r2_digest",
+	refR2BodyTooLarge:             "cloudflare_r2_body_too_large",
+	refCloudflareContentEncoding:  "cloudflare_content_encoding",
+	refRailwayCredentials:         "railway_credentials",
+	refSocketRoute:                "socket_route",
+	refSocketHost:                 "socket_host",
+	refSocketGated:                "socket_gated",
+	refSocketAsk:                  "socket_ask",
+	refSocketMalformed:            "socket_malformed",
+	refSocketKeyPosition:          "socket_key_position",
+	refSocketBadAnswer:            "socket_bad_answer",
+	refSocketTokenLimit:           "socket_limit",
+	refSocketProcessLimit:         "socket_limit",
+	refSocketChanged:              "socket_changed",
+	refSIPCall:                    "sip_call",
+	refE2BSandboxCreate:           "e2b_sandbox_create",
+	refLifetimeCap:                "lifetime_cap",
+	refGitHubTokenPermission:      "github_token_permission",
+	refGitHubReleaseBody:          "github_release_body",
+	refGitHubReleaseRedirect:      "github_release_redirect",
+}
 
 // refusalSpec is a refusal's status and its fixed reason for the agent:
 // "<reason>; <what to do>". {route} becomes the request's method and path
@@ -155,100 +289,107 @@ type refusalSpec struct {
 // a body, a secret or a token (refGitHubTokenPermission carries only validated
 // name=level pairs parsed from X-Accepted-GitHub-Permissions).
 var refusals = map[refusal]refusalSpec{
-	refHeaderTooLarge:            {http.StatusRequestHeaderFieldsTooLarge, "request header too large; send fewer or shorter headers", "deny"},
-	refLengthAndChunked:          {http.StatusBadRequest, "request has both Content-Length and Transfer-Encoding; send one of them", "deny"},
-	refMalformedRequest:          {http.StatusBadRequest, "malformed HTTP request; check the client", "deny"},
-	refMethod:                    {http.StatusBadRequest, "method must be one of GET HEAD POST PUT PATCH DELETE OPTIONS in uppercase; resend with one of them", "deny"},
-	refTargetForm:                {http.StatusBadRequest, "absolute-form and asterisk request targets are refused; send an origin-form path", "deny"},
-	refHostMismatch:              {http.StatusMisdirectedRequest, "Host header differs from the CONNECT host; open a connection to the host you address", "deny"},
-	refServerName:                {http.StatusMisdirectedRequest, "the connection was opened to another name or address than its TLS server name; open a connection to the server name itself", "deny"},
-	refExpect:                    {http.StatusExpectationFailed, "only Expect: 100-continue is supported; drop the Expect header", "deny"},
-	refVaultLocked:               {http.StatusServiceUnavailable, "vault locked; ask the person to open an unlock window on the vault page", "deny"},
-	refVaultRestarted:            {http.StatusServiceUnavailable, "vault locked: scro restarted, which locks the vault, and the person was told; run scro vault wait, which returns once it is unlocked, then send the same request again", "deny"},
-	refVaultWindowEnded:          {http.StatusServiceUnavailable, "vault locked: its unlock window ended, and the person was told; run scro vault wait, which returns once it is unlocked, then send the same request again", "deny"},
-	refVaultPersonLocked:         {http.StatusServiceUnavailable, "vault locked: the person locked the vault; stop work through scro and tell the person", "deny"},
-	refRestarting:                {http.StatusServiceUnavailable, "the proxy process is restarting and sent nothing upstream; run scro vault wait, then send the same request again; a request that asked the person joins its approval", "error"},
-	refTokenInvalid:              {http.StatusForbidden, "machine token expired or revoked; ask the person to renew it or mint a new one", "deny"},
-	refTokenExpired:              {http.StatusForbidden, "machine token expired at {expires_at}; ask the person to renew it on the vault page", "deny"},
-	refBlocked:                   {http.StatusForbidden, "the person blocked your requests until {until}; stop work through scro and tell the person", "deny"},
-	refEphemeralLocked:           {http.StatusServiceUnavailable, "vault locked, which ended this ephemeral token; ask the person to unlock the vault, then exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT) and send the same request again with the new token", "deny"},
-	refEphemeralPersonLocked:     {http.StatusServiceUnavailable, "vault locked: the person locked the vault, which ended this ephemeral token; stop work through scro and tell the person; once they unlock the vault, exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT) for a new token", "deny"},
-	refEphemeralEnded:            {http.StatusForbidden, "this ephemeral token has ended; exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT), then send the same request again with the new token", "deny"},
-	refEphemeralRestarting:       {http.StatusServiceUnavailable, "the proxy process is restarting, which ends every ephemeral token, and sent nothing upstream; exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT), which refuses while the vault is locked, then send the same request again with the new token", "error"},
-	refNotAllowed:                {http.StatusForbidden, "no credential allows {route}: no allow rule matches; ask the person whether the token should reach this route", "deny"},
-	refDenyRule:                  {http.StatusForbidden, "no credential allows {route}: a deny rule matches; this route is not available through the proxy process", "deny"},
-	refSeveralCredentials:        {http.StatusForbidden, "several credentials match {route} and they are not one credential group, and the request does not carry exactly one of their placeholders; ask the person to check the placeholders on the machine or narrow the token's credentials", "deny"},
-	refNoInjection:               {http.StatusForbidden, "the matching credential has no injection for this host; ask the person to fix the credential", "deny"},
-	refGateNotConfigured:         {http.StatusServiceUnavailable, "the credential carries a gate and the proxy process has no gate process configured; ask the person to check the proxy process's configuration", "deny"},
-	refDuplicateHeader:           {http.StatusBadRequest, "a forwarded or declared header appears more than once; send it once", "deny"},
-	refMethodOverride:            {http.StatusBadRequest, "method override headers are refused; send the method you mean without X-HTTP-Method-Override, X-HTTP-Method or X-Method-Override", "deny"},
-	refTargetNotExact:            {http.StatusBadRequest, "request target cannot be reproduced exactly; send a normalized path", "deny"},
-	refMalformedBody:             {http.StatusBadRequest, "malformed request body; check the client", "deny"},
-	refBodyTooLarge:              {http.StatusRequestEntityTooLarge, "request body over the proxy process's limit; send a smaller body", "deny"},
-	refGateUnavailable:           {http.StatusServiceUnavailable, "the gate process did not answer or its answer was invalid; try again later", "error"},
-	refBodyBudget:                {http.StatusServiceUnavailable, "the proxy process holds as many request bodies as it may at once; send the request again in a minute", "error"},
-	refCredentialUnavailable:     {http.StatusServiceUnavailable, "credential unavailable: its record does not verify; ask the person to check the proxy process", "deny"},
-	refCredentialChanged:         {http.StatusConflict, "the credential or its rules changed while this request waited; send the same request again", "deny"},
-	refVaultReopened:             {http.StatusServiceUnavailable, "the window closed while this request waited; send the same request again", "deny"},
-	refBodyStalled:               {http.StatusRequestTimeout, "the request body stopped arriving; send the same request again", "deny"},
-	refInjectionFailed:           {http.StatusServiceUnavailable, "the credential could not be attached; ask the person to check the credential", "deny"},
-	refUpstreamFailed:            {http.StatusBadGateway, "the upstream request failed; try again later", "error"},
-	refUpstreamEncoding:          {http.StatusBadGateway, "the upstream response has a content encoding the proxy process cannot scrub; retry without a Range header", "deny"},
-	refAgentPath:                 {http.StatusForbidden, "the agent host serves only /v1/agent/ and /v1/intake/ paths; use one of them", "deny"},
-	refAgentUnavailable:          {http.StatusBadGateway, "the gate process did not answer; try again later", "error"},
-	refAgentEncoding:             {http.StatusBadGateway, "the gate process's response has a content encoding the proxy process cannot scrub; try again later", "deny"},
-	refNotAWSCredential:          {http.StatusForbidden, "the matching credential does not fit this host: a host of the sigv4 host table takes only a credential with the gate aws and sigv4 injections, and such a credential signs only there; ask the person to store the credential again", "deny"},
-	refAWSCredentials:            {http.StatusForbidden, "set AWS_ACCESS_KEY_ID to a unique placeholder for an AWS credential allowed to make this request. Run scro key list to see your placeholder names", "deny"},
-	refQueryAuth:                 {http.StatusForbidden, "the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it", "deny"},
-	refAWSChunked:                {http.StatusBadRequest, "the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm", "deny"},
-	refContentEncoding:           {http.StatusBadRequest, "this AWS host takes no request Content-Encoding; send the body unencoded", "deny"},
-	refUndeclaredHeader:          {http.StatusBadRequest, "the request carries an x-amz-* or x-amzn-bedrock-* header the AWS gate does not declare; send the request without it", "deny"},
-	refReservedBucket:            {http.StatusBadRequest, "the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name", "deny"},
-	refQueryString:               {http.StatusBadRequest, "this AWS host takes no query string, not even a bare ?; send every parameter in the body", "deny"},
-	refNoCanonicalForm:           {http.StatusBadRequest, "the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form", "deny"},
-	refMintGuard:                 {http.StatusForbidden, "the response carried a new credential; the proxy process withheld it", "deny"},
-	refMintGuardTooLarge:         {http.StatusBadGateway, "the response is over the " + strconv.Itoa(MintGuardMaxBytes>>20) + " MiB the proxy process reads to check it for a new credential; ask for fewer results per call", "deny"},
-	refHeaderName:                {http.StatusBadRequest, "a header the proxy process would forward has a name that is not an HTTP token, such as one with a space before the colon; send the name without it", "deny"},
-	refRangeOrConditional:        {http.StatusBadRequest, "the IAM, STS and SSM hosts take no Range, If-Range, If-Match, If-None-Match, If-Modified-Since or If-Unmodified-Since header, since the proxy process checks only a whole answer there for a new credential; send the request without it", "deny"},
-	refMintGuardPartial:          {http.StatusForbidden, "the response was partial (status 206 or a Content-Range header), which the proxy process cannot check for a new credential; the proxy process withheld it", "deny"},
-	refGoogleBearer:              {http.StatusUnauthorized, "this Google API host takes only a scro placeholder as the bearer token; run scro setup gcloud, so clients send the placeholder from the ADC file or gcloud's access token file", "deny"},
-	refGoogleQueryAuth:           {http.StatusForbidden, "the URL carries a credential or an upload session in its query (access_token, key, oauth_token or upload_id); send the request without it, and the proxy process attaches the credential", "deny"},
-	refGoogleGRPC:                {http.StatusBadRequest, "the proxy process reads only REST on Google APIs, not gRPC or protobuf; switch the client to its REST transport", "deny"},
-	refGoogleContentEncoding:     {http.StatusBadRequest, "Google API hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
-	refGoogleEncryptionKey:       {http.StatusBadRequest, "the request carries a customer-supplied encryption key header (x-goog-encryption-* or x-goog-copy-source-encryption-*), a secret the proxy process never forwards; use an object without a customer-supplied key", "deny"},
-	refGoogleToken:               {http.StatusForbidden, "the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); for Google Cloud run scro setup gcloud, and for Google Workspace run scro setup google-workspace", "deny"},
-	refGoogleRootRefused:         {http.StatusForbidden, "Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root", "deny"},
-	refGoogleExchange:            {http.StatusBadGateway, "the proxy process could not get a Google access token; try again in a minute", "error"},
-	refNotGoogleCredential:       {http.StatusForbidden, "the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again", "deny"},
-	refGoogleRealRefresh:         {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and for Google Cloud run scro setup gcloud, for Google Workspace scro setup google-workspace", "deny"},
-	refGoogleQuery:               {http.StatusBadRequest, "Google API hosts take through the proxy process no system parameter but $alt, alt at most once, and no ';' in the query; send the plain parameter instead", "deny"},
-	refWorkspaceBearer:           {http.StatusUnauthorized, "this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes", "deny"},
-	refWorkspacePath:             {http.StatusForbidden, "a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs", "deny"},
-	refWorkspaceBatch:            {http.StatusBadRequest, "Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own", "deny"},
-	refWorkspaceLegacyToken:      {http.StatusBadRequest, "this is an older Google token URL, which the proxy process does not answer; refresh the placeholder at https://oauth2.googleapis.com/token", "deny"},
-	refWorkspaceDriveV2:          {http.StatusBadRequest, "the proxy process passes Drive API v3 only; send the request to /drive/v3/ instead of /drive/v2/", "deny"},
-	refWorkspaceResumableMail:    {http.StatusBadRequest, "a resumable Gmail upload sends its message after the request that is decided; send the message with uploadType=media or uploadType=multipart, or base64url-encoded in raw", "deny"},
-	refWorkspaceBodyTooLarge:     {http.StatusRequestEntityTooLarge, "the request body is over the proxy process's limit; upload a large Drive file with uploadType=resumable in smaller chunks, and link a large file in a message instead of attaching it", "deny"},
-	refWorkspaceMail:             {http.StatusBadRequest, "the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what}", "deny"},
-	refWorkspaceRootRefused:      {http.StatusForbidden, "Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE", "deny"},
-	refNotWorkspaceCredential:    {http.StatusForbidden, "the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again", "deny"},
-	refAzureBearer:               {http.StatusForbidden, "this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself", "deny"},
-	refAzureQueryAuth:            {http.StatusForbidden, "the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential", "deny"},
-	refAzureAuxiliary:            {http.StatusBadRequest, "the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time", "deny"},
-	refAzureContentEncoding:      {http.StatusBadRequest, "Azure hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
-	refAzureQuery:                {http.StatusBadRequest, "Azure hosts take through the proxy process api-version at most once and no ';' in the query; send the request in that form", "deny"},
-	refAzureToken:                {http.StatusForbidden, "the proxy process answers at login.microsoftonline.com only a service principal login (grant_type client_credentials) whose client secret is this machine's scro placeholder; run scro setup azure, and do not run az login yourself", "deny"},
-	refAzureScope:                {http.StatusBadRequest, "scro gives an Azure token only for Resource Manager and Key Vault; do not run az login, which cannot add another scope. Microsoft Graph commands such as az ad do not work through scro: name a principal by its object id, as in az role assignment create --assignee-object-id ID --assignee-principal-type ServicePrincipal", "deny"},
-	refAzureRealSecret:           {http.StatusBadRequest, "the token request carries an Azure client secret that is not a scro placeholder, so a real client secret is on this machine; tell the person where it is, never its value, and run scro setup azure", "deny"},
-	refAzureRootRefused:          {http.StatusForbidden, "Entra refused the stored client secret or certificate of {credential}: it may be expired or removed; ask the person to make a new one and run scro key replace {credential}", "deny"},
-	refAzureExchange:             {http.StatusBadGateway, "the proxy process could not get an Azure access token; try again in a minute", "error"},
-	refNotAzureCredential:        {http.StatusForbidden, "the matching credential does not fit this host: a host of the Azure host table takes only a credential with the gate azure and azure_oauth injections; ask the person to store the credential again", "deny"},
-	refAzureUnnamedVault:         {http.StatusForbidden, "the credential {credential} does not name the Key Vault {vault}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {vault}.vault.azure.net/** and, under How the secret is sent, {vault}.vault.azure.net azure_oauth", "deny"},
-	refAzureMintGuard:            {http.StatusForbidden, "the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own operation that returns it, such as list keys, which asks the person", "deny"},
-	refCloudflareHeader:          {http.StatusBadRequest, "the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it", "deny"},
-	refCloudflareR2Key:           {http.StatusBadRequest, "the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process", "deny"},
-	refCloudflareContentEncoding: {http.StatusBadRequest, "api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded", "deny"},
-	refRailwayCredentials:        {http.StatusForbidden, "several Railway credentials match {route}, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names", "deny"},
+	refHeaderTooLarge:             {http.StatusRequestHeaderFieldsTooLarge, "request header too large; send fewer or shorter headers", "deny"},
+	refLengthAndChunked:           {http.StatusBadRequest, "request has both Content-Length and Transfer-Encoding; send one of them", "deny"},
+	refMalformedRequest:           {http.StatusBadRequest, "malformed HTTP request; check the client", "deny"},
+	refMethod:                     {http.StatusBadRequest, "method must be one of GET HEAD POST PUT PATCH DELETE OPTIONS in uppercase; resend with one of them", "deny"},
+	refTargetForm:                 {http.StatusBadRequest, "absolute-form and asterisk request targets are refused; send an origin-form path", "deny"},
+	refHostMismatch:               {http.StatusMisdirectedRequest, "Host header differs from the CONNECT host; open a connection to the host you address", "deny"},
+	refServerName:                 {http.StatusMisdirectedRequest, "the connection was opened to another name or address than its TLS server name; open a connection to the server name itself", "deny"},
+	refExpect:                     {http.StatusExpectationFailed, "only Expect: 100-continue is supported; drop the Expect header", "deny"},
+	refVaultLocked:                {http.StatusServiceUnavailable, "vault locked; ask the person to open an unlock window on the vault page", "deny"},
+	refVaultRestarted:             {http.StatusServiceUnavailable, "vault locked: scro restarted, which locks the vault, and the person was told; run scro vault wait, which returns once it is unlocked, then send the same request again", "deny"},
+	refVaultWindowEnded:           {http.StatusServiceUnavailable, "vault locked: its unlock window ended, and the person was told; run scro vault wait, which returns once it is unlocked, then send the same request again", "deny"},
+	refVaultPersonLocked:          {http.StatusServiceUnavailable, "vault locked: the person locked the vault; stop work through scro and tell the person", "deny"},
+	refRestarting:                 {http.StatusServiceUnavailable, "the proxy process is restarting and sent nothing upstream; run scro vault wait, then send the same request again; a request that asked the person joins its approval", "error"},
+	refTokenInvalid:               {http.StatusForbidden, "machine token expired or revoked; ask the person to renew it or mint a new one", "deny"},
+	refTokenExpired:               {http.StatusForbidden, "machine token expired at {expires_at}; ask the person to renew it on the vault page", "deny"},
+	refBlocked:                    {http.StatusForbidden, "the person blocked your requests until {until}; stop work through scro and tell the person", "deny"},
+	refEphemeralLocked:            {http.StatusServiceUnavailable, "vault locked, which ended this ephemeral token; ask the person to unlock the vault, then exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT) and send the same request again with the new token", "deny"},
+	refEphemeralPersonLocked:      {http.StatusServiceUnavailable, "vault locked: the person locked the vault, which ended this ephemeral token; stop work through scro and tell the person; once they unlock the vault, exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT) for a new token", "deny"},
+	refEphemeralEnded:             {http.StatusForbidden, "this ephemeral token has ended; exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT), then send the same request again with the new token", "deny"},
+	refEphemeralRestarting:        {http.StatusServiceUnavailable, "the proxy process is restarting, which ends every ephemeral token, and sent nothing upstream; exchange a new JWT at POST /v1/oidc/exchange (proxy password oidc:JWT), which refuses while the vault is locked, then send the same request again with the new token", "error"},
+	refNotAllowed:                 {http.StatusForbidden, "no credential allows {route}: no allow rule matches; ask the person whether the token should reach this route", "deny"},
+	refDenyRule:                   {http.StatusForbidden, "no credential allows {route}: a deny rule matches; this route is not available through the proxy process", "deny"},
+	refSeveralCredentials:         {http.StatusForbidden, "several credentials match {route} and they are not one credential group, and the request does not carry exactly one of their placeholders; ask the person to check the placeholders on the machine or narrow the token's credentials", "deny"},
+	refNoInjection:                {http.StatusForbidden, "the matching credential has no injection for this host; ask the person to fix the credential", "deny"},
+	refGateNotConfigured:          {http.StatusServiceUnavailable, "the credential carries a gate and the proxy process has no gate process configured; ask the person to check the proxy process's configuration", "deny"},
+	refDuplicateHeader:            {http.StatusBadRequest, "a forwarded or declared header appears more than once; send it once", "deny"},
+	refMethodOverride:             {http.StatusBadRequest, "method override headers are refused; send the method you mean without X-HTTP-Method-Override, X-HTTP-Method or X-Method-Override", "deny"},
+	refTargetNotExact:             {http.StatusBadRequest, "request target cannot be reproduced exactly; send a normalized path", "deny"},
+	refMalformedBody:              {http.StatusBadRequest, "malformed request body; check the client", "deny"},
+	refBodyTooLarge:               {http.StatusRequestEntityTooLarge, "request body over the proxy process's limit; send a smaller body", "deny"},
+	refGateUnavailable:            {http.StatusServiceUnavailable, "the gate process did not answer or its answer was invalid; try again later", "error"},
+	refBodyBudget:                 {http.StatusServiceUnavailable, "the proxy process holds as many request bodies as it may at once; send the request again in a minute", "error"},
+	refCredentialUnavailable:      {http.StatusServiceUnavailable, "credential unavailable: its record does not verify; ask the person to check the proxy process", "deny"},
+	refCredentialChanged:          {http.StatusConflict, "the credential or its rules changed while this request waited; send the same request again", "deny"},
+	refVaultReopened:              {http.StatusServiceUnavailable, "the window closed while this request waited; send the same request again", "deny"},
+	refBodyStalled:                {http.StatusRequestTimeout, "the request body stopped arriving; send the same request again", "deny"},
+	refInjectionFailed:            {http.StatusServiceUnavailable, "the credential could not be attached; ask the person to check the credential", "deny"},
+	refUpstreamFailed:             {http.StatusBadGateway, "the upstream request failed; try again later", "error"},
+	refUpstreamEncoding:           {http.StatusBadGateway, "the upstream response has a content encoding the proxy process cannot scrub; retry without a Range header", "deny"},
+	refAgentPath:                  {http.StatusForbidden, "the agent host serves only /v1/agent/ and /v1/intake/ paths; use one of them", "deny"},
+	refAgentUnavailable:           {http.StatusBadGateway, "the gate process did not answer; try again later", "error"},
+	refAgentEncoding:              {http.StatusBadGateway, "the gate process's response has a content encoding the proxy process cannot scrub; try again later", "deny"},
+	refNotAWSCredential:           {http.StatusForbidden, "the matching credential does not fit this host: a host of the sigv4 host table takes only a credential with the gate aws and sigv4 injections, and such a credential signs only there; ask the person to store the credential again", "deny"},
+	refAWSCredentials:             {http.StatusForbidden, "set AWS_ACCESS_KEY_ID to a unique placeholder for an AWS credential allowed to make this request. Run scro key list to see your placeholder names", "deny"},
+	refQueryAuth:                  {http.StatusForbidden, "the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it", "deny"},
+	refAWSChunked:                 {http.StatusBadRequest, "the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm", "deny"},
+	refContentEncoding:            {http.StatusBadRequest, "this AWS host takes no request Content-Encoding; send the body unencoded", "deny"},
+	refUndeclaredHeader:           {http.StatusBadRequest, "the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it", "deny"},
+	refReservedBucket:             {http.StatusBadRequest, "the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name", "deny"},
+	refQueryString:                {http.StatusBadRequest, "this AWS host takes no query string, not even a bare ?; send every parameter in the body", "deny"},
+	refNoCanonicalForm:            {http.StatusBadRequest, "the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form", "deny"},
+	refMintGuard:                  {http.StatusForbidden, "the response carried a new credential; the proxy process withheld it", "deny"},
+	refMintGuardTooLarge:          {http.StatusBadGateway, "the response is over the " + strconv.Itoa(MintGuardMaxBytes>>20) + " MiB the proxy process reads to check it for a new credential; ask for fewer results per call", "deny"},
+	refHeaderName:                 {http.StatusBadRequest, "a header the proxy process would forward has a name that is not an HTTP token, such as one with a space before the colon; send the name without it", "deny"},
+	refRangeOrConditional:         {http.StatusBadRequest, "the IAM, STS and SSM hosts take no Range, If-Range, If-Match, If-None-Match, If-Modified-Since or If-Unmodified-Since header, since the proxy process checks only a whole answer there for a new credential; send the request without it", "deny"},
+	refMintGuardPartial:           {http.StatusForbidden, "the response was partial (status 206 or a Content-Range header), which the proxy process cannot check for a new credential; the proxy process withheld it", "deny"},
+	refGoogleBearer:               {http.StatusUnauthorized, "this Google API host takes only a scro placeholder as the bearer token; run scro setup gcloud, so clients send the placeholder from the ADC file or gcloud's access token file", "deny"},
+	refGoogleQueryAuth:            {http.StatusForbidden, "the URL carries a credential or an upload session in its query (access_token, key, oauth_token or upload_id); send the request without it, and the proxy process attaches the credential", "deny"},
+	refGoogleGRPC:                 {http.StatusBadRequest, "the proxy process reads only REST on Google APIs, not gRPC or protobuf; switch the client to its REST transport", "deny"},
+	refGoogleContentEncoding:      {http.StatusBadRequest, "Google API hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
+	refGoogleEncryptionKey:        {http.StatusBadRequest, "the request carries a customer-supplied encryption key header (x-goog-encryption-* or x-goog-copy-source-encryption-*), a secret the proxy process never forwards; use an object without a customer-supplied key", "deny"},
+	refGoogleToken:                {http.StatusForbidden, "the proxy process answers only the refresh of a scro placeholder at oauth2.googleapis.com (POST /token, grant_type refresh_token); for Google Cloud run scro setup gcloud, and for Google Workspace run scro setup google-workspace", "deny"},
+	refGoogleRootRefused:          {http.StatusForbidden, "Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root", "deny"},
+	refGoogleExchange:             {http.StatusBadGateway, "the proxy process could not get a Google access token; try again in a minute", "error"},
+	refNotGoogleCredential:        {http.StatusForbidden, "the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again", "deny"},
+	refGoogleRealRefresh:          {http.StatusBadRequest, "the token request refreshes a Google credential that is not a scro placeholder, so a real Google credential is on this machine; tell the person where it is, never its value, and for Google Cloud run scro setup gcloud, for Google Workspace scro setup google-workspace", "deny"},
+	refGoogleQuery:                {http.StatusBadRequest, "Google API hosts take through the proxy process no system parameter but $alt, alt at most once, and no ';' in the query; send the plain parameter instead", "deny"},
+	refGoogleUnlistedHost:         {http.StatusForbidden, "{host} is not in scro's Google Cloud host table, so scro cannot attach a Google Cloud credential there; hand this step to the person", "deny"},
+	refGoogleUnnamedHost:          {http.StatusForbidden, "the credential {credential} does not name {host}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {host}/** and, under How the secret is sent, {host} google_oauth", "deny"},
+	refWorkspaceBearer:            {http.StatusUnauthorized, "this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes", "deny"},
+	refWorkspacePath:              {http.StatusForbidden, "a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs", "deny"},
+	refWorkspaceBatch:             {http.StatusBadRequest, "Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own", "deny"},
+	refWorkspaceLegacyToken:       {http.StatusBadRequest, "this is an older Google token URL, which the proxy process does not answer; refresh the placeholder at https://oauth2.googleapis.com/token", "deny"},
+	refWorkspaceDriveV2:           {http.StatusBadRequest, "the proxy process passes Drive API v3 only; send the request to /drive/v3/ instead of /drive/v2/", "deny"},
+	refWorkspaceResumableMail:     {http.StatusBadRequest, "a resumable Gmail upload sends its message after the request that is decided; send the message with uploadType=media or uploadType=multipart, or base64url-encoded in raw", "deny"},
+	refWorkspaceBodyTooLarge:      {http.StatusRequestEntityTooLarge, "the request body is over the proxy process's limit; upload a large Drive file with uploadType=resumable in smaller chunks, and link a large file in a message instead of attaching it", "deny"},
+	refWorkspaceMail:              {http.StatusBadRequest, "the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what}", "deny"},
+	refWorkspaceRootRefused:       {http.StatusForbidden, "Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE", "deny"},
+	refNotWorkspaceCredential:     {http.StatusForbidden, "the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again", "deny"},
+	refSearchConsoleBearer:        {http.StatusUnauthorized, "this Google Search Console host takes only the placeholder of a google-search-console credential this token may use, as the bearer token; send the value of GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN", "deny"},
+	refNotSearchConsoleCredential: {http.StatusForbidden, "the matching credential does not fit this host: searchconsole.googleapis.com takes only an ungated google-search-console credential with google_oauth injections; ask the person to add the preset google-search-console", "deny"},
+	refAzureBearer:                {http.StatusForbidden, "this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself", "deny"},
+	refAzureQueryAuth:             {http.StatusForbidden, "the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential", "deny"},
+	refAzureAuxiliary:             {http.StatusBadRequest, "the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time", "deny"},
+	refAzureContentEncoding:       {http.StatusBadRequest, "Azure hosts take no request Content-Encoding through the proxy process; send the body unencoded", "deny"},
+	refAzureQuery:                 {http.StatusBadRequest, "Azure hosts take through the proxy process api-version at most once and no ';' in the query; send the request in that form", "deny"},
+	refAzureToken:                 {http.StatusForbidden, "the proxy process answers at login.microsoftonline.com only a service principal login (grant_type client_credentials) whose client secret is this machine's scro placeholder; run scro setup azure, and do not run az login yourself", "deny"},
+	refAzureScope:                 {http.StatusBadRequest, "scro gives an Azure token only for Resource Manager and Key Vault; do not run az login, which cannot add another scope. Microsoft Graph commands such as az ad do not work through scro: name a principal by its object id, as in az role assignment create --assignee-object-id ID --assignee-principal-type ServicePrincipal", "deny"},
+	refAzureRealSecret:            {http.StatusBadRequest, "the token request carries an Azure client secret that is not a scro placeholder, so a real client secret is on this machine; tell the person where it is, never its value, and run scro setup azure", "deny"},
+	refAzureRootRefused:           {http.StatusForbidden, "Entra refused the stored client secret or certificate of {credential}: it may be expired or removed; ask the person to make a new one and run scro key replace {credential}", "deny"},
+	refAzureExchange:              {http.StatusBadGateway, "the proxy process could not get an Azure access token; try again in a minute", "error"},
+	refNotAzureCredential:         {http.StatusForbidden, "the matching credential does not fit this host: a host of the Azure host table takes only a credential with the gate azure and azure_oauth injections; ask the person to store the credential again", "deny"},
+	refAzureUnnamedVault:          {http.StatusForbidden, "the credential {credential} does not name the Key Vault {vault}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {vault}.vault.azure.net/** and, under How the secret is sent, {vault}.vault.azure.net azure_oauth", "deny"},
+	refAzureMintGuard:             {http.StatusForbidden, "the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own operation that returns it, such as list keys, which asks the person", "deny"},
+	refCloudflareHeader:           {http.StatusBadRequest, "the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it", "deny"},
+	refCloudflareR2Key:            {http.StatusBadRequest, "the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process", "deny"},
+	refCloudflareContentEncoding:  {http.StatusBadRequest, "api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded", "deny"},
+	refR2Credential:               {http.StatusForbidden, "the matching credential does not fit this host: an R2 S3 host takes only a credential with the gate cloudflare and sigv4 injections; ask the person to add the preset cloudflare-r2", "deny"},
+	refR2Digest:                   {http.StatusBadRequest, "the body does not match the SHA-256 the request declares, so the proxy process ended the upload before R2 had all of it; send the part again with the SHA-256 of its bytes", "deny"},
+	refR2BodyTooLarge:             {http.StatusRequestEntityTooLarge, "a body over the proxy process's limit goes to R2 only with a Content-Length and its SHA-256 in x-amz-content-sha256; set payload_signing_enabled = true under s3 in the AWS config, or upload in smaller parts", "deny"},
+	refRailwayCredentials:         {http.StatusForbidden, "several Railway credentials match {route}, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names", "deny"},
 	// The WebSocket handshake's refusals (docs/design/websocket.md §7). 429,
 	// not 503, over a limit: the websockets library retries a 5xx.
 	refSocketRoute:        {http.StatusForbidden, "no rule allows a WebSocket on {route}; ask the person whether the token should open WebSockets on this route", "deny"},
@@ -273,6 +414,9 @@ var refusals = map[refusal]refusalSpec{
 	// GitHub returned 403 with X-Accepted-GitHub-Permissions for a vaulted
 	// token missing the endpoint's permission (or repository access).
 	refGitHubTokenPermission: {http.StatusForbidden, "GitHub refused the vaulted token {credential} on {route} (needs {permissions}); ask the person to add that permission to the token at " + presets.GitHubTokenEditPage() + " (and check repository access), then send the request again", "allow"},
+	// Anonymous public GitHub release asset download checks.
+	refGitHubReleaseBody:     {http.StatusBadRequest, "anonymous GitHub release asset download must not carry a request body; send GET without a body", "deny"},
+	refGitHubReleaseRedirect: {http.StatusForbidden, "anonymous GitHub release asset download requires an HTTPS 302 or 307 redirect to " + presets.ReleaseAssetsHost + "; check that the repository, release tag and asset are public, or use the GitHub API for private releases", "deny"},
 }
 
 // lifetimeCapReasons is the lifetime cap refusal's reason for each other way
@@ -512,6 +656,12 @@ func fillTime(reason string, at time.Time) string {
 	return strings.NewReplacer("{expires_at}", at.UTC().Format(expiryLayout), "{until}", until.UTC().Format(expiryLayout)).Replace(reason)
 }
 
+// writeRefusal counts kind and writes it.
+func (p *Proxy) writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string, s *session) {
+	p.cfg.Counters.Refusal(refusalKinds[kind])
+	writeRefusal(bw, req, kind, msg, s)
+}
+
 // writeRefusal writes kind as JSON, {"message": …} with its status, or, for a
 // POST to /graphql, status 200 with {"errors": [{"message": …}]} so gh shows
 // it (D115, as D111 for a gate's deny). A git smart HTTP route gets
@@ -526,7 +676,8 @@ func fillTime(reason string, at time.Time) string {
 // azure.CodeDenied, and on Entra's token host OAuth's error shape.
 // On api.cloudflare.com it takes Cloudflare's v4 error envelope with the
 // code cloudflare.CodeDenied, which Wrangler and cf print
-// (docs/design/cloudflare.md §7.4). On backboard.railway.com it takes, on
+// (docs/design/cloudflare.md §7.4), and on an R2 S3 host S3's error shape.
+// On backboard.railway.com it takes, on
 // railway up's upload, status 400 and {"message": …}, the one refusal there
 // whose message the Railway CLI prints, and on any other route GraphQL's
 // error envelope with the code railway.CodeDenied and the refusal's status
@@ -536,7 +687,10 @@ func fillTime(reason string, at time.Time) string {
 // or the registry's error envelope with the refusal's status
 // (docs/design/fly.md §5.3). On a host of the gate slack it takes the Web
 // API's error shape, with status 200 on slack.com and the refusal's status on
-// files.slack.com (slack.RefusalBody). s is the connection the request came on.
+// files.slack.com (slack.RefusalBody). On api.polar.sh it takes Polar's error
+// shape with the refusal's status (polar.RefusalBody). On a host of the gate ssbroker it
+// takes the broker's error shape (ssbroker.RefusalBody). On
+// registry.npmjs.org it adds the member npm prints (npm.RefusalBody). s is the connection the request came on.
 func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string, s *session) error {
 	status := refusals[kind].status
 	if s.fly {
@@ -551,8 +705,19 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 		code, body := hetzner.RefusalBody(status, msg)
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
+	if s.ssbroker {
+		code, body := ssbroker.RefusalBody(status, msg)
+		return writeSimple(bw, req, code, "application/json", body, true)
+	}
 	if s.slack {
 		code, body := slack.RefusalBody(s.name, status, msg)
+		return writeSimple(bw, req, code, "application/json", body, true)
+	}
+	if s.polar {
+		if kind == refUpstreamFailed && req != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
+			status, msg = polar.LostStatus, polar.LostAnswer(pathOnly(req.RequestURI))
+		}
+		code, body := polar.RefusalBody(status, msg)
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
 	if s.mcp {
@@ -568,10 +733,17 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	if s.cloudflare {
 		return writeSimple(bw, req, status, "application/json", cloudflare.ErrorBody(cloudflare.CodeDenied, msg, ""), true)
 	}
+	if s.r2 != nil {
+		contentType, body := awsErrorBody(*s.r2, status, msg)
+		return writeSimple(bw, req, status, contentType, body, true)
+	}
+	if s.npm {
+		return writeSimple(bw, req, status, "application/json", npm.RefusalBody(msg), true)
+	}
 	if s.googleToken {
 		return writeSimple(bw, req, status, "application/json", gcp.OAuthError(status, msg), true)
 	}
-	if s.gcp != nil || s.workspace {
+	if s.gcp != nil || s.workspace || s.searchConsole || s.unlistedGoogle {
 		return writeSimple(bw, req, status, "application/json", gcp.ErrorBody(status, gcp.StatusName(status), "SCRO_DENIED", msg, nil), true)
 	}
 	if s.azureToken {
@@ -641,7 +813,7 @@ func (kind refusal) code() string {
 		return "vault_locked"
 	case refTokenInvalid, refTokenExpired, refEphemeralEnded:
 		return "token_invalid"
-	case refBodyTooLarge, refWorkspaceBodyTooLarge:
+	case refBodyTooLarge, refWorkspaceBodyTooLarge, refR2BodyTooLarge:
 		return "too_large"
 	}
 	switch status := refusals[kind].status; {

@@ -224,7 +224,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// The hosts whose credentials carry a gate or that the proxy process
 	// serves itself, git, and the pass routes carry no socket.
-	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.workspace || s.googleToken || s.azure != nil || s.azureToken || s.cloudflare || s.railway || s.fly || s.hetzner || s.slack || s.mcp ||
+	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.workspace || s.googleToken || s.azure != nil || s.azureToken || s.cloudflare || s.r2 != nil || s.railway || s.fly || s.hetzner || s.slack || s.ssbroker || s.polar || s.mcp ||
 		gatedHosts[s.host] != "" || gitRoute(pathOnly(req.RequestURI)) {
 		return p.reject(bw, req, s, refSocketHost, "", &l)
 	}
@@ -247,7 +247,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	l.credential = cred.ID
 	inj, err := InjectionFor(cred, s.host)
-	if err != nil || !socketScheme(inj.Scheme) {
+	if err != nil || !socketInjection(inj) {
 		return p.reject(bw, req, s, refNoInjection, cred.ID, &l)
 	}
 	if p.keyOutsideHeaders(tok, req) {
@@ -261,7 +261,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if !p.cfg.Vault.Unlocked() {
 		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
 	}
-	fwd, err := forwarded(req.Header, extraHeaders("", false))
+	fwd, err := forwarded(req.Header, extraHeaders("", false, false, s.npm))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}
@@ -348,6 +348,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 		p.logRequest(l, "abandoned", 0, errClientGone.Error())
 		return false
 	}
+	p.cfg.Counters.CarriedSocket(presets.CounterName(cred))
 	p.logRequest(l, "socket", http.StatusSwitchingProtocols, "")
 	p.carry(sock, s, req, tok, cred, up, forms, l)
 	return false
@@ -388,11 +389,10 @@ func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s
 	if len(offered) > 0 {
 		out.Header.Set("Sec-WebSocket-Protocol", strings.Join(offered, ", "))
 	}
-	signature, err := Inject(out, inj, secret, p.cfg.Now())
+	forms, err := attach(out, cred, inj, secret, p.cfg.Now())
 	if err != nil {
 		return nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
 	}
-	forms := longestFirst(WireForms(inj, secret, signature))
 	resp, err := p.upstream.Do(out)
 	clear(secret)
 	if clientGone(ctx) {
@@ -432,13 +432,15 @@ func (p *Proxy) socketMatch(tok store.Token, req *http.Request, host string) (st
 	return c, 0, "", true
 }
 
-// socketScheme reports whether a socket may carry a secret injected with
-// scheme: one whose wire form is the secret in a header. sigv4 signs a
-// request, and google_oauth and azure_oauth attach a token the proxy process
-// exchanges for.
-func socketScheme(scheme store.Scheme) bool {
-	switch scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeBasic, store.SchemeHeader:
+// socketInjection reports whether a socket may carry a secret injected by
+// inj: one whose wire form is the secret in a header, or fields with no query
+// placement. sigv4 signs a request, and google_oauth and azure_oauth attach a
+// token the proxy process exchanges for.
+func socketInjection(inj store.Injection) bool {
+	switch inj.Scheme {
+	case store.SchemeFields:
+		return !inj.UsesQuery()
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader:
 		return true
 	}
 	return false

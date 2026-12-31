@@ -119,6 +119,17 @@ type DenyNote struct {
 	Instead string
 }
 
+// DenyNoteFor returns p's note on r, a deny rule as a credential stores it: the
+// note's own rule, with any host template filled in.
+func (p Preset) DenyNoteFor(r allowlist.Rule) (DenyNote, bool) {
+	for _, n := range p.DenyNotes {
+		if _, ok := p.bind(n.Rule.Host, r.Host); ok && slices.Equal(n.Rule.Methods, r.Methods) && n.Rule.Path == r.Path {
+			return n, true
+		}
+	}
+	return DenyNote{}, false
+}
+
 // DefaultPlaceholder is the placeholder value of a preset that names none.
 const DefaultPlaceholder = "scro"
 
@@ -198,7 +209,8 @@ func (p Preset) Hosts() []string {
 // the host. A host of the sigv4 host table names the preset aws, as every
 // credential on one carries the AWS gate. Google's token host, which the
 // presets gcp and google-workspace share, names a preset only when no rule
-// names another host.
+// names another host. A preset whose hosts are whatever host a person names
+// (AnyHost) is never named by host.
 func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 	var hosts []string
 	for _, r := range allow {
@@ -211,6 +223,9 @@ func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 	}
 	var out []Preset
 	for _, p := range All() {
+		if p.AnyHost() {
+			continue
+		}
 		if slices.ContainsFunc(hosts, func(h string) bool {
 			_, table := sigv4.Lookup(h)
 			return p.names(h) || p.Gate == sigv4.Gate && table
@@ -224,9 +239,18 @@ func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 // Of returns the presets c is of, in All's order: those Naming finds for its
 // rules and injections. Slack's two presets share both, so there c's
 // placeholder tells them apart, and one that starts as neither's leaves both.
+// A credential with the gate of a preset whose hosts are whatever host a person
+// names is of that preset alone, whatever else its host names.
 func Of(c store.Credential) []Preset {
+	if c.Gate != "" {
+		for _, p := range All() {
+			if p.AnyHost() && p.Gate == c.Gate {
+				return []Preset{p}
+			}
+		}
+	}
 	kind := slack.KindOfPlaceholder(c.Placeholder)
-	return slices.DeleteFunc(Naming(c.Allow, c.Inject), func(p Preset) bool {
+	return slices.DeleteFunc(Naming(slices.Concat(c.Allow, c.Ask), c.Inject), func(p Preset) bool {
 		return p.Gate == slack.Gate && kind != slack.KindAny && slack.KindOfPlaceholder(p.Placeholder) != kind
 	})
 }
@@ -285,9 +309,9 @@ func GatedHosts() map[string]string {
 // returns fresh slices.
 func All() []Preset {
 	return []Preset{
-		GitHub(), AWS(), GCP(), GoogleWorkspace(), Azure(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
-		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(),
-		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), Cloudflare(), HetznerCloud(), Tailscale(), Railway(), RailwayProject(), Fly(), Slack(), SlackUser(), Vultr(), E2B(), Polar(), PolarSandbox(), MCP(),
+		GitHub(), AWS(), GCP(), GoogleWorkspace(), GoogleSearchConsole(), Azure(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
+		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(), Meta(),
+		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), FishAudio(), Cloudflare(), CloudflareR2(), HetznerCloud(), Scaleway(), Tailscale(), Railway(), RailwayProject(), Fly(), Slack(), SlackUser(), Vultr(), E2B(), Polar(), PolarSandbox(), Fal(), Vercel(), PlanetScale(), ScrapeCreators(), Agent37(), NPM(), PyPI(), TestPyPI(), CratesIO(), MCP(), SSBroker(),
 	}
 }
 

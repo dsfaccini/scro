@@ -2,20 +2,22 @@ import type { GrantCap, Mode } from "@scro/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react"
-import { GateReview, policyInForceOf } from "../lib/api"
+import { GateReview, type PolicyInForce, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { type ActionLoophole, capText, filterMatches, gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { type ActionLoophole, capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CopyPolicyButton } from "./CopyPolicyButton"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 /** Strips the duplicate leading mode verb when rendering beside `<ModeBadge>`. */
 const stripLeadingMode = (text: string, mode: Mode): string =>
@@ -25,6 +27,7 @@ const stripLeadingMode = (text: string, mode: Mode): string =>
 export interface JsonPolicy<R> {
   readonly rules: ReadonlyArray<R>
   readonly grantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }>
+  readonly grantDurations?: ReadonlyArray<number>
 }
 
 /** One gate whose policy the panel edits as JSON: its id, its name on the page, its policy schema and how a rule reads. */
@@ -63,6 +66,8 @@ interface PolicyCardContext<P> {
   readonly policy: P
   /** What the server suggests for this policy; empty for a gate that suggests nothing. */
   readonly suggestions: ReadonlyArray<string>
+  /** The names the person endorsed before (C-observed-values); empty for a gate that keeps none. */
+  readonly observed: NonNullable<PolicyInForce["observed"]>
   readonly busy: boolean
   readonly review: (text: string) => void
 }
@@ -179,7 +184,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     .filter(({ rule, text }) => filterMatches(filter, rule.action, rule.mode, text))
   const filteredCaps = policy.grantCaps.filter((c) => filterMatches(filter, c.action, capText(c.cap)))
   const searching = filter.trim() !== ""
-  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], busy, review: (text) => { void review(text, true) } }
+  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], observed: inForce.observed ?? [], busy, review: (text) => { void review(text, true) } }
   const pageFailure = (
     <>
       {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
@@ -210,6 +215,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
         <Hint label={`About ${name} policy`}>
           What every agent may do with your {name} credentials. {signed}
         </Hint>
+        <CopyPolicyButton inForce={inForce} />
       </div>
       {step._tag === "Signed" && (
         <OutcomeBanner>
@@ -247,7 +253,8 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
           </Card>
           {afterRules?.(card)}
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (
@@ -340,6 +347,10 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage(name, inForce.version, reviewing.review.review)}
+            allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

@@ -883,4 +883,52 @@ describe("spar-07 H4: what an agent may not propose (D177)", () => {
     })
     assert.deepStrictEqual(issueOf(...spread), { _tag: "TooLarge" })
   })
+
+  it("C-chatops-word-repos: diffs wordRepos changes and flags any added wordRepos as owner-only chatops-scope", () => {
+    const scopedOne: Policy = {
+      ...base,
+      chatops: base.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs"] } : c)),
+    }
+    const scopedTwo: Policy = {
+      ...base,
+      chatops: base.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs", "acme/site"] } : c)),
+    }
+    assert.deepStrictEqual(diffChatops(base, scopedOne), [
+      {
+        command: "/deploy",
+        before: "deployment.create",
+        after: "deployment.create",
+        beforeMatch: "anywhere",
+        afterMatch: "anywhere",
+        afterWordRepos: ["acme/docs"],
+        loosens: true,
+      },
+    ])
+    assert.isTrue(diffLoosens(policyDiff(base, scopedOne)))
+    const issue = agentProposalIssue(base, scopedOne)
+    assert.deepStrictEqual(issue, {
+      _tag: "HighImpact",
+      kind: "chatops-scope",
+      change:
+        'the chatops command "/deploy" would match only as a whole word (skipping inline code) in acme/docs, which only the person can set on the policy page',
+    })
+    // Widening from one repo to two also loosens and is flagged as chatops-scope.
+    const widened = agentProposalIssue(scopedOne, scopedTwo)
+    assert.strictEqual(widened?._tag === "HighImpact" ? widened.kind : undefined, "chatops-scope")
+    // Removing a repo tightens and is not a loosening or an agent issue.
+    assert.deepStrictEqual(diffChatops(scopedTwo, scopedOne), [
+      {
+        command: "/deploy",
+        before: "deployment.create",
+        after: "deployment.create",
+        beforeMatch: "anywhere",
+        afterMatch: "anywhere",
+        beforeWordRepos: ["acme/docs", "acme/site"],
+        afterWordRepos: ["acme/docs"],
+        loosens: false,
+      },
+    ])
+    assert.isFalse(diffLoosens(policyDiff(scopedTwo, scopedOne)))
+    assert.isUndefined(agentProposalIssue(scopedTwo, scopedOne))
+  })
 })

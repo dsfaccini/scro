@@ -29,17 +29,26 @@ import type {
   GateModule,
   GateTypes,
   GrantAudience,
+  GrantCap,
   GrantOf,
   GrantOffer,
   Loophole,
+  SelectionAxis,
   Sentence,
+  ShadowedRule,
+  ShadowWarning,
+  TeardownCreate,
+  TeardownTarget,
 } from "@scro/core"
+import type { DenyReasonCode } from "@scro/core/telemetry"
 import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { ApprovalStoreOf } from "../approvals/store"
 import type { ProxyCredentials } from "../proxy-credentials"
 import type { WebConfig } from "../config"
 import type { GrantStoreOf } from "../approvals/grant-store"
+import type { ProposalEvidence } from "../policy/drafts"
+import type { EvidenceRefused } from "../policy/evidence"
 import type { ProposalStoreOf } from "../policy/proposal-store"
 import type { PolicyStoreOf } from "../policy/store"
 import type { ApprovalOptions, EntityChip, StopAskingReach } from "../../lib/approval-api"
@@ -86,6 +95,8 @@ export interface ApprovalRecordOf<I, G> {
     readonly uses?: number | undefined
     readonly audience?: GrantAudience | undefined
     readonly prefix?: string | undefined
+    /** The values picked beside the request's own, along the gate's selection axis. */
+    readonly selected?: ReadonlyArray<string> | undefined
   } | null
   /** Why an approved approval ended before the agent sent its request (C226); `null` otherwise. */
   readonly endedBy: EndReason | null
@@ -93,7 +104,7 @@ export interface ApprovalRecordOf<I, G> {
 
 /** Why the gate holds a request back. `reason` names it in the audit row. */
 export interface HeldBack {
-  readonly reason: string
+  readonly reason: DenyReasonCode
   readonly message: string
 }
 
@@ -185,6 +196,17 @@ export interface ServedGate<T extends GateTypes, R> {
     readonly decision: DecisionOf<T["classified"], T["targetKey"]>
     readonly now: number
   }) => Effect.Effect<Option.Option<{ readonly grantId: string; readonly approvalId: string }>, never, R>
+  /**
+   * The gate's teardown grants (C-tracked-create-teardown); absent on a gate
+   * that offers none. `created` reads a create whose one new resource scro
+   * can track, `target` the one resource a delete names, and `cap` the grant
+   * cap in force for that delete.
+   */
+  readonly teardown?: {
+    readonly created: (action: T["classified"]) => TeardownCreate | undefined
+    readonly target: (action: T["classified"]) => TeardownTarget | undefined
+    readonly cap: (policy: T["policy"], action: T["classified"]) => GrantCap
+  }
   /** What the approval pages, the vault page and the agent API read of the gate's approvals and grants. */
   readonly pages: ApprovalPages<T, R>
   /** What the policy page, the proposals pages, the vault page and the agent API read of the gate's policy. */
@@ -218,16 +240,18 @@ export interface ApprovalPages<T extends GateTypes, R> {
   readonly grantOffer: (
     policy: T["policy"],
     intent: T["intent"],
-    chosen?: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined } | null,
+    chosen?: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined; readonly selected?: ReadonlyArray<string> | undefined } | null,
   ) => GrantOffer | null
   /** Validates an optional person-edited prefix chosen on the approval page; returns an error message or `undefined`. */
   readonly validChosenPrefix?: (intent: T["intent"], width: string, prefix: string | undefined) => string | undefined
   /**
    * The grant the person signed as `text`, checked against `policy`: a
    * scope equal to what the module builds for its width and limit, or the
-   * refusal's message.
+   * refusal's message. A scope that names several values of the selection
+   * axis names only the request's own and `known` ones; `"committed"` for a
+   * grant checked before its decision was committed, which recovery replays.
    */
-  readonly checkedGrant: (policy: T["policy"], intent: T["intent"], text: string) => Result.Result<T["grantScope"], string>
+  readonly checkedGrant: (policy: T["policy"], intent: T["intent"], text: string, known?: ReadonlyArray<string> | "committed") => Result.Result<T["grantScope"], string>
   /**
    * The gate's lines of the approval ceremony's unsigned context, before the
    * generic ones (firsts, the agent's block, changes since the last
@@ -253,6 +277,17 @@ export interface ApprovalPages<T extends GateTypes, R> {
    * (in-force-now §4.2).
    */
   readonly grantContains: (outer: T["grantScope"], inner: T["grantScope"]) => boolean
+  /**
+   * Completes a grant bundle member's scope for `agentId` with what a signed
+   * template cannot name because it moves, such as the key pair an AWS grant
+   * keeps, or fails with why it cannot. A gate whose scopes a template
+   * writes whole leaves it out.
+   */
+  readonly bindBundleScope?: (input: {
+    readonly policy: T["policy"]
+    readonly agentId: string
+    readonly scope: Readonly<Record<string, unknown>>
+  }) => Effect.Effect<Result.Result<Record<string, unknown>, string>, never, ProxyCredentials>
   /**
    * Whether `a` and `b` overlap on any request both would cover
    * (`approval-scopes.md` §6.5, Q7). Defaults to `grantContains(a, b)`.
@@ -314,11 +349,18 @@ export interface ApprovalPages<T extends GateTypes, R> {
   /** The approval page's three options (approval-options §6.1); `null` for approve once only. */
   readonly options: (policy: T["policy"], intent: T["intent"]) => ApprovalOptions | null
   /** The policy option 3 drafts at `reach`; `undefined` when it offers none there now. */
-  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"], machine?: "thisMachine" | "everyMachine") => T["policy"] | undefined
+  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"], machine?: "thisMachine" | "everyMachine", selected?: ReadonlyArray<string>) => T["policy"] | undefined
+  /** What a grant or a policy change for the intent may name beside its own target (C-observed-values); absent for a gate that offers nothing there. */
+  readonly selection?: {
+    /** The axis the intent's one asked action offers; `null` for none, as on a delete. */
+    readonly axis: (policy: T["policy"], intent: T["intent"]) => SelectionAxis | null
+    /** The `candidates` the policy lets such a grant or rule cover. */
+    readonly selectable: (policy: T["policy"], intent: T["intent"], candidates: ReadonlyArray<string>) => ReadonlyArray<string>
+  }
 }
 
 /** Kind of high-impact change flagged by `PolicyComparer.agentIssue`. */
-export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "credential-map" | "grant-cap"
+export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "chatops-scope" | "credential-map" | "grant-cap"
 
 /**
  * A high-impact change in `next` over `inForce` (requires a single-edit
@@ -354,6 +396,8 @@ export interface PolicyPages<T extends GateTypes> {
   readonly editsJson: Schema.Codec<ReadonlyArray<T["edit"]>, string>
   /** The policy `edits` make of `policy`, or the conflict. */
   readonly applyEdits: (policy: T["policy"], edits: ReadonlyArray<T["edit"]>) => Result.Result<T["policy"], EditConflict>
+  /** Lowers a desired policy JSON document against `base` into typed proposal edits, or returns why it cannot. */
+  readonly lowerDesiredPolicy: (base: T["policy"], desired: T["policy"]) => Result.Result<ReadonlyArray<T["edit"]>, string>
   /** One edit in one line, for the agent. */
   readonly editText: (edit: T["edit"]) => string
   /**
@@ -367,6 +411,10 @@ export interface PolicyPages<T extends GateTypes> {
   }
   /** The loophole warnings the policy page shows beside `rule`, per action. */
   readonly ruleLoopholes: (rule: T["rule"]) => ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }>
+  /** Rules in `policy` that can never win because an incomparable stricter rule covers them. */
+  readonly shadowWarnings?: (policy: T["policy"]) => ReadonlyArray<ShadowWarning>
+  /** Rules added/edited in `next` vs `baseline` that are shadowed by a stricter covering rule. */
+  readonly shadowedAddedRules?: (baseline: T["policy"], next: T["policy"]) => ReadonlyArray<ShadowedRule>
   /**
    * Whether the signed policy change names the gate (`policy/sign.ts`
    * `policyChange`). GitHub's does not: it keeps the form gate D75 signed
@@ -392,6 +440,12 @@ export interface PolicyPages<T extends GateTypes> {
    * nothing until the person signs a policy that holds them.
    */
   readonly suggestions?: Effect.Effect<ReadonlyArray<string>, never, SqlClient.SqlClient>
+  /**
+   * By credential id, the STS regions an AWS credential's allowlist permits for
+   * account checks (`proxy/docs/seam.md` §8), read from the proxy process when
+   * the vault is unlocked. Empty when unavailable.
+   */
+  readonly credentialRegions?: Effect.Effect<Readonly<Record<string, ReadonlyArray<string>>>, never, ProxyCredentials>
   /** Unsigned context lines the vault page shows before signing `policy`, e.g. a credential not in the vault. */
   readonly signingContext?: (policy: T["policy"]) => Effect.Effect<ReadonlyArray<ContextLine>, never, ProxyCredentials>
   /**
@@ -403,6 +457,22 @@ export interface PolicyPages<T extends GateTypes> {
   readonly checkProposal?: (
     edits: ReadonlyArray<T["edit"]>,
   ) => Effect.Effect<string | undefined, never, ProxyCredentials>
+  /**
+   * What the gate must verify outside the policy before `edits` of a proposal
+   * by `agentId` may be proposed, signed or stored: `undefined` for edits
+   * that need nothing, and a failure when it cannot verify them. The passkey
+   * signs the evidence, and `policy/evidence.ts` gathers it again at finish.
+   */
+  readonly proposalEvidence?: (input: {
+    readonly agentId: string
+    readonly inForce: T["policy"]
+    readonly edits: ReadonlyArray<T["edit"]>
+  }) => Effect.Effect<ProposalEvidence | undefined, EvidenceRefused, ProxyCredentials | WebConfig | SqlClient.SqlClient>
+  /** What `edits` change in effect beyond the policy diff, for the proposal page, read without the service. */
+  readonly proposalReach?: (input: {
+    readonly inForce: T["policy"]
+    readonly edits: ReadonlyArray<T["edit"]>
+  }) => Effect.Effect<ReadonlyArray<string>, never, ProxyCredentials>
   /** What the person's first version is reviewed against: the defaults it adopts (C17). */
   readonly firstBaseline: (draft: T["policy"]) => T["policy"]
   /** A fresh set of comparisons for one request. */

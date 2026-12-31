@@ -19,6 +19,10 @@ const (
 	MaxEphemeralTokens = 10000
 	// MaxEphemeralPerTrust bounds live in-memory ephemeral tokens per trust (M3).
 	MaxEphemeralPerTrust = 2000
+	// RecentRunWindow is how long a disconnected run stays listed for single-run blocking.
+	RecentRunWindow = time.Hour
+	// MaxRecentRunsPerTrust bounds retained disconnected runs per trust.
+	MaxRecentRunsPerTrust = 64
 )
 
 var (
@@ -44,6 +48,7 @@ type EphemeralStore struct {
 	mu        sync.RWMutex
 	now       func() time.Time
 	tokens    map[string]EphemeralToken
+	recent    map[string]map[string]Run
 	lockEpoch uint64
 	trustRevs map[string]uint64
 }
@@ -56,6 +61,7 @@ func NewEphemeralStore(now func() time.Time) *EphemeralStore {
 	return &EphemeralStore{
 		now:       now,
 		tokens:    map[string]EphemeralToken{},
+		recent:    map[string]map[string]Run{},
 		trustRevs: map[string]uint64{},
 	}
 }
@@ -128,6 +134,7 @@ func (s *EphemeralStore) mint(trust store.JWTTrust, sub, instanceID, displayHint
 		return "", EphemeralToken{}, ErrEphemeralStoreFull
 	}
 	s.tokens[id] = et
+	s.recordRecentLocked(trust.ID, et.InstanceID, et.DisplayHint, now)
 	return raw, et, nil
 }
 
@@ -166,6 +173,7 @@ func (s *EphemeralStore) RevokeTrust(trustID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.trustRevs[trustID]++
+	delete(s.recent, trustID)
 	removed := 0
 	for id, et := range s.tokens {
 		if et.TrustID == trustID {
@@ -184,16 +192,20 @@ func (s *EphemeralStore) ClearAll() {
 	clear(s.tokens)
 }
 
-// Run is one run of a cloud job that holds a live ephemeral token.
+// Run is one run of a cloud job that holds a live ephemeral token or signed in
+// within RecentRunWindow.
 type Run struct {
 	InstanceID string
 	// DisplayHint is the run's own untrusted label, "" for none.
 	DisplayHint string
 	// ConnectedAt is when its newest token was minted.
 	ConnectedAt time.Time
+	// Connected reports whether the run currently holds a live ephemeral token.
+	Connected bool
 }
 
-// Runs lists the runs under trustID that hold a live token, newest first.
+// Runs lists the runs under trustID that hold a live token or signed in within
+// RecentRunWindow, connected runs first and newest first within each group.
 func (s *EphemeralStore) Runs(trustID string) []Run {
 	now := s.now().UTC()
 	runs := map[string]Run{}
@@ -203,13 +215,57 @@ func (s *EphemeralStore) Runs(trustID string) []Run {
 			continue
 		}
 		if r, ok := runs[et.InstanceID]; !ok || et.Token.CreatedAt.After(r.ConnectedAt) {
-			runs[et.InstanceID] = Run{InstanceID: et.InstanceID, DisplayHint: et.DisplayHint, ConnectedAt: et.Token.CreatedAt}
+			runs[et.InstanceID] = Run{InstanceID: et.InstanceID, DisplayHint: et.DisplayHint, ConnectedAt: et.Token.CreatedAt, Connected: true}
 		}
+	}
+	for id, rec := range s.recent[trustID] {
+		if _, live := runs[id]; live {
+			continue
+		}
+		if now.Sub(rec.ConnectedAt) >= RecentRunWindow {
+			continue
+		}
+		rec.Connected = false
+		runs[id] = rec
 	}
 	s.mu.RUnlock()
 	return slices.SortedFunc(maps.Values(runs), func(a, b Run) int {
+		if a.Connected != b.Connected {
+			if a.Connected {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(b.ConnectedAt.Compare(a.ConnectedAt), strings.Compare(a.InstanceID, b.InstanceID))
 	})
+}
+
+func (s *EphemeralStore) recordRecentLocked(trustID, instanceID, displayHint string, now time.Time) {
+	if instanceID == "" {
+		return
+	}
+	byInst := s.recent[trustID]
+	if byInst == nil {
+		byInst = map[string]Run{}
+		s.recent[trustID] = byInst
+	}
+	for id, r := range byInst {
+		if now.Sub(r.ConnectedAt) >= RecentRunWindow {
+			delete(byInst, id)
+		}
+	}
+	byInst[instanceID] = Run{InstanceID: instanceID, DisplayHint: displayHint, ConnectedAt: now}
+	for len(byInst) > MaxRecentRunsPerTrust {
+		oldestID := ""
+		var oldestAt time.Time
+		for id, r := range byInst {
+			if oldestID == "" || r.ConnectedAt.Before(oldestAt) || (r.ConnectedAt.Equal(oldestAt) && id < oldestID) {
+				oldestID = id
+				oldestAt = r.ConnectedAt
+			}
+		}
+		delete(byInst, oldestID)
+	}
 }
 
 // Len returns the number of currently stored ephemeral tokens.

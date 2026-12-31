@@ -67,7 +67,7 @@ const caLines: ReadonlySet<string> = new Set([
 ])
 
 /** `NO_PROXY` holds names and IPv4 or IPv6 addresses and prefixes, comma-separated. */
-const noProxyLine = /^export NO_PROXY=[0-9a-z.:/]+(?:,[0-9a-z.:/]+)*$/
+const noProxyLine = /^export NO_PROXY=[0-9a-z.:][0-9a-z.:/-]*(?:,[0-9a-z.:][0-9a-z.:/-]*)*$/
 const noProxyCopy = 'export no_proxy="$NO_PROXY"'
 /** A comment the person reads in the file: nothing a terminal acts on. */
 const commentLine = /^# [^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]*$/u
@@ -103,7 +103,9 @@ const setsName = /^export ([A-Za-z_][A-Za-z0-9_]*)=/
 export const isSetupLine = (line: string): boolean => {
   if (caLines.has(normalizeSetupLine(line)) || line === noProxyCopy || noProxyLine.test(line) || commentLine.test(line)) return true
   const name = assignmentLine.exec(line)?.[1]
-  return name !== undefined && name.toUpperCase() !== "HTTPS_PROXY"
+  if (name === undefined) return false
+  const upper = name.toUpperCase()
+  return upper !== "HTTPS_PROXY" && upper !== "NO_PROXY"
 }
 
 /** The names `lines` export, but `HTTPS_PROXY`, in order, once each. */
@@ -211,6 +213,20 @@ export const capabilityTokenPairsOf = (text: string): ReadonlyArray<{ readonly a
     }
   }
   return out
+}
+
+/** The first URL on a direct capability-token `export HTTPS_PROXY=` line in `text` that holds `token`. */
+export const capabilityTokenUrlOf = (text: string, token: string): URL | undefined => {
+  for (const raw of proxyUrlsOf(text)) {
+    if (!isCapabilityTokenUrl(raw)) continue
+    try {
+      const url = new URL(raw)
+      if (decodeURIComponent(url.password) === token) return url
+    } catch {
+      // ignore malformed URL or percent-encoding
+    }
+  }
+  return undefined
 }
 
 /** Whether the env file `text` has a proxy line of an agent other than `agent` (ignoring case). */

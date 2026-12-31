@@ -1,2 +1,15 @@
 bin/
 /data/
+e2e/
+docs/
+agent_docs/
+scripts/
+cmd/scro-proxy-testkit/
+**/*_test.go
+internal/admin/*.test.mjs
+*.md
+Makefile
+fly.proxy.toml
+**/.env*
+*.pem
+*.db

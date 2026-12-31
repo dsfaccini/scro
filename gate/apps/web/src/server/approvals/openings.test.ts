@@ -37,6 +37,7 @@ const allowed: Readonly<Record<string, { readonly width: string; readonly decisi
   "cloudflare worker.tail": { width: "anyOperation", decision: "C379" },
   "cloudflare worker.settings_write": { width: "anyOperation", decision: "C519" },
   "cloudflare worker.route_write": { width: "anyOperation", decision: "C519" },
+  "cloudflare r2.upload_part": { width: "exact", decision: "C-r2-s3-uploads" },
   "fly machine.write": { width: "wholeApp", decision: "C435" },
   "fly machine.exec": { width: "anyOperation", decision: "C435" },
   "railway service.deploy": { width: "exact", decision: "C407" },
@@ -162,23 +163,32 @@ describe("what an approval opens on", () => {
   it.effect("says what a wider yes covers in words that read on from the machine's name, with no action's id but one no words cover", () =>
     Effect.gen(function* () {
       const said = new Map<string, string>()
+      const details = new Map<string, string | undefined>()
       for (const { kind, options } of yield* opened) {
-        const wider = [...(options?.forAWhile?.widths ?? []).filter((w) => w.key !== "exact").map((w) => ({ key: w.key, parts: w.parts })), ...(options?.stopAsking?.reaches ?? []).map((r) => ({ key: `always ${r.reach}`, parts: r.parts }))]
-        for (const { key, parts } of wider) {
+        const wider = [
+          ...(options?.forAWhile?.widths ?? []).filter((w) => w.key !== "exact").map((w) => ({ key: w.key, parts: w.parts, scopeDetail: w.scopeDetail })),
+          ...(options?.stopAsking?.reaches ?? []).map((r) => ({ key: `always ${r.reach}`, parts: r.parts, scopeDetail: r.scopeDetail })),
+        ]
+        for (const { key, parts, scopeDetail } of wider) {
           const text = sentenceText(parts ?? [])
           said.set(`${kind} ${key}`, text)
+          details.set(`${kind} ${key}`, scopeDetail)
           assert.notMatch(text, / {2}| ,/, `${kind} ${key}`)
           if (kind.endsWith(" write.other")) continue
           assert.isFalse(text.includes(`${kind.split(" ")[1]} `) && kind.includes("."), `${kind} ${key}: ${text}`)
-          assert.isTrue(sentenceVerbs.has(text.split(/[\s,]/, 1)[0] ?? ""), `${kind} ${key}: ${text}`)
+          const firstVerb = text.split(/[\s,]/, 1)[0] ?? ""
+          assert.isTrue(sentenceVerbs.has(firstVerb), `${kind} ${key}: ${text}`)
         }
       }
-      for (const [key, text] of [
-        ["cloudflare worker.deploy anyOperation", "deploy any code, change any setting or trigger, or delete any version, deployment or preview of the Worker api"],
-        ["fly machine.write wholeApp", "create, change, start, stop or destroy any Machine, release, build or image, or connect a repo whose pushes deploy in app you-proxy"],
-        ["fly machine.exec anyOperation", "run any command on the Machine e784079b449483 (you-proxy)"],
-        ["azure secret.read anyInGroup", "read any secret in vault web-dev"],
-      ] as const) assert.strictEqual(said.get(key), text)
+      for (const [key, text, scope] of [
+        ["cloudflare worker.deploy anyOperation", "deploy and manage the Worker api", "Covers code, settings, triggers, and deleting versions, deployments and previews."],
+        ["fly machine.write wholeApp", "manage Machines in app you-proxy", "Covers creating, changing, starting, stopping or destroying any Machine, release, build or image, or connecting a repo whose pushes deploy."],
+        ["fly machine.exec anyOperation", "run commands on the Machine e784079b449483 (you-proxy)", "Covers running any command on the Machine."],
+        ["azure secret.read anyInGroup", "read any secret in vault web-dev", undefined],
+      ] as const) {
+        assert.strictEqual(said.get(key), text)
+        assert.strictEqual(details.get(key), scope)
+      }
     }),
   )
 

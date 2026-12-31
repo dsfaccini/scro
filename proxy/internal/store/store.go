@@ -562,6 +562,9 @@ func (st State) Validate() error {
 		if err := ValidatePGPrincipal(c.PGPrincipal); err != nil {
 			return fail("credential %q: %v", c.ID, err)
 		}
+		if err := ValidateFields(c); err != nil {
+			return fail("credential %q: %v", c.ID, err)
+		}
 		if c.PGPrincipal != nil {
 			if c.Gate != "pg" || len(c.Allow) > 0 || len(c.Ask) > 0 || len(c.Inject) > 0 {
 				return fail("credential %q: pg_password credential must carry gate \"pg\" and zero HTTP allow/ask/inject rules", c.ID)
@@ -758,7 +761,8 @@ func (c Credential) clone() Credential {
 	c.MAC = bytes.Clone(c.MAC)
 	c.Allow = cloneRules(c.Allow)
 	c.Deny = cloneRules(c.Deny)
-	c.Inject = slices.Clone(c.Inject)
+	c.Inject = CloneInjections(c.Inject)
+	c.Fields = slices.Clone(c.Fields)
 	c.Env = slices.Clone(c.Env)
 	if c.MCPOAuth != nil {
 		m := *c.MCPOAuth

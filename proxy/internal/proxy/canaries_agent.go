@@ -227,7 +227,7 @@ func stripAuthSchemePrefix(v string) (string, bool) {
 	if !ok {
 		return v, false
 	}
-	if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "flyv1") {
+	if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "key") || strings.EqualFold(scheme, "flyv1") {
 		trimmed := strings.TrimSpace(rest)
 		if trimmed != "" {
 			return trimmed, true
@@ -324,9 +324,7 @@ func (p *Proxy) configuredSchemeHeaders() []string {
 	var out []string
 	for _, c := range p.cfg.Credentials.Credentials() {
 		for _, inj := range c.Inject {
-			if inj.Scheme == store.SchemeHeader && inj.Name != "" {
-				out = append(out, inj.Name)
-			}
+			out = append(out, inj.Headers()...)
 		}
 	}
 	return out

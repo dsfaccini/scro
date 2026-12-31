@@ -261,14 +261,16 @@ const BrokerAnswerBytes = Schema.fromJsonString(
  * upstream status and body bytes, undecoded, for a reader that checks its
  * own encoding, such as the AWS gate's strict XML reader, and the
  * credential stamp the proxy process signed with (seam §2, C80). An answer
- * without a stamp fails.
+ * without a stamp fails. `retryAt`, epoch ms, is when a `429` with
+ * `Retry-After` frees up.
  */
 export const brokerFetchBytes = (config: FetchListener, credentialId: string, request: FetchEnvelope) =>
   Effect.gen(function* () {
     const answer = yield* decode(BrokerAnswerBytes, yield* sendEnvelope(config, credentialId, request), "proxy process answer")
     const body = Base64Url.decode(answer.body_b64)
     if (Result.isFailure(body)) return yield* unavailable("proxy process answer body is not base64url")
-    return { status: answer.status, body: body.success, stamp: answer.credential_stamp }
+    const retryAt = answer.status === 429 ? secondsAfter(yield* Clock.currentTimeMillis, answer.headers["retry-after"]) : undefined
+    return { status: answer.status, body: body.success, stamp: answer.credential_stamp, ...(retryAt === undefined ? {} : { retryAt }) }
   })
 
 export const brokerGraphql =

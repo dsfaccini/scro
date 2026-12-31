@@ -19,13 +19,16 @@ import {
   bundleAgentIdPattern,
   bundleNamePattern,
   bundleProposalIdPattern,
+  BundleRemovalReason,
+  bundleRemovalIdPattern,
   maxBundleAllowedAgents,
   maxBundleDescriptionLength,
   maxBundleLoopholeLength,
   maxBundleMembers,
 } from "./grant-bundle"
 import { gateIdPattern } from "./gate-module"
-import { GrantAudience, groupOf } from "./grant"
+import { GrantAudience, groupOf, isCloudJobInstance } from "./grant"
+import { GrantDurations } from "./grant-durations"
 import { utf8 } from "./digest"
 import { parseCanonicalJson } from "./intent"
 import type { Loophole } from "./policy"
@@ -41,6 +44,7 @@ export const ceremonies = [
   "audit.export",
   "bundle.template",
   "bundle.activate",
+  "bundle.remove",
 ] as const
 export type Ceremony = (typeof ceremonies)[number]
 
@@ -62,6 +66,7 @@ export const renderBounds = {
     "audit.export": 8192,
     "bundle.template": 64 * 1024,
     "bundle.activate": 64 * 1024,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 64 * 1024,
@@ -216,6 +221,7 @@ export const ContextLine = Schema.Struct({ label: text(renderBounds.label), text
 export type ContextLine = typeof ContextLine.Type
 
 const ChoiceKey = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,31}$/))
+const GrantCapShape = Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) })
 
 export const GrantChoice = Schema.Struct({
   width: ChoiceKey,
@@ -223,12 +229,13 @@ export const GrantChoice = Schema.Struct({
   tone: Tone,
   scope: Schema.String,
   view: Schema.Array(ViewItem).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choiceItems)),
+  cap: Schema.optionalKey(GrantCapShape),
 })
 export type GrantChoice = typeof GrantChoice.Type
 
 export const GrantOffer = Schema.Struct({
   action: text(renderBounds.label),
-  cap: Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) }),
+  cap: GrantCapShape,
   choices: Schema.Array(GrantChoice).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choices)),
   /**
    * Optional session/group/run scope available when the intent carries a
@@ -237,20 +244,59 @@ export const GrantOffer = Schema.Struct({
    */
   group: Schema.optionalKey(Schema.Struct({ id: text(renderBounds.label), label: text(renderBounds.label) })),
   /**
-   * The choice the person picked on the approval page and its minutes, which
-   * the vault page preselects when the offer holds it and the minutes fit
-   * the cap (approval-options §6.9); `null` for approve once. Gate text, as
-   * the offer is.
+   * The `grantDurations` the signed policy sets, whole: the page offers those
+   * under the active choice's cap, and the cap. Absent when the policy sets
+   * none, or when the client did not send `grant_durations_v1`.
+   */
+  durations: Schema.optionalKey(GrantDurations),
+  /**
+   * The choice the person picked on the approval page and its minutes (and
+   * optional uses), which the vault page preselects when the offer holds it
+   * and the limits fit the choice's cap (approval-options §6.9); `null` for
+   * approve once. Gate text, as the offer is.
    */
   chosen: Schema.NullOr(
     Schema.Struct({
       width: ChoiceKey,
       minutes: SafeInt(1),
+      uses: Schema.optionalKey(SafeInt(1)),
       audience: Schema.optionalKey(GrantAudience),
     }),
   ),
 })
 export type GrantOffer = typeof GrantOffer.Type
+
+/** Effective cap for one grant choice: its per-width cap when present, else the offer's cap. */
+export const choiceCapOf = (
+  offer: Pick<GrantOffer, "cap">,
+  choice: Pick<GrantChoice, "cap">,
+): { readonly minutes: number; readonly uses: number } => choice.cap ?? offer.cap
+
+/**
+ * Builds a `GrantOffer` from `(choice, cap)` pairs: aggregates `offer.cap` as
+ * the elementwise maximum across choices and attaches `choice.cap` on any
+ * choice whose cap differs from `offer.cap`. Returns `null` when empty.
+ */
+export const offerWithChoiceCaps = (input: {
+  readonly action: string
+  readonly choices: ReadonlyArray<{ readonly choice: Omit<GrantChoice, "cap">; readonly cap: { readonly minutes: number; readonly uses: number } }>
+  readonly group?: { readonly id: string; readonly label: string } | undefined
+}): GrantOffer | null => {
+  if (input.choices.length === 0) return null
+  const cap = input.choices
+    .map((c) => c.cap)
+    .reduce((acc, c) => ({ minutes: Math.max(acc.minutes, c.minutes), uses: Math.max(acc.uses, c.uses) }))
+  const choices: ReadonlyArray<GrantChoice> = input.choices.map(({ choice, cap: widthCap }) =>
+    widthCap.minutes === cap.minutes && widthCap.uses === cap.uses ? choice : { ...choice, cap: widthCap },
+  )
+  return {
+    action: input.action,
+    cap,
+    choices,
+    chosen: null,
+    ...(input.group === undefined ? {} : { group: input.group }),
+  }
+}
 
 export const PolicySummary = Schema.Struct({
   loosens: Schema.Boolean,
@@ -321,6 +367,8 @@ const BundleActivateShape = Schema.Struct({
   high_impact: Schema.Boolean,
 })
 
+const BundleRemoveShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("bundle.remove") })
+
 const AuditExportShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("audit.export") })
 
 export type ApprovalModel = typeof ApprovalShape.Type
@@ -331,6 +379,7 @@ export type NoticeRecoverModel = typeof NoticeRecoverShape.Type
 export type AuditExportModel = typeof AuditExportShape.Type
 export type BundleTemplateModel = typeof BundleTemplateShape.Type
 export type BundleActivateModel = typeof BundleActivateShape.Type
+export type BundleRemoveModel = typeof BundleRemoveShape.Type
 export type AnyRenderModel =
   | ApprovalModel
   | PolicyModel
@@ -340,6 +389,7 @@ export type AnyRenderModel =
   | AuditExportModel
   | BundleTemplateModel
   | BundleActivateModel
+  | BundleRemoveModel
 
 // ---------------------------------------------------------------- the rules of section 5.4
 
@@ -395,10 +445,13 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
   if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== offer.action) {
     return "grant.action is not the intent's one ask action"
   }
-  const widths = new Set<string>()
+  const widthCaps = new Map<string, { readonly minutes: number; readonly uses: number }>()
   for (const choice of offer.choices) {
-    if (widths.has(choice.width)) return `grant width ${choice.width} repeats`
-    widths.add(choice.width)
+    if (widthCaps.has(choice.width)) return `grant width ${choice.width} repeats`
+    if (choice.cap !== undefined && (choice.cap.minutes > offer.cap.minutes || choice.cap.uses > offer.cap.uses)) {
+      return "a grant choice cap exceeds the offer cap"
+    }
+    widthCaps.set(choice.width, choiceCapOf(offer, choice))
     if (reservedTitles.includes(choice.label.trim().toLowerCase())) return "a grant choice uses a title the page owns"
     const scope = parseSignedText(choice.scope, renderBounds.grantScope)
     if (Result.isFailure(scope)) return `a grant scope ${scope.failure}`
@@ -419,8 +472,12 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
   }
   const { chosen } = offer
   if (chosen !== null) {
-    if (!widths.has(chosen.width) || chosen.minutes > offer.cap.minutes) {
+    const activeCap = widthCaps.get(chosen.width)
+    if (activeCap === undefined || chosen.minutes > activeCap.minutes) {
       return "grant.chosen is not one of the offer's choices within its cap"
+    }
+    if (chosen.uses !== undefined && chosen.uses > activeCap.uses) {
+      return "grant.chosen.uses is over the cap"
     }
     if (chosen.audience === "group" && offer.group === undefined) {
       return "grant.chosen.audience is group without grant.group"
@@ -565,6 +622,19 @@ const bundleTemplateProblem = (model: BundleTemplateModel, change: JsonObject): 
   }
   if (change.highImpact !== anyHighImpact) return "bundle.template highImpact does not match members"
   if (model.summary.high_impact !== anyHighImpact) return "bundle.template summary.high_impact mismatch"
+  return undefined
+}
+
+const isRemovalReason = Schema.is(BundleRemovalReason)
+
+const bundleRemoveProblem = (change: JsonObject): string | undefined => {
+  if (change.version !== 1) return "bundle.remove version must be 1"
+  if (typeof change.removalId !== "string" || !bundleRemovalIdPattern.test(change.removalId)) return "bundle.remove removalId invalid"
+  if (typeof change.templateName !== "string" || !bundleNamePattern.test(change.templateName)) return "bundle.remove templateName invalid"
+  if (!isSafePositiveInt(change.templateVersion)) return "bundle.remove templateVersion invalid"
+  if (typeof change.templateDigest !== "string" || !/^[0-9a-f]{64}$/.test(change.templateDigest)) return "bundle.remove templateDigest invalid"
+  if (typeof change.agentId !== "string" || !bundleAgentIdPattern.test(change.agentId)) return "bundle.remove agentId invalid"
+  if (!isRemovalReason(change.reason)) return "bundle.remove reason invalid"
   return undefined
 }
 
@@ -746,6 +816,7 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
               },
               () => (model.ceremony === "bundle.template" ? bundleTemplateProblem(model, change) : undefined),
               () => (model.ceremony === "bundle.activate" ? bundleActivateProblem(model, change) : undefined),
+              () => (model.ceremony === "bundle.remove" ? bundleRemoveProblem(change) : undefined),
             ])
       if (bound !== undefined) return bound
       for (const section of model.view) {
@@ -772,6 +843,7 @@ export const RenderModel = Schema.Union([
   AuditExportShape,
   BundleTemplateShape,
   BundleActivateShape,
+  BundleRemoveShape,
 ]).check(
   Schema.makeFilter(ruleProblem),
 )
@@ -838,6 +910,22 @@ export const bundleTemplateView = (change: {
   ),
 ]
 
+/** The view of a `bundle.remove` change. */
+export const bundleRemoveView = (): ReadonlyArray<ViewSection> => [
+  {
+    title: "Remove bundle template",
+    items: [
+      { ref: "/kind", label: "Change", style: "code" },
+      { ref: "/templateName", label: "Bundle name", style: "code" },
+      { ref: "/templateVersion", label: "Template version", style: "plain" },
+      { ref: "/agentId", label: "Asked by", style: "code" },
+      { ref: "/reason", label: "Reason (untrusted)", style: "plain" },
+      { ref: "/templateDigest", label: "Template digest", style: "code" },
+      { ref: "/removalId", label: "Request ID", style: "code" },
+    ],
+  },
+]
+
 /** The view of a `bundle.activate` change: header section + one section per member (concise risk inline; narrower in Also signed). */
 export const bundleActivateView = (change: {
   readonly groupId: string | null
@@ -855,8 +943,8 @@ export const bundleActivateView = (change: {
       { ref: "/templateVersion", label: "Template version", style: "plain" },
       { ref: "/templateDigest", label: "Template digest", style: "code" },
       { ref: "/activationId", label: "Activation ID", style: "code" },
-      { ref: "/agentId", label: "Machine", style: "code" },
-      ...(change.groupId === null ? [] : [{ ref: "/groupId", label: "Session group", style: "code" } satisfies ViewItem]),
+      { ref: "/agentId", label: isCloudJobInstance(change.groupId) ? "Cloud job" : "Machine", style: "code" },
+      ...(change.groupId === null ? [] : [{ ref: "/groupId", label: isCloudJobInstance(change.groupId) ? "Run" : "Session group", style: "code" } satisfies ViewItem]),
       { ref: "/description", label: "Description", style: "plain" },
       { ref: "/highImpact", label: "High impact", style: "plain" },
     ],
@@ -880,12 +968,16 @@ export const bundleActivateView = (change: {
   ),
 ]
 
-/** The view of a `policy.version` change; the module's policy shows whole, as a document. */
-export const policyVersionView = (proposal: boolean, gated = false): ReadonlyArray<ViewSection> => {
+/**
+ * The view of a `policy.version` change; the module's policy shows whole, as
+ * a document, and so does the `evidence` a proposal's gate verified, if any.
+ */
+export const policyVersionView = (proposal: boolean, gated = false, evidence = false): ReadonlyArray<ViewSection> => {
   const applies: ReadonlyArray<ViewItem> = proposal
     ? [
         { ref: "/proposal", label: "Applies the agent's proposal", style: "code" },
         { ref: "/edits", label: "Accepted edits", style: "document" },
+        ...(evidence ? [{ ref: "/evidence", label: "What scro verified", style: "document" } satisfies ViewItem] : []),
       ]
     : [{ ref: "/proposal", label: "Proposal", style: "plain" }]
   return [

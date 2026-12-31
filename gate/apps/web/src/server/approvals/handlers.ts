@@ -6,7 +6,7 @@
  * holds every served gate's approvals (C74); each is read with its gate's
  * module.
  */
-import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, stripInvisible } from "@scro/core"
+import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, maxSelectedValues, renderBounds, stripInvisible } from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
 import { DraftCreated } from "../../lib/api"
 import {
@@ -31,6 +31,7 @@ import { ApiError, respond } from "../http"
 import { PersonSettings } from "../person-settings"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
 import { AgentBlocks } from "./agent-blocks"
+import { selectionOf } from "./observed-values"
 import { RememberedPicks } from "./remembered-picks"
 import { standingDeniesAgainst } from "./standing-denies"
 import { ApprovalIdRequest } from "../../lib/now-api"
@@ -249,7 +250,24 @@ const detailOf = <T extends GateTypes>(
               onNone: () => "you allowed it for now, with another request",
               onSome: (g) => `you allowed it for now: ${record.agentId} may ${gate.pages.grantReach(g.grant.scope)}`,
             })
-    const rawOptions = record.state._tag === "Pending" ? gate.pages.options(policy, record.intent) : null
+    const gateOptions = record.state._tag === "Pending" ? gate.pages.options(policy, record.intent) : null
+    const selection = gateOptions === null ? null : yield* selectionOf(gate, record, policy)
+    const rawOptions =
+      gateOptions === null || selection === null
+        ? gateOptions
+        : {
+            ...gateOptions,
+            selection: {
+              current: selection.axis.current,
+              currentLabel: selection.axis.labelOf(selection.axis.current),
+              noun: selection.axis.noun,
+              plural: selection.axis.plural,
+              width: selection.axis.width,
+              reach: selection.axis.reach,
+              max: maxSelectedValues,
+              values: selection.values.map(({ value, waiting }) => ({ value, label: selection.axis.labelOf(value), waiting })),
+            },
+          }
     // Attach remembered pick hint to option 2 without ever preselecting option 2 (approval-scopes Q3, Q4 = No).
     const options = yield* Effect.gen(function* () {
       if (rawOptions === null || rawOptions.forAWhile === null || gate.pages.rememberedKind === undefined) return rawOptions
@@ -272,8 +290,8 @@ const detailOf = <T extends GateTypes>(
         if (Option.isNone(rememberedScope)) continue
         const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === choice.width)
         if (offeredWidth === undefined) continue
-        const maxMinutes = offeredWidth.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
-        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
+        const maxMinutes = offeredWidth.cap?.minutes ?? choice.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
+        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
         candidates.push({
           key: choice.width,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
@@ -313,6 +331,7 @@ const detailOf = <T extends GateTypes>(
         return parts === undefined ? {} : { parts }
       })(),
       view: gate.module.present.approval(record.intent),
+      context: gate.pages.approvalContext(policy, record.intent, offer).slice(0, renderBounds.context),
       grantAction: offer?.action ?? null,
       grantCap: offer?.cap ?? null,
       grantWidths: offer?.choices.map((choice) => choice.width) ?? [],
@@ -391,6 +410,23 @@ export const denyApprovalRoute = (request: Request) =>
     }),
   )
 
+const selectionMoved = new ApiError({ status: 409, message: "scro no longer offers one of the names you picked. Read the approval again." })
+
+/** Whether the approval page offers every one of `selected` now, at the width or the reach the person picked. */
+const offersSelected = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
+  policy: T["policy"],
+  at: { readonly width: string } | { readonly reach: string },
+  selected: ReadonlyArray<string>,
+) =>
+  Effect.map(selectionOf(gate, record, policy), (selection) => {
+    const others = [...new Set(selected)].filter((value) => value !== selection?.axis.current)
+    if (others.length === 0) return true
+    if (selection === null || ("width" in at ? at.width !== selection.axis.width : at.reach !== selection.axis.reach)) return false
+    return others.length < maxSelectedValues && others.every((value) => selection.values.some((offered) => offered.value === value))
+  })
+
 /**
  * POST /api/approvals/choose: the grant option the person picked on the
  * approval page, which the vault page's offer then names as `chosen`
@@ -409,9 +445,11 @@ export const chooseRoute = (request: Request) =>
             const prefixError = gate.pages.validChosenPrefix?.(record.intent, chosen.width, chosen.prefix)
             if (prefixError !== undefined) return yield* new ApiError({ status: 400, message: prefixError })
             const policy = yield* gate.policy
+            if (chosen.selected !== undefined && !(yield* offersSelected(gate, record, policy, { width: chosen.width }, chosen.selected))) return yield* selectionMoved
             const offer = gate.pages.grantOffer(policy, record.intent, chosen)
             const opts = gate.pages.options(policy, record.intent)
-            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width)?.cap ?? offer?.cap
+            const offerChoiceCap = offer?.choices.find((c) => c.width === chosen.width)?.cap
+            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width)?.cap ?? offerChoiceCap ?? offer?.cap
             const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
             const usesOk =
               chosen.uses === undefined ||
@@ -449,7 +487,8 @@ export const stopAskingRoute = (request: Request) =>
         Effect.gen(function* () {
           if (record.state._tag !== "Pending") return yield* notPending
           const inForce = yield* (yield* gate.policies).current
-          const policy = gate.pages.stopAsking(inForce.policy, record.intent, body.reach, body.machine)
+          if (body.selected !== undefined && !(yield* offersSelected(gate, record, inForce.policy, { reach: body.reach }, body.selected))) return yield* selectionMoved
+          const policy = gate.pages.stopAsking(inForce.policy, record.intent, body.reach, body.machine, body.selected)
           if (policy === undefined) return yield* new ApiError({ status: 409, message: "This change no longer stops the asking. Read the approval again." })
           const highImpact = gate.policyPages.comparer().agentIssue(inForce.policy, policy)?._tag === "HighImpact"
           const review = policyReview(gate, inForce, policy, false)

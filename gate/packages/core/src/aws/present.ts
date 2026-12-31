@@ -11,7 +11,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
@@ -20,6 +20,7 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   pointerToken,
   renderBounds,
@@ -74,18 +75,26 @@ export const awsTargetLabels: Readonly<Record<AwsTargetKind, string>> = {
   document: "SSM document",
   group: "IAM group",
   guardrail: "Guardrail",
+  image: "Image",
   instance: "Instance",
   job: "Job",
   key: "Object key",
+  keyPair: "Key pair",
   logGroup: "Log group",
   model: "Model",
   parameter: "Parameter",
   policy: "IAM policy",
   provider: "Identity provider",
+  resource: "Resource",
   role: "IAM role",
   secret: "Secret",
+  securityGroup: "Security group",
   setting: "Service setting",
+  snapshot: "Snapshot",
+  subnet: "Subnet",
   user: "IAM user",
+  volume: "Volume",
+  vpc: "VPC",
   window: "Maintenance window",
 }
 
@@ -206,6 +215,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
             ]),
         { ref: "/credential/id", label: "AWS credential", style: "code" },
         ...(intent.credential.account === undefined ? [] : [{ ref: "/credential/account", label: "Credential's account", style: "code" } satisfies ViewItem]),
+        ...(intent.credential.stamp === undefined ? [] : [{ ref: "/credential/stamp", label: "Credential stamp", style: "code" } satisfies ViewItem]),
       ],
     },
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
@@ -218,7 +228,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.userAgent === undefined
           ? []
           : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
@@ -301,8 +311,14 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
       ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
       ...(scope.baseModel === undefined ? [] : [{ ref: "/baseModel", label: "Base model", style: "code" } satisfies ViewItem]),
       ...(scope.regionMatch === undefined ? [] : [{ ref: "/regionMatch", label: "Region match", style: "code" } satisfies ViewItem]),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/account", label: "Credential's account, which every bucket owner must be", style: "code" },
+      ...(scope.credential === undefined
+        ? []
+        : [
+            { ref: "/credential/id", label: "AWS credential", style: "code" } satisfies ViewItem,
+            { ref: "/credential/stamp", label: "Credential stamp", style: "code" } satisfies ViewItem,
+          ]),
       { ref: "/width", label: "Width", style: "code" },
       ...(prefix === undefined ? [] : [{ ref: "/keyPrefix", label: "Any key under", style: "code" } satisfies ViewItem]),
       ...targetItems("/targets", scope.targets, ""),
@@ -339,24 +355,25 @@ export const awsAskedAction = (intent: AwsIntent): AwsCallAction | undefined => 
 export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer | null => {
   const action = awsAskedAction(intent)
   if (action === undefined) return null
-  const cap = awsGrantCapFor(policy, action.action)
-  if (cap === "none") return null
+  if (awsGrantCapFor(policy, action.action) === "none") return null
   const choices = offeredAwsGrantWidths(policy, action).flatMap((width) => {
+    const widthCap = awsGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = awsGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  // The AWS gate offers no approval options yet (approval-options §7): the person picks on the vault page.
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
-/** Why the policy offers no grant for the intent's one `ask` action; `undefined` when it does, or no single action asks. */
+/** Why the policy offers no grant for the intent's `ask` actions; `undefined` when it offers one or none ask. */
 export const awsNoGrantReason = (policy: AwsPolicy, intent: AwsIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = awsAskedAction(intent)
   if (action === undefined) return undefined
   if (awsGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

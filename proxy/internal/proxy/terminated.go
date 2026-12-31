@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -23,11 +26,14 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/e2b"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -85,7 +91,7 @@ func (p *Proxy) serveTerminated(client net.Conn, s *session) {
 		}
 		// An exchange or enroll connection serves one request under a short deadline.
 		if s.route == routeExchange || s.route == routeEnroll {
-			tconn.SetReadDeadline(time.Now().Add(exchangeReadTimeout))
+			tconn.SetReadDeadline(time.Now().Add(p.exchangeReadTimeout))
 		} else {
 			tconn.SetReadDeadline(time.Now().Add(idleTimeout))
 		}
@@ -232,7 +238,7 @@ func (p *Proxy) rejectWith(bw *bufio.Writer, req *http.Request, s *session, kind
 		reason += " (" + detail + ")"
 	}
 	p.logRequest(*l, spec.logAs, spec.status, reason)
-	writeRefusal(bw, req, kind, msg, s)
+	p.writeRefusal(bw, req, kind, msg, s)
 	return false
 }
 
@@ -345,6 +351,10 @@ var allowedMethods = map[string]bool{
 // ClientHello on a blind tunnel.
 var handshakeTimeout = 10 * time.Second
 
+// upgradeResponseTimeout bounds writing the handshake and reading the HTTP
+// response headers for an own-login Upgrade on an unlisted Google host.
+var upgradeResponseTimeout = 30 * time.Second
+
 // serveRequest handles one request on a terminated connection and reports
 // whether the connection may serve another.
 func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session) bool {
@@ -408,13 +418,33 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// A login of the agent machine's own on a host scro does not gate goes
 	// upstream with its own headers, locked or not: it opens no credential.
-	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
+	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req, s.host) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
+	// So does a public read of a package registry.
+	if s.route == routeCredentialed && !isUpgrade(req) && publicRegistryRead(req, s.urlHost) {
+		return p.servePublicRegistryRead(ctx, bw, req, s, l)
 	}
 	// A Key Vault no credential of the token names is another login's to reach:
 	// only a placeholder, which would earn an opaque 401 there, is refused.
 	if s.unnamedVault && !isUpgrade(req) && !p.carriesPlaceholder(req.Header) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
+	// A *.googleapis.com host no credential of the token names is another
+	// login's or an anonymous client's to reach: only a gcp placeholder, which
+	// would earn an opaque 401 from Google, is refused. Non-placeholder
+	// upgrades (such as WebSockets) are relayed upstream as well.
+	if s.unlistedGoogle && !p.carriesGCPPlaceholder(req) {
+		if isUpgrade(req) {
+			return p.serveOwnUpgrade(ctx, bw, req, s, l)
+		}
+		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
+	// Public GitHub release asset downloads go upstream anonymously without a
+	// vaulted credential, client Authorization, or Cookie, returning only a
+	// validated HTTPS 302/307 redirect to release-assets.githubusercontent.com.
+	if isPublicGitHubReleaseRequest(s, req) {
+		return p.servePublicGitHubRelease(ctx, bw, req, s, l)
 	}
 	// D48: nothing else on a terminated connection runs with a locked vault.
 	s.window = p.window.Load()
@@ -429,6 +459,12 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 		if f := p.blockFault(s, tok); f != nil {
 			return p.rejectFault(bw, req, s, *f, &l)
 		}
+	}
+	// A placeholder-bearing request (including an Upgrade) on an unlisted
+	// *.googleapis.com host gets the unlisted-host refusal rather than a socket
+	// refusal.
+	if s.unlistedGoogle {
+		return p.refuseUnlistedGoogle(bw, req, s, tok, l)
 	}
 	// An upgrade never reaches a route that would send it as a plain request.
 	if isUpgrade(req) {
@@ -479,9 +515,10 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 
 // match returns the candidate credentials for a request among those tok may
 // use whose deny rules do not match and whose allow rules do: exactly one,
-// several that all share one credential group, sorted by id (D15, D106), or,
-// of several with no gate, the one whose placeholder header carries
-// (byPlaceholder). Otherwise it returns the refusal and a detail for the log.
+// several GitHub credentials that share one credential group, sorted by id
+// (D15, D106), or, of several on any other gate or ungated host, the one whose
+// placeholder header carries (byPlaceholder). Otherwise it returns the refusal
+// and a detail for the log.
 // encodedSlash lets a %2F through inside one path segment, as on the
 // rest-json rows of the sigv4 host table (docs/design/aws-proxy.md §4). On a
 // host with a service-specific picker, pick narrows the hits first (hitPick).
@@ -524,12 +561,19 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 			}
 			return nil, kind, ""
 		}
-	case pickGoogleAll, pickAzureAll:
-		fits := workspace.SealsRoot
-		if pick == pickAzureAll {
-			fits = func(gate string) bool { return gate == azure.Gate }
+	case pickSearchConsole:
+		if len(hits) > 0 {
+			if c, ok := byBearer(hits, "", header); ok {
+				return []store.Credential{c}, 0, ""
+			}
+			return nil, refSearchConsoleBearer, ""
 		}
-		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !fits(c.Gate) }) {
+	case pickGoogleAll:
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !sealsGoogleRoot(c) }) {
+			return hits, 0, ""
+		}
+	case pickAzureAll:
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != azure.Gate }) {
 			return hits, 0, ""
 		}
 	case pickAWS:
@@ -544,15 +588,6 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 			}
 			return nil, refAWSCredentials, strings.Join(credentialIDs(hits), ", ")
 		}
-	case pickPlaceholder:
-		// The gate cloudflare chooses by placeholder, which only the proxy
-		// process sees, so it gets one candidate (docs/design/cloudflare.md §7.1).
-		if len(hits) > 1 {
-			if c, ok := byPlaceholder(hits, host, header, true); ok {
-				return []store.Credential{c}, 0, ""
-			}
-			return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
-		}
 	case pickRailway:
 		// One match is the candidate whatever the request carries (C93). Of
 		// several, a credential group's too, the placeholder the CLI sends
@@ -561,7 +596,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 		// the CLI's own name, so the gate railway decides it with one
 		// candidate (docs/design/railway.md §7.1).
 		if len(hits) > 1 {
-			if c, ok := byPlaceholder(hits, host, header, true); ok {
+			if c, ok := byPlaceholder(hits, host, req); ok {
 				return []store.Credential{c}, 0, ""
 			}
 			if len(header.Values("Authorization")) == 0 && len(header.Values(railway.ProjectTokenHeader)) == 0 {
@@ -576,7 +611,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	case len(hits) == 1 || len(hits) > 1 && oneGroup(hits):
 		return hits, 0, ""
 	case len(hits) > 1:
-		if c, ok := byPlaceholder(hits, host, header, false); ok {
+		if c, ok := byPlaceholder(hits, host, req); ok {
 			return []store.Credential{c}, 0, ""
 		}
 		return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
@@ -603,11 +638,8 @@ func (p *Proxy) denyNoteFor(tok store.Token, req *http.Request, host string, enc
 		if !ok {
 			continue
 		}
-		rule := allowlist.FormatRule(*d.MatchedRule)
-		for _, n := range preset.DenyNotes {
-			if allowlist.FormatRule(n.Rule) == rule {
-				return denyNoteMessage(req.Method+" "+pathOnly(req.RequestURI), n)
-			}
+		if n, ok := preset.DenyNoteFor(*d.MatchedRule); ok {
+			return denyNoteMessage(req.Method+" "+pathOnly(req.RequestURI), n)
 		}
 	}
 	return ""
@@ -618,30 +650,51 @@ func (p *Proxy) denyNoteFor(tok store.Token, req *http.Request, host string, enc
 // a request that is not one never matches that method
 // (docs/design/websocket.md §3).
 func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.Request {
-	return allowlist.Request{Method: req.Method, Host: host, Path: req.RequestURI, EncodedSlash: encodedSlash, WebSocket: isUpgrade(req)}
+	return allowlist.Request{
+		Method:            req.Method,
+		Host:              host,
+		Path:              req.RequestURI,
+		EncodedSlash:      encodedSlash,
+		EncodedURLSegment: encodedSlash && gcp.IsSearchConsole(host),
+		WebSocket:         isUpgrade(req),
+	}
 }
 
-// byPlaceholder returns the one credential of hits whose placeholder header
+// byPlaceholder returns the one credential of hits whose placeholder req
 // carries where that credential's injection on host would put its secret.
-// Unless gated, it applies only when no credential of hits carries a gate: a
-// credential group's members are the gate's to pick (D106). The agent picks only among
-// credentials its token holds that all match the request, so it gains
-// nothing. The placeholder is compared and never logged; the upstream
+// It declines when any hit carries the gate github, whose credentials are
+// selected by repository owner inside a credential group (D106). Every other
+// gate and ungated credential picks by placeholder. For SchemeMCPOAuth, the
+// harness carries mcpoauth.PlaceholderFor(c.ID) as its bearer token. The agent
+// picks only among credentials its token holds that all match the request, so
+// it gains nothing. The placeholder is compared and never logged; the upstream
 // request carries only the forwarded headers and the injection.
-func byPlaceholder(hits []store.Credential, host string, header http.Header, gated bool) (store.Credential, bool) {
+func byPlaceholder(hits []store.Credential, host string, req *http.Request) (store.Credential, bool) {
 	var picked []store.Credential
 	for _, c := range hits {
-		if c.Gate != "" && !gated {
+		if c.Gate == "github" {
 			return store.Credential{}, false
-		}
-		if c.Placeholder == "" {
-			continue
 		}
 		inj, err := InjectionFor(c, host)
 		if err != nil {
 			continue
 		}
-		if v, ok := carried(header, inj); ok && v == c.Placeholder {
+		if inj.Scheme == store.SchemeFields {
+			if carriesFields(req, c, inj) {
+				picked = append(picked, c)
+			}
+			continue
+		}
+		v, ok := carried(req.Header, inj)
+		// An R2 client sends its placeholder as SigV4's access key ID.
+		if inj.Scheme == store.SchemeSigV4 && c.Gate == cloudflare.Gate {
+			v = sigV4Placeholder(req.Header)
+			ok = v != ""
+		}
+		if !ok {
+			continue
+		}
+		if c.Placeholder != "" && v == c.Placeholder || inj.Scheme == store.SchemeMCPOAuth && v == mcpoauth.PlaceholderFor(c.ID) {
 			picked = append(picked, c)
 		}
 	}
@@ -711,8 +764,13 @@ const (
 	// workspaceRequest, which a credential with gate googleworkspace never
 	// serves.
 	pickNotWorkspace
-	// pickGoogleAll: Google's token host, where every hit with gate gcp or
-	// googleworkspace is a candidate and the caller picks.
+	// pickSearchConsole: searchconsole.googleapis.com, where the request's
+	// bearer token must match an ungated google-search-console credential's
+	// placeholder.
+	pickSearchConsole
+	// pickGoogleAll: Google's token host, where every hit that seals a Google
+	// root (gcp, googleworkspace, or google-search-console) is a candidate and
+	// the caller picks.
 	pickGoogleAll
 	// pickAzureBearer and pickAzureAll: the same on a host of the Azure host
 	// table and on Entra's token host, with gate azure.
@@ -721,12 +779,9 @@ const (
 	// pickAWS: on the sigv4 host table, the request's access key ID picks
 	// among several credentials unless a route picks one with shared names.
 	pickAWS
-	// pickPlaceholder: api.cloudflare.com and the hosts of the gates fly and
-	// slack, where of several hits, gated or not, the one whose placeholder
-	// the request carries is the candidate.
-	pickPlaceholder
 	// pickRailway: backboard.railway.com, where one hit is the candidate
-	// and, of several, the one whose placeholder the request carries.
+	// and, of several, the one whose placeholder the request carries (with a
+	// CLI-name default for unauthenticated public GraphQL reads).
 	pickRailway
 )
 
@@ -800,10 +855,11 @@ func byBearer(hits []store.Credential, gate string, header http.Header) (store.C
 }
 
 // oneGroup reports whether every credential in creds names the same non-empty
-// group and carries the same non-empty gate.
+// group and carries the gate github, the only gate that selects among several
+// candidates by repository owner rather than by placeholder.
 func oneGroup(creds []store.Credential) bool {
 	for _, c := range creds {
-		if c.Group == "" || c.Group != creds[0].Group || c.Gate == "" || c.Gate != creds[0].Gate {
+		if c.Group == "" || c.Group != creds[0].Group || c.Gate != "github" {
 			return false
 		}
 	}
@@ -1009,26 +1065,23 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.forwardUncredentialed(ctx, bw, req, s, l, azure.DeclaredNames, "no credential")
 		}
 	}
-	if s.cloudflare {
-		pick = pickPlaceholder
+	if s.searchConsole {
+		pick = pickSearchConsole
 	}
 	if s.railway {
 		pick = pickRailway
 	}
-	// Several Fly credentials, such as two orgs' tokens, are picked by the
-	// placeholder flyctl sends, so the gate fly sees one candidate.
-	if s.fly {
-		pick = pickPlaceholder
-	}
-	// So are several Slack credentials, such as a bot's and a user's token.
-	if s.slack {
-		pick = pickPlaceholder
-	}
+	// Every other gated or ungated host (Cloudflare, Fly.io, Hetzner Cloud,
+	// Slack, LLM, MCP, generic ask rules, and future gates) picks among
+	// several matching credentials by placeholder in match's default path;
+	// only GitHub groups send multiple candidates to the gate.
 	// A %2F inside one path segment passes on the rest-json rows of the
 	// sigv4 host table, on Cloud Storage, whose object names hold "/" and
-	// travel encoded in one segment (C336), and on api.cloudflare.com, whose
-	// KV key names do.
-	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare
+	// travel encoded in one segment (C336), on api.cloudflare.com, whose
+	// KV key names do, on searchconsole.googleapis.com, whose siteUrl and
+	// feedpath parameters carry percent-encoded URLs, and on
+	// registry.npmjs.org, whose scoped package names do.
+	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare || s.searchConsole || s.npm
 	candidates, kind, detail := p.match(tok, req, s.host, encodedSlash, pick)
 	if candidates == nil {
 		msg := ""
@@ -1061,11 +1114,17 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if !FitsHost(c, s.aws != nil) {
 			return p.reject(bw, req, s, refNotAWSCredential, c.ID, &l)
 		}
+		if s.r2 != nil && !fitsR2(c) {
+			return p.reject(bw, req, s, refR2Credential, c.ID, &l)
+		}
 		if !onWorkspace && !fitsGoogle(c, s.gcp != nil) {
 			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
 		}
 		if !fitsWorkspace(c, onWorkspace) {
 			return p.reject(bw, req, s, refNotWorkspaceCredential, c.ID, &l)
+		}
+		if !fitsSearchConsole(c, s.searchConsole) {
+			return p.reject(bw, req, s, refNotSearchConsoleCredential, c.ID, &l)
 		}
 		if !fitsAzure(c, s.azure != nil) {
 			return p.reject(bw, req, s, refNotAzureCredential, c.ID, &l)
@@ -1101,7 +1160,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
-	if s.gcp != nil || onWorkspace {
+	if s.gcp != nil || onWorkspace || s.searchConsole {
 		if r, name := gcp.Check(u, req.Header); r != gcp.RefNone {
 			return p.reject(bw, req, s, googleRefusal[r], name, &l)
 		}
@@ -1111,11 +1170,19 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, cloudflareRefusal[r], name, &l)
 		}
 	}
-	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare))
+	if s.r2 != nil {
+		if r, name := cloudflare.CheckR2(req.Header); r != cloudflare.RefNone {
+			return p.reject(bw, req, s, cloudflareRefusal[r], name, &l)
+		}
+		if r, name := sigv4.CheckR2(u, req.Header); r != 0 {
+			return p.reject(bw, req, s, awsRefusal[r], name, &l)
+		}
+	}
+	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare, s.r2 != nil, s.npm))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}
-	if s.aws != nil && !sigv4.CheckHeaderValues(fwd) {
+	if (s.aws != nil || s.r2 != nil) && !sigv4.CheckHeaderValues(fwd) {
 		return p.reject(bw, req, s, refNoCanonicalForm, "a header value outside printable ASCII", &l)
 	}
 	urlStr := "https://" + s.urlHost + req.RequestURI
@@ -1124,6 +1191,22 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// credential on its host carries the gate fly.
 	_, streamed := streamroute.Lookup(req.Method, u)
 	streamed = streamed && cred.Gate != ""
+	// An R2 object put that declares its body's SHA-256 streams too: the gate
+	// and the request hash take the declared digest, and the body never ends
+	// upstream unless its bytes hash to it (docs/design/cloudflare.md §7.8).
+	var digest string
+	if s.r2 != nil {
+		delete(fwd, "x-amz-content-sha256")
+		if sigv4.R2ObjectPut(req.Method, u) && req.ContentLength > 0 {
+			if digest, err = sigv4.DeclaredSHA256(req.Header); err != nil {
+				return p.reject(bw, req, s, refR2Digest, err.Error(), &l)
+			}
+		}
+		if digest != "" {
+			fwd["x-amz-content-sha256"] = digest
+			streamed = true
+		}
+	}
 	var body []byte
 	if !streamed {
 		var held int64
@@ -1131,6 +1214,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if err != nil {
 			if onWorkspace && kind == refBodyTooLarge {
 				kind = refWorkspaceBodyTooLarge
+			}
+			if s.r2 != nil && kind == refBodyTooLarge {
+				kind = refR2BodyTooLarge
 			}
 			return p.reject(bw, req, s, kind, "", &l)
 		}
@@ -1147,7 +1233,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := lifetimeCapMessage(req, r, body); msg != "" {
 			spec := refusals[refLifetimeCap]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refLifetimeCap, msg, s)
+			p.writeRefusal(bw, req, refLifetimeCap, msg, s)
 			return false
 		}
 	}
@@ -1157,7 +1243,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := sipCallMessage(req, r, body); msg != "" {
 			spec := refusals[refSIPCall]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refSIPCall, msg, s)
+			p.writeRefusal(bw, req, refSIPCall, msg, s)
 			return false
 		}
 	}
@@ -1168,7 +1254,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := e2bCreateMessage(req, r, body); msg != "" {
 			spec := refusals[refE2BSandboxCreate]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
+			p.writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
 			return false
 		}
 	}
@@ -1188,9 +1274,12 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	upCtx := ctx
 	ctx = s.watch.start(ctx)
 	requestID := newRequestID()
+	// Set when the gate process tracks what this create makes.
+	var createdIDPath []string
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
 	var (
 		bodyPreview      []byte
+		bodyPreviewLimit int
 		mcpTrimmedFields []mcp.TrimmedField
 		mcpSchemaSHA256  string
 		mcpObserve       bool
@@ -1198,8 +1287,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if effectiveGate != "" {
 		if effectiveGate == mcp.Gate {
 			var toolName string
-			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
-				prep, err := mcp.PreparePreview(body, gate.BodyPreviewLimit)
+			bodyPreviewLimit = p.previewLimit(mcp.Gate)
+			if req.Method == http.MethodPost && len(body) > bodyPreviewLimit {
+				prep, err := mcp.PreparePreview(body, bodyPreviewLimit)
 				if err != nil {
 					status, respBody := mcp.RefusalBody(http.StatusForbidden, "scro: "+err.Error())
 					p.logRequest(l, "deny", status, "mcp preview refused")
@@ -1226,7 +1316,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
-			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyPreviewLimit: bodyPreviewLimit, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.
@@ -1285,7 +1375,11 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 				}
 				return resp.Write(bw) == nil && keep
 			}
-			return writeSimple(bw, req, d.Status, d.ContentType, d.Body, !keep) == nil && keep
+			answer := d.Body
+			if s.npm {
+				answer = npm.GateRefusal(answer)
+			}
+			return writeSimple(bw, req, d.Status, d.ContentType, answer, !keep) == nil && keep
 		}
 		i := slices.IndexFunc(candidates, func(c store.Credential) bool { return c.ID == d.CredentialID })
 		if i < 0 {
@@ -1294,6 +1388,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 		cred = candidates[i]
 		l.credential = cred.ID
+		createdIDPath = d.CreatedIDPath
 	} else if len(candidates) != 1 {
 		return p.reject(bw, req, s, refSeveralCredentials, "several candidates and no gate", &l)
 	}
@@ -1327,6 +1422,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if streamed && req.ContentLength != 0 {
 		stream = newStreamedBody(req.Body)
 		stream.check, stream.every, stream.ended = check, p.streamRecheck, ended
+		if digest != "" {
+			stream.digest = &bodyDigest{sum: digest, left: req.ContentLength, hash: sha256.New(), fault: fault{kind: refR2Digest, msg: refR2Digest.message(req)}}
+		}
 		upBody = stream
 	}
 	out, err := http.NewRequestWithContext(outCtx, req.Method, urlStr, upBody)
@@ -1346,14 +1444,15 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 	}
 	out.Header = headerFrom(fwd)
-	attach, rootSecrets := secret, [][]byte(nil)
+	sent, rootSecrets := secret, [][]byte(nil)
+	googleCacheKey := ""
 	if inj.Scheme == store.SchemeGoogleOAuth {
-		token, secrets, kind := p.googleToken(ctx, cred, secret)
+		token, secrets, cacheKey, kind := p.googleTokenFor(ctx, cred, secret, req.Method, s.searchConsole)
 		if token == nil {
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		sent, rootSecrets, googleCacheKey = token, secrets, cacheKey
 	}
 	if inj.Scheme == store.SchemeAzureOAuth {
 		token, secrets, kind := p.azureToken(ctx, cred, s.urlHost, secret)
@@ -1361,7 +1460,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		sent, rootSecrets = token, secrets
 	}
 	if inj.Scheme == store.SchemeMCPOAuth {
 		token, secrets, kind := p.mcpOAuthToken(ctx, cred, secret)
@@ -1369,16 +1468,16 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, kind, "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		sent, rootSecrets = token, secrets
 	}
-	signature, err := Inject(out, inj, attach, p.cfg.Now())
+	forms, err := attach(out, cred, inj, sent, p.cfg.Now())
 	if err != nil {
 		return p.reject(bw, req, s, refInjectionFailed, err.Error(), &l)
 	}
-	forms := longestFirst(append(WireForms(inj, attach, signature), rootSecrets...))
+	forms = longestFirst(append(forms, rootSecrets...))
 	defer clearAll(forms)
 	client := p.upstream
-	if s.aws != nil && s.aws.IsS3() {
+	if s.aws != nil && s.aws.IsS3() || s.r2 != nil {
 		client = p.s3Upstream
 	}
 	resp, err := client.Do(out)
@@ -1386,7 +1485,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if err == nil {
 			resp.Body.Close()
 		}
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, 0)
+		} else if hetznerCreate && p.gate != nil {
 			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
 			cancelReport()
@@ -1395,7 +1496,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return false
 	}
 	if err != nil {
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, 0)
+		} else if hetznerCreate && p.gate != nil {
 			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
 			cancelReport()
@@ -1413,11 +1516,11 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
 	}
 	defer resp.Body.Close()
-	p.RecordUpstream(cred.ID, cred.Stamp(), resp.StatusCode)
-	// A changed password ends the access token with the sign-in. The next
-	// request exchanges the root and gets the refusal that says so.
-	if onWorkspace && resp.StatusCode == http.StatusUnauthorized {
-		p.ForgetGoogleToken(cred, attach)
+	p.RecordUpstreamDetail(cred.ID, cred.Stamp(), resp.StatusCode, elevenLabsMissingPermission(req, u.Hostname(), resp))
+	// A changed password or revoked grant ends the access token with the sign-in.
+	// The next request exchanges the root and gets the refusal that says so.
+	if (onWorkspace || s.searchConsole) && resp.StatusCode == http.StatusUnauthorized {
+		p.google.Forget(googleCacheKey, sent)
 	}
 	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
 	// SSM answer that carries a new credential leaves, whatever the gate
@@ -1437,12 +1540,16 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return writeObject(bw, req, resp, forms...) == nil && keep
 	}
 	if undecodedEncoding(req, resp) {
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, resp.StatusCode)
+		} else if hetznerCreate && p.gate != nil {
 			_ = p.gate.ReportHetznerCreateOutcome(ctx, gate.HetznerCreateOutcome{RequestID: requestID, Status: resp.StatusCode, Ambiguous: true})
 		}
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 	}
-	if hetznerCreate && p.gate != nil {
+	if len(createdIDPath) > 0 {
+		p.reportCreated(ctx, requestID, createdIDPath, resp)
+	} else if hetznerCreate && p.gate != nil {
 		p.reportHetznerCreate(ctx, requestID, resp)
 	}
 	if guarded {
@@ -1476,7 +1583,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		msg := refGitHubTokenPermission.messageWith(req, "{credential}", cred.ID, "{permissions}", perms)
 		spec := refusals[refGitHubTokenPermission]
 		p.logRequest(l, spec.logAs, spec.status, "github token missing permission")
-		writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
+		p.writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
 		return false
 	}
 	if effectiveGate == mcp.Gate && mcpObserve && resp.StatusCode == http.StatusOK && len(candidates) == 1 {
@@ -1532,10 +1639,30 @@ type streamedBody struct {
 	every   time.Duration
 	checked time.Time
 	ended   *atomic.Pointer[fault]
+	// digest, when set, is checked before the body's last bytes go on.
+	digest *bodyDigest
 
 	eof    atomic.Bool
 	closed chan struct{}
 	once   sync.Once
+}
+
+// bodyDigest is the SHA-256 a streamed body of a known length must have.
+// While the bytes do not hash to sum, the last read of them returns an error
+// in place of its bytes, so upstream gets a body shorter than its
+// Content-Length and stores nothing.
+type bodyDigest struct {
+	sum   string
+	left  int64
+	hash  hash.Hash
+	fault fault
+}
+
+// take adds b, the next bytes of the body, and reports whether they may go on.
+func (d *bodyDigest) take(b []byte) bool {
+	d.hash.Write(b)
+	d.left -= int64(len(b))
+	return d.left > 0 || d.left == 0 && hex.EncodeToString(d.hash.Sum(nil)) == d.sum
 }
 
 func newStreamedBody(r io.Reader) *streamedBody {
@@ -1547,7 +1674,15 @@ func (b *streamedBody) Read(p []byte) (int, error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		b.ended.Store(&fault{kind: refBodyStalled, msg: refBodyStalled.message(nil)})
 	}
-	if b.check != nil && (time.Since(b.checked) >= b.every || errors.Is(err, io.EOF)) {
+	last := errors.Is(err, io.EOF)
+	if b.digest != nil && n > 0 {
+		if !b.digest.take(p[:n]) {
+			b.ended.Store(&b.digest.fault)
+			return 0, errEnded
+		}
+		last = last || b.digest.left == 0
+	}
+	if b.check != nil && (time.Since(b.checked) >= b.every || last) {
 		if f := b.check(); f != nil {
 			b.ended.Store(f)
 			return 0, errEnded
@@ -1605,6 +1740,13 @@ func FitsHost(c store.Credential, onTable bool) bool {
 		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeSigV4 })
 }
 
+// fitsR2 reports whether c fits an R2 S3 host: it carries the gate cloudflare
+// and every injection of c is sigv4.
+func fitsR2(c store.Credential) bool {
+	return c.Gate == cloudflare.Gate && len(c.Inject) > 0 &&
+		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeSigV4 })
+}
+
 // fitsGoogle reports whether c fits a host on the Google host table (onTable)
 // or off it: on the table, c carries the gate gcp and every injection of c is
 // google_oauth; off it, c carries another gate or none. Google's token host is
@@ -1625,8 +1767,23 @@ func fitsWorkspace(c store.Credential, onHost bool) bool {
 	return c.Gate == workspace.Gate && c.GoogleGrant != nil && onlyGoogleOAuth(c)
 }
 
+// fitsSearchConsole reports whether c fits searchconsole.googleapis.com
+// (onHost) or another host: on Search Console, c carries no gate and every
+// injection is google_oauth; off it (outside Google's token host, served
+// earlier), an ungated google_oauth credential never attaches.
+func fitsSearchConsole(c store.Credential, onHost bool) bool {
+	if !onHost {
+		return !(c.Gate == "" && onlyGoogleOAuth(c))
+	}
+	return c.Gate == "" && onlyGoogleOAuth(c)
+}
+
 func onlyGoogleOAuth(c store.Credential) bool {
 	return len(c.Inject) > 0 && !slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeGoogleOAuth })
+}
+
+func sealsGoogleRoot(c store.Credential) bool {
+	return workspace.SealsRoot(c.Gate) || (c.Gate == "" && onlyGoogleOAuth(c))
 }
 
 // googleTokenKey names cred and its stamp to the exchanger.
@@ -1636,29 +1793,54 @@ func googleTokenKey(cred store.Credential) string { return cred.ID + ":" + cred.
 // Google root, and the root's secret members for the scrub; or nil and the
 // refusal (docs/design/google-cloud.md §2.2). The caller clears the token.
 func (p *Proxy) googleToken(ctx context.Context, cred store.Credential, secret []byte) ([]byte, [][]byte, refusal) {
+	token, secrets, _, kind := p.googleTokenFor(ctx, cred, secret, "", false)
+	return token, secrets, kind
+}
+
+// googleTokenFor is googleToken with Search Console scope selection: for a
+// service account on searchconsole.googleapis.com, read queries (GET, HEAD,
+// POST) request webmasters.readonly and passkey-approved writes (PUT, DELETE)
+// request webmasters, cached under separate keys.
+func (p *Proxy) googleTokenFor(ctx context.Context, cred store.Credential, secret []byte, method string, searchConsole bool) ([]byte, [][]byte, string, refusal) {
 	root, err := gcp.ParseRoot(secret)
 	if err != nil {
-		return nil, nil, refCredentialUnavailable
+		return nil, nil, "", refCredentialUnavailable
 	}
 	var scopes []string
-	if cred.Gate == workspace.Gate {
+	cacheKey, mode := googleTokenKey(cred), ""
+	if searchConsole && root.Kind == gcp.KindAuthorizedUser {
+		mode = counters.SearchConsoleAuthorizedUser
+	}
+	switch {
+	case cred.Gate == workspace.Gate:
 		if cred.GoogleGrant == nil {
-			return nil, nil, refCredentialUnavailable
+			return nil, nil, "", refCredentialUnavailable
 		}
 		scopes = cred.GoogleGrant.Scopes
+	case searchConsole && root.Kind == gcp.KindServiceAccount:
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPost:
+			scopes = []string{gcp.ScopeWebmastersReadOnly}
+			cacheKey += ":webmasters.readonly"
+			mode = counters.SearchConsoleRead
+		default:
+			scopes = []string{gcp.ScopeWebmasters}
+			cacheKey += ":webmasters"
+			mode = counters.SearchConsoleWrite
+		}
 	}
-	token, err := p.google.Token(ctx, googleTokenKey(cred), root, scopes)
+	token, err := p.google.CountedToken(ctx, cacheKey, root, scopes, func() { p.cfg.Counters.SearchConsoleToken(mode) })
 	switch {
 	case errors.Is(err, gcp.ErrRootRefused) && cred.Gate == workspace.Gate:
-		return nil, nil, refWorkspaceRootRefused
+		return nil, nil, "", refWorkspaceRootRefused
 	case errors.Is(err, gcp.ErrRootRefused):
-		return nil, nil, refGoogleRootRefused
+		return nil, nil, "", refGoogleRootRefused
 	case errors.Is(err, gcp.ErrCleared):
-		return nil, nil, p.lockedRefusal()
+		return nil, nil, "", p.lockedRefusal()
 	case err != nil:
-		return nil, nil, refGoogleExchange
+		return nil, nil, "", refGoogleExchange
 	}
-	return token, root.Secrets(), 0
+	return token, root.Secrets(), cacheKey, 0
 }
 
 // serveGoogleToken answers a request on Google's token host itself and
@@ -1689,7 +1871,7 @@ func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session
 		return p.reject(bw, req, s, refGoogleToken, "", &l)
 	}
 	i := slices.IndexFunc(candidates, func(c store.Credential) bool {
-		return workspace.SealsRoot(c.Gate) && c.Placeholder != "" && c.Placeholder == placeholder
+		return sealsGoogleRoot(c) && c.Placeholder != "" && c.Placeholder == placeholder
 	})
 	if i < 0 {
 		return p.reject(bw, req, s, refGoogleRealRefresh, "", &l)
@@ -1817,6 +1999,130 @@ func (p *Proxy) azureCredentials(tok store.Token) []store.Credential {
 	return out
 }
 
+// gcpCredentials returns the stored credentials with gate gcp that tok may
+// use, sorted by ID for deterministic refusal wording.
+func (p *Proxy) gcpCredentials(tok store.Token) []store.Credential {
+	var out []store.Credential
+	for _, c := range p.cfg.Credentials.Credentials() {
+		if c.Gate == gcp.Gate && tok.MayUse(c.ID) {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Credential) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// gcpTokenCandidates returns every trimmed auth value req carries in any
+// Authorization header (under any scheme, with spaces or tabs, including Basic
+// password decoding) or in an access_token or oauth_token query parameter.
+func gcpTokenCandidates(req *http.Request) []string {
+	var out []string
+	for _, raw := range req.Header.Values("Authorization") {
+		v := strings.TrimSpace(authorizationValue(raw))
+		if v != "" {
+			out = append(out, v)
+		}
+		trimmed := strings.TrimSpace(raw)
+		if i := strings.IndexAny(trimmed, " \t"); i > 0 {
+			word := trimmed[:i]
+			rest := strings.TrimSpace(trimmed[i+1:])
+			if rest != "" && rest != v {
+				out = append(out, rest)
+			}
+			if strings.EqualFold(word, "Basic") && rest != "" {
+				if pair, err := base64.StdEncoding.DecodeString(rest); err == nil {
+					if _, pw, ok := strings.Cut(string(pair), ":"); ok {
+						if pw = strings.TrimSpace(pw); pw != "" && pw != v {
+							out = append(out, pw)
+						}
+					}
+				}
+			}
+		}
+	}
+	if req.URL != nil && req.URL.RawQuery != "" {
+		if q, err := url.ParseQuery(req.URL.RawQuery); err == nil {
+			for k, vals := range q {
+				name := strings.TrimPrefix(k, "$")
+				if name != "access_token" && name != "oauth_token" {
+					continue
+				}
+				for _, v := range vals {
+					if v = strings.TrimSpace(v); v != "" {
+						out = append(out, v)
+					}
+				}
+			}
+		} else {
+			// Malformed queries (e.g. containing ';') still fail closed by
+			// scanning raw '&'/';'-separated pairs.
+			for _, part := range strings.FieldsFunc(req.URL.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+				k, v, ok := strings.Cut(part, "=")
+				if !ok {
+					continue
+				}
+				if dk, err := url.QueryUnescape(k); err == nil {
+					k = dk
+				}
+				name := strings.TrimPrefix(k, "$")
+				if name != "access_token" && name != "oauth_token" {
+					continue
+				}
+				if dv, err := url.QueryUnescape(v); err == nil {
+					v = dv
+				}
+				if v = strings.TrimSpace(v); v != "" {
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isGCPPlaceholderValue reports whether v is a gcp placeholder: prefixed with
+// "scro-gcp-" or "cram-gcp-", or equal to any stored gcp credential's
+// placeholder.
+func (p *Proxy) isGCPPlaceholderValue(v string) bool {
+	if v == "" {
+		return false
+	}
+	if strings.HasPrefix(v, "scro-gcp-") || strings.HasPrefix(v, "cram-gcp-") {
+		return true
+	}
+	return slices.ContainsFunc(p.cfg.Credentials.Credentials(), func(c store.Credential) bool {
+		return c.Gate == gcp.Gate && c.Placeholder != "" && c.Placeholder == v
+	})
+}
+
+// carriesGCPPlaceholder reports whether req carries a gcp placeholder in any
+// Authorization header (under any scheme, with extra whitespace or duplicate
+// headers) or in an access_token or oauth_token query parameter.
+func (p *Proxy) carriesGCPPlaceholder(req *http.Request) bool {
+	return slices.ContainsFunc(gcpTokenCandidates(req), p.isGCPPlaceholderValue)
+}
+
+// refuseUnlistedGoogle refuses a gcp placeholder sent to a *.googleapis.com
+// host that no credential of tok names, so the placeholder never leaks
+// upstream to Google for an opaque 401.
+func (p *Proxy) refuseUnlistedGoogle(bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
+	creds := p.gcpCredentials(tok)
+	if len(creds) == 0 {
+		return p.reject(bw, req, s, refNotAllowed, "", &l)
+	}
+	cred := creds[0]
+	for _, cand := range gcpTokenCandidates(req) {
+		if i := slices.IndexFunc(creds, func(c store.Credential) bool { return c.Placeholder != "" && c.Placeholder == cand }); i >= 0 {
+			cred = creds[i]
+			break
+		}
+	}
+	if _, ok := gcp.Lookup(s.urlHost); ok {
+		return p.rejectWith(bw, req, s, refGoogleUnnamedHost, refGoogleUnnamedHost.messageWith(req, "{host}", s.urlHost, "{credential}", cred.ID), "", &l)
+	}
+	return p.rejectWith(bw, req, s, refGoogleUnlistedHost, refGoogleUnlistedHost.messageWith(req, "{host}", s.urlHost), "", &l)
+}
+
 // carriesPlaceholder reports whether h carries a placeholder in Authorization.
 func (p *Proxy) carriesPlaceholder(h http.Header) bool {
 	return slices.ContainsFunc(h.Values("Authorization"), func(v string) bool { return p.isPlaceholder(authorizationValue(v)) })
@@ -1843,8 +2149,9 @@ func (p *Proxy) refuseUnnamedVault(bw *bufio.Writer, req *http.Request, s *sessi
 // carry it: a pass route, which what the client holds authorizes, and on a
 // host of the Google or the Azure host table a request with no Authorization
 // (docs/design/google-cloud.md §3), whose session is terminated only for a
-// token that may use a credential on the host (newSession), and a discovery
-// document on Entra's token host.
+// token that may use a credential on the host (newSession), a public read of
+// a package registry (publicRegistryRead), and a discovery document on Entra's
+// token host.
 func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog, extra []string, why string) bool {
 	fwd, err := forwarded(req.Header, headerSet{names: extra})
 	if err != nil {
@@ -1853,32 +2160,44 @@ func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req
 	return p.forwardBare(ctx, bw, req, s, l, headerFrom(fwd), why)
 }
 
-// carriesOwnLogin reports whether h carries a login of the agent machine's
+// carriesOwnLogin reports whether req carries a login of the agent machine's
 // own on host, where scro gates nothing: credentials name host and none
-// carries a gate or ask rules, and of the values h carries in Authorization
+// carries a gate or ask rules, and of the values req carries in Authorization
 // and in each header a preset or a credential on host injects into, one is
-// set and none is a placeholder (isPlaceholder).
-func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
+// set to other than a credential's identifier. A placeholder (isPlaceholder)
+// in one of those headers, or in a query parameter a credential on host
+// fills, makes it none.
+func (p *Proxy) carriesOwnLogin(req *http.Request, host string) bool {
+	h := req.Header
 	creds := p.namingHost(host)
 	if len(creds) == 0 || slices.ContainsFunc(creds, gatesRequests) {
 		return false
 	}
 	names := append([]string{"Authorization"}, presetKeyHeaders[host]...)
+	var identifiers []string
 	for _, c := range creds {
-		if inj, err := InjectionFor(c, host); err == nil && inj.Scheme == store.SchemeHeader {
-			names = append(names, inj.Name)
+		if inj, err := InjectionFor(c, host); err == nil {
+			if slices.ContainsFunc(placedInQuery(req, inj), p.isPlaceholder) {
+				return false
+			}
+			names = append(names, inj.Headers()...)
+			identifiers = append(identifiers, identifierValues(c, inj)...)
 		}
 	}
 	own := false
 	for _, name := range names {
 		for _, v := range h.Values(name) {
 			if strings.EqualFold(name, "Authorization") {
-				v = authorizationValue(v)
+				var user string
+				user, v = authorizationValues(v)
+				if p.isPlaceholder(user) {
+					return false
+				}
 			}
 			if p.isPlaceholder(v) {
 				return false
 			}
-			own = own || v != ""
+			own = own || v != "" && !slices.Contains(identifiers, v)
 		}
 	}
 	return own
@@ -1922,21 +2241,32 @@ var presetKeyHeaders = func() map[string][]string {
 // authorizationValue is the secret an Authorization value carries: the
 // password of Basic, what follows any other scheme word, or the whole value.
 func authorizationValue(v string) string {
+	_, value := authorizationValues(v)
+	return value
+}
+
+// authorizationValues is the user and secret an Authorization value carries:
+// the user and password of Basic, or "" and what follows any other scheme
+// word (or the whole value).
+func authorizationValues(v string) (string, string) {
 	word, rest, ok := strings.Cut(v, " ")
 	if !ok {
-		return v
+		return "", v
 	}
 	rest = strings.TrimLeft(rest, " ")
 	if !strings.EqualFold(word, "Basic") {
-		return rest
+		return "", rest
 	}
 	pair, err := base64.StdEncoding.DecodeString(rest)
 	if err != nil {
-		return rest
+		return "", rest
 	}
-	_, password, _ := strings.Cut(string(pair), ":")
-	return password
+	user, password, _ := strings.Cut(string(pair), ":")
+	return user, password
 }
+
+// ownLoginReason is the request log reason of an own login sent upstream.
+const ownLoginReason = "own login"
 
 // serveOwnLogin sends a request that carries the agent machine's own login
 // upstream with every header the client sent but those for this hop, and no
@@ -1964,7 +2294,179 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 	if _, ok := h["User-Agent"]; !ok {
 		h["User-Agent"] = []string{""}
 	}
-	return p.forwardBare(ctx, bw, req, s, l, h, "own login")
+	return p.forwardBare(ctx, bw, req, s, l, h, ownLoginReason)
+}
+
+// serveOwnUpgrade relays a non-placeholder bodyless GET HTTP/1.1 Upgrade
+// request (such as a WebSocket handshake on an unlisted *.googleapis.com host)
+// upstream with the client's own headers and no credential, as a blind tunnel
+// would carry it. Buffered client bytes are spliced upstream ONLY after
+// upstream answers 101 Switching Protocols, so a pipelined placeholder request
+// after a rejected Upgrade cannot slip through. The token is checked as
+// CONNECT checks it, so the vault may be locked.
+func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog) bool {
+	tok, err := p.sessionToken(s, false)
+	if expired, ok := errors.AsType[tokenExpiredError](err); ok {
+		return p.rejectWith(bw, req, s, refTokenExpired, expiredMessage(expired.at), "", &l)
+	}
+	if err != nil {
+		return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
+	}
+	l.agent = tok.CanonicalAgentID()
+	if req.Method != http.MethodGet || req.ContentLength > 0 || len(req.TransferEncoding) > 0 {
+		return p.rejectWith(bw, req, s, refSocketMalformed, refSocketMalformed.messageWith(req, "{what}", "own-login upgrade must be a bodyless GET"), "", &l)
+	}
+	if p.isStopping() {
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	watchCtx := s.watch.start(ctx)
+	reqCtx, cancelReq := p.stopContext(watchCtx, nil)
+	defer cancelReq()
+	raw, err := p.dialTunnel(reqCtx, s.name, s.host)
+	if err != nil {
+		s.watch.stop()
+		if clientGone(watchCtx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	up := tls.Client(raw, &tls.Config{
+		ServerName: s.name,
+		RootCAs:    p.cfg.UpstreamRoots,
+		NextProtos: []string{"http/1.1"},
+		MinVersion: tls.VersionTLS12,
+	})
+	up.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := up.HandshakeContext(reqCtx); err != nil {
+		up.Close()
+		s.watch.stop()
+		if clientGone(watchCtx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	}
+	if !p.track(up, false) {
+		up.Close()
+		s.watch.stop()
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	defer p.untrack(up, false)
+	defer up.Close()
+	var head bytes.Buffer
+	head.WriteString(req.Method + " " + req.RequestURI + " HTTP/1.1\r\n")
+	host := req.Host
+	if host == "" {
+		host = s.urlHost
+	}
+	head.WriteString("Host: " + host + "\r\n")
+	h := req.Header.Clone()
+	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
+		h.Del(name)
+	}
+	h.Write(&head)
+	head.WriteString("\r\n")
+
+	// Bound upstream write + response header read and cancel promptly on client
+	// disconnect or proxy Shutdown.
+	up.SetDeadline(time.Now().Add(upgradeResponseTimeout))
+	readDone := make(chan struct{})
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-reqCtx.Done():
+			_ = up.SetDeadline(time.Unix(1, 0))
+			_ = up.Close()
+		case <-readDone:
+		}
+	}()
+	_, writeErr := up.Write(head.Bytes())
+	var upBR *bufio.Reader
+	var resp *http.Response
+	var readErr error
+	if writeErr == nil {
+		upBR = bufio.NewReader(up)
+		resp, readErr = http.ReadResponse(upBR, req)
+	}
+	close(readDone)
+	<-cancelDone
+	s.watch.stop()
+	if clientGone(watchCtx) {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
+	}
+	if p.isStopping() {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	if writeErr != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(writeErr), &l)
+	}
+	if readErr != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(readErr), &l)
+	}
+	resp.Header.Del("Scro-Approval-Id")
+	resp.Header.Del("Scro-Approval-Url")
+	p.cfg.Counters.OwnLoginRequest(presets.CounterNameOfHost(s.host))
+	p.logRequest(l, "allow", resp.StatusCode, "own login upgrade")
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer resp.Body.Close()
+		// Close without splicing buffered client bytes so a pipelined request
+		// after a rejected Upgrade never reaches upstream uninspected.
+		resp.Close = true
+		_ = resp.Write(bw)
+		return false
+	}
+	up.SetDeadline(time.Time{})
+	var respHead bytes.Buffer
+	respHead.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	resp.Header.Write(&respHead)
+	respHead.WriteString("\r\n")
+	if _, err := bw.Write(respHead.Bytes()); err != nil || bw.Flush() != nil {
+		return false
+	}
+	var once sync.Once
+	closeBoth := func() {
+		once.Do(func() {
+			_ = up.SetDeadline(time.Unix(1, 0))
+			_ = s.watch.conn.SetDeadline(time.Unix(1, 0))
+			up.Close()
+			s.watch.conn.Close()
+		})
+	}
+	done := make(chan struct{})
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		select {
+		case <-p.stopping:
+			closeBoth()
+		case <-done:
+		}
+	}()
+	go func() {
+		defer close(done)
+		io.Copy(up, s.watch.br)
+		closeBoth()
+	}()
+	io.Copy(s.watch.conn, upBR)
+	closeBoth()
+	<-done
+	<-stopDone
+	return false
 }
 
 // forwardBare sends req upstream with header and no credential, reading its
@@ -1990,7 +2492,11 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return p.reject(bw, req, s, refTargetNotExact, "", &l)
 	}
 	out.Header = header
-	resp, err := p.upstream.Do(out)
+	client := p.upstream
+	if s.unlistedGoogle {
+		client = p.publicUpstream
+	}
+	resp, err := client.Do(out)
 	if clientGone(ctx) {
 		if err == nil {
 			resp.Body.Close()
@@ -2002,6 +2508,9 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
 	}
 	defer resp.Body.Close()
+	if why == ownLoginReason {
+		p.cfg.Counters.OwnLoginRequest(presets.CounterNameOfHost(s.host))
+	}
 	if undecodedEncoding(req, resp) {
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 	}

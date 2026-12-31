@@ -30,11 +30,13 @@ import {
   type Policy,
   type Rule,
   revealInvisible,
+  selfAuthorToken,
   type StopAskingDraft,
   stopAskingDrafts,
   type StopAskingMachineReach,
 } from "@scro/core/github"
 import type { ApprovalOptions, ForAWhileWidth, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
+import { formatCapReason } from "../../lib/cap-reason"
 import { grantReach, grantStillAsks, stillAsksWords } from "../../lib/grant-words"
 import { durationsUnder } from "../approvals/gate-options"
 import { askedAction, grantOffer } from "./grant-offer"
@@ -77,6 +79,9 @@ const kindLabel = (action: IntentAction): string => {
 const usesNoun = (action: string): string =>
   action === "git.push" ? "pushes" : action === "pr.merge" ? "merges" : action === "pr.auto_merge" ? "auto-merges" : "uses"
 
+const prOnlyAction = (action: IntentAction["action"]): boolean =>
+  action.startsWith("pr.") || action.startsWith("review.")
+
 /** A width in two or three words, for its chip. */
 const widthChip = (action: IntentAction, width: GrantWidth): string => {
   switch (width) {
@@ -85,11 +90,13 @@ const widthChip = (action: IntentAction, width: GrantWidth): string => {
       if (action.action === "workflow.rerun") {
         return action.targets.pr !== undefined ? `This workflow on #${action.targets.pr}` : "This workflow and branch"
       }
-      return action.targets.branch !== undefined ? "This branch" : action.targets.pr !== undefined ? "This issue or PR" : "This target"
+      if (action.targets.branch !== undefined) return "This branch"
+      if (action.targets.pr !== undefined) return prOnlyAction(action.action) ? "This PR" : "This issue or PR"
+      return "This target"
     case "anyCommit":
       return "Any commit"
     case "anyPr":
-      return action.action === "pr.merge" || action.action === "pr.auto_merge" ? "Any PR" : "Any issue or PR"
+      return prOnlyAction(action.action) ? "Any PR" : "Any issue or PR"
     case "anyWorkflow":
       return action.targets.pr !== undefined ? `Any workflow on #${action.targets.pr}` : "Any workflow"
     case "anyRef":
@@ -101,10 +108,13 @@ const widthChip = (action: IntentAction, width: GrantWidth): string => {
 
 const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): ApprovalOptions["forAWhile"] => {
   const offered = new Set(offer.choices.map((c) => c.width))
+  const rawCapReason = actions[action.action].capReason
   const widths = offeredGrantWidths(policy, action).filter((width) => offered.has(width)).flatMap((width): ReadonlyArray<ForAWhileWidth> => {
     const scope = grantScopeOf({ agentId: "", action, limit: offer.cap, width })
     if (scope === undefined) return []
     const widthCap = grantCapFor(policy, action.action, width)
+    const widthCapReason =
+      rawCapReason === undefined || widthCap === "none" ? undefined : formatCapReason(rawCapReason, widthCap)
     return [
       {
         key: width,
@@ -113,15 +123,17 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
         parts: grantSentence(scope),
         stillAsks: grantStillAsks(scope),
         ...(widthCap === "none" ? {} : { cap: widthCap }),
+        ...(widthCapReason === undefined ? {} : { capReason: widthCapReason }),
       },
     ]
   })
   if (widths.length === 0) return null
-  const capReason = actions[action.action].capReason
+  const capReason = rawCapReason === undefined ? undefined : formatCapReason(rawCapReason, offer.cap)
   return {
     label: kindLabel(action),
     widths,
-    durations: durationsUnder(offer.cap.minutes),
+    durations: durationsUnder(offer.cap.minutes, policy.grantDurations),
+    ...(policy.grantDurations === undefined ? {} : { grantDurations: policy.grantDurations }),
     uses: offer.cap.uses,
     usesNoun: usesNoun(action.action),
     ...(capReason === undefined ? {} : { capReason }),
@@ -138,9 +150,11 @@ const ruleReach = (rule: Rule): string => {
       ? "the default branch"
       : value === botAuthorToken
         ? "any bot"
-        : value === gateLabelToken
-          ? "an ask label"
-          : revealInvisible(value)
+        : value === selfAuthorToken
+          ? "the vaulted account"
+          : value === gateLabelToken
+            ? "an ask label"
+            : revealInvisible(value)
   const ref = (value: string | undefined) => (value === undefined ? "any branch" : token(value))
   switch (rule.action) {
     case "git.push":
@@ -155,18 +169,44 @@ const ruleReach = (rule: Rule): string => {
       return `approve PRs into ${ref(rule.when?.base)} of ${where}`
     case "review.dismiss":
       return `dismiss reviews${rule.when?.author === undefined ? "" : ` by ${token(rule.when.author)}`} in ${where}`
+    case "comment.delete": {
+      const verb =
+        rule.when?.kind === "minimize" ? "minimize" : rule.when?.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const by = rule.when?.author === undefined ? "" : ` by ${token(rule.when.author)}`
+      return `${verb} comments${by} in ${where}`
+    }
+    case "branch.delete": {
+      const branch =
+        rule.when?.branch === undefined
+          ? "any branch"
+          : rule.when.branch === defaultBranchToken
+            ? "the default branch"
+            : `branch ${revealInvisible(rule.when.branch)}`
+      return `delete ${branch} of ${where}`
+    }
     case "tag.push":
       return `push ${rule.when?.tag === undefined ? "any tag" : `tag ${revealInvisible(rule.when.tag)}`} to ${where}`
     case "tag.delete":
       return `delete ${rule.when?.tag === undefined ? "any tag" : `tag ${revealInvisible(rule.when.tag)}`} in ${where}`
     case "label.manage":
       return `create, edit or delete ${rule.when?.label === undefined ? "any label" : `label ${token(rule.when.label)}`} in ${where}`
+    case "workflow.dispatch": {
+      const workflow = rule.when?.workflow === undefined ? "any workflow" : `workflow ${revealInvisible(rule.when.workflow)}`
+      const dispatchRef = rule.when?.ref === undefined ? "any ref" : token(rule.when.ref)
+      return `trigger ${workflow} on ${dispatchRef} of ${where}`
+    }
     case "workflow.rerun": {
       // The workflow and the event the rule names; a rerun has no branch condition, so it reaches every branch.
       const { workflow, event } = rule.when ?? {}
       const runs = workflow === undefined ? "any workflow's runs" : `runs of ${revealInvisible(workflow)}`
       return `rerun ${runs}${event === undefined ? "" : ` started by ${revealInvisible(event)}`}, on any branch of ${where}`
     }
+    case "status.set": {
+      const context = rule.when?.context === undefined ? "any commit status or check run" : `status check ${revealInvisible(rule.when.context)}`
+      return `set ${context} in ${where}`
+    }
+    case "advisory.publish":
+      return `publish security advisories or request CVEs in ${where}`
     default: {
       const kept = Object.entries(rule.when ?? {}).flatMap(([key, value]) => (typeof value === "string" ? [`${key} ${token(value)}`] : []))
       return `do ${revealInvisible(rule.action)} on ${where}${kept.length === 0 ? "" : ` with ${kept.join(" and ")} only`}`

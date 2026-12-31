@@ -1,5 +1,4 @@
 import {
-  applicableEdits,
   type ChatopsFinding,
   missingPolicyCredentials,
   type Policy,
@@ -7,31 +6,23 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Result } from "effect"
-import { useCallback, useEffect, useRef, useState } from "react"
-import { AwsPolicyPanel } from "../components/AwsPolicyPanel"
+import { startTransition, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
 import { ChatopsDiscovery } from "../components/ChatopsDiscovery"
-import { CloudflarePolicyPanel } from "../components/CloudflarePolicyPanel"
-import { FlyPolicyPanel } from "../components/FlyPolicyPanel"
-import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
-import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
-import { McpPolicyPanel } from "../components/McpPolicyPanel"
-import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
-import { PgPolicyPanel } from "../components/PgPolicyPanel"
-import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
-import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
-import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
-import { SlackPolicyPanel } from "../components/SlackPolicyPanel"
+import { CopyPolicyButton } from "../components/CopyPolicyButton"
+import { GatePanelErrorBoundary } from "../components/GatePanelErrorBoundary"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
 import { policyChanges, policyMatches, type PolicyTab, PolicyView, policyTabs, RuleNoteView } from "../components/PolicyView"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { ReviewAndSign, SignerName } from "../components/ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Hint, Loading, OutcomeBanner } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, Card, ErrorBanner, Hint, OutcomeBanner } from "../components/ui"
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
+import { addChatopsWordRepo, applyDiscoveryFinding, botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
+import { getLazyGatePanel, isLazyGateId, preloadGatePanel, resetGatePanel } from "../lib/policy-panels"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
@@ -69,7 +60,13 @@ function PolicyPage() {
   const { section, gate: searchedGate } = Route.useSearch()
   const tab: PolicyTab = section ?? "actions"
   const gate = searchedGate ?? "github"
+  // Defer switching to a lazy gate panel so React keeps the previous panel visible until the new chunk resolves (zero blank flash).
+  const renderedGate = useDeferredValue(gate)
   const navigate = useNavigate({ from: Route.fullPath })
+
+  useEffect(() => {
+    preloadGatePanel(gate)
+  }, [gate])
   const queries = useQueryClient()
   const policyRead = useQuery(reads.policy)
   const credentialsRead = useQuery(reads.credentials)
@@ -82,10 +79,11 @@ function PolicyPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
+  const [retryKey, setRetryKey] = useState(0)
   /** "Always allow this bot command on this repo", from an approval page (persona-03 §4). */
   const [wanted, setWanted] = useState<string | null>(null)
   const handledWanted = useRef(false)
-  const flushPendingRef = useRef<(() => Policy) | null>(null)
+  const flushPendingRef = useRef<(() => Policy | null) | null>(null)
 
   useEffect(() => {
     if (inForce === null || gate !== "github" || window.location.hash !== "#read-credential") return
@@ -170,11 +168,16 @@ function PolicyPage() {
   }
 
   /** Adds a chatops discovery finding's edits to the draft, starting one from `policy` when none is open. */
-  const addFinding = (policy: Policy, finding: ChatopsFinding) => {
-    const { applied, policy: draft } = applicableEdits(policy, finding.edits)
-    if (applied.length === 0) return
+  const addFinding = (policy: Policy, finding: ChatopsFinding, repo: string) => {
+    const draft = applyDiscoveryFinding(policy, finding, repo)
+    if (draft === undefined) return
     setError(null)
     send({ _tag: "Edit", draft })
+  }
+
+  /** Scopes `/deploy` to whole-word matching (skipping inline code) for `repo` in the draft. */
+  const scopeDeployWord = (policy: Policy, repo: string) => {
+    edit(addChatopsWordRepo(policy, "/deploy", repo))
   }
 
   // The Policy tab names the page, so its title is for a screen reader only (C508).
@@ -185,7 +188,7 @@ function PolicyPage() {
     return (
       <Page width="wide">
         {title}
-        {error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading />}
+        {error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading page />}
       </Page>
     )
   }
@@ -193,7 +196,9 @@ function PolicyPage() {
   /**
    * The served gates, when scro serves more than GitHub's (C241, C506): the
    * pick in small type over the real select, which keeps 16 px so a phone
-   * does not zoom in when it opens (C508). A pick opens that gate's policy.
+   * does not zoom in when it opens (C508). Picking a gate loads only that
+   * gate's chunk while keeping the current view visible inside the persistent
+   * Suspense boundary until it resolves.
    */
   const gatePick = inForce.gates.length > 1 && (
     <span className="small-select gate-pick">
@@ -203,7 +208,10 @@ function PolicyPage() {
         value={gate}
         onChange={(event) => {
           const id = event.currentTarget.value
-          void navigate({ search: id === "github" ? {} : { gate: id } })
+          preloadGatePanel(id)
+          startTransition(() => {
+            void navigate({ search: id === "github" ? {} : { gate: id } })
+          })
         }}
       >
         {inForce.gates.map((id) => (
@@ -215,48 +223,20 @@ function PolicyPage() {
     </span>
   )
 
-  if (gate !== "github") {
-    return (
-      <Page width="wide">
-        {title}
-        <div className="stack">
-          {gate === "aws" && inForce.gates.includes("aws") ? (
-            <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
-          ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
-            <GcpPolicyPanel gatePick={gatePick} />
-          ) : gate === "googleworkspace" && inForce.gates.includes("googleworkspace") ? (
-            <GoogleWorkspacePolicyPanel gatePick={gatePick} />
-          ) : gate === "azure" && inForce.gates.includes("azure") ? (
-            <AzurePolicyPanel gatePick={gatePick} />
-          ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
-            <CloudflarePolicyPanel gatePick={gatePick} />
-          ) : gate === "railway" && inForce.gates.includes("railway") ? (
-            <RailwayPolicyPanel gatePick={gatePick} />
-          ) : gate === "fly" && inForce.gates.includes("fly") ? (
-            <FlyPolicyPanel gatePick={gatePick} />
-          ) : gate === "hetzner" && inForce.gates.includes("hetzner") ? (
-            <HetznerPolicyPanel gatePick={gatePick} />
-          ) : gate === "slack" && inForce.gates.includes("slack") ? (
-            <SlackPolicyPanel gatePick={gatePick} />
-          ) : gate === "llm" && inForce.gates.includes("llm") ? (
-            <LlmPolicyPanel gatePick={gatePick} />
-          ) : gate === "mcp" && inForce.gates.includes("mcp") ? (
-            <McpPolicyPanel gatePick={gatePick} />
-          ) : gate === "pg" && inForce.gates.includes("pg") ? (
-            <PgPolicyPanel gatePick={gatePick} />
-          ) : (
-            <>
-              {gatePick && <div className="policy-bar">{gatePick}</div>}
-              <ErrorBanner>scro serves no gate {gate} with a policy page.</ErrorBanner>
-            </>
-          )}
-        </div>
-      </Page>
-    )
-  }
+  const LazyPanel =
+    renderedGate !== "github" && isLazyGateId(renderedGate) && inForce.gates.includes(renderedGate)
+      ? getLazyGatePanel(renderedGate)
+      : null
+  const pendingFallback = (
+    <div className="stack policy-panel-pending">
+      {gatePick && <div className="policy-bar">{gatePick}</div>}
+      <Loading page />
+    </div>
+  )
 
   const review = (draft: Policy) => {
-    const flushed = flushPendingRef.current?.() ?? draft
+    const flushed = flushPendingRef.current === null ? draft : flushPendingRef.current()
+    if (flushed === null) return
     if (flushed !== draft) send({ _tag: "Edit", draft: flushed })
     return run(async () => {
       const result = await postJson("/api/policy/review", { base: inForce.version, policy: flushed }, PolicyReview)
@@ -293,6 +273,7 @@ function PolicyPage() {
       </>
     )
   const reviewing = step._tag === "Reviewing" || step._tag === "HandedOff" ? step : null
+  const reviewRuleNotes = reviewing === null ? [] : ruleNotes(inForce.policy, reviewing.review.draft)
   const searching = filter.trim() !== ""
   const viewing = step._tag === "Viewing" || step._tag === "Signed"
   const missingInForce = known.held == null ? [] : missingPolicyCredentials(inForce.policy, known.held)
@@ -326,7 +307,31 @@ function PolicyPage() {
   return (
     <Page width="wide">
       {title}
-      <div {...root} className="stack policy-view">
+      <GatePanelErrorBoundary
+        resetKey={renderedGate}
+        gatePick={gatePick}
+        onReset={(failedGate) => {
+          if (isLazyGateId(failedGate)) resetGatePanel(failedGate)
+        }}
+        onRetry={() => {
+          if (isLazyGateId(renderedGate)) resetGatePanel(renderedGate)
+          setRetryKey((k) => k + 1)
+        }}
+      >
+        <Suspense fallback={pendingFallback}>
+          {renderedGate !== "github" ? (
+            <div className="stack">
+              {LazyPanel !== null ? (
+                <LazyPanel key={`${renderedGate}:${retryKey}`} gatePick={gatePick} vaultUrl={vaultUrl} />
+              ) : (
+                <>
+                  {gatePick && <div className="policy-bar">{gatePick}</div>}
+                  <ErrorBanner>scro serves no gate {renderedGate} with a policy page.</ErrorBanner>
+                </>
+              )}
+            </div>
+          ) : (
+            <div {...root} className="stack policy-view">
         {/* Search, gate switcher and policy version info share one non-wrapping row (C508); Edit sits in the bottom-right FAB. */}
         <div className="policy-bar">
           {reviewing === null && (
@@ -347,6 +352,7 @@ function PolicyPage() {
           )}
           {gatePick}
           <Hint label="About Policy">What every agent may do with your GitHub tokens. {signed}</Hint>
+          <CopyPolicyButton inForce={inForce} />
         </div>
         {searching && (
           <p className="visually-hidden" role="status" aria-live="polite">
@@ -421,7 +427,13 @@ function PolicyPage() {
           <>
             {tabs}
             <PolicyView policy={inForce.policy} filter={filter} tab={tab} credentials={known} vaultUrl={vaultUrl} />
-            {showsDiscovery && <ChatopsDiscovery policy={inForce.policy} onAdd={(finding) => addFinding(inForce.policy, finding)} />}
+            {showsDiscovery && (
+              <ChatopsDiscovery
+                policy={inForce.policy}
+                onAdd={(finding, repo) => addFinding(inForce.policy, finding, repo)}
+                onScopeDeployWord={(repo) => scopeDeployWord(inForce.policy, repo)}
+              />
+            )}
             <button
               type="button"
               className="policy-fab"
@@ -452,7 +464,13 @@ function PolicyPage() {
               vaultUrl={vaultUrl}
               flushPendingRef={flushPendingRef}
             />
-            {showsDiscovery && <ChatopsDiscovery policy={step.draft} onAdd={(finding) => addFinding(step.draft, finding)} />}
+            {showsDiscovery && (
+              <ChatopsDiscovery
+                policy={step.draft}
+                onAdd={(finding, repo) => addFinding(step.draft, finding, repo)}
+                onScopeDeployWord={(repo) => scopeDeployWord(step.draft, repo)}
+              />
+            )}
             <div className="draft-bar stack stack-sm">
               {error && <ErrorBanner>{error}</ErrorBanner>}
               <div className="row row-between">
@@ -510,10 +528,10 @@ function PolicyPage() {
                 </p>
               </Banner>
             )}
-            {ruleNotes(inForce.policy, reviewing.review.draft).length > 0 && (
+            {reviewRuleNotes.length > 0 && (
               <div className="stack stack-sm review-notes">
                 <h3>Notes on the rules you added</h3>
-                {ruleNotes(inForce.policy, reviewing.review.draft).map((note) => {
+                {reviewRuleNotes.map((note) => {
                   const rule = reviewing.review.draft.rules[note.index]
                   return rule === undefined ? null : (
                     <div key={note.index} className="stack stack-sm">
@@ -529,6 +547,9 @@ function PolicyPage() {
             )}
             <ReviewAndSign
               review={reviewing.review.review}
+              shadowWarnings={(reviewing.review.review.shadowWarnings ?? []).filter(
+                (w) => !reviewRuleNotes.some((n) => n.index === w.rule && n.blockers.length > 0),
+              )}
               busy={busy}
               opening={opening}
               signLabel="Sign on the vault page"
@@ -547,7 +568,10 @@ function PolicyPage() {
             />
           </Card>
         )}
-      </div>
+            </div>
+          )}
+        </Suspense>
+      </GatePanelErrorBoundary>
     </Page>
   )
 }

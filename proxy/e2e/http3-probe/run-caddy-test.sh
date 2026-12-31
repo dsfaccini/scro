@@ -25,7 +25,7 @@ pids=()
 containers=()
 cleanup() {
   for c in "${containers[@]}"; do
-    docker rm -f "$c" >/dev/null 2>&1 || true
+    docker rm -f -v "$c" >/dev/null 2>&1 || true
   done
   for p in "${pids[@]}"; do
     kill "$p" 2>/dev/null || true
@@ -296,7 +296,7 @@ run_case() {
   fi
   echo "ok  mode=$mode backend hit deltas: gate=$dg vault=$dv (expected $want_delta)"
 
-  docker rm -f "$cname" >/dev/null
+  docker rm -f -v "$cname" >/dev/null
   # Remove stopped container from tracking array.
   local next=()
   for c in "${containers[@]}"; do [[ $c == "$cname" ]] || next+=("$c"); done

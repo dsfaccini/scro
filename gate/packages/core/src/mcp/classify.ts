@@ -43,6 +43,7 @@ export interface McpArgPreview {
 
 export interface McpCallAction {
   readonly action: McpActionName
+  readonly operation?: string
   readonly targets: Readonly<Partial<Record<McpTargetKind, string>>>
   readonly unresolved: ReadonlyArray<McpTargetKind>
   readonly credential: string
@@ -543,7 +544,6 @@ export const classifyMcp = (
         return Result.fail<McpUnclassified>({ code: "bad_params", message: "resources/read requires a non-empty string params.uri" })
       }
       const uri = uriNode.value
-      const sliced = sliceCodePoints(uri, maxScalarValueChars)
       return Result.succeed({
         url: call.url,
         actions: [
@@ -559,8 +559,8 @@ export const classifyMcp = (
             bodyTruncated: isTrimmed,
             ...trimmedPart,
             ...metaPart,
-            scalarArgs: [{ name: "uri", value: sliced.text, truncated: sliced.truncated }],
-            omittedArgs: sliced.truncated ? ["uri"] : [],
+            scalarArgs: [],
+            omittedArgs: [],
           },
         ],
       })

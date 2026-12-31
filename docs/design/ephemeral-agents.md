@@ -184,9 +184,9 @@ the token record:
   sandbox cannot get a new token; the orchestrator restarts its task.
 - **What a sandbox token may call** on the agent host: the agent API and
   `GET /v1/token`, which answers its own credentials (C480);
-  `scro key release` drops credentials from it in memory (C486). It is
-  refused `scro key request` and `scro key import` (C138), which widen or
-  fill a stored token: those belong to the issuing token.
+  `scro run --only` narrows one command. It is refused `scro key request`,
+  `scro key release`, `scro key delete` and `scro key import` (C138), which
+  change a stored token or credential: those belong to the issuing token.
 - **Audit.** Each mint appends `token.sandbox_mint` to the vault audit log:
   the issuing token's id, the sandbox token's id and name, its lifetime and
   credentials. At fifty an hour that is about 1,200 records a day (an
@@ -382,8 +382,8 @@ Two shapes, by where the agent runs:
 
 With one machine name per fleet, today's gate already bounds it:
 
-- **One notification a minute** for the fleet: approval notices coalesce per
-  agent (`gate/apps/web/src/server/notify/approval-notices.ts`).
+- **At most two approval notifications a minute** for the fleet: approval
+  notices coalesce per agent (`gate/apps/web/src/server/notify/approval-notices.ts`).
 - **Equal asks join** into one approval (C226), but an approval lets one
   request through: the first retry consumes it, and the other sandboxes ask
   again (`consumeApproved` in `gate/apps/web/src/server/authorize/flow.ts`).
@@ -521,9 +521,8 @@ Each phase updates the context it touches:
 - `gate/docs/agent-machine.md`, `proxy/docs/deploy.md` "Running agents
   unattended", and `gate/docs/deploy/README.md` and `tailnet.md` on cloud
   sandboxes and the tailnet model.
-- The agent skill `gate/skills/scro/SKILL.md`: the restart refusal.
+- The agent skill (`gate/skills/scro/references/proxy-messages.md`): the restart refusal.
 - `docs/design/telemetry.md` §2: a counter for sandbox token mints.
-- `site/pages.ts` for each guide.
 
 ## 9. The product owner's decisions (2026-12-09)
 

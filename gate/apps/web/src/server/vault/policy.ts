@@ -7,7 +7,8 @@
  * context line per loosening that needs a loophole warning, the waiting
  * requests it lets through, what it ends (in-force-now §4.4), and the base
  * version's signed change. Finish checks the loosening confirm (C15, C17),
- * verifies the assertion over `SHA-256(change)` and stores the version.
+ * verifies the assertion over `SHA-256(change)`, gathers a proposal's
+ * evidence again and stores the version only when it is what was signed.
  */
 import {
   canonicalJson,
@@ -27,6 +28,7 @@ import type { ServedGate } from "../authorize/served-gate"
 import { Ceremonies } from "../ceremonies"
 import { type GateServices, servedGate } from "../gate-registry"
 import { DraftProposal, PolicyDrafts } from "../policy/drafts"
+import { recheckEvidence } from "../policy/evidence"
 import {
   checkBase,
   closedProposalError,
@@ -34,9 +36,10 @@ import {
   policyChange,
   policyReview,
   storePolicyVersion,
+  validatePolicyVersion,
 } from "../policy/sign"
 import { sha256Hex } from "../device-proof"
-import { type FenceError, linearizeRelayFinish } from "../fence"
+import { FenceError, linearizeRelayFinish } from "../fence"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
 import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
@@ -71,6 +74,16 @@ const gateOf = (id: string) =>
     return Option.isSome(gate) ? gate.value : yield* noDraft
   })
 
+const requireOpenProposal = <T extends GateTypes>(gate: ServedGate<T, GateServices>, id: string) =>
+  Effect.gen(function* () {
+    const stored = yield* (yield* gate.proposals).find(id)
+    if (Option.isNone(stored)) return yield* closedProposalError
+    if (stored.value.state._tag === "Withdrawn") {
+      return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+    }
+    if (stored.value.state._tag !== "Open") return yield* closedProposalError
+  })
+
 const begin = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   draft: { readonly id: string; readonly base: number | null; readonly policy: string; readonly proposal: DraftProposal | null },
@@ -79,10 +92,7 @@ const begin = <T extends GateTypes>(
     const { base, proposal } = draft
     const policy = yield* Schema.decodeEffect(gate.policyPages.policyJson)(draft.policy).pipe(Effect.orDie)
     const inForce = yield* checkBase(gate, base, proposal)
-    if (proposal !== null) {
-      const stored = yield* (yield* gate.proposals).find(proposal.id)
-      if (Option.isNone(stored) || stored.value.state._tag !== "Open") return yield* closedProposalError
-    }
+    if (proposal !== null) yield* requireOpenProposal(gate, proposal.id)
     yield* refuseHeldVersion(gate, policy)
     const { change, nonce } = yield* signableChange((nonce) => policyChange(gate, { base, policy, proposal, nonce }))
     const assertion = yield* baseAssertion(inForce.signature, inForce.vaultSigned)
@@ -96,10 +106,10 @@ const begin = <T extends GateTypes>(
             ),
           ]
         : []
-    const credentialWarnings =
-      gate.policyPages.signingContext === undefined
-        ? []
-        : (yield* gate.policyPages.signingContext(policy)).slice(0, Math.max(0, renderBounds.context - resign.length))
+    // What the edits change in effect shows whole: evidence whose lines do not fit is refused where it is gathered.
+    const reach = (proposal?.evidence?.lines ?? []).map((line) => contextLine("What this changes", line, "danger"))
+    const signing = gate.policyPages.signingContext === undefined ? [] : yield* gate.policyPages.signingContext(policy)
+    const credentialWarnings = [...reach, ...signing].slice(0, Math.max(0, renderBounds.context - resign.length))
     const review = policyReview(gate, inForce, policy, proposal !== null)
     const before = resign.length + credentialWarnings.length
     const warnings = policyWarningContext(review.loopholes, review.ruleWarnings, renderBounds.context - before)
@@ -111,7 +121,7 @@ const begin = <T extends GateTypes>(
       gate: gate.module.id,
       ceremony: "policy.version",
       signed: { change, nonce },
-      view: policyVersionView(proposal !== null, gate.policyPages.changeNamesGate),
+      view: policyVersionView(proposal !== null, gate.policyPages.changeNamesGate, proposal?.evidence !== undefined),
       context: [
         ...resign,
         ...credentialWarnings,
@@ -160,8 +170,16 @@ const finish = <T extends GateTypes>(
       )
     }
     const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(change), "Signing a policy version")
-    const mapFenceError = (err: FenceError) =>
-      vaultError(
+    const mapFenceError = (err: FenceError) => {
+      if (
+        err.code === "closed_proposal" ||
+        err.code === "stale_proposal" ||
+        err.code === "standing_deny" ||
+        err.code === "stale_policy"
+      ) {
+        return vaultError(err.code, err.message)
+      }
+      return vaultError(
         err.status === 400
           ? "bad_request"
           : err.status === 401
@@ -173,6 +191,13 @@ const finish = <T extends GateTypes>(
                 : "passkeys_unavailable",
         `${err.code}: ${err.message}`,
       )
+    }
+    if (proposal !== null) {
+      yield* requireOpenProposal(gate, proposal.id)
+      yield* recheckEvidence(gate, inForce.policy, proposal).pipe(
+        Effect.mapError((refused) => vaultError("stale_proposal", `This version was not stored: ${refused.message}.`)),
+      )
+    }
     const signatureText = JSON.stringify(body.assertion)
     const redoPayloadJson = Result.getOrThrow(
       canonicalJson({
@@ -190,9 +215,12 @@ const finish = <T extends GateTypes>(
         },
       }),
     )
+    const validatePrepareInTx = validatePolicyVersion(gate, { base, policy, proposal }).pipe(
+      Effect.mapError((err) => new FenceError({ status: 409, code: err.code, message: err.message })),
+    )
     const applyEffect = Effect.gen(function* () {
       const version = yield* storePolicyVersion(gate, { change, base, policy, proposal, signer, signature: signatureText })
-      yield* (yield* PolicyDrafts).remove(draftId)
+      yield* (yield* PolicyDrafts).signed(draftId)
       return { ok: true as const, version }
     })
     return yield* linearizeRelayFinish({
@@ -202,6 +230,7 @@ const finish = <T extends GateTypes>(
       signerCredentialId: signer.credentialId,
       payloadJson: redoPayloadJson,
       payloadSha256: sha256Hex(redoPayloadJson),
+      validatePrepareInTx,
       applyEffect,
       serializeResult: JSON.stringify,
       deserializeResult: (raw) =>

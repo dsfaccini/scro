@@ -189,10 +189,10 @@ export const chatops = (
 ): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> =>
   Effect.gen(function* () {
     if (text === undefined) return []
-    const triggered = chatopsCommandsIn(yield* ChatopsCommands, text.text)
+    const triggered = chatopsCommandsIn(yield* ChatopsCommands, text.text, targets.repo)
     return yield* Effect.forEach(triggered, (command) =>
       Effect.map(commandAction(command, text.text, targets, base, nonPr), (action) =>
-        withLongerWord({ ...action, botTexts: [text] }, chatopsLongerWord(command, text.text)),
+        withLongerWord({ ...action, botTexts: [text] }, chatopsLongerWord(command, text.text, targets.repo)),
       ),
     )
   })
@@ -213,6 +213,20 @@ export const botTargets = (targets: Targets, bot: string, said: { readonly texts
   const command = "how" in said ? said.how : botCommandIn(bot, said.texts)
   return { ...rest, bot, ...(command === undefined ? {} : { command }) }
 }
+
+/**
+ * A bot invocation without its `command`, which free text the request gives
+ * the bot takes away: no rule for one command may let that text through (D277).
+ */
+export const toldFreely = (action: ClassifiedAction): ClassifiedAction => {
+  if (action.action !== "bot.invoke") return action
+  const { command: _, ...targets } = action.targets
+  return { ...action, targets }
+}
+
+/** Whether an agent assignment tells the agent more than to start: instructions, a custom agent, a model. */
+export const assignmentTells = (assignment: JsonValue | undefined): boolean =>
+  assignment !== undefined && assignment !== null && !(isJsonObject(assignment) && Object.keys(assignment).length === 0)
 
 /** The action a chatops command found in `body` triggers, without bot texts. */
 const commandAction = (
@@ -248,7 +262,7 @@ const commandAction = (
 /** The chatops actions `body` triggers, without bot texts. */
 const commandsIn = (body: string, targets: Targets): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> =>
   Effect.gen(function* () {
-    return yield* Effect.forEach(chatopsCommandsIn(yield* ChatopsCommands, body), (command) =>
+    return yield* Effect.forEach(chatopsCommandsIn(yield* ChatopsCommands, body, targets.repo), (command) =>
       commandAction(command, body, targets),
     )
   })

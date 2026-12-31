@@ -18,6 +18,7 @@ import type { ActionName } from "../actions"
 import {
   type BotText,
   type ClassifiedAction,
+  type CommentDeleteKind,
   CommitSha,
   ownerOf,
   RepoName,
@@ -26,7 +27,7 @@ import {
 } from "../classified-action"
 import { fold } from "../../fold"
 import { type ChatopsCommand, chatopsCommandsIn, chatopsKey, chatopsLongerWord } from "../policy"
-import { botTargets, isConfirmedNonPr, nonPrBotTargets, withLongerWord } from "./act"
+import { assignmentTells, botTargets, isConfirmedNonPr, nonPrBotTargets, toldFreely, withLongerWord } from "./act"
 import { type NodeInfo, Resolver } from "../resolver"
 import { ChatopsCommands } from "./chatops"
 import { decodeUtf8 } from "./json"
@@ -187,6 +188,15 @@ const withDefaultBranch = (scope: Scope): Effect.Effect<Scope, never, Resolver> 
     const resolver = yield* Resolver
     const branch = yield* Effect.option(resolver.defaultBranch(repo))
     return Option.isSome(branch) ? extend(scope, { defaultBranch: branch.value }) : scope
+  })
+
+/** Adds the vaulted token's login for the repo's owner when the lookup answers; `~SELF` fails closed without it. */
+const withViewer = (scope: Scope): Effect.Effect<Scope, never, Resolver> =>
+  Effect.gen(function* () {
+    const repo = scope.targets.repo
+    if (repo === undefined) return scope
+    const viewer = yield* Effect.option((yield* Resolver).viewer(repo))
+    return Option.isSome(viewer) ? extend(scope, { viewer: viewer.value }) : scope
   })
 
 /**
@@ -840,10 +850,26 @@ const reviewDeployments: MutationRule = {
 // --- Repos, protection, owners -----------------------------------------------
 
 const ownerTypes = ["Organization", "User"]
+const rawRepoSlugShape = /^[A-Za-z0-9_.-]+$/
 
 const createRepository = (key: string): MutationRule => ({
   actions: ["repo.create"],
-  classify: (input) => ownerScope(get(input, key), ownerTypes).pipe(Effect.map((s) => [act("repo.create", s)])),
+  classify: (input) =>
+    ownerScope(get(input, key), ownerTypes).pipe(
+      Effect.map((s) => {
+        const rawName = get(input, "name")
+        const owner = s.targets.owner
+        const next =
+          owner !== undefined &&
+          typeof rawName === "string" &&
+          rawName !== "." &&
+          rawName !== ".." &&
+          rawRepoSlugShape.test(rawName)
+            ? extend(s, { repo: `${owner}/${rawName.toLowerCase()}` })
+            : s
+        return [act("repo.create", next)]
+      }),
+    ),
 })
 
 /**
@@ -996,7 +1022,7 @@ const withChatops = (rule: MutationRule, where: string, nonPr = false): Mutation
       const commands = yield* ChatopsCommands
       const found = new Map<string, { readonly chatops: ChatopsCommand; readonly texts: Array<BotText> }>()
       for (const text of texts) {
-        for (const chatops of chatopsCommandsIn(commands, text.text)) {
+        for (const chatops of chatopsCommandsIn(commands, text.text, first.targets.repo)) {
           const entry = found.get(chatopsKey(chatops.command))
           if (entry === undefined) found.set(chatopsKey(chatops.command), { chatops, texts: [text] })
           else if (!entry.texts.includes(text)) entry.texts.push(text)
@@ -1004,7 +1030,7 @@ const withChatops = (rule: MutationRule, where: string, nonPr = false): Mutation
       }
       const extra = yield* Effect.forEach(found.values(), ({ chatops, texts: carrying }) => {
         // A longer word only when every text carries the command only inside one.
-        const words = carrying.map((t) => chatopsLongerWord(chatops, t.text))
+        const words = carrying.map((t) => chatopsLongerWord(chatops, t.text, first.targets.repo))
         const word = words.every((w) => w !== undefined) ? words[0] : undefined
         return Effect.map(
           triggered(
@@ -1053,7 +1079,8 @@ const loginsAt = (input: JsonObject, key: string): ReadonlyArray<string> =>
  * request names as a bot is otherwise `bot.invoke`. An id is read by its own
  * type: anything but a user is `bot.invoke`, since scro cannot name its
  * login without a lookup. `agentAssignment` hands the issue to the Copilot
- * coding agent. Each action's `command` says what the request does with the
+ * coding agent; one that tells the agent more has no `command`. Each other
+ * action's `command` says what the request does with the
  * account (`assign Copilot`), so no grant covers it (D157). An issue body the
  * request sets is what the bot reads (`bodyWhere` names it); without one the
  * approval page looks the issue up.
@@ -1078,7 +1105,7 @@ const withBots = (how: "assign" | "review request", rule: MutationRule, bodyWher
       ]
       for (const { login, bot } of named) {
         const command = `${how} ${login}`
-        const found = chatopsCommandsIn(commands, `@${login}`)
+        const found = chatopsCommandsIn(commands, `@${login}`, first.targets.repo)
         for (const c of found) {
           if (c.action === "bot.invoke") invoke(c.command)
           else extra.push(...(yield* triggered(first, field, command, c.action)).map((a) => reading(a, reads)))
@@ -1096,7 +1123,7 @@ const withBots = (how: "assign" | "review request", rule: MutationRule, bodyWher
         const scope = botScope(first, "assign")
         extra.push(reading(act("bot.invoke", { ...scope, targets: botTargets(scope.targets, "@copilot", { how: "assign" }) }), reads))
       }
-      return [...actions, ...extra]
+      return [...actions, ...(assignmentTells(agent) ? extra.map(toldFreely) : extra)]
     }),
 })
 
@@ -1110,16 +1137,30 @@ const onNode = (action: NamedAction, key: string, types: ReadonlyArray<string>):
 
 const onRepo = (action: NamedAction, key = "repositoryId"): MutationRule => onNode(action, key, ["Repository"])
 
-/** An action on a review that names the review's author when the node lookup gives one. */
+/** An action on a review that names the review's author and the vaulted account when lookups answer. */
 const onReview = (action: NamedAction): MutationRule => ({
   actions: [action],
   classify: (input) =>
-    subject(get(input, "pullRequestReviewId"), ["PullRequestReview"]).pipe(
-      Effect.map((s) => {
-        const author = s.node?.author
-        return [act(action, author === undefined ? repoScope(s) : extend(repoScope(s), { author }))]
-      }),
-    ),
+    Effect.gen(function* () {
+      const s = yield* subject(get(input, "pullRequestReviewId"), ["PullRequestReview"])
+      const author = s.node?.author
+      const base = author === undefined ? repoScope(s) : extend(repoScope(s), { author })
+      return [act(action, yield* withViewer(base))]
+    }),
+})
+
+/** A comment deletion or minimization: names `kind`, the comment's `author` and the vaulted account when lookups answer. */
+const onCommentDelete = (key: string, types: ReadonlyArray<string>, kind: CommentDeleteKind): MutationRule => ({
+  actions: ["comment.delete"],
+  classify: (input) =>
+    Effect.gen(function* () {
+      const s = yield* subject(get(input, key), types)
+      const base = extend(repoScope(s), {
+        kind,
+        ...(s.node?.author === undefined ? {} : { author: s.node.author }),
+      })
+      return [act("comment.delete", yield* withViewer(base))]
+    }),
 })
 
 /** One action chosen by the type of the node at `key`; `fallback` when it does not resolve. */
@@ -1249,23 +1290,23 @@ export const mutationRules: Readonly<Record<string, MutationRule>> = {
     onNode("comment.edit", "pullRequestReviewCommentId", ["PullRequestReviewComment"]),
     "review comment",
   ),
-  deletePullRequestReviewComment: onNode("comment.delete", "id", ["PullRequestReviewComment"]),
+  deletePullRequestReviewComment: onCommentDelete("id", ["PullRequestReviewComment"], "delete"),
   resolveReviewThread: onNode("review.resolve_thread", "threadId", ["PullRequestReviewThread"]),
   unresolveReviewThread: onNode("review.resolve_thread", "threadId", ["PullRequestReviewThread"]),
 
   // Comments
   addComment: withChatops(onNode("comment.create", "subjectId", ["Issue", "PullRequest"]), "comment"),
   updateIssueComment: withChatops(onNode("comment.edit", "id", ["IssueComment"]), "comment"),
-  deleteIssueComment: onNode("comment.delete", "id", ["IssueComment"]),
+  deleteIssueComment: onCommentDelete("id", ["IssueComment"], "delete"),
   pinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
   unpinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
   addDiscussionComment: withChatops(onNode("comment.create", "discussionId", ["Discussion"]), "comment", true),
   updateDiscussionComment: withChatops(onNode("comment.edit", "commentId", ["DiscussionComment"]), "comment", true),
-  deleteDiscussionComment: onNode("comment.delete", "id", ["DiscussionComment"]),
+  deleteDiscussionComment: onCommentDelete("id", ["DiscussionComment"], "delete"),
   markDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
   unmarkDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
-  // Hiding a comment removes it from view like a delete.
-  minimizeComment: onNode("comment.delete", "subjectId", minimizableTypes),
+  // Hiding a comment removes it from view like a delete, though it can be undone (`kind: "minimize"`).
+  minimizeComment: onCommentDelete("subjectId", minimizableTypes, "minimize"),
   unminimizeComment: onNode("comment.edit", "subjectId", minimizableTypes),
 
   // Reactions and votes

@@ -10,6 +10,9 @@
  * - `GET /v1/agent/bundles/activations/{id}[?wait=N]` — read/wait own activation
  * - `POST /v1/agent/bundles/activations/{id}/withdraw` — withdraw own pending activation
  * - `POST /v1/agent/bundles/activations/{id}/revoke` — self-revoke own active bundle
+ * - `POST /v1/agent/bundles/{name}/removals` — ask the person to remove a template
+ * - `GET /v1/agent/bundles/removals/{id}` — read own removal request
+ * - `POST /v1/agent/bundles/removals/{id}/withdraw` — withdraw own removal request
  */
 import {
   type BundleFloorViolation,
@@ -19,10 +22,12 @@ import {
   bundleProposalIdPattern,
   CreateBundleProposalRequest,
   RequestBundleActivationBody,
+  RequestBundleRemovalBody,
   canonicalizeBundleMembers,
   groupOf,
   maxPendingBundleActivationsPerAgent,
   maxPendingBundleProposalsPerAgent,
+  maxPendingBundleRemovalsPerAgent,
   normalizeAllowedAgents,
 } from "@scro/core"
 import { Clock, Effect, Option, Result } from "effect"
@@ -30,6 +35,7 @@ import { checkTemplateChangeSize, revalidateActivationMember, validateTemplateMe
 import {
   type BundleActivationRecord,
   type BundleProposalRecord,
+  type BundleRemovalRecord,
   type BundleTemplateRecord,
   GrantBundles,
 } from "../bundles/store"
@@ -93,6 +99,19 @@ const activationView = (a: BundleActivationRecord, origin: string) => ({
   decidedAt: a.decidedAt,
   endedAt: a.endedAt,
   endReason: a.endReason,
+  url: `${origin}/approvals`,
+})
+
+const removalView = (r: BundleRemovalRecord, origin: string) => ({
+  id: r.id,
+  templateName: r.templateName,
+  templateVersion: r.templateVersion,
+  templateDigest: r.templateDigest,
+  reason: r.reason,
+  status: r.status,
+  createdAt: r.createdAt,
+  deadline: r.deadline,
+  decidedAt: r.decidedAt,
   url: `${origin}/approvals`,
 })
 
@@ -213,7 +232,9 @@ export const withdrawBundleProposal = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const bundles = yield* GrantBundles
     yield* bundles.expireOverdue
-    const res = yield* bundles.withdrawProposal(id, call.agentId, call.instanceId ?? null)
+    const res = yield* bundles.withdrawProposal(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
     }
@@ -234,7 +255,10 @@ export const listBundles = (call: AgentCall) =>
     const activations = (yield* bundles.listActivationsByAgent(call.agentId, call.instanceId ?? null)).map((a) =>
       activationView(a, origin),
     )
-    return agentJson({ templates, proposals, activations })
+    const removals = (yield* bundles.listRemovalsByAgent(call.agentId, call.instanceId ?? null)).map((r) =>
+      removalView(r, origin),
+    )
+    return agentJson({ templates, proposals, activations, removals })
   })
 
 /** `GET /v1/agent/bundles/{nameOrId}`. */
@@ -369,7 +393,9 @@ export const withdrawBundleActivation = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const bundles = yield* GrantBundles
     yield* bundles.expireOverdue
-    const res = yield* bundles.withdrawActivation(id, call.agentId, call.instanceId ?? null)
+    const res = yield* bundles.withdrawActivation(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
     }
@@ -393,4 +419,69 @@ export const revokeBundleActivation = (call: AgentCall, id: string) =>
       return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
     }
     return agentJson({ ok: true, activationId: id, revokedGrants: res.revokedGrantIds })
+  })
+
+/**
+ * `POST /v1/agent/bundles/{name}/removals`: asks the person to remove the
+ * active version of a template the caller may use. The same ask again gives
+ * the request that waits, or the person's answer to it, so an agent that
+ * stopped waiting reads the answer and the person is not asked twice.
+ */
+export const requestBundleRemoval = (call: AgentCall, name: string) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(RequestBundleRemovalBody, call)
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const { origin } = yield* WebConfig
+    const instanceId = call.instanceId ?? null
+    const found = yield* bundles.findActiveTemplate(name)
+    if (Option.isNone(found) || !found.value.allowedAgents.includes(call.agentId.toLowerCase())) {
+      const done = Option.isNone(found) ? yield* bundles.findDoneRemoval(name, call.agentId, instanceId) : Option.none()
+      if (Option.isSome(done)) return agentJson(removalView(done.value, origin))
+      return yield* new ApiError({ status: 404, message: `No bundle template named ${name} for this machine.` })
+    }
+    const asked = yield* bundles.askRemoval({
+      template: found.value,
+      agentId: call.agentId,
+      instanceId,
+      displayHint: body.displayHint ?? null,
+      reason: body.reason,
+    }).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
+    if (Option.isNone(asked)) {
+      return yield* new ApiError({
+        status: 429,
+        message: `This machine already has ${maxPendingBundleRemovalsPerAgent} pending requests to remove a bundle template.`,
+      })
+    }
+    return agentJson(removalView(asked.value.removal, origin), { status: asked.value.created ? 201 : 200 })
+  })
+
+/** `GET /v1/agent/bundles/removals/{id}`. */
+export const getBundleRemoval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const found = yield* bundles.findRemoval(id)
+    if (Option.isNone(found) || !sameOwner(call, found.value)) {
+      return yield* new ApiError({ status: 404, message: "No such request to remove a bundle template for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(removalView(found.value, origin))
+  })
+
+/** `POST /v1/agent/bundles/removals/{id}/withdraw`. */
+export const withdrawBundleRemoval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const res = yield* bundles.withdrawRemoval(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
+    if (Option.isNone(res)) {
+      return yield* new ApiError({ status: 404, message: "No such request to remove a bundle template for this agent." })
+    }
+    const { origin } = yield* WebConfig
+    return agentJson(removalView(res.value, origin))
   })

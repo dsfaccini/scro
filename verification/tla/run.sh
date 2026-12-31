@@ -176,4 +176,21 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in WitnessHappyPathReadAndApprovedRetry WitnessConcurrentRevisionDriftConflict WitnessDisconnectDuringHoldPreservesApproval WitnessCrashPostSendReconcilesCommittedReceipt WitnessCrashPostSendInFlightReportsOutcomeUnknown; do
         witness NamedActionCommit 'Fault = "none"' "$predicate"
     done
+
+    check TrackedTeardown TrackedTeardownGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        OnlyTheCreated OnlyAfterVerifiedCreate OnlyAtHome AtMostOneDelete OnlyUnderLiveGrant
+    for fault in trackFailed trackAmbiguous ignoreId; do
+        check TrackedTeardown "TrackedTeardown_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant OnlyTheCreated is violated.' OnlyTheCreated
+    done
+    witness TrackedTeardown 'Fault = "deletePending"' OnlyAfterVerifiedCreate
+    witness TrackedTeardown 'Fault = "ignorePlace"' OnlyAtHome
+    for fault in noSpend retrack; do
+        check TrackedTeardown "TrackedTeardown_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant AtMostOneDelete is violated.' AtMostOneDelete
+    done
+    witness TrackedTeardown 'Fault = "ignoreEnd"' OnlyUnderLiveGrant
+    for predicate in NoTeardown NoLostReportAsks NoFailedCreateAsks NoSecondDeleteAsks NoEndBeforeReport; do
+        witness TrackedTeardown 'Fault = "none"' "$predicate"
+    done
 )

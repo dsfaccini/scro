@@ -10,7 +10,7 @@
  */
 import type { ServiceModelName } from "../model"
 import { reservedBucketSuffixes } from "../read/s3"
-import { type Arn, parseArn } from "./arn"
+import { type Arn, isAccountId, parseArn } from "./arn"
 import { ClassifyRefusal } from "./refusal"
 
 export type AwsTargetKind =
@@ -20,18 +20,26 @@ export type AwsTargetKind =
   | "document"
   | "group"
   | "guardrail"
+  | "image"
   | "instance"
   | "job"
   | "key"
+  | "keyPair"
   | "logGroup"
   | "model"
   | "parameter"
   | "policy"
   | "provider"
+  | "resource"
   | "role"
   | "secret"
+  | "securityGroup"
   | "setting"
+  | "snapshot"
+  | "subnet"
   | "user"
+  | "volume"
+  | "vpc"
   | "window"
 
 /**
@@ -90,6 +98,8 @@ export const serviceTargets: Readonly<Record<ServiceModelName, ReadonlyArray<Tar
     m("PolicyName", "policy"),
     m("OpenIDConnectProviderArn", "provider"),
     m("SAMLProviderArn", "provider"),
+    m("WorkloadIdentityProviderArn", "provider"),
+    m("WorkloadIdentityTemplateArn", "provider"),
   ],
   sts: [m("RoleArn", "role")],
   bedrock: [
@@ -112,7 +122,17 @@ export const serviceTargets: Readonly<Record<ServiceModelName, ReadonlyArray<Tar
   ],
   "bedrock-runtime": [m("modelId", "model"), m("guardrailIdentifier", "guardrail")],
   secretsmanager: [m("SecretId", "secret"), m("SecretIdList", "secret")],
-  ec2: [m("InstanceId", "instance"), m("InstanceIds", "instance")],
+  ec2: [
+    m("InstanceId", "instance"),
+    m("InstanceIds", "instance"),
+    m("VpcId", "vpc"),
+    m("SubnetId", "subnet"),
+    m("VolumeId", "volume"),
+    m("SnapshotId", "snapshot"),
+    m("ImageId", "image"),
+    m("KeyName", "keyPair"),
+    m("KeyPairId", "keyPair"),
+  ],
   servicequotas: [],
   ssm: [
     m("DocumentName", "document"),
@@ -140,8 +160,12 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
   iam: {
     CreateOpenIDConnectProvider: [m("Url", "provider")],
     CreateSAMLProvider: [m("Name", "provider")],
+    CreateWorkloadIdentityProvider: [m("ProviderName", "provider")],
   },
-  sts: {},
+  sts: {
+    GetTrustBundles: [m("ProviderArn", "provider")],
+    IssueWorkloadIdentityContext: [m("TargetRoleArn", "role")],
+  },
   // The S3 URIs a job reads and writes name its buckets (spar-12 §3.4).
   bedrock: {
     CreateAdvancedPromptOptimizationJob: [m("inputConfig.s3Uri", "bucket"), m("outputConfig.s3Uri", "bucket")],
@@ -178,7 +202,23 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
   secretsmanager: {
     CreateSecret: [m("Name", "secret")],
   },
-  ec2: {},
+  ec2: {
+    AssociateSecurityGroupVpc: [m("GroupId", "securityGroup")],
+    AuthorizeSecurityGroupEgress: [m("GroupId", "securityGroup")],
+    AuthorizeSecurityGroupIngress: [m("GroupId", "securityGroup")],
+    CreateTags: [m("Resources", "resource")],
+    DeleteSecurityGroup: [m("GroupId", "securityGroup")],
+    DeleteTags: [m("Resources", "resource")],
+    DescribeSecurityGroupReferences: [m("GroupId", "securityGroup")],
+    DisassociateSecurityGroupVpc: [m("GroupId", "securityGroup")],
+    ModifySecurityGroupAttribute: [m("GroupId", "securityGroup")],
+    ModifySecurityGroupRules: [m("GroupId", "securityGroup")],
+    ResetSecurityGroupAttribute: [m("GroupId", "securityGroup")],
+    RevokeSecurityGroupEgress: [m("GroupId", "securityGroup")],
+    RevokeSecurityGroupIngress: [m("GroupId", "securityGroup")],
+    UpdateSecurityGroupRuleDescriptionsEgress: [m("GroupId", "securityGroup")],
+    UpdateSecurityGroupRuleDescriptionsIngress: [m("GroupId", "securityGroup")],
+  },
   servicequotas: {},
   ssm: {
     CreateActivation: [m("IamRole", "role")],
@@ -252,12 +292,14 @@ const arnFits: Readonly<Record<AwsTargetKind, ReadonlyArray<readonly [service: s
   document: [["ssm", "document"]],
   group: [["iam", "group"]],
   guardrail: [["bedrock", "guardrail"]],
+  image: [["ec2", "image"]],
   instance: [
     ["ec2", "instance"],
     ["ssm", "managed-instance"],
   ],
   job: [["bedrock", undefined]],
   key: [],
+  keyPair: [["ec2", "key-pair"]],
   logGroup: [["logs", "log-group"]],
   model: [
     ["bedrock", undefined],
@@ -268,11 +310,19 @@ const arnFits: Readonly<Record<AwsTargetKind, ReadonlyArray<readonly [service: s
   provider: [
     ["iam", "oidc-provider"],
     ["iam", "saml-provider"],
+    ["iam", "workload-identity-provider"],
+    ["iam", "workload-identity-template"],
   ],
+  resource: [["ec2", undefined]],
   role: [["iam", "role"]],
   secret: [["secretsmanager", "secret"]],
+  securityGroup: [["ec2", "security-group"]],
   setting: [["ssm", "servicesetting"]],
+  snapshot: [["ec2", "snapshot"]],
+  subnet: [["ec2", "subnet"]],
   user: [["iam", "user"]],
+  volume: [["ec2", "volume"]],
+  vpc: [["ec2", "vpc"]],
   window: [["ssm", "maintenancewindow"]],
 }
 
@@ -368,7 +418,12 @@ export const toTarget = (
     name,
     arn: value,
     ...(path === undefined ? {} : { path }),
-    account: arn.account === "" ? { _tag: "Unknown" } : { _tag: "Named", id: arn.account },
+    account:
+      arn.account === ""
+        ? { _tag: "Unknown" }
+        : isAccountId(arn.account) || arn.account === "aws"
+          ? { _tag: "Named", id: arn.account }
+          : { _tag: "Unknown" },
     region: arn.region === "" ? region : arn.region,
     where,
   }

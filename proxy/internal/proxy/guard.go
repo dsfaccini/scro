@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -15,8 +16,122 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
+
+const (
+	// DefaultTunnelRatePerMin is the steady-state per-token blind-tunnel
+	// CONNECT rate limit (C-blind-tunnel-connect-limit).
+	DefaultTunnelRatePerMin = 120
+	// DefaultTunnelBurst is the per-token burst of blind-tunnel CONNECT
+	// attempts allowed before rate limiting applies
+	// (C-blind-tunnel-connect-limit).
+	DefaultTunnelBurst = 40
+
+	tunnelLimitMaxTokens = 4096
+	tunnelLimitIdleEvict = 5 * time.Minute
+)
+
+type tunnelBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// tunnelRateLimiter enforces a bounded per-token token bucket on blind-tunnel
+// CONNECT attempts, including while the vault is locked.
+type tunnelRateLimiter struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	ratePerSec float64
+	burst      float64
+	maxTokens  int
+	buckets    map[string]*tunnelBucket
+}
+
+func newTunnelRateLimiter(now func() time.Time, ratePerMin, burst int) *tunnelRateLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	if ratePerMin <= 0 {
+		ratePerMin = DefaultTunnelRatePerMin
+	}
+	if burst <= 0 {
+		burst = DefaultTunnelBurst
+	}
+	return &tunnelRateLimiter{
+		now:        now,
+		ratePerSec: float64(ratePerMin) / 60.0,
+		burst:      float64(burst),
+		maxTokens:  tunnelLimitMaxTokens,
+		buckets:    map[string]*tunnelBucket{},
+	}
+}
+
+// allow reports whether tokenID may open another blind-tunnel CONNECT. When
+// refused, retryAfter is the integer Retry-After delay in seconds (>= 1).
+func (l *tunnelRateLimiter) allow(tokenID string) (allowed bool, retryAfter int) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[tokenID]
+	if !ok {
+		if len(l.buckets) >= l.maxTokens {
+			l.evictLocked(now)
+		}
+		b = &tunnelBucket{tokens: l.burst, last: now}
+		l.buckets[tokenID] = b
+	} else {
+		elapsed := now.Sub(b.last).Seconds()
+		if elapsed > 0 {
+			b.tokens += elapsed * l.ratePerSec
+			if b.tokens > l.burst {
+				b.tokens = l.burst
+			}
+			b.last = now
+		}
+	}
+	if b.tokens < 1.0 {
+		return false, tunnelRetryAfterSeconds(b.tokens, l.ratePerSec)
+	}
+	b.tokens -= 1.0
+	return true, 0
+}
+
+func (l *tunnelRateLimiter) evictLocked(now time.Time) {
+	for k, existing := range l.buckets {
+		if now.Sub(existing.last) > tunnelLimitIdleEvict {
+			delete(l.buckets, k)
+		}
+	}
+	if len(l.buckets) < l.maxTokens {
+		return
+	}
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, existing := range l.buckets {
+		if first || existing.last.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = existing.last
+			first = false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestKey)
+	}
+}
+
+func tunnelRetryAfterSeconds(tokens, ratePerSec float64) int {
+	if tokens >= 1.0 || ratePerSec <= 0 {
+		return 1
+	}
+	secs := int(math.Ceil((1.0 - tokens) / ratePerSec))
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
 
 // errRefused marks a blind tunnel the network guard refuses.
 var errRefused = errors.New("network guard refused the tunnel")
@@ -94,16 +209,34 @@ var noProxyIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
-// NoProxy are the NO_PROXY entries of the setup lines: localhost, ::1 and
-// every IPv4 address PublicAddr refuses, as prefixes. The agent machine then
+// NoProxy are the NO_PROXY entries of the setup lines: localhost, ::1, every
+// IPv4 address PublicAddr refuses as prefixes, and GitHub's public
+// release-asset CDN host (presets.ReleaseAssetsHost). The agent machine then
 // reaches a LAN or tailnet address direct, where a blind tunnel would be
-// refused. The IPv6 ranges are left out: httpx, the HTTP client of the OpenAI
-// and Anthropic Python SDKs, refuses an IPv6 prefix in NO_PROXY when it makes
-// a client.
+// refused, and downloads public GitHub release asset bytes directly after the
+// proxy validates the initial anonymous redirect. The IPv6 ranges are left
+// out: httpx, the HTTP client of the OpenAI and Anthropic Python SDKs, refuses
+// an IPv6 prefix in NO_PROXY when it makes a client.
 func NoProxy() []string {
 	out := []string{"localhost", "::1"}
 	for _, p := range noProxyIPv4 {
 		out = append(out, p.String())
+	}
+	return append(out, presets.ReleaseAssetsHost)
+}
+
+// noProxy returns the NO_PROXY entries for this proxy's stored credentials,
+// omitting presets.ReleaseAssetsHost if any stored credential overlaps it.
+func (p *Proxy) noProxy() []string {
+	entries := NoProxy()
+	if p.cfg.Credentials == nil || !presets.AnyCredentialOverlapsReleaseAssets(p.cfg.Credentials.Credentials()) {
+		return entries
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e != presets.ReleaseAssetsHost {
+			out = append(out, e)
+		}
 	}
 	return out
 }
@@ -137,20 +270,59 @@ func (p *Proxy) resolve(ctx context.Context, name string) ([]netip.Addr, error) 
 	return addrs, nil
 }
 
-// dialTunnel resolves name once, checks every address and dials only addresses
+func parsePortStr(portStr string) (uint16, error) {
+	port64, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return 0, err
+	}
+	return uint16(port64), nil
+}
+
+func parsePort(hostport string) (uint16, error) {
+	_, portStr, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return 0, err
+	}
+	return parsePortStr(portStr)
+}
+
+func (p *Proxy) checkTunnelHost(name, hostport string) error {
+	if p.cfg.CheckTunnelHost == nil {
+		return nil
+	}
+	if err := p.cfg.CheckTunnelHost(name, hostport); err != nil {
+		if errors.Is(err, errRefused) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errRefused, err)
+	}
+	return nil
+}
+
+// dialTunnel enforces any pre-dial blind-tunnel host check
+// (Config.CheckTunnelHost) before resolving name, so refused hostnames emit
+// zero DNS queries (C-blind-tunnel-connect-limit), then delegates to
+// dialGuarded to resolve once, check every address and dial only public
+// addresses.
+func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn, error) {
+	port, err := parsePort(hostport)
+	if err != nil {
+		return nil, err
+	}
+	// Ordering invariant: pre-dial host checks (such as a future opt-in
+	// blind-tunnel hostname allowlist) must run before dialGuarded calls
+	// resolve(), so refused hostnames emit zero DNS queries.
+	if err := p.checkTunnelHost(name, hostport); err != nil {
+		return nil, err
+	}
+	return p.dialGuarded(ctx, name, port)
+}
+
+// dialGuarded resolves name once, checks every address and dials only addresses
 // that passed. It never reaches a non-public address, an address of this
 // machine (an interface address or a self address) on any port, or the gate
 // process's address and port.
-func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn, error) {
-	_, portStr, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return nil, err
-	}
-	port64, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil {
-		return nil, err
-	}
-	port := uint16(port64)
+func (p *Proxy) dialGuarded(ctx context.Context, name string, port uint16) (net.Conn, error) {
 	addrs, err := p.resolve(ctx, name)
 	if err != nil {
 		return nil, err
@@ -247,7 +419,11 @@ func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Co
 	if p.cfg.OAuthAllowHost != nil && p.cfg.OAuthAllowHost(name) {
 		return p.dialUpstream(ctx, network, address)
 	}
-	c, err := p.dialTunnel(ctx, name, net.JoinHostPort(name, portStr))
+	port, err := parsePortStr(portStr)
+	if err != nil {
+		return nil, err
+	}
+	c, err := p.dialGuarded(ctx, name, port)
 	if err != nil {
 		return nil, err
 	}
@@ -343,26 +519,49 @@ func (p *Proxy) sessionNamed(name string, s *session, tok store.Token) *session 
 // name in it, "" for none and for a client that opens no TLS connection, and c
 // with the bytes it read still unread.
 func clientHello(c *bufferedConn) (string, *bufferedConn, error) {
+	name, _, from, err := peekClientHello(c, false)
+	return name, from, err
+}
+
+// clientHelloWithALPN reads the TLS ClientHello that opens c, returning its
+// SNI server name, its offered ALPN protocols, and c with all read bytes
+// buffered ahead of the rest of the connection. Unlike clientHello (which
+// treats an initial Peek error as non-TLS for blind tunnels), it returns the
+// Peek error so caller-set deadlines and shutdown aborts close promptly.
+func clientHelloWithALPN(c *bufferedConn) (string, []string, *bufferedConn, error) {
+	return peekClientHello(c, true)
+}
+
+func peekClientHello(c *bufferedConn, failOnPeekErr bool) (string, []string, *bufferedConn, error) {
 	// A TLS record starts with its type, 0x16 for a handshake, and after four
 	// more bytes a handshake message with its own, 1 for a ClientHello.
-	if b, err := c.r.Peek(1); err != nil || b[0] != 0x16 {
-		return "", c, nil
+	b, err := c.r.Peek(1)
+	if err != nil {
+		if failOnPeekErr {
+			return "", nil, c, err
+		}
+		return "", nil, c, nil
 	}
-	c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	defer c.SetReadDeadline(time.Time{})
+	if b[0] != 0x16 {
+		return "", nil, c, nil
+	}
+	if !failOnPeekErr {
+		c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		defer c.SetReadDeadline(time.Time{})
+	}
 	if b, err := c.r.Peek(6); err != nil || b[5] != 1 {
-		return "", c, err
+		return "", nil, c, err
 	}
 	var seen bytes.Buffer
 	hello, err := handshakeMessage(io.TeeReader(io.LimitReader(c.r, maxClientHelloBytes), &seen))
 	if err != nil {
-		return "", c, err
+		return "", nil, c, err
 	}
-	name, ok := serverName(hello)
+	name, alpn, ok := parseClientHello(hello)
 	if !ok {
-		return "", c, errors.New("malformed TLS ClientHello")
+		return "", nil, c, errors.New("malformed TLS ClientHello")
 	}
-	return name, &bufferedConn{Conn: c.Conn, r: bufio.NewReader(io.MultiReader(&seen, c.r))}, nil
+	return name, alpn, &bufferedConn{Conn: c.Conn, r: bufio.NewReader(io.MultiReader(&seen, c.r))}, nil
 }
 
 // handshakeMessage reads the first TLS handshake message from r, which may
@@ -392,13 +591,20 @@ func handshakeMessage(r io.Reader) ([]byte, error) {
 }
 
 // serverName returns the server name in a TLS ClientHello, "" for none, and
-// false for a ClientHello it cannot parse. It is not crypto/tls that parses it:
-// Node and Bun send a name with its final dot, which crypto/tls refuses.
+// false for a ClientHello it cannot parse.
 func serverName(hello []byte) (string, bool) {
+	name, _, ok := parseClientHello(hello)
+	return name, ok
+}
+
+// parseClientHello extracts the SNI server name and ALPN protocols from a TLS
+// ClientHello message. It is not crypto/tls that parses it: Node and Bun send
+// a name with its final dot, which crypto/tls refuses.
+func parseClientHello(hello []byte) (string, []string, bool) {
 	// The message's type and length, then the client's version and random.
 	const head = 4 + 2 + 32
 	if len(hello) < head {
-		return "", false
+		return "", nil, false
 	}
 	_, rest, ok := field(hello[head:], 1)
 	for _, size := range []int{2, 1} { // cipher suites, compression methods
@@ -407,32 +613,64 @@ func serverName(hello []byte) (string, bool) {
 		}
 	}
 	if ok && len(rest) == 0 {
-		return "", true
+		return "", nil, true
 	}
 	var extensions []byte
 	if ok {
 		extensions, _, ok = field(rest, 2)
 	}
+	var sni string
+	var alpn []string
+	var sawSNI, sawALPN bool
 	for ok && len(extensions) > 0 {
 		if len(extensions) < 2 {
-			return "", false
+			return "", nil, false
 		}
 		kind := binary.BigEndian.Uint16(extensions)
 		var extension []byte
 		extension, extensions, ok = field(extensions[2:], 2)
-		if !ok || kind != 0 {
-			continue
+		if !ok {
+			return "", nil, false
 		}
-		// The extension server_name: a list whose one entry is a type, 0 for a
-		// host name, and the name.
-		list, _, listed := field(extension, 2)
-		if !listed || len(list) == 0 || list[0] != 0 {
-			return "", false
+		switch kind {
+		case 0:
+			if sawSNI {
+				return "", nil, false
+			}
+			sawSNI = true
+			// The extension server_name: a list whose one entry is a type, 0 for
+			// a host name, and the name.
+			list, tail, listed := field(extension, 2)
+			if !listed || len(tail) != 0 || len(list) == 0 || list[0] != 0 {
+				return "", nil, false
+			}
+			name, nameTail, named := field(list[1:], 2)
+			if !named || len(nameTail) != 0 || len(name) == 0 {
+				return "", nil, false
+			}
+			sni = string(name)
+		case 16:
+			if sawALPN {
+				return "", nil, false
+			}
+			sawALPN = true
+			// The extension application_layer_protocol_negotiation (RFC 7301):
+			// a 2-byte list of 1-byte length-prefixed protocol names.
+			list, tail, listed := field(extension, 2)
+			if !listed || len(tail) != 0 || len(list) == 0 {
+				return "", nil, false
+			}
+			for len(list) > 0 {
+				proto, next, got := field(list, 1)
+				if !got || len(proto) == 0 {
+					return "", nil, false
+				}
+				alpn = append(alpn, string(proto))
+				list = next
+			}
 		}
-		name, _, named := field(list[1:], 2)
-		return string(name), named
 	}
-	return "", ok
+	return sni, alpn, ok
 }
 
 // field splits b after the field that opens it: the field's length in size

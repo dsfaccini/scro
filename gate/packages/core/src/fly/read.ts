@@ -70,7 +70,10 @@ export const caught = <A>(f: () => A): Result.Result<A, Unclassified> => {
 }
 
 /** What the classifier reads of an authorize call. `body_streamed` is set on a stream route's call (§7). */
-export type FlyCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated"> & { readonly body_streamed?: boolean }
+export type FlyCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_preview_limit"
+> & { readonly body_streamed?: boolean }
 
 // ---------------------------------------------------------------- templates
 

@@ -41,6 +41,9 @@ export async function checkInputFontSizes(page, minPx = 16) {
  * Scan visible interactive controls for 2D touch-target floor (width & height >= minSize)
  * and detect `display: contents` stripping boxes off `<button>`/`<a>`.
  * Returns `{ failures, usedWaiverSelectors }`.
+ *
+ * @param {import("playwright-core").Page} page
+ * @param {{ minSize?: number, waivers?: ReadonlyArray<{ selector: string, reason?: string }> }} [options]
  */
 export async function checkTouchTargets(page, { minSize = 43.5, waivers = [] } = {}) {
   const waiverSelectors = waivers.map((w) => w.selector)
@@ -156,7 +159,10 @@ export async function checkThemeColorMatchesTopEdge(page, scheme) {
 }
 
 /** Check WCAG 2.4.11: active focused element is not completely covered by sticky/fixed chrome. */
-export async function checkActiveFocusNotObscured(page, stickySelectors = [".top-edge", ".draft-bar", ".fab", ".g-fab"]) {
+export async function checkActiveFocusNotObscured(
+  page,
+  stickySelectors = [".top-edge", ".topbar", ".draft-bar", ".fab", ".g-fab", ".ask-foot", ".key-foot", ".tap-foot"],
+) {
   return page.evaluate((selectors) => {
     const el = document.activeElement
     if (!el || el === document.body || el === document.documentElement) return { ok: true, skipped: "no activeElement" }
@@ -283,24 +289,69 @@ export async function checkDecisionScreen(page) {
         wrong.push(`${name(quiet)} and ${name(main)} do not stand side by side at one height; keep .ask-buttons a row of two equal cells`)
       }
     }
-    const gap = window.innerHeight - bar.getBoundingClientRect().bottom
-    if (window.matchMedia("(width < 45rem)").matches && Math.abs(gap) > 1) {
-      wrong.push(`the buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot sticky at bottom: 0, the last child of .ask, with nothing after .ask on the page`)
+    const barPos = getComputedStyle(bar).position
+    const isPinned = barPos === "sticky" || barPos === "fixed"
+    const barRect = bar.getBoundingClientRect()
+    const top = view.querySelector(".ask-top")
+    if (top && shown(top)) {
+      const topOverflowY = getComputedStyle(top).overflowY
+      if (topOverflowY === "hidden" || topOverflowY === "clip" || topOverflowY === "auto" || topOverflowY === "scroll") {
+        wrong.push(`.ask-top must not clip warnings or decision content (overflow-y: ${topOverflowY})`)
+      }
+    }
+    const notes = view.querySelector(".ask-notes")
+    const more = view.querySelector(".ask-more")
+    if (notes && shown(notes)) {
+      const notesStyle = getComputedStyle(notes)
+      if (notesStyle.maskImage !== "none" || notesStyle.webkitMaskImage !== "none") {
+        wrong.push(".ask-notes must not fade out warnings with a mask; switch .ask-foot to normal flow instead")
+      }
+      if (notesStyle.overflowY === "auto" || notesStyle.overflowY === "scroll" || notesStyle.overflowY === "hidden" || notesStyle.overflowY === "clip") {
+        wrong.push(".ask-notes must not clip or scroll warnings independently; let them show in full above .ask-foot")
+      }
+      const notesRect = notes.getBoundingClientRect()
+      if (notesRect.bottom > barRect.top + 1) {
+        wrong.push(`.ask-notes ends ${Math.round(notesRect.bottom - barRect.top)}px below .ask-foot.top; never clip a warning behind .ask-foot`)
+      }
+      const seenNotes = new Set()
+      for (const note of notes.querySelectorAll(".ask-note")) {
+        if (!shown(note)) continue
+        const key = (note.textContent || "").replace(/\s+/g, " ").trim()
+        if (key !== "" && seenNotes.has(key)) {
+          wrong.push(`duplicate warning in .ask-notes: "${key.slice(0, 60)}"`)
+        }
+        seenNotes.add(key)
+      }
+    }
+    const gap = window.innerHeight - barRect.bottom
+    if (window.matchMedia("(width < 45rem)").matches) {
+      if (isPinned && Math.abs(gap) > 1) {
+        wrong.push(`the pinned buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot.is-sticky pinned at bottom: 0`)
+      }
+      if (!isPinned && !denying && more && shown(more)) {
+        const moreRect = more.getBoundingClientRect()
+        if (barRect.bottom > moreRect.top + 1) {
+          wrong.push(".ask-foot in normal flow must sit before Request details (.ask-more)")
+        }
+      }
     }
 
-    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {
+    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), :is(.ask-body, .ask-top, .ask-after) .btn')) {
       if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx), or an .ask-link when it picks nothing`)
     }
     for (const el of view.querySelectorAll(".ask-word")) {
       if (!shown(el)) continue
       const { backgroundColor, paddingLeft, paddingRight } = getComputedStyle(el)
       const plain = backgroundColor === "rgba(0, 0, 0, 0)" && parseFloat(paddingLeft) + parseFloat(paddingRight) > 0
-      if (plain || el.querySelectorAll("option").length < 2) {
+      // A word that may stand for several values opens a sheet of checkboxes (SeveralWord.tsx) instead of the device's picker.
+      const sheet = el.getAttribute("aria-haspopup") === "dialog" ? document.getElementById(el.getAttribute("aria-controls") ?? "") : null
+      const choices = sheet === null ? el.querySelectorAll("option") : sheet.querySelectorAll('input[type="checkbox"]')
+      if (plain || choices.length < 2) {
         wrong.push(`${name(el)} looks like plain text or has nothing else to pick, but keeps a picker's padding; show it as a <b>, as Word in ApprovalDecision.tsx does`)
       }
     }
     // The calm strip for text a policy redacted keeps its box: it warns of nothing.
-    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), .ask-body > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
+    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), :is(.ask-body, .ask-top, .ask-after) > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
       if (!shown(el)) continue
       const { borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
       if ([borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth].some((width) => parseFloat(width) > 0) || backgroundColor !== "rgba(0, 0, 0, 0)") {
@@ -339,5 +390,331 @@ export async function checkSigningReview(page) {
       wrong.push("the passkey button is not the first and only button of its row; make any other action a link, as tapFoot in app.js does")
     }
     return wrong
+  })
+}
+
+/**
+ * Verifies primary action controls are visible, not clipped horizontally or by
+ * an overflow-hiding ancestor, reachable via scrolling into the viewport, and
+ * not covered by a sticky bar or overlay.
+ *
+ * `requireAnyOf` optionally asserts at least one matching visible primary
+ * action exists on the screen.
+ *
+ * @param {import("playwright-core").Page} page
+ * @param {{ selectors?: ReadonlyArray<string>, requireAnyOf?: ReadonlyArray<string> }} [options]
+ */
+export async function checkPrimaryActionsReachable(
+  page,
+  {
+    selectors = [
+      ".ask-foot .ask-buttons button",
+      "#ceremony-approve",
+      "#key-store",
+      "#tap-approve",
+      "#key-paste-use",
+      "#key-read",
+      "#key-failed button",
+    ],
+    requireAnyOf = [],
+  } = {},
+) {
+  return page.evaluate(
+    async ({ sels, reqSels }) => {
+      const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+      const [savedX, savedY] = [window.scrollX, window.scrollY]
+      const modal = document.querySelector("dialog:modal")
+      const scope = modal ?? document
+
+      const isVisible = (el) => {
+        if (!(el instanceof HTMLElement)) return false
+        if (el.closest("[hidden], .sr-only, .visually-hidden")) return false
+        if (typeof el.checkVisibility === "function" && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+          return false
+        }
+        const cs = getComputedStyle(el)
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false
+        const r = el.getBoundingClientRect()
+        return r.width > 1 && r.height > 1
+      }
+
+      const describe = (el) => {
+        const tag = el.tagName.toLowerCase()
+        const id = el.id ? `#${el.id}` : ""
+        const cls = typeof el.className === "string" && el.className.trim() ? `.${el.className.trim().split(/\s+/).slice(0, 2).join(".")}` : ""
+        const text = (el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 40)
+        return `${tag}${id}${cls}${text ? ` "${text}"` : ""}`
+      }
+
+      const seen = new Set()
+      const targets = []
+      for (const sel of sels) {
+        for (const el of scope.querySelectorAll(sel)) {
+          if (seen.has(el) || !isVisible(el)) continue
+          seen.add(el)
+          targets.push(el)
+        }
+      }
+
+      const failures = []
+      if (reqSels.length > 0) {
+        const hasRequired = reqSels.some((sel) => [...scope.querySelectorAll(sel)].some(isVisible))
+        if (!hasRequired) {
+          failures.push({
+            reason: "missing-primary-action",
+            expected: reqSels,
+          })
+        }
+      }
+
+      for (const el of targets) {
+        el.scrollIntoView({ block: "center", inline: "nearest" })
+        await frame()
+        const r = el.getBoundingClientRect()
+        const vw = window.innerWidth
+        const vh = window.innerHeight
+        const label = describe(el)
+
+        if (r.left < -1 || r.right > vw + 1) {
+          failures.push({
+            reason: "clipped-horizontally",
+            element: label,
+            rect: { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) },
+            viewport: { width: vw, height: vh },
+          })
+          continue
+        }
+
+        if (r.top < -1 || r.bottom > vh + 1) {
+          failures.push({
+            reason: "unreachable-offscreen",
+            element: label,
+            rect: { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) },
+            viewport: { width: vw, height: vh },
+          })
+          continue
+        }
+
+        // Verify no overflow:hidden/clip ancestor clips the button.
+        let clippedBy = null
+        let parent = el.parentElement
+        while (parent && parent !== document.body && parent !== document.documentElement) {
+          const pcs = getComputedStyle(parent)
+          const ox = pcs.overflowX
+          const oy = pcs.overflowY
+          if (ox === "hidden" || ox === "clip" || oy === "hidden" || oy === "clip") {
+            const pr = parent.getBoundingClientRect()
+            const cutX = (ox === "hidden" || ox === "clip") && (r.left < pr.left - 2 || r.right > pr.right + 2)
+            const cutY = (oy === "hidden" || oy === "clip") && (r.top < pr.top - 2 || r.bottom > pr.bottom + 2)
+            if (cutX || cutY) {
+              clippedBy = describe(parent)
+              break
+            }
+          }
+          parent = parent.parentElement
+        }
+        if (clippedBy !== null) {
+          failures.push({
+            reason: "clipped-by-ancestor",
+            element: label,
+            ancestor: clippedBy,
+          })
+          continue
+        }
+
+        // Verify the button center is not covered by an unrelated overlay or sticky bar.
+        const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2))
+        const cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2))
+        const hit = document.elementFromPoint(cx, cy)
+        const covered = hit !== null && hit !== el && !el.contains(hit) && !hit.contains(el)
+        if (covered) {
+          failures.push({
+            reason: "obscured-by-overlay",
+            element: label,
+            coveredBy: describe(hit),
+            point: { x: Math.round(cx), y: Math.round(cy) },
+          })
+        }
+      }
+
+      window.scrollTo(savedX, savedY)
+      return { ok: failures.length === 0, checked: targets.length, failures }
+    },
+    { sels: selectors, reqSels: requireAnyOf },
+  )
+}
+
+/**
+ * Detects visible text overlapping unrelated visible text on screen using
+ * Range line-box geometry, ignoring visually hidden helpers, `<select>` /
+ * `<option>` elements (such as `.ask-word select` / `.time-word select`),
+ * closed `<details>` bodies, clipped scroll regions, and opaque sticky/fixed
+ * chrome floating over normal-flow scrolled content.
+ */
+export async function checkNoTextOverlap(page) {
+  return page.evaluate(() => {
+    const modal = document.querySelector("dialog:modal")
+    const root = modal ?? document.body
+    if (!root) return { ok: true, failures: [] }
+
+    const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "OPTION", "SELECT", "TITLE"])
+    const blockDisplays = new Set(["block", "flex", "grid", "list-item", "table", "table-cell", "table-row", "flow-root", "inline-block", "inline-flex", "inline-grid"])
+
+    const isHiddenAncestor = (el) => {
+      if (skipTags.has(el.tagName)) return true
+      if (el.closest('[hidden], .sr-only, .visually-hidden, .skip-link, .skip, [aria-hidden="true"], dialog:not([open])')) {
+        return true
+      }
+      // Text inside a closed <details> (outside its <summary>) is hidden.
+      const details = el.closest("details:not([open])")
+      if (details) {
+        const summary = details.querySelector(":scope > summary")
+        if (!summary || !summary.contains(el)) return true
+      }
+      if (typeof el.checkVisibility === "function" && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+        return true
+      }
+      const cs = getComputedStyle(el)
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.05 || parseFloat(cs.fontSize) < 1) {
+        return true
+      }
+      if (cs.clipPath === "inset(50%)" || cs.clip === "rect(0px, 0px, 0px, 0px)") {
+        return true
+      }
+      const selfRect = el.getBoundingClientRect()
+      if (selfRect.width <= 2 && selfRect.height <= 2 && (cs.overflowX !== "visible" || cs.overflowY !== "visible")) {
+        return true
+      }
+      return false
+    }
+
+    const stickyLayerOf = (el) => {
+      let cur = el
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const cs = getComputedStyle(cur)
+        if (cs.position === "fixed" || cs.position === "sticky") return cur
+        cur = cur.parentElement
+      }
+      return null
+    }
+
+    const parseAlpha = (bg) => {
+      if (!bg || bg === "transparent") return 0
+      const m = bg.match(/^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(?:,\s*([\d.]+)\s*)?\)$/)
+      if (m) return m[1] === undefined ? 1 : parseFloat(m[1])
+      const slash = bg.match(/\/\s*([\d.]+)(%?)\s*\)$/)
+      if (slash) return slash[2] === "%" ? parseFloat(slash[1]) / 100 : parseFloat(slash[1])
+      return 1
+    }
+
+    const hasOpaqueBackgroundWithinLayer = (el, layer) => {
+      let cur = el
+      while (cur) {
+        if (parseAlpha(getComputedStyle(cur).backgroundColor) >= 0.9) return true
+        if (cur === layer) break
+        cur = cur.parentElement
+      }
+      return false
+    }
+
+    const closestBlock = (el) => {
+      let cur = el
+      while (cur && cur !== document.body) {
+        if (blockDisplays.has(getComputedStyle(cur).display)) return cur
+        cur = cur.parentElement
+      }
+      return document.body
+    }
+
+    const clipToAncestors = (el, r) => {
+      let left = r.left
+      let top = r.top
+      let right = r.right
+      let bottom = r.bottom
+      let cur = el
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const cs = getComputedStyle(cur)
+        if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+          const cr = cur.getBoundingClientRect()
+          if (cs.overflowX !== "visible") {
+            left = Math.max(left, cr.left)
+            right = Math.min(right, cr.right)
+          }
+          if (cs.overflowY !== "visible") {
+            top = Math.max(top, cr.top)
+            bottom = Math.min(bottom, cr.bottom)
+          }
+        }
+        cur = cur.parentElement
+      }
+      if (right - left <= 2 || bottom - top <= 2) return null
+      return { left, top, right, bottom, width: right - left, height: bottom - top }
+    }
+
+    const items = []
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    let node
+    while ((node = walker.nextNode()) !== null) {
+      const raw = node.nodeValue || ""
+      if (!raw.trim()) continue
+      const el = node.parentElement
+      if (!el || isHiddenAncestor(el)) continue
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const layer = stickyLayerOf(el)
+      const block = closestBlock(el)
+      const snippet = raw.replace(/\s+/g, " ").trim().slice(0, 48)
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 2 || rect.height <= 2) continue
+        const clipped = clipToAncestors(el, rect)
+        if (!clipped) continue
+        items.push({ el, block, layer, snippet, rect: clipped })
+      }
+    }
+
+    const failures = []
+    for (let i = 0; i < items.length && failures.length < 20; i++) {
+      const a = items[i]
+      for (let j = i + 1; j < items.length && failures.length < 20; j++) {
+        const b = items[j]
+        if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue
+        const ox = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
+        if (ox <= 4) continue
+        const oy = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+        if (oy <= 4) continue
+
+        // Opaque sticky/fixed chrome naturally sits over normal-flow scrolled body text,
+        // but transparent sticky chrome, sticky-on-sticky collisions, and .ask-foot covering
+        // .ask-notes at scroll top (scrollY === 0) are real overlap defects.
+        const exactlyOneSticky = (a.layer === null) !== (b.layer === null)
+        if (exactlyOneSticky) {
+          const stickyItem = a.layer !== null ? a : b
+          const normalItem = a.layer !== null ? b : a
+          const noteBehindFoot =
+            window.scrollY === 0 &&
+            stickyItem.layer.classList.contains("ask-foot") &&
+            normalItem.el.closest(".ask-notes") !== null
+          if (!noteBehindFoot && hasOpaqueBackgroundWithinLayer(stickyItem.el, stickyItem.layer)) continue
+        }
+
+        const minH = Math.min(a.rect.height, b.rect.height)
+        const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height)
+        const overlapArea = ox * oy
+        const verticalRatio = oy / minH
+        const areaRatio = overlapArea / minArea
+
+        // Same block inline neighbors can slightly touch ascenders/descenders across wrapped lines;
+        // require deeper vertical overlap (>50%) for same-block text vs >35% across distinct blocks.
+        const threshold = a.block === b.block ? 0.5 : 0.35
+        if (verticalRatio > threshold && areaRatio > 0.25) {
+          failures.push({
+            first: a.snippet,
+            second: b.snippet,
+            overlapPx: { width: Math.round(ox), height: Math.round(oy) },
+          })
+        }
+      }
+    }
+    return { ok: failures.length === 0, failures }
   })
 }

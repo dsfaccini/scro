@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
-import { llmPayloadVisibilityOf, LlmPolicy, type LlmRule, llmRuleText } from "@scro/core/llm"
-import { llmRuleLoopholes } from "../lib/policy-view"
+import { llmPayloadVisibilityOf, LlmPolicy, llmPolicyRules, type LlmRule, llmRuleText } from "@scro/core/llm"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
 
@@ -9,7 +9,7 @@ const llm: JsonPolicyGate<LlmRule, LlmPolicy> = {
   name: "Direct LLM",
   policy: LlmPolicy,
   ruleText: llmRuleText,
-  ruleLoopholes: llmRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(llmPolicyRules, rule),
 }
 
 const llmVisibilityOptions: ReadonlyArray<PayloadVisibilityOption> = [

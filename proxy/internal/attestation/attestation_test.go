@@ -248,3 +248,126 @@ func TestLoadCertFileDER(t *testing.T) {
 		t.Fatal("expected error for invalid cert bytes")
 	}
 }
+
+func TestLeafSPKISHA256FromFileAndHostedBindingsFailClosed(t *testing.T) {
+	vaultDER, vaultPEM := makeTestCert(t, "vault.example.test")
+	uiDER, uiPEM := makeTestCert(t, "app.example.test")
+	dir := t.TempDir()
+	vaultPath := filepath.Join(dir, "vault.crt")
+	uiPath := filepath.Join(dir, "ui.crt")
+	keyPath := filepath.Join(dir, "bad.crt")
+	if err := os.WriteFile(vaultPath, vaultPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uiPath, uiPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vaultCert, err := x509.ParseCertificate(vaultDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiCert, err := x509.ParseCertificate(uiDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVaultSum := sha256.Sum256(vaultCert.RawSubjectPublicKeyInfo)
+	wantUISum := sha256.Sum256(uiCert.RawSubjectPublicKeyInfo)
+	wantVault := string(bytes.ToLower([]byte(hexEncode(wantVaultSum[:]))))
+	wantUI := string(bytes.ToLower([]byte(hexEncode(wantUISum[:]))))
+
+	gotVault, err := LeafSPKISHA256FromFile(vaultPath)
+	if err != nil || gotVault != wantVault {
+		t.Fatalf("vault SPKI = %q err=%v, want %q", gotVault, err, wantVault)
+	}
+	if _, err := LeafSPKISHA256FromFile(keyPath); err == nil {
+		t.Fatal("expected error when certificate file contains a private key PEM block")
+	}
+
+	report := bytes.Repeat([]byte{0x42}, ReportSize)
+	vlek := []byte("vlek-der")
+	inter := []byte("ask-der")
+	root := []byte("ark-der")
+	caHash := strings.Repeat("a", 64)
+	settingsHash := strings.Repeat("b", 64)
+	var seenUD [UserDataSize]byte
+
+	svc := NewService(stubReporter{fn: func(ud [UserDataSize]byte) (RawEvidence, error) {
+		seenUD = ud
+		return RawEvidence{Report: report, Certs: buildCertTable([]tableEntry{{vlekGUID, vlek}})}, nil
+	}}, inter, root, func() string { return caHash })
+	svc.SetHostedBindings(HostedBindings{
+		Required:       true,
+		SettingsSHA256: settingsHash,
+		VaultTLSSPKI:   func() (string, error) { return LeafSPKISHA256FromFile(vaultPath) },
+		UITLSSPKI:      func() (string, error) { return LeafSPKISHA256FromFile(uiPath) },
+	})
+
+	b, err := svc.BuildBundle("hosted-nonce-1")
+	if err != nil {
+		t.Fatalf("hosted BuildBundle failed: %v", err)
+	}
+	rawRD, err := base64.StdEncoding.DecodeString(b.RuntimeData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rd map[string]string
+	if err := json.Unmarshal(rawRD, &rd); err != nil {
+		t.Fatal(err)
+	}
+	if len(rd) != 5 ||
+		rd["nonce"] != "hosted-nonce-1" ||
+		rd["proxy_ca_sha256"] != caHash ||
+		rd["settings_sha256"] != settingsHash ||
+		rd["vault_tls_spki_sha256"] != wantVault ||
+		rd["ui_tls_spki_sha256"] != wantUI {
+		t.Fatalf("unexpected hosted runtimeData: %v", rd)
+	}
+	wantRDHash := sha256.Sum256(rawRD)
+	if !bytes.Equal(seenUD[:32], wantRDHash[:]) || !bytes.Equal(seenUD[32:], make([]byte, 32)) {
+		t.Fatalf("REPORT_DATA mismatch: got %x", seenUD)
+	}
+
+	// Missing each individual required binding in hosted mode fails closed with ErrUnavailable.
+	cases := []struct {
+		name string
+		ca   func() string
+		b    HostedBindings
+	}{
+		{"missing proxy_ca_sha256", nil, HostedBindings{Required: true, SettingsSHA256: settingsHash, VaultTLSSPKI: func() (string, error) { return wantVault, nil }, UITLSSPKI: func() (string, error) { return wantUI, nil }}},
+		{"missing settings_sha256", func() string { return caHash }, HostedBindings{Required: true, SettingsSHA256: "", VaultTLSSPKI: func() (string, error) { return wantVault, nil }, UITLSSPKI: func() (string, error) { return wantUI, nil }}},
+		{"missing vault_tls_spki_sha256", func() string { return caHash }, HostedBindings{Required: true, SettingsSHA256: settingsHash, VaultTLSSPKI: nil, UITLSSPKI: func() (string, error) { return wantUI, nil }}},
+		{"missing ui_tls_spki_sha256", func() string { return caHash }, HostedBindings{Required: true, SettingsSHA256: settingsHash, VaultTLSSPKI: func() (string, error) { return wantVault, nil }, UITLSSPKI: nil}},
+		{"unreadable vault cert", func() string { return caHash }, HostedBindings{Required: true, SettingsSHA256: settingsHash, VaultTLSSPKI: func() (string, error) { return LeafSPKISHA256FromFile(filepath.Join(dir, "absent.crt")) }, UITLSSPKI: func() (string, error) { return wantUI, nil }}},
+		{"uppercase settings digest", func() string { return caHash }, HostedBindings{Required: true, SettingsSHA256: strings.Repeat("B", 64), VaultTLSSPKI: func() (string, error) { return wantVault, nil }, UITLSSPKI: func() (string, error) { return wantUI, nil }}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			s := NewService(stubReporter{fn: func(_ [UserDataSize]byte) (RawEvidence, error) {
+				called = true
+				return RawEvidence{Report: report, Certs: buildCertTable([]tableEntry{{vlekGUID, vlek}})}, nil
+			}}, inter, root, tc.ca)
+			s.SetHostedBindings(tc.b)
+			if _, err := s.BuildBundle("n"); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("expected ErrUnavailable for %s, got %v", tc.name, err)
+			}
+			if called {
+				t.Fatalf("reporter must not be called when hosted binding fails closed (%s)", tc.name)
+			}
+		})
+	}
+	_ = gotVault
+}
+
+func hexEncode(b []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, v := range b {
+		out[i*2] = digits[v>>4]
+		out[i*2+1] = digits[v&0x0f]
+	}
+	return string(out)
+}

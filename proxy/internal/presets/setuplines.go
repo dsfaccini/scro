@@ -7,13 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dsfaccini/scro/proxy/internal/azure"
-	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
-	"github.com/dsfaccini/scro/proxy/internal/fly"
-	"github.com/dsfaccini/scro/proxy/internal/railway"
-	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
-	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // The setup lines (D161, D163): the lines an agent machine's env file holds
@@ -146,7 +141,7 @@ func PlaceholderOf(c store.Credential) string {
 		return c.Placeholder
 	}
 	var hosts []string
-	for _, r := range c.Allow {
+	for _, r := range slices.Concat(c.Allow, c.Ask) {
 		hosts = append(hosts, r.Host)
 	}
 	if g := gatewayPlaceholder(hosts); PlaceholderShape.MatchString(g) {
@@ -189,16 +184,64 @@ func gatewayPlaceholder(hosts []string) string {
 	return "pylf_v1_" + region + "_scro"
 }
 
+// ReleaseAssetsHost is GitHub's public release-asset CDN host, placed in
+// NO_PROXY so clients download public release bytes directly after the proxy
+// validates the initial anonymous redirect from github.com.
+const ReleaseAssetsHost = "release-assets.githubusercontent.com"
+
+// OverlapsReleaseAssetsHost reports whether host (with or without a port or
+// trailing dot) matches ReleaseAssetsHost under curl's NO_PROXY suffix rules:
+// the exact host or any subdomain on any port.
+func OverlapsReleaseAssetsHost(host string) bool {
+	name := strings.ToLower(strings.TrimSpace(host))
+	if i := strings.LastIndexByte(name, ':'); i >= 0 && strings.Count(name, ":") == 1 {
+		name = name[:i]
+	}
+	name = strings.TrimSuffix(name, ".")
+	return name == ReleaseAssetsHost || strings.HasSuffix(name, "."+ReleaseAssetsHost)
+}
+
+// CredentialOverlapsReleaseAssets reports whether any host named in c's allow,
+// ask, deny or inject rules overlaps ReleaseAssetsHost.
+func CredentialOverlapsReleaseAssets(c store.Credential) (string, bool) {
+	for _, r := range slices.Concat(c.Allow, c.Ask, c.Deny) {
+		if OverlapsReleaseAssetsHost(r.Host) {
+			return r.Host, true
+		}
+	}
+	for _, in := range c.Inject {
+		if OverlapsReleaseAssetsHost(in.Host) {
+			return in.Host, true
+		}
+	}
+	return "", false
+}
+
+// AnyCredentialOverlapsReleaseAssets reports whether any credential in creds
+// names a host that overlaps ReleaseAssetsHost.
+func AnyCredentialOverlapsReleaseAssets(creds []store.Credential) bool {
+	return slices.ContainsFunc(creds, func(c store.Credential) bool {
+		_, ok := CredentialOverlapsReleaseAssets(c)
+		return ok
+	})
+}
+
 // NoProxyEntries are the entries of served, proxy.NoProxy, that the setup
-// lines put in NO_PROXY: localhost, ::1 and IPv4 prefixes, so the line stays
-// one assignment. It leaves out a prefix that holds one of hosts, a
-// credential's allow hosts with an optional port, when that is an IPv4
-// address: the proxy process attaches the credential there. With 127.0.0.0/8
-// kept, 127.0.0.1 follows ::1, since Node matches NO_PROXY by name and exact
-// address, never by prefix (C203). As vault.js noProxyEntries.
+// lines put in NO_PROXY: localhost, ::1, IPv4 prefixes, and ReleaseAssetsHost,
+// so the line stays one assignment. It leaves out a prefix that holds one of
+// hosts, a credential's allow/ask/deny/inject hosts with an optional port, when
+// that is an IPv4 address, and leaves out ReleaseAssetsHost when any host
+// overlaps it under curl's NO_PROXY suffix rules: the proxy process attaches
+// the credential there. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1, since
+// Node matches NO_PROXY by name and exact address, never by prefix (C203). As
+// vault.js noProxyEntries.
 func NoProxyEntries(served, hosts []string) []string {
 	var held []netip.Addr
+	overlapsReleaseAssets := false
 	for _, h := range hosts {
+		if OverlapsReleaseAssetsHost(h) {
+			overlapsReleaseAssets = true
+		}
 		if i := strings.LastIndexByte(h, ':'); i >= 0 && strings.Count(h, ":") == 1 {
 			h = h[:i]
 		}
@@ -210,6 +253,12 @@ func NoProxyEntries(served, hosts []string) []string {
 	for _, e := range served {
 		if e == "localhost" || e == "::1" {
 			out = append(out, e)
+			continue
+		}
+		if e == ReleaseAssetsHost {
+			if !overlapsReleaseAssets {
+				out = append(out, e)
+			}
 			continue
 		}
 		p, err := netip.ParsePrefix(e)
@@ -315,7 +364,8 @@ func PlaceholderLine(name, value string, reserved map[string]bool) string {
 // no_proxy (NoProxyEntries); the lines of each preset a credential is on,
 // once, with PresetLines' comments; a comment for each credential with no
 // placeholder names; then one placeholder line per name, the first one of a
-// name winning (PlaceholderLine).
+// name winning (PlaceholderLine), with an identifier field's own value in
+// place of the placeholder (store.Credential.EnvValue).
 func SetupLines(creds []store.Credential, caHash string, noProxy []string) []string {
 	return setupLines(CALines(caHash), creds, noProxy)
 }
@@ -330,8 +380,11 @@ func RefreshSetupLines(creds []store.Credential, caHash string, noProxy []string
 func setupLines(lines []string, creds []store.Credential, noProxy []string) []string {
 	var hosts []string
 	for _, c := range creds {
-		for _, r := range c.Allow {
+		for _, r := range slices.Concat(c.Allow, c.Ask, c.Deny) {
 			hosts = append(hosts, r.Host)
+		}
+		for _, in := range c.Inject {
+			hosts = append(hosts, in.Host)
 		}
 	}
 	if entries := NoProxyEntries(noProxy, hosts); len(entries) > 0 {
@@ -363,7 +416,11 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	}
 	for _, c := range creds {
 		if len(c.Env) == 0 && credentialID.MatchString(c.ID) {
-			lines = append(lines, "# "+c.ID+" has no placeholder names: add them with Edit placeholders under Credentials")
+			add := "add them with Edit placeholders under Credentials"
+			if len(c.Fields) > 0 {
+				add = "store it again with env=NAME after a field"
+			}
+			lines = append(lines, "# "+c.ID+" has no placeholder names: "+add)
 		}
 	}
 	reserved := SetupNames()
@@ -371,7 +428,7 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	for _, c := range creds {
 		value := PlaceholderOf(c)
 		for _, name := range c.Env {
-			if l := PlaceholderLine(name, value, reserved); l != "" && !seen[name] {
+			if l := PlaceholderLine(name, c.EnvValue(name, value), reserved); l != "" && !seen[name] {
 				seen[name] = true
 				lines = append(lines, l)
 			}
@@ -464,10 +521,12 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 }
 
 // GatePicks reports whether a and b carry a gate that allows shared
-// placeholder names. GitHub selects by owner. AWS keeps shared names for
-// compatibility with existing setup lines (C-aws-placeholder-selection).
+// placeholder names. New gates default to placeholder selection and require
+// distinct placeholder names; only GitHub (owner-based credential group) and
+// AWS (compatibility with existing setup lines, C-aws-placeholder-selection)
+// allow shared placeholder names.
 func GatePicks(a, b store.Credential) bool {
-	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate && a.Gate != slack.Gate
+	return a.Gate == b.Gate && (a.Gate == "github" || a.Gate == sigv4.Gate)
 }
 
 // ForRegions is p as a credential offer with regions fills it: a preset with
@@ -480,10 +539,11 @@ func (p Preset) ForRegions(regions []string) Preset {
 }
 
 // OfferParam is the host param a credential offer's regions fill: the preset
-// gcp's location {l}, the preset azure's vault name {v}, else the preset aws's
-// region {r}.
+// gcp's location {l}, the preset azure's vault name {v}, the preset
+// ss-broker's host {h}, the preset cloudflare-r2's account id {a}, else the
+// preset aws's region {r}.
 func (p Preset) OfferParam() string {
-	for _, param := range []string{LocationParam, VaultParam} {
+	for _, param := range []string{LocationParam, VaultParam, HostParam, AccountParam} {
 		if _, ok := p.HostParams[param]; ok {
 			return param
 		}

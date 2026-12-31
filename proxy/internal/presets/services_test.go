@@ -1,7 +1,7 @@
 package presets
 
 import (
-	"slices"
+	"reflect"
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
@@ -467,10 +467,10 @@ func TestRailway(t *testing.T) {
 			{"POST", rw, "/project/p/up"},
 		})
 	}
-	if in := Railway().Inject; len(in) != 1 || in[0] != (store.Injection{Host: rw, Scheme: store.SchemeBearer}) {
+	if in := Railway().Inject; len(in) != 1 || !reflect.DeepEqual(in[0], store.Injection{Host: rw, Scheme: store.SchemeBearer}) {
 		t.Errorf("railway inject %+v", in)
 	}
-	if in := RailwayProject().Inject; len(in) != 1 || in[0] != (store.Injection{Host: rw, Scheme: store.SchemeHeader, Name: "project-access-token"}) {
+	if in := RailwayProject().Inject; len(in) != 1 || !reflect.DeepEqual(in[0], store.Injection{Host: rw, Scheme: store.SchemeHeader, Name: "project-access-token"}) {
 		t.Errorf("railway-project inject %+v", in)
 	}
 }
@@ -528,7 +528,7 @@ func TestFly(t *testing.T) {
 		{Host: registry, Scheme: store.SchemeBasic, Name: "x"},
 		{Host: web, Scheme: store.SchemeFlyV1},
 	}
-	if !slices.Equal(p.Inject, want) {
+	if !reflect.DeepEqual(p.Inject, want) {
 		t.Errorf("fly inject %+v", p.Inject)
 	}
 }
@@ -593,55 +593,59 @@ func TestServicesAskRoutes(t *testing.T) {
 	}
 }
 
-// TestPolarPolicy walks the production policy of issue 105: what runs alone,
-// what asks and what is denied, and that a route neither names is refused.
+// TestPolarPolicy walks the production policy of issue 105: what reaches the
+// gate polar, what is denied before it, and that a route neither names is
+// refused. The preset carries no ask rule: the gate decides what asks.
 func TestPolarPolicy(t *testing.T) {
-	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	const gated, deny, refused = "gated", "deny", "refused"
 	p := Polar()
+	if p.Gate != "polar" || len(p.Ask) != 0 {
+		t.Errorf("Polar gate=%q ask=%v, want gate=\"polar\" ask=[]", p.Gate, p.Ask)
+	}
 	for _, tc := range []struct{ method, path, want string }{
-		{"GET", "/v1/orders/", alone}, {"GET", "/v1/customers/c1/state", alone}, {"GET", "/v1/webhooks/deliveries", alone},
-		{"GET", "/v1/config/", alone}, {"GET", "/v1/cli/listen/org1", alone}, {"GET", "/v1/refunds/", alone},
+		{"GET", "/v1/orders/", gated}, {"GET", "/v1/customers/c1/state", gated}, {"GET", "/v1/webhooks/deliveries", gated},
+		{"GET", "/v1/config/", gated}, {"GET", "/v1/cli/listen/org1", gated}, {"GET", "/v1/refunds/", gated},
 		{"GET", "/v1/organization-access-tokens/", deny}, {"POST", "/v1/organization-access-tokens/", deny},
 		{"GET", "/v1/personal_access_tokens/", deny}, {"POST", "/v1/oauth2/token", deny}, {"GET", "/v1/oauth2/userinfo", deny},
 		{"POST", "/v1/cli/identity-token", deny},
-		{"POST", "/v1/payouts/", deny}, {"PATCH", "/v1/payout-accounts/a1", deny}, {"GET", "/v1/payouts/", alone},
-		{"PATCH", "/v1/organizations/o1", ask}, {"PATCH", "/v1/organizations/external/x", ask},
-		{"POST", "/v1/organizations/o1/domains/", ask}, {"DELETE", "/v1/organizations/o1/embed-hosts", ask},
-		{"POST", "/v1/merchant-migrations/", ask}, {"POST", "/v1/merchant-migrations/m1/cutover", ask},
+		{"POST", "/v1/payouts/", deny}, {"PATCH", "/v1/payout-accounts/a1", deny}, {"GET", "/v1/payouts/", gated},
+		{"PATCH", "/v1/organizations/o1", gated}, {"PATCH", "/v1/organizations/external/x", gated},
+		{"POST", "/v1/organizations/o1/domains/", gated}, {"DELETE", "/v1/organizations/o1/embed-hosts", gated},
+		{"POST", "/v1/merchant-migrations/", gated}, {"POST", "/v1/merchant-migrations/m1/cutover", gated},
 		{"POST", "/v1/organizations/", refused},
-		{"POST", "/v1/products/", alone}, {"POST", "/v1/benefits/", alone}, {"POST", "/v1/meters/", alone},
-		{"POST", "/v1/custom-fields/", alone}, {"PATCH", "/v1/custom-fields/f1", alone},
-		{"PATCH", "/v1/products/p1", ask}, {"DELETE", "/v1/products/p1", ask}, {"POST", "/v1/products/p1/benefits", ask},
-		{"PATCH", "/v1/benefits/b1", ask}, {"DELETE", "/v1/benefits/b1", ask}, {"PATCH", "/v1/meters/m1", ask}, {"DELETE", "/v1/custom-fields/f1", ask},
-		{"POST", "/v1/discounts/", ask}, {"PATCH", "/v1/discounts/d1", ask}, {"DELETE", "/v1/discounts/d1", ask},
-		{"POST", "/v1/checkouts/", alone}, {"POST", "/v1/checkout-links/", alone}, {"PATCH", "/v1/checkouts/c1", alone},
-		{"PATCH", "/v1/checkout-links/l1", ask}, {"DELETE", "/v1/checkout-links/l1", ask},
+		{"POST", "/v1/products/", gated}, {"POST", "/v1/benefits/", gated}, {"POST", "/v1/meters/", gated},
+		{"POST", "/v1/custom-fields/", gated}, {"PATCH", "/v1/custom-fields/f1", gated},
+		{"PATCH", "/v1/products/p1", gated}, {"DELETE", "/v1/products/p1", gated}, {"POST", "/v1/products/p1/benefits", gated},
+		{"PATCH", "/v1/benefits/b1", gated}, {"DELETE", "/v1/benefits/b1", gated}, {"PATCH", "/v1/meters/m1", gated}, {"DELETE", "/v1/custom-fields/f1", gated},
+		{"POST", "/v1/discounts/", gated}, {"PATCH", "/v1/discounts/d1", gated}, {"DELETE", "/v1/discounts/d1", gated},
+		{"POST", "/v1/checkouts/", gated}, {"POST", "/v1/checkout-links/", gated}, {"PATCH", "/v1/checkouts/c1", gated},
+		{"PATCH", "/v1/checkout-links/l1", gated}, {"DELETE", "/v1/checkout-links/l1", gated},
 		{"POST", "/v1/checkouts/client/s1/confirm", refused},
-		{"POST", "/v1/orders/", alone}, {"PATCH", "/v1/orders/o1", alone}, {"POST", "/v1/orders/o1/invoice", alone},
-		{"POST", "/v1/orders/o1/finalize", ask},
-		{"POST", "/v1/refunds/", deny}, {"POST", "/v1/refunds", deny},
-		{"POST", "/v1/disputes/d1/accept", ask},
-		{"DELETE", "/v1/subscriptions/s1", ask}, {"POST", "/v1/subscriptions/", ask}, {"PATCH", "/v1/subscriptions/s1", deny},
-		{"POST", "/v1/customers/", alone},
-		{"PATCH", "/v1/customers/c1", ask}, {"DELETE", "/v1/customers/c1", ask},
-		{"PATCH", "/v1/customers/external/x", ask}, {"DELETE", "/v1/customers/external/x", ask},
-		{"POST", "/v1/customers/c1/members", ask}, {"DELETE", "/v1/customers/c1/members/m1", ask},
-		{"POST", "/v1/customers/external/x/members", ask}, {"PATCH", "/v1/customers/external/x/members/m1", ask},
+		{"POST", "/v1/orders/", gated}, {"PATCH", "/v1/orders/o1", gated}, {"POST", "/v1/orders/o1/invoice", gated},
+		{"POST", "/v1/orders/o1/finalize", gated},
+		{"POST", "/v1/refunds/", gated}, {"POST", "/v1/refunds", gated},
+		{"POST", "/v1/disputes/d1/accept", gated},
+		{"DELETE", "/v1/subscriptions/s1", gated}, {"POST", "/v1/subscriptions/", gated}, {"PATCH", "/v1/subscriptions/s1", gated},
+		{"POST", "/v1/customers/", gated},
+		{"PATCH", "/v1/customers/c1", gated}, {"DELETE", "/v1/customers/c1", gated},
+		{"PATCH", "/v1/customers/external/x", gated}, {"DELETE", "/v1/customers/external/x", gated},
+		{"POST", "/v1/customers/c1/members", gated}, {"DELETE", "/v1/customers/c1/members/m1", gated},
+		{"POST", "/v1/customers/external/x/members", gated}, {"PATCH", "/v1/customers/external/x/members/m1", gated},
 		{"POST", "/v1/customer-sessions/", deny}, {"POST", "/v1/organizations/o1/customer-session", deny},
-		{"POST", "/v1/customer-seats", alone}, {"POST", "/v1/customer-seats/s1/resend", alone},
-		{"DELETE", "/v1/customer-seats/s1", ask}, {"POST", "/v1/customer-seats/claim", refused},
-		{"POST", "/v1/license-keys/validate", alone}, {"POST", "/v1/license-keys/activate", alone}, {"POST", "/v1/license-keys/deactivate", alone},
-		{"PATCH", "/v1/license-keys/k1", ask}, {"POST", "/v1/license-keys/k1/rotate", ask},
-		{"POST", "/v1/benefit-grants/", ask}, {"PATCH", "/v1/benefit-grants/g1", ask}, {"DELETE", "/v1/benefit-grants/g1", ask},
-		{"POST", "/v1/customer-meters/credits", ask}, {"POST", "/v1/customer-meters/credits/c1/reverse", ask},
-		{"POST", "/v1/events/ingest", alone}, {"PATCH", "/v1/event-types/e1", alone},
-		{"POST", "/v1/files/", alone}, {"POST", "/v1/files/f1/uploaded", alone}, {"PATCH", "/v1/files/f1", alone}, {"DELETE", "/v1/files/f1", ask},
-		{"POST", "/v1/webhooks/events/e1/redeliver", alone},
-		{"GET", "/v1/webhooks/endpoints", deny}, {"POST", "/v1/webhooks/endpoints", deny},
-		{"PATCH", "/v1/webhooks/endpoints/w1/secret", deny}, {"GET", "/v1/platforms/webhooks/endpoints", deny},
-		{"POST", "/v1/config/validate", alone}, {"POST", "/v1/config/draft", alone}, {"POST", "/v1/config/prune", alone},
-		{"POST", "/v1/config/init", ask}, {"POST", "/v1/config/disable", ask},
-		{"POST", "/v1/catalogs/c1/publish", ask}, {"POST", "/v1/catalogs/migrations/", ask},
+		{"POST", "/v1/customer-seats", gated}, {"POST", "/v1/customer-seats/s1/resend", gated},
+		{"DELETE", "/v1/customer-seats/s1", gated}, {"POST", "/v1/customer-seats/claim", refused},
+		{"POST", "/v1/license-keys/validate", gated}, {"POST", "/v1/license-keys/activate", gated}, {"POST", "/v1/license-keys/deactivate", gated},
+		{"PATCH", "/v1/license-keys/k1", gated}, {"POST", "/v1/license-keys/k1/rotate", gated},
+		{"POST", "/v1/benefit-grants/", gated}, {"PATCH", "/v1/benefit-grants/g1", gated}, {"DELETE", "/v1/benefit-grants/g1", gated},
+		{"POST", "/v1/customer-meters/credits", gated}, {"POST", "/v1/customer-meters/credits/c1/reverse", gated},
+		{"POST", "/v1/events/ingest", gated}, {"PATCH", "/v1/event-types/e1", gated},
+		{"POST", "/v1/files/", gated}, {"POST", "/v1/files/f1/uploaded", gated}, {"PATCH", "/v1/files/f1", gated}, {"DELETE", "/v1/files/f1", gated},
+		{"POST", "/v1/webhooks/events/e1/redeliver", gated},
+		{"GET", "/v1/webhooks/endpoints", gated}, {"GET", "/v1/webhooks/endpoints/w1", gated}, {"POST", "/v1/webhooks/endpoints", deny},
+		{"PATCH", "/v1/webhooks/endpoints/w1/secret", deny}, {"GET", "/v1/platforms/webhooks/endpoints", gated}, {"PATCH", "/v1/platforms/webhooks/endpoints/w1/secret", deny},
+		{"POST", "/v1/config/validate", gated}, {"POST", "/v1/config/draft", gated}, {"POST", "/v1/config/prune", gated},
+		{"POST", "/v1/config/init", gated}, {"POST", "/v1/config/disable", gated},
+		{"POST", "/v1/catalogs/c1/publish", gated}, {"POST", "/v1/catalogs/migrations/", gated},
 		{"POST", "/v1/something-new", refused}, {"DELETE", "/v1/orders/o1", refused},
 	} {
 		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: polarAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
@@ -649,10 +653,8 @@ func TestPolarPolicy(t *testing.T) {
 		switch {
 		case d.DenyRule:
 			got = deny
-		case d.AskRule:
-			got = ask
 		case d.Allowed:
-			got = alone
+			got = gated
 		}
 		if got != tc.want {
 			t.Errorf("%s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
@@ -706,6 +708,373 @@ func TestSlackPresets(t *testing.T) {
 		}
 		if len(p.DenyNotes) != len(p.Deny) {
 			t.Errorf("%s: %d deny notes for %d deny rules", p.Name, len(p.DenyNotes), len(p.Deny))
+		}
+	}
+}
+
+func TestFalPreset(t *testing.T) {
+	p := Fal()
+	checkCalls(t, p, true, []call{
+		{"POST", falRun, "/fal-ai/flux/dev"},
+		{"POST", falQueue, "/fal-ai/flux/dev"},
+		{"GET", falQueue, "/fal-ai/flux/dev/requests/req_1/status"},
+		{"GET", falQueue, "/fal-ai/flux/dev/requests/req_1"},
+		{"PUT", falQueue, "/fal-ai/flux/dev/requests/req_1/cancel"},
+		{"POST", falStorage, "/storage/upload/initiate?storage_type=fal-cdn-v3"},
+		{"POST", falStorage, "/storage/upload/initiate-multipart"},
+		{"GET", falAPI, "/v1/models"},
+		{"GET", falAPI, "/v1/models/pricing"},
+		{"GET", falAPI, "/v1/openapi.json"},
+		{"GET", falAPI, "/v1/meta"},
+	})
+	for _, tc := range []struct {
+		method, host, path string
+		wantDeny           bool
+	}{
+		{"POST", falAPI, "/v1/keys", true},
+		{"GET", falAPI, "/v1/keys", true},
+		{"DELETE", falAPI, "/v1/keys/k1", true},
+		{"POST", falAPI, "/v1/auth/tokens", true},
+		{"POST", falAPI, "/v1/secrets", true},
+		{"GET", falAPI, "/v1/admin/users", true},
+		{"PATCH", falAPI, "/v1/account/settings", true},
+		{"POST", falAPI, "/v1/billing/topup", true},
+		// Unlisted routes on storage and api are refused by default.
+		{"PUT", falStorage, "/storage/files/acl", false},
+		{"POST", falStorage, "/storage/auth/token", false},
+		{"POST", falAPI, "/v1/models", false},
+		{"POST", falAPI, "/v1/serverless/apps", false},
+	} {
+		d := match(p, tc.method, tc.host, tc.path)
+		if d.Allowed || d.DenyRule != tc.wantDeny {
+			t.Errorf("fal %s %s%s: allowed=%v deny=%v, want allowed=false deny=%v (%s)",
+				tc.method, tc.host, tc.path, d.Allowed, d.DenyRule, tc.wantDeny, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("fal: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestVercelPreset(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := Vercel()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/v2/user", alone},
+		{"GET", "/v2/teams", alone},
+		{"GET", "/v2/teams/team_1", alone},
+		{"GET", "/v9/projects", alone},
+		{"GET", "/v9/projects/prj_1/env", alone},
+		{"GET", "/v10/projects", alone},
+		{"GET", "/v10/projects/prj_1/env", alone},
+		{"GET", "/v7/deployments", alone},
+		{"GET", "/v13/deployments/dpl_1", alone},
+		{"GET", "/v4/aliases", alone},
+		{"GET", "/v5/domains/example.com/records", alone},
+		{"GET", "/v1/webhooks", alone},
+		// Legacy env list versions (where ?decrypt=true worked) are refused.
+		{"GET", "/v8/projects/prj_1/env?decrypt=true", refused},
+		// Decrypted single env var reads are denied across all versions.
+		{"GET", "/v1/projects/prj_1/env/env_1", deny},
+		{"GET", "/v10/projects/prj_1/env/env_1", deny},
+		{"GET", "/v1/env/env_shared_1", deny},
+		// Token minting/revocation and OAuth are denied.
+		{"POST", "/v3/user/tokens", deny},
+		{"DELETE", "/v3/user/tokens/tok_1", deny},
+		{"POST", "/v2/oauth/access_token", deny},
+		// Team access grants and destructive routes are denied.
+		{"POST", "/v2/teams/team_1/members", deny},
+		{"PATCH", "/v1/teams/team_1/members/u1", deny},
+		{"POST", "/v1/teams/team_1/invites", deny},
+		{"POST", "/v1/access-groups", deny},
+		{"DELETE", "/v1/teams/team_1", deny},
+		{"POST", "/v1/registrar/domains/example.com/buy", deny},
+		{"POST", "/v1/registrar/domains/example.com/transfer", deny},
+		{"GET", "/v1/registrar/domains/example.com/auth-code", deny},
+		{"DELETE", "/v9/projects/prj_1", deny},
+		{"DELETE", "/v6/domains/example.com", deny},
+		// Mutations ask through the generic gate.
+		{"POST", "/v10/projects/prj_1/promote/dpl_1", ask},
+		{"POST", "/v2/deployments/dpl_1/aliases", ask},
+		{"DELETE", "/v2/aliases/al_1", ask},
+		{"POST", "/v10/projects/prj_1/env", ask},
+		{"PATCH", "/v10/projects/prj_1/env/env_1", ask},
+		{"DELETE", "/v10/projects/prj_1/env/env_1", ask},
+		{"POST", "/v2/domains/example.com/records", ask},
+		{"PATCH", "/v1/domains/records/rec_1", ask},
+		{"DELETE", "/v2/domains/example.com/records/rec_1", ask},
+		{"POST", "/v1/webhooks", ask},
+		{"DELETE", "/v1/webhooks/wh_1", ask},
+		{"POST", "/v13/deployments", ask},
+		{"PATCH", "/v12/deployments/dpl_1/cancel", ask},
+		{"DELETE", "/v13/deployments/dpl_1", ask},
+		// Unlisted routes are refused.
+		{"POST", "/v11/projects", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: vercelAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("vercel %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("vercel: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestPlanetScalePreset(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := PlanetScale()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/v1/organizations", alone},
+		{"GET", "/v1/organizations/acme/databases", alone},
+		{"GET", "/v1/organizations/acme/databases/app/branches", alone},
+		{"GET", "/v1/organizations/acme/databases/app/branches/main/schema", alone},
+		{"GET", "/v1/user", alone},
+		{"DELETE", "/v1/organizations/acme/databases/app/branches/dev", ask},
+		{"DELETE", "/v1/organizations/acme/databases/app/branches/main/backups/bk_1", ask},
+		{"POST", "/v1/organizations/acme/databases/app/branches/main/passwords", deny},
+		{"POST", "/v1/organizations/acme/databases/app/branches/main/passwords/pw_1", deny},
+		{"POST", "/v1/organizations/acme/databases/app/branches/main/roles", deny},
+		{"POST", "/v1/organizations/acme/databases/app/branches/main/roles/r1/reset", deny},
+		{"GET", "/v1/organizations/acme/service-tokens", deny},
+		{"POST", "/v1/organizations/acme/service-tokens", deny},
+		{"GET", "/v1/organizations/acme/oauth-applications", deny},
+		{"POST", "/v1/oauth/token", deny},
+		{"POST", "/v1/organizations/acme/members/u1", deny},
+		{"POST", "/v1/organizations/acme/invitations", deny},
+		{"PATCH", "/v1/organizations/acme/teams/t1", deny},
+		{"POST", "/v1/organizations/acme/databases/app/webhooks", deny},
+		{"DELETE", "/v1/organizations/acme/databases/app", deny},
+		// Unlisted writes are refused by default.
+		{"POST", "/v1/organizations/acme/databases", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: planetscaleAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("planetscale %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("planetscale: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestScrapeCreatorsPreset(t *testing.T) {
+	p := ScrapeCreators()
+	checkCalls(t, p, true, []call{
+		{"GET", scrapecreators, "/v1/account/credit-balance"},
+		{"GET", scrapecreators, "/v1/tiktok/profile?handle=example"},
+		{"POST", scrapecreators, "/v1/facebook/adLibrary/search/ads"},
+		{"GET", scrapecreators, "/v1/google/adLibrary/ads"},
+	})
+	checkCalls(t, p, false, []call{
+		{"DELETE", scrapecreators, "/v1/account"},
+		{"PUT", scrapecreators, "/v1/account"},
+		{"PATCH", scrapecreators, "/v1/account"},
+	})
+}
+
+func TestAgent37Preset(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := Agent37()
+	for _, tc := range []struct{ method, host, path, want string }{
+		{"GET", agent37API, "/v1/instances", alone},
+		{"POST", agent37API, "/v1/instances", alone},
+		{"GET", agent37API, "/v1/instances/ins_1", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/start", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/stop", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/sleep", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/wake", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/update", alone},
+		{"POST", agent37API, "/v1/instances/ins_1/fork", alone},
+		{"GET", agent37API, "/v1/instances/ins_1/logs", alone},
+		{"GET", agent37API, "/v1/instances/ins_1/status", alone},
+		{"GET", agent37API, "/v1/templates", alone},
+		{"GET", agent37API, "/v1/templates/agent37-base", alone},
+		{"POST", agent37Sandbox, "/v1/instances/ins_1/exec", alone},
+		{"DELETE", agent37API, "/v1/instances/ins_1", ask},
+		{"POST", agent37API, "/v1/keys", deny},
+		{"GET", agent37API, "/v1/api-keys", deny},
+		{"PATCH", agent37API, "/v1/workspace/settings", deny},
+		{"GET", agent37API, "/v1/billing/usage", deny},
+		{"POST", agent37API, "/v1/instances/ins_1/public-ports", deny},
+		{"POST", agent37API, "/v1/instances/ins_1/signed-urls", deny},
+		{"GET", agent37Sandbox, "/v1/instances/ins_1/exec", refused},
+		{"DELETE", agent37Sandbox, "/v1/instances/ins_1", refused},
+		{"POST", agent37API, "/v1/templates", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: tc.host, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("agent37 %s %s%s = %s, want %s (%s)", tc.method, tc.host, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("agent37: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestFishAudioPreset(t *testing.T) {
+	const alone, deny, refused = "alone", "deny", "refused"
+	p := FishAudio()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/v1/agent", alone},
+		{"GET", "/v1/agent/ag_1", alone},
+		{"POST", "/v1/agent", alone},
+		{"PATCH", "/v1/agent/ag_1", alone},
+		{"DELETE", "/v1/agent/ag_1", alone},
+		{"POST", "/v1/tts", alone},
+		{"POST", "/v1/tts/stream", alone},
+		{"POST", "/v1/asr", alone},
+		{"POST", "/v1/audio/duplex", alone},
+		{"POST", "/v1/voice-design", alone},
+		{"GET", "/model", alone},
+		{"POST", "/model", alone},
+		{"GET", "/model/m_1", alone},
+		{"PATCH", "/model/m_1", alone},
+		{"DELETE", "/model/m_1", alone},
+		{"GET", "/apikey/self", alone},
+		{"POST", "/v1/auth/tokens", deny},
+		{"POST", "/v1/auth/tokens/ephemeral", deny},
+		{"POST", "/v1/api-keys/revoke", deny},
+		{"POST", "/v1/api-keys", deny},
+		{"GET", "/wallet/self/api-credit", deny},
+		{"POST", "/wallet/topup", deny},
+		{"GET", "/v1/audit-logs", deny},
+		{"GET", "/v1/audit-logs/1", deny},
+		// Unlisted routes and disallowed methods are refused.
+		{"GET", "/v1/tts", refused},
+		{"DELETE", "/apikey/self", refused},
+		{"GET", "/v1/unknown", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: fishAudioAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("fishaudio %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("fishaudio: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestScalewayPreset(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := Scaleway()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/instance/v1/zones/fr-par-1/servers", alone},
+		{"HEAD", "/domain/v2beta1/dns-zones", alone},
+		{"GET", "/tem/v1alpha1/regions/fr-par/domains", alone},
+		{"GET", "/iam/v1alpha1/api-keys", alone},
+		{"POST", "/tem/v1alpha1/regions/fr-par/emails", ask},
+		{"POST", "/instance/v1/zones/fr-par-1/servers", ask},
+		{"PATCH", "/domain/v2beta1/dns-zones/example.com/records", ask},
+		{"PUT", "/domain/v2beta1/dns-zones/example.com/records", ask},
+		{"DELETE", "/instance/v1/zones/fr-par-1/servers/srv_1", ask},
+		{"POST", "/iam/v1alpha1/api-keys", deny},
+		{"DELETE", "/iam/v1alpha1/api-keys/SCWACCESSKEY", deny},
+		{"POST", "/iam/v1alpha1/jwts", deny},
+		{"POST", "/iam/v1alpha1/policies", deny},
+		{"PUT", "/iam/v1alpha1/rules/r1", deny},
+		{"PATCH", "/iam/v1alpha1/groups/g1", deny},
+		{"DELETE", "/iam/v1alpha1/users/u1", deny},
+		{"POST", "/iam/v1alpha1/ssh-keys", deny},
+		{"GET", "/secret-manager/v1beta1/regions/fr-par/secrets/sec_1/versions/latest/access", deny},
+		{"POST", "/secret-manager/v1beta1/regions/fr-par/secrets", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig.json", deny},
+		{"OPTIONS", "/instance/v1/zones/fr-par-1/servers", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: scalewayAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("scaleway %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("scaleway: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestGoogleSearchConsolePreset(t *testing.T) {
+	const alone, ask, refused = "alone", "ask", "refused"
+	p := GoogleSearchConsole()
+	const sc = "searchconsole.googleapis.com"
+	site := "https%3A%2F%2Fexample.com%2F"
+	sitemap := "https%3A%2F%2Fexample.com%2Fsitemap.xml"
+	for _, tc := range []struct{ method, host, path, want string }{
+		{"GET", sc, "/webmasters/v3/sites", alone},
+		{"GET", sc, "/webmasters/v3/sites/sc-domain%3Aexample.com", alone},
+		{"GET", sc, "/webmasters/v3/sites/" + site + "/sitemaps", alone},
+		{"GET", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, alone},
+		{"POST", sc, "/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query", alone},
+		{"POST", sc, "/webmasters/v3/sites/" + site + "/searchAnalytics/query", alone},
+		{"POST", sc, "/v1/urlInspection/index:inspect", alone},
+		{"POST", "oauth2.googleapis.com", "/token", alone},
+		{"PUT", sc, "/webmasters/v3/sites/" + site, ask},
+		{"DELETE", sc, "/webmasters/v3/sites/" + site, ask},
+		{"PUT", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, ask},
+		{"DELETE", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, ask},
+		// Unlisted routes and other GCP hosts are refused.
+		{"POST", sc, "/webmasters/v3/sites", refused},
+		{"GET", sc, "/v1/urlInspection/index:inspect", refused},
+		{"GET", "storage.googleapis.com", "/storage/v1/b", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{
+			Method:            tc.method,
+			Host:              tc.host,
+			Path:              tc.path,
+			EncodedSlash:      tc.host == sc,
+			EncodedURLSegment: tc.host == sc,
+		}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("google-search-console %s %s%s = %s, want %s (%s)", tc.method, tc.host, tc.path, got, tc.want, d.Reason)
 		}
 	}
 }

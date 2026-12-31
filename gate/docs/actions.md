@@ -5,8 +5,9 @@ of truth for names, default modes and grant caps. Rule patterns match action
 names with `*` per dotted segment (`pr.*`).
 
 **Default mode** is what a fresh policy says. **Grants** is the largest grant an
-approval may create: `none` means every request needs its own approval. `—`
-means the same as `none`.
+approval may create: `none` means no timed grant can be created, so every
+request needs its own approval unless a signed rule allows it. `—` means the
+same as `none`.
 **Conditions** are the target attributes a rule can match on; some need a
 resolver lookup through the proxy process's read-through fetch.
 
@@ -14,19 +15,19 @@ resolver lookup through the proxy process's read-through fetch.
 |---|---|---|---|---|
 | `read` | Any GET/HEAD outside the locked category, any GraphQL query | allow | 24 h, 100 uses | repo |
 | `pr.create` | Open a pull request | allow | 24 h, 100 uses | repo, base |
-| `pr.edit` | Title, body, draft state, reviewers requested | allow | 24 h, 100 uses | repo, base |
+| `pr.edit` | Title, body, draft state, reviewers requested, Agent Merge turned off | allow | 24 h, 100 uses | repo, base |
 | `pr.retarget` | Change a PR's base branch (D19) | allow; `ask` when the new base is the default branch or `release/*` | 24 h, 100 uses | repo, base |
 | `pr.close` / `pr.reopen` | Close or reopen a PR | allow | 24 h, 100 uses | repo |
 | `pr.update_branch` | Merge the base into the PR head | allow | 24 h, 100 uses | repo |
 | `pr.merge` | Merge a PR (REST or GraphQL, any merge method); a chatops merge command freezes the PR's head branch until the PR closes (spar-08 §2) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
-| `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue, until the PR closes | ask | 24 h, 100 uses | repo, base, sensitive, fork |
+| `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue or Copilot's Agent Merge, until the PR closes (C-bot-start-routes) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
 | `review.comment` | Submit a COMMENT review, review comments, replies | allow | 24 h, 100 uses | repo |
 | `review.request_changes` | Submit a REQUEST_CHANGES review | allow | 24 h, 100 uses | repo |
 | `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes (spar-10 §1c) | ask | 1 h, 20 uses | repo, base |
-| `review.dismiss` | Dismiss a review; the gate looks up the review's author (C231) | ask | 24 h, 100 uses | repo, author |
+| `review.dismiss` | Dismiss a review; the gate looks up the review's author and the vaulted account (`~SELF`) (C231, C-comment-delete-conditions) | ask | 24 h, 100 uses | repo, author |
 | `review.resolve_thread` | Resolve or unresolve a review thread | allow | 24 h, 100 uses | repo |
 | `comment.create` / `comment.edit` | Issue, PR, commit and discussion comments | allow | 24 h, 100 uses | repo |
-| `comment.delete` | Delete a comment | ask | 24 h, 100 uses | repo |
+| `comment.delete` | Delete or minimize a comment; the gate distinguishes permanent deletion (`kind: "delete"`) from `minimizeComment` (`kind: "minimize"`) and looks up the comment's author and the vaulted account (`~SELF`) (C-comment-delete-conditions) | ask | 24 h, 100 uses | repo, author, kind |
 | `reaction` | Add or remove a reaction | allow | 24 h, 100 uses | repo |
 | `issue.create` / `issue.edit` / `issue.close` | Issues, including reopen | allow | 24 h, 100 uses | repo |
 | `issue.delete` | Delete an issue | ask | none | repo |
@@ -35,7 +36,7 @@ resolver lookup through the proxy process's read-through fetch.
 | `git.push` | Create or update a branch: git push, `createRef`, `updateRef`, `createCommitOnBranch` | allow; `ask` on the default branch and `release/*` | 24 h, 250 uses | repo, branch, forced, sensitive |
 | `git.create_object` | Create a blob, tree, commit or tag object in the git database (REST `git/blobs`, `git/trees`, `git/commits`, `git/tags`), or upload Git LFS objects; moves no ref | allow | 24 h, 100 uses | repo |
 | `branch.delete` | Delete a branch | allow; `ask` on the default branch and `release/*` | 24 h, 100 uses | repo, branch |
-| `tag.push` | Create or move a tag | ask | 1 h, 20 uses; a push's grant pins the commit, so none is offered for a push | repo, tag, forced |
+| `tag.push` | Create or move a tag | ask | none | repo, tag, forced |
 | `tag.delete` | Delete a tag | ask | 1 h, 20 uses | repo, tag |
 | `release.draft` | Create or edit a draft release, upload assets to a draft | allow | 24 h, 100 uses | repo |
 | `release.publish` | Publish a release, edit or upload assets to a published release | ask | none | repo, tag |
@@ -44,21 +45,22 @@ resolver lookup through the proxy process's read-through fetch.
 | `advisory.publish` | Publish an advisory (`state: published`) or request a CVE for it; neither can be undone | ask | 1 h, 20 uses | repo |
 | `advisory.collaborators` | Set the users or teams who collaborate on an advisory (`collaborating_users`, `collaborating_teams`); they get its private fork | ask | none | repo |
 | `advisory.report` | Report a vulnerability privately to a repo's maintainers | ask | none | repo |
-| `workflow.dispatch` | Trigger a workflow run; the approval page shows the workflow file, every input and the commit the ref points to, and compares a ref other than the default branch with it | ask on the default branch; `deny` on any other ref unless a rule names it (D178) | 1 h, 20 uses; a grant pins the commit, so none is offered | repo, workflow, ref |
+| `workflow.dispatch` | Trigger a workflow run; the approval page shows the workflow file, every input and the commit the ref points to, and compares a ref other than the default branch with it | ask on the default branch; `deny` on any other ref unless a rule names it (D178) | none | repo, workflow, ref |
 | `workflow.rerun` | Rerun a workflow run or its jobs; the gate looks up the run's event, workflow and branch or tag (D123, C230) | ask; `allow` when the run's event is `pull_request` | 1 h, 20 uses | repo, workflow, event, tagRun |
 | `workflow.cancel` | Cancel a run | allow | 24 h, 100 uses | repo, workflow |
 | `workflow.approve` | Approve a fork PR's workflow run | ask | none | repo, workflow |
 | `workflow.manage` | Enable or disable a workflow | ask | none | repo, workflow |
-| `status.set` | Create a commit status or check run | ask | 1 h, 50 uses; a grant pins the commit, so none is offered | repo, context |
-| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, or request its review (spar-07 H5) | ask | none | repo, bot, command |
+| `status.set` | Create a commit status or check run | ask | none | repo, context |
+| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, request its review (spar-07 H5), or start it by a route of its own (C-bot-start-routes) | ask | none | repo, bot, command |
 | `deployment.create` | Create a deployment or deployment status | ask | none | repo, environment |
 | `environment.approve` | Approve or reject a pending deployment | ask | none | repo, environment |
 | `secret.write` | Set or delete an Actions, Dependabot or agent secret, or an org private registry; Codespaces secrets are `codespace.access` | ask | none | repo, secret |
 | `variable.write` | Set, rename or delete an Actions or Copilot agent variable; the target is the variable, and the approval page shows its value now, the new value and the hosts it names (D178). GitHub's GraphQL has no variables | ask | none | repo, variable |
-| `repo.create` / `repo.fork` | Create or fork a repository | ask | none | owner |
+| `repo.create` | Create a repository | ask | 15 min, 5 uses; scoped to an explicit `owner/*`, `owner/prefix*`, or `owner/name` (none offered on single-request approvals; use grant bundles) | owner |
+| `repo.fork` | Fork a repository | ask | none | owner |
 | `gist.write` | Create or edit a gist | ask | none | — |
-| `repo.settings` | Repo settings, including visibility, topics, merge options | deny | none | repo |
-| `repo.protection` | Branch protection, rulesets, required checks | deny | none | repo |
+| `repo.settings` | Repo settings, including visibility, topics, merge options | deny | 15 min, 5 uses; applies only when a policy rule asks instead of denies | repo |
+| `repo.protection` | Branch protection, rulesets, required checks | deny | 15 min, 5 uses; applies only when a policy rule asks instead of denies | repo |
 | `repo.admin` | Pages, environments config, Actions permissions, other repo admin | deny | none | repo |
 | `org.admin` | Org settings, members, teams | deny | none | owner |
 | `account.activity` | Stars, watches, notifications | allow | — | — |
@@ -108,13 +110,22 @@ Assist app parses its commands, so a docs link such as
 matches anywhere, since a repo's workflow may test it with `contains()`.
 Changing a command from `anywhere` to `word` loosens the policy: the review and
 the vault page list it with its effect, and the person confirms the loosening
-when signing. For a `bot.invoke` command the default policy matches as a
-word (`/gemini`, whose bot parses its own commands), `SetChatopsMatch` to
-`word` signs as a plain loosening (C211). For any other command it lets an
-agent start a workflow that tests the text with `contains()`, so a proposal
-making it must carry only that one edit and shows in red under "Only you can
-make this change" until confirmed. A signed policy keeps each command's match
-until the person signs a change.
+when signing. A command may also carry an owner-signed `wordRepos` list of
+exact `owner/name` repos where it matches only as a whole word and skips
+single-line inline backtick code spans, leaving fenced code blocks, unclosed or
+backslash-escaped backticks and every other repo untouched
+(C-chatops-word-repos). On the policy page, chatops discovery offers adding a
+repo to `/deploy`'s `wordRepos` when `/deploy` is in the policy and no
+default-branch workflow tests `/deploy` or fails closed as unreadable or
+any-text (with a warning that discovery reads the default branch only, so a PR
+branch workflow or external GitHub App could still read raw comment text);
+agent proposals cannot add or widen `wordRepos`. For a
+`bot.invoke` command the default policy matches as a word (`/gemini`, whose bot
+parses its own commands), `SetChatopsMatch` to `word` signs as a plain loosening
+(C211). For any other command it lets an agent start a workflow that tests the
+text with `contains()`, so a proposal making it must carry only that one edit
+and shows in red under "Only you can make this change" until confirmed. A signed
+policy keeps each command's match until the person signs a change.
 Defaults: `/deploy` → `deployment.create`; `/merge`, `bors r+`, `bors r=`,
 `bors merge`, `bors retry`, `@dependabot merge`, `@dependabot squash and merge`
 → `pr.merge`; `@mergifyio queue` → `pr.auto_merge`; `/lgtm`, `/approve`,
@@ -182,9 +193,36 @@ reads as the text `@login`: assigning `Copilot` or `copilot-swe-agent[bot]`
 matches `@copilot`. A GitHub App's account (`…[bot]`) that matches no command,
 a GraphQL `botLogins` or `botIds` entry, an assignee id that is not a user's
 (`BOT_kgDO…`), and `agent_assignment` (the Copilot coding agent) are
-`bot.invoke`. To make the gate ask before someone else's bot, add its mention
+`bot.invoke`. An `agent_assignment` with any content, such as custom
+instructions, has no `command`; on an issue the approval page lists the field
+as not shown. To make the gate ask before someone else's bot, add its mention
 to the list. A user account by GraphQL id is not looked up, so a machine user
 the list names is caught by login only.
+
+Some REST routes start a bot by themselves (C-bot-start-routes). Each is a
+`bot.invoke`:
+
+| Route | `bot` | `command` |
+|---|---|---|
+| Request a Copilot code review; also `pr.edit`, as any review request is | `@copilot` | `review request` |
+| Enable or change Agent Merge; also `pr.auto_merge` with the same `command` | `@copilot` | `agent merge` |
+| Run an automation | `@copilot` | `run automation {id}`; none when the request adds a `context` |
+| Start an agent task; also `git.push` to its `head_ref`, when it names one | `@copilot` | none |
+| Assign a code scanning or Dependabot alert to a bot; also `write.other`, as any alert update is | the bot | `assign`; none when `agent_assignment` tells the agent more |
+| Send code scanning alerts to agentic autofix | `@copilot` | `agentic autofix` |
+| Trigger a Dependabot version update, of one entry or a multi-ecosystem group | `@dependabot` | `version update` |
+
+What an automation, autofix or version update works from is on GitHub: the
+automation's stored instructions, the alerts, `dependabot.yml`. The approval
+page names it and does not show it. The page shows as a bot text what the
+request itself tells the bot: a `context`, a task's `prompt` or
+`custom_instructions` for an alert. Such free text has no `command`, so a rule
+for one command never covers it.
+
+Agent Merge freezes the PR's head branch until the PR closes, and GitHub's
+auto-merge state never ends that freeze. The freeze stops the agent's pushes,
+not Copilot's own, and the approval page says so. Turning Agent Merge off is
+`pr.edit`, and the freeze stays.
 
 ## Loophole warnings
 
@@ -281,7 +319,7 @@ list, and `scro policy actions --json` marks each one `highImpact`.
   a `workflow` condition denies it wherever the rule's other parts match: a
   rule the gate cannot check denies.
 
-## Rerun and review conditions
+## Rerun, review and comment conditions
 
 A run without a workflow file, as CodeQL default setup's (`event: dynamic`),
 names its workflow by the last part of the path GitHub gives it: `codeql` for
@@ -305,12 +343,25 @@ can make this change" until the person confirms; "Stop asking" on a rerun's
 approval also drafts one. The policy editor's form has no field for an
 exclusion.
 
-`author` names who wrote the review a `review.dismiss` dismisses (C231): the
-login, matched ignoring case, with `*` for a prefix, or `~BOT` for any
-GitHub App's account (`name[bot]`). `allow review.dismiss` with
-`author: "~BOT"` lets an agent dismiss a bot's review, while a person's still
-asks. A rule naming an author denies a dismissal whose author the gate could
-not look up, as a rule on any target the action lacks does.
+`author` names who wrote the review a `review.dismiss` dismisses (C231) or the
+comment a `comment.delete` deletes or minimizes (C-comment-delete-conditions):
+the login, matched ignoring case, with `*` for a prefix, `~BOT` for any GitHub
+App's account (`name[bot]`), or `~SELF` for the vaulted GitHub account of the
+repository's owner. `allow review.dismiss` with `author: "~BOT"` lets an agent
+dismiss a bot's review while a person's still asks; `allow comment.delete` with
+`author: "~SELF"` lets an agent act on the vaulted account's own comments while
+other people's still ask. A rule naming an author denies a request whose author
+the gate could not look up, and a rule naming `~SELF` denies when the gate
+could not look up the vaulted account, while rules without an `author`
+condition are unaffected (defaulting to `ask`).
+
+`kind` on `comment.delete` distinguishes permanent comment deletion (`"delete"`,
+covering REST comment deletes and GraphQL `deleteIssueComment`,
+`deletePullRequestReviewComment` and `deleteDiscussionComment`) from reversible
+hiding (`"minimize"`, GraphQL `minimizeComment`) (C-comment-delete-conditions).
+A policy can combine `kind` and `author`, for example allowing `kind:
+"minimize"` (or `kind: "delete"` with `author: "~SELF"`) while keeping
+permanent deletion of other people's comments on `ask`.
 
 ## Grants beyond the cap
 
@@ -327,23 +378,33 @@ page. Some grants are narrower than the cap says (D121):
   on a fork's PR every push to the fork would run or merge under the label
   (spar-10 §2).
 
-- `pr.merge`, `pr.auto_merge`, a `git.push` to the default branch and
-  `tag.push` never get a whole-repo grant: across the repo, only a rule the
-  person signs allows them without asking, and a proposal adding one must
-  carry only that one edit, shows in red and waits for explicit confirmation
-  before signing.
+- `pr.merge`, `pr.auto_merge`, a `git.push` to the default branch or
+  `release/*` and `tag.push` never get a whole-repo grant: across the repo,
+  only a rule the person signs allows them without asking, and a proposal
+  adding one must carry only that one edit, shows in red and waits for explicit
+  confirmation before signing (C-github-grant-scoping).
 - A merge grant covers this PR's base, any PR into it but one from a fork;
   an auto-merge grant this PR at any head or any PR into its base; a
   default-branch push grant this branch at any commit, never a force push.
-  Each keeps out sensitive paths, as a `release/*` push grant does
-  (C-sentence-approval-form).
-- A `tag.push` grant pins its tag and the commit the tag points to, so it
-  never covers moving the tag (D203); a `workflow.dispatch` grant its ref and
-  the commit the ref points to; a `status.set` grant pins its commit and
-  state. Such a grant could only let the same change through again, so the
-  approval page offers none for these actions.
+  Every newly offered merge, auto-merge and `git.push` grant keeps out
+  sensitive paths; older signed grants without `sensitive: false` remain valid
+  until they expire (C-sentence-approval-form, C-github-grant-scoping).
+- `tag.push`, `workflow.dispatch` and `status.set` have grant cap `none`
+  because each pins its commit (`tag` and commit for `tag.push`, `ref` and
+  commit for `workflow.dispatch`, commit and `state` for `status.set`), so a
+  grant could only let the same change through again. They still offer a "Stop
+  asking" rule (C-github-grant-scoping).
 - An `advisory.publish` grant covers every advisory of its repo: the gate
   keeps no advisory as a target (C223).
+- A `repo.create` grant caps at 15 min and 5 uses, requires `wholeRepo: false`
+  with empty `targets`, and scopes strictly to an explicit `owner/*`,
+  `owner/prefix*`, or `owner/name` (never `*` and never a glob in the owner);
+  prefix and exact scopes fail closed when a request names no valid repo slug.
+  Single-request `repo.create` approvals offer no grant, and none of
+  `repo.create`, `repo.settings`, or `repo.protection` offers `wholeRepo`
+  widening or a "Stop asking" rule. `repo.settings` and `repo.protection` keep
+  `deny` by default, cap at 15 min and 5 uses when a policy rule asks instead
+  of denies, and require an exact `owner/repo` (C-repo-scaffolding-grant-caps).
 - Every `git.push` grant keeps out a force push, and every `workflow.rerun`
   grant a rerun of a tag's run (C230, C251). A grant or rule with an
   exclusion covers only a request whose fact the gate read: a push whose

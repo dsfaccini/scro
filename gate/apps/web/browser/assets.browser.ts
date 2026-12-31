@@ -5,7 +5,7 @@
  * A browser that takes br gets the build's brotli copy of each script.
  * `bun run browser` builds the app and runs this file.
  */
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
@@ -72,5 +72,74 @@ describe("caching of the served files", () => {
     const login = await fetch(`${origin}/login`)
     assert.strictEqual(login.headers.get("x-robots-tag"), "noindex, nofollow")
     await login.text()
+  })
+
+  it("code-splits non-default /policy gate panels into lazy chunks and enforces initial chunk budget", () => {
+    const assetsDir = join(webDir, "dist/client/assets")
+    const jsFiles = readdirSync(assetsDir).filter((file) => file.endsWith(".js"))
+    const expectedPanels = [
+      "AwsPolicyPanel",
+      "AzurePolicyPanel",
+      "CloudflarePolicyPanel",
+      "FlyPolicyPanel",
+      "GcpPolicyPanel",
+      "GoogleWorkspacePolicyPanel",
+      "HetznerPolicyPanel",
+      "LlmPolicyPanel",
+      "McpPolicyPanel",
+      "PgPolicyPanel",
+      "PolarPolicyPanel",
+      "RailwayPolicyPanel",
+      "SlackPolicyPanel",
+      "SsbrokerPolicyPanel",
+    ]
+    const panelChunks = new Map<string, string>()
+    for (const panel of expectedPanels) {
+      const match = jsFiles.find((file) => file.startsWith(`${panel}-`))
+      assert.isDefined(match, `expected separate lazy chunk for ${panel} in dist/client/assets`)
+      if (match !== undefined) panelChunks.set(panel, match)
+    }
+
+    // Locate the /policy route chunk (the policy-*.js file containing the dynamic panel imports).
+    const policyRouteChunk = jsFiles.find((file) => {
+      if (!file.startsWith("policy-")) return false
+      const text = readFileSync(join(assetsDir, file), "utf8")
+      return text.includes("AwsPolicyPanel-") && text.includes("HetznerPolicyPanel-")
+    })
+    assert.isDefined(policyRouteChunk, "expected built /policy route chunk")
+    if (policyRouteChunk === undefined) return
+
+    // Walk static ES imports from the /policy route chunk; none of the 14 lazy gate panels may be eagerly pulled in.
+    const staticClosure = new Set<string>()
+    const queue: Array<string> = [policyRouteChunk]
+    while (queue.length > 0) {
+      const current = queue.pop()
+      if (current === undefined || staticClosure.has(current)) continue
+      staticClosure.add(current)
+      const text = readFileSync(join(assetsDir, current), "utf8")
+      for (const match of text.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1]
+        if (dep !== undefined && !staticClosure.has(dep) && jsFiles.includes(dep)) {
+          queue.push(dep)
+        }
+      }
+    }
+
+    for (const [panel, chunk] of panelChunks) {
+      assert.isFalse(
+        staticClosure.has(chunk),
+        `initial /policy route chunk statically pulls ${panel} (${chunk})`,
+      )
+    }
+
+    // Budget guard: /policy route chunk and shared policy-view chunk stay lean without provider model tables.
+    const policyRouteBytes = statSync(join(assetsDir, policyRouteChunk)).size
+    assert.isBelow(policyRouteBytes, 100 * 1024, `${policyRouteChunk} exceeded 100 KiB (${policyRouteBytes} B)`)
+    const policyViewChunk = jsFiles.find((file) => file.startsWith("policy-view-"))
+    assert.isDefined(policyViewChunk, "expected policy-view chunk")
+    if (policyViewChunk !== undefined) {
+      const policyViewBytes = statSync(join(assetsDir, policyViewChunk)).size
+      assert.isBelow(policyViewBytes, 100 * 1024, `${policyViewChunk} exceeded 100 KiB (${policyViewBytes} B)`)
+    }
   })
 })

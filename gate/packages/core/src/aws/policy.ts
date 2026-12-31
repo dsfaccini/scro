@@ -54,9 +54,11 @@
  * `ask`'s lookup reads (§8; 5b step 9).
  */
 import { Schema } from "effect"
+import { type AuthorizeRequest, CredentialStamp } from "../authorize-request"
 import { CredentialId } from "../credential"
 import { fold } from "../fold"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
@@ -154,12 +156,22 @@ export type AwsRule = typeof AwsRule.Type
 export const CredentialAccount = Schema.Struct({ credential: CredentialId, account: AccountId })
 export type CredentialAccount = typeof CredentialAccount.Type
 
+/**
+ * One sealed key pair: the credential id and its credential stamp. A grant
+ * keeps it, so it covers no other key of the same account, and none the
+ * credential holds after a rotation.
+ */
+export const AwsCredentialKey = Schema.Struct({ id: CredentialId, stamp: CredentialStamp })
+export type AwsCredentialKey = typeof AwsCredentialKey.Type
+
 export const AwsGrantCapOverride = Schema.Struct({ action: AwsActionNameSchema, cap: GrantCap })
 
 export const AwsPolicy = Schema.Struct({
   rules: Schema.Array(AwsRule),
   /** Per-action grant caps. An override can only tighten the cap in `awsActions`. */
   grantCaps: Schema.Array(AwsGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** The account of each credential. Absent: the policy maps none. */
   credentials: Schema.optionalKey(Schema.Array(CredentialAccount)),
   /** How much LLM request payload text appears on approvals and in History. Absent: `"summary"`. */
@@ -188,21 +200,40 @@ export const callAccount = (policy: Pick<AwsPolicy, "credentials">, candidates: 
   return candidates.length === 1 ? policy.credentials?.find((c) => c.credential === only)?.account : undefined
 }
 
+/**
+ * The key pair a call goes out with, once the credential map gives its
+ * credential an account; `undefined` for an unmapped call or a missing stamp.
+ */
+export const callCredentialKey = (
+  policy: Pick<AwsPolicy, "credentials">,
+  call: Pick<AuthorizeRequest, "credential_ids" | "credential_stamps">,
+): AwsCredentialKey | undefined => {
+  const [id] = call.credential_ids
+  if (id === undefined || callAccount(policy, call.credential_ids) === undefined) return undefined
+  const stamp = call.credential_stamps[id]
+  return stamp === undefined ? undefined : { id, stamp }
+}
+
 export type AwsCredentialChoice =
-  | { readonly _tag: "Chosen"; readonly credential: { readonly id: string; readonly account?: string } }
+  | { readonly _tag: "Chosen"; readonly credential: { readonly id: string; readonly account?: string; readonly stamp?: string } }
   | { readonly _tag: "Refused"; readonly message: string }
 
 /** The candidate an `allow` names: the only one. A call with several is refused. */
-export const awsCredentialChoice = (policy: Pick<AwsPolicy, "credentials">, candidates: ReadonlyArray<string>): AwsCredentialChoice => {
+export const awsCredentialChoice = (
+  policy: Pick<AwsPolicy, "credentials">,
+  candidates: ReadonlyArray<string>,
+  stamps: AuthorizeRequest["credential_stamps"] = {},
+): AwsCredentialChoice => {
   const [only] = candidates
   if (candidates.length !== 1 || only === undefined) {
     return {
       _tag: "Refused",
-      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the AWS gate sends each call with exactly one\nGive each AWS credential its own hosts in the proxy process.`,
+      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the proxy process chooses one by its access key ID placeholder\nSign the request with one credential's placeholder access key ID.`,
     }
   }
   const account = callAccount(policy, candidates)
-  return { _tag: "Chosen", credential: account === undefined ? { id: only } : { id: only, account } }
+  const stamp = stamps[only]
+  return { _tag: "Chosen", credential: account === undefined ? { id: only } : { id: only, account, ...(stamp === undefined ? {} : { stamp }) } }
 }
 
 /** What the rules read of the call around an action. */
@@ -214,6 +245,8 @@ export interface AwsCallContext {
   readonly region: string
   /** The account the credential map gives the call's credential (`callAccount`); absent when it gives none. */
   readonly credentialAccount?: string
+  /** The key pair the call goes out with (`callCredentialKey`), which a grant keeps; absent for an unmapped call. */
+  readonly credentialKey?: AwsCredentialKey
 }
 
 /**
@@ -233,12 +266,17 @@ export interface AwsCallAction extends AwsClassifiedAction {
 }
 
 /** The actions of a classification, each with its call. */
-export const awsCallActions = (classification: AwsClassification, credentialAccount: string | undefined): ReadonlyArray<AwsCallAction> => {
+export const awsCallActions = (
+  classification: AwsClassification,
+  credentialAccount: string | undefined,
+  credentialKey?: AwsCredentialKey,
+): ReadonlyArray<AwsCallAction> => {
   const call: AwsCallContext = {
     serviceModel: classification.serviceModel,
     operation: classification.operation,
     region: classification.region,
     ...(credentialAccount === undefined ? {} : { credentialAccount }),
+    ...(credentialKey === undefined ? {} : { credentialKey }),
   }
   return classification.actions.map((action) => ({ ...action, call }))
 }
@@ -250,18 +288,26 @@ const targetKindSet: Readonly<Record<AwsTargetKind, true>> = {
   document: true,
   group: true,
   guardrail: true,
+  image: true,
   instance: true,
   job: true,
   key: true,
+  keyPair: true,
   logGroup: true,
   model: true,
   parameter: true,
   policy: true,
   provider: true,
+  resource: true,
   role: true,
   secret: true,
+  securityGroup: true,
   setting: true,
+  snapshot: true,
+  subnet: true,
   user: true,
+  volume: true,
+  vpc: true,
   window: true,
 }
 

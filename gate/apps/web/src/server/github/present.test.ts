@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
+import { canonicalJson, decodeRenderModel, renderBounds } from "@scro/core"
 import { buildIntent, type ClassifiedAction, operationFact } from "@scro/core/github"
+import { Result } from "effect"
 import { githubPresenter } from "./present"
 
 const repo = "https://api.github.com/repos/octo/hello"
@@ -41,6 +43,27 @@ describe("the GitHub approval's first section", () => {
     const push: ClassifiedAction = { action: "git.push", targets: { repo: "octo/hello", branch: "fix" }, unresolved: [] }
     const [pushed] = githubPresenter.approval(intentOf("POST", "https://github.com/octo/hello.git/git-receive-pack", push, []))
     assert.strictEqual(pushed?.title, "Create or move a branch")
+  })
+
+  it("produces a strict RenderModel with zero loophole facts on a single-request approval", () => {
+    const intent = intentOf("DELETE", `${repo}/actions/secrets/API_KEY`, secret, ["actions/delete-repo-secret"])
+    const view = githubPresenter.approval(intent)
+    const canonical = Result.getOrThrow(canonicalJson(intent))
+    const decoded = Result.getOrThrow(decodeRenderModel({
+      v: 1,
+      gate: "github",
+      ceremony: "approval",
+      request_id: "req_AbCdEfGhIjKlMnOpQrStUv",
+      signed: { change: canonical, nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+      view,
+      context: [],
+      grant: null,
+    }))
+    assert.isFalse(intent.facts.some((f) => f.key.startsWith("loophole:")))
+    for (const line of decoded.context) {
+      assert.include(["info", "warning", "danger"], line.tone)
+      assert.isAtMost(line.text.length, renderBounds.text)
+    }
   })
 
   it("labels request facts separately from facts checked on GitHub", () => {
@@ -87,5 +110,52 @@ describe("the GitHub approval's first section", () => {
       ["From the request", [["/agentText/0/text", "agent"]]],
       ["Other facts", [["/agentText/2/text", "agent"]]],
     ])
+  })
+
+  it("shows comment.delete kind, author and vaulted account on the approval view and separates looked-up author from request facts", () => {
+    const intent = intentOf(
+      "POST",
+      "https://api.github.com/graphql",
+      {
+        action: "comment.delete",
+        targets: { repo: "octo/hello", pr: 12, kind: "minimize", author: "alice", viewer: "octocat" },
+        unresolved: [],
+      },
+      ["minimizeComment"],
+    )
+    const sections = githubPresenter.approval({
+      ...intent,
+      facts: [
+        ...intent.facts,
+        { key: "comment-delete:kind", label: "Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:author", label: "Comment author", value: "alice", code: true },
+        { key: "comment-delete:classifier", label: "Minimize reason", value: "outdated", code: true },
+      ],
+    })
+    assert.deepStrictEqual(
+      sections[0]?.items.map((i) => [i.label, i.ref]),
+      [
+        ["Action", "/actions/0/action"],
+        ["Method", "/request/method"],
+        ["GitHub operation", "/facts/0/value"],
+        ["Mode", "/actions/0/mode"],
+        ["Repository", "/actions/0/targets/repo"],
+        ["Pull request", "/actions/0/targets/pr"],
+        ["Author", "/actions/0/targets/author"],
+        ["Vaulted account", "/actions/0/targets/viewer"],
+        ["Delete or minimize", "/actions/0/targets/kind"],
+      ],
+    )
+    assert.deepStrictEqual(
+      sections.find((s) => s.title === "GitHub lookups")?.items.map((i) => [i.label, i.ref]),
+      [["Comment author", "/facts/2/value"]],
+    )
+    assert.deepStrictEqual(
+      sections.find((s) => s.title === "From the request")?.items.map((i) => [i.label, i.ref]),
+      [
+        ["Comment action", "/facts/1/value"],
+        ["Minimize reason", "/facts/3/value"],
+      ],
+    )
   })
 })

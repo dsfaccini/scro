@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
@@ -27,6 +28,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -87,6 +89,9 @@ const (
 	// KindCredentialAdd stores a new credential from a secret sealed to the
 	// seal key and adds it to the tokens it names, with one tap (C219).
 	KindCredentialAdd = "credential.add"
+	// KindCredentialAddMany stores every credential of a batch offer with one
+	// assertion, or none of them (C-batch-key-add).
+	KindCredentialAddMany = "credential.add_many"
 	// KindCredentialReplace replaces a stored credential's secret in place from
 	// a secret sealed to the seal key, keeping its id, rules, placeholder names,
 	// tokens and policies.
@@ -209,8 +214,11 @@ type credentialFields struct {
 	// Placeholder is the credential's placeholder and Folder its folder;
 	// each is absent for none, so the canonical action of a put without
 	// them stays.
-	Placeholder string             `json:"placeholder,omitempty"`
-	Folder      string             `json:"folder,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Folder      string `json:"folder,omitempty"`
+	// Fields are the named fields of a credential with several values, absent
+	// for one with a single secret.
+	Fields      []store.Field      `json:"fields,omitempty"`
 	MCPOAuth    *store.MCPOAuth    `json:"mcp_oauth,omitempty"`
 	PGPrincipal *store.PGPrincipal `json:"pg_principal,omitempty"`
 }
@@ -229,6 +237,7 @@ func (f credentialFields) credential() store.Credential {
 		Env:         f.Env,
 		Placeholder: f.Placeholder,
 		Folder:      f.Folder,
+		Fields:      f.Fields,
 		MCPOAuth:    f.MCPOAuth,
 		PGPrincipal: f.PGPrincipal,
 	}
@@ -354,6 +363,10 @@ type tokenSetCredentialsAction struct {
 	// Request is the credential request id this change answers, omitted when
 	// not from a request (docs/design/credential-prompts.md §5.3).
 	Request webauthn.Base64URL `json:"request,omitempty"`
+	// Stamp is the token stamp the page read before it built the list, with
+	// Request alone: the list replaces the stored one, so a token that changed
+	// since is refused.
+	Stamp string `json:"stamp,omitempty"`
 }
 
 // credentialSetFolderAction moves the credentials ids names into folder; ""
@@ -535,6 +548,7 @@ var actionKinds = map[string]func() actionBody{
 	KindCredentialSetEnv:         func() actionBody { return &credentialSetEnvAction{} },
 	KindCredentialSetTokens:      func() actionBody { return &credentialSetTokensAction{} },
 	KindCredentialAdd:            func() actionBody { return &credentialAddAction{} },
+	KindCredentialAddMany:        func() actionBody { return &credentialAddManyAction{} },
 	KindCredentialReplace:        func() actionBody { return &credentialReplaceAction{} },
 	KindPasskeyAdd:               func() actionBody { return &passkeyAddAction{} },
 	KindPasskeyRemove:            func() actionBody { return &passkeyRemoveAction{} },
@@ -744,7 +758,7 @@ func (a *credentialPutManyAction) check(limits) error {
 		return fmt.Errorf("credentials must hold 1 to %d credentials", maxPutManyItems)
 	}
 	for i, c := range a.Credentials {
-		host, gate, where := presetGates.gatedHost(c.Allow)
+		host, gate, where := presetGates.gatedHost(slices.Concat(c.Allow, c.Ask))
 		switch {
 		case host != "" && gate != sigv4.Gate && gate != gcp.Gate:
 			return fmt.Errorf("credentials[%d]: %s is %s; store it with credential.put, not credential.put_many (D134)", i, host, where)
@@ -840,6 +854,9 @@ func (a *credentialFields) check() error {
 	if err := checkMCPOAuthBinding(a.Inject, a.Gate, a.MCPOAuth); err != nil {
 		return err
 	}
+	if err := store.ValidateFields(a.credential()); err != nil {
+		return err
+	}
 	return checkEnv(a.Env)
 }
 
@@ -867,6 +884,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 		return fmt.Errorf("deny: %w", err)
 	}
 	covered := slices.Concat(allow, ask)
+	if err := checkNoProxyHosts(allow, ask, deny, inject); err != nil {
+		return err
+	}
 	if err := presetGates.check(covered, gate); err != nil {
 		return err
 	}
@@ -883,6 +903,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 		return err
 	}
 	if err := checkMCP(inject, gate); err != nil {
+		return err
+	}
+	if err := checkSSBroker(slices.Concat(covered, deny), inject, gate); err != nil {
 		return err
 	}
 	if err := checkGoogle(inject, gate); err != nil {
@@ -905,6 +928,33 @@ func checkMCP(inject []store.Injection, gate string) error {
 	for i, inj := range inject {
 		if inj.Scheme != store.SchemeMCPOAuth && !mcp.IsAllowedScheme(string(inj.Scheme)) {
 			return fmt.Errorf("inject %d: gate %s supports bearer, header, basic, token and mcp_oauth injections only, not %s", i, mcp.Gate, inj.Scheme)
+		}
+	}
+	return nil
+}
+
+// checkSSBroker checks that a credential carrying the gate ssbroker names one
+// host in its rules, in the shape of a broker's admin host, covers only the
+// broker's admin routes, and sends its key as a bearer token.
+func checkSSBroker(rules []allowlist.Rule, inject []store.Injection, gate string) error {
+	if gate != ssbroker.Gate {
+		return nil
+	}
+	host := rules[0].Host
+	if !ssbroker.ValidHost(host) {
+		return fmt.Errorf("gate %s takes a broker's admin host as a lowercase DNS name with no port, such as broker-admin.example.com", ssbroker.Gate)
+	}
+	for _, r := range rules {
+		if r.Host != host {
+			return fmt.Errorf("gate %s takes one host per credential, not %s and %s", ssbroker.Gate, host, r.Host)
+		}
+		if !strings.HasPrefix(r.Path, ssbroker.AdminPrefix) {
+			return fmt.Errorf("gate %s covers paths under %s only, not %s", ssbroker.Gate, ssbroker.AdminPrefix, r.Path)
+		}
+	}
+	for i, inj := range inject {
+		if inj.Scheme != store.SchemeBearer {
+			return fmt.Errorf("inject %d: gate %s supports a bearer injection only, not %s", i, ssbroker.Gate, inj.Scheme)
 		}
 	}
 	return nil
@@ -966,6 +1016,9 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 	if _, ok := sigv4.Lookup(h); ok {
 		return sigv4.Gate, "a host of the sigv4 host table, whose credentials carry gate " + sigv4.Gate
 	}
+	if _, ok := sigv4.LookupR2(h); ok {
+		return cloudflare.Gate, "an R2 S3 host, whose credentials carry gate " + cloudflare.Gate
+	}
 	if _, ok := gcp.Lookup(h); ok || gcp.IsToken(h) {
 		return gcp.Gate, "a host of the Google host table or its token host, whose credentials carry gate " + gcp.Gate
 	}
@@ -977,12 +1030,18 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 
 // gatedHost returns the first host, in rule order, that an allow rule names
 // and that carries a gate, with that gate and where it comes from; "", "", ""
-// for none. Google's token host, which the gates gcp and googleworkspace
-// share, is that host only when no rule names another.
+// for none. Google's token host, which the presets gcp, google-workspace and
+// google-search-console share, is that host only when no rule names another
+// Google OAuth host.
 func (g gateRules) gatedHost(allow []allowlist.Rule) (host, gate, where string) {
+	hasSearchConsole := false
 	for _, r := range allow {
 		h, err := allowlist.CanonicalHost(r.Host)
 		if err != nil {
+			continue
+		}
+		if gcp.IsSearchConsole(h) {
+			hasSearchConsole = true
 			continue
 		}
 		if found, from := g.gateOf(h); found != "" {
@@ -991,6 +1050,9 @@ func (g gateRules) gatedHost(allow []allowlist.Rule) (host, gate, where string) 
 			}
 			host, gate, where = h, found, from
 		}
+	}
+	if hasSearchConsole && gcp.IsToken(host) {
+		return "", "", ""
 	}
 	return host, gate, where
 }
@@ -1007,12 +1069,16 @@ func (g gateRules) check(allow []allowlist.Rule, gate string) error {
 		return fmt.Errorf("gate %s is not a gate the proxy process knows; the gates are %s", gate, strings.Join(g.gates, ", "))
 	}
 	host, need, where := g.gatedHost(allow)
+	hasSearchConsole := slices.ContainsFunc(allow, func(r allowlist.Rule) bool {
+		h, err := allowlist.CanonicalHost(r.Host)
+		return err == nil && gcp.IsSearchConsole(h)
+	})
 	for _, r := range allow {
 		h, err := allowlist.CanonicalHost(r.Host)
 		if err != nil {
 			continue
 		}
-		if need == workspace.Gate && gcp.IsToken(h) {
+		if (need == workspace.Gate || need == "" && hasSearchConsole) && gcp.IsToken(h) {
 			continue
 		}
 		if other, _ := g.gateOf(h); other != "" && other != need {
@@ -1042,11 +1108,16 @@ func checkSigV4(inject []store.Injection, gate string) error {
 			return fmt.Errorf("inject %d: %w", i, err)
 		}
 		_, table := sigv4.Lookup(h)
+		_, r2 := sigv4.LookupR2(h)
 		switch sig := inj.Scheme == store.SchemeSigV4; {
 		case table && !sig:
 			return fmt.Errorf("inject %d: %s is a host of the sigv4 host table, so its injection must be sigv4", i, h)
-		case sig && !table:
-			return fmt.Errorf("inject %d: sigv4 signs only on a host of the sigv4 host table", i)
+		case r2 && !sig:
+			return fmt.Errorf("inject %d: %s is an R2 S3 host, so its injection must be sigv4", i, h)
+		case r2 && gate != cloudflare.Gate, table && gate == cloudflare.Gate:
+			return fmt.Errorf("inject %d: an R2 S3 host takes gate %s, and a host of the sigv4 host table gate %s", i, cloudflare.Gate, sigv4.Gate)
+		case sig && !table && !r2:
+			return fmt.Errorf("inject %d: sigv4 signs only on a host of the sigv4 host table or an R2 S3 host", i)
 		case sig:
 			n++
 		}
@@ -1062,9 +1133,11 @@ func checkSigV4(inject []store.Injection, gate string) error {
 
 // checkGoogle checks a credential's google_oauth injections
 // (docs/design/google-cloud.md §5.1): a host of the Google host table, a
-// Google Workspace host and the token host take google_oauth, google_oauth
-// takes no other host, every injection of a credential is google_oauth or
-// none is, and the gates gcp and googleworkspace go with google_oauth only. checkInjectionName refuses a google_oauth name.
+// Google Workspace host, Google Search Console and the token host take
+// google_oauth, google_oauth takes no other host, every injection of a
+// credential is google_oauth or none is, the gates gcp and googleworkspace go
+// with google_oauth only, and searchconsole.googleapis.com stays separate from
+// gated credentials. checkInjectionName refuses a google_oauth name.
 func checkGoogle(inject []store.Injection, gate string) error {
 	n := 0
 	for i, inj := range inject {
@@ -1073,12 +1146,16 @@ func checkGoogle(inject []store.Injection, gate string) error {
 			return fmt.Errorf("inject %d: %w", i, err)
 		}
 		_, table := gcp.Lookup(h)
-		table = table || gcp.IsToken(h) || workspace.IsHost(h)
+		sc := gcp.IsSearchConsole(h)
+		table = table || gcp.IsToken(h) || workspace.IsHost(h) || sc
+		if sc && gate != "" {
+			return fmt.Errorf("inject %d: %s must be stored separately from gate %s using the google-search-console preset", i, h, gate)
+		}
 		switch g := inj.Scheme == store.SchemeGoogleOAuth; {
 		case table && !g:
-			return fmt.Errorf("inject %d: %s is a host of the Google host table, Google Workspace or their token host, so its injection must be google_oauth", i, h)
+			return fmt.Errorf("inject %d: %s is a host of the Google host table, Google Workspace, Google Search Console or their token host, so its injection must be google_oauth", i, h)
 		case g && !table:
-			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table, Google Workspace or their token host", i)
+			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table, Google Workspace, Google Search Console or their token host", i)
 		case g:
 			n++
 		}
@@ -1124,6 +1201,34 @@ func checkAzure(inject []store.Injection, gate string) error {
 	return nil
 }
 
+// checkNoProxyHosts refuses any credential host that overlaps
+// presets.ReleaseAssetsHost under curl's NO_PROXY suffix rules (exact host or
+// any subdomain on any port), so NO_PROXY can never silently bypass a
+// credentialed route.
+func checkNoProxyHosts(allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	for i, r := range allow {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("allow %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range ask {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("ask %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range deny {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("deny %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, in := range inject {
+		if presets.OverlapsReleaseAssetsHost(in.Host) {
+			return fmt.Errorf("inject %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, in.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	return nil
+}
+
 // checkReservedBuckets refuses an allow rule on a bucket host of the sigv4
 // host table whose bucket ends with a suffix S3 reserves for another kind of
 // resource, such as an access point alias (docs/design/aws-proxy.md §5). The
@@ -1151,11 +1256,16 @@ func usesSigV4(inject []store.Injection) bool {
 // token without its scheme word for a credential with a flyv1 injection
 // (fly.CheckToken), since its basic injection on the registry sends the
 // secret as it is; a token of the kind the placeholder names for the gate
-// slack (slack.CheckToken); nil for any other. The check keeps its error in
+// slack (slack.CheckToken); the secret fields of a credential with fields
+// (store.FieldValues); nil for any other. The check keeps its error in
 // *failed.
-func secretCheck(gate, placeholder string, inject []store.Injection, failed *error) (func([]byte) error, string) {
+func secretCheck(c store.Credential, failed *error) (func([]byte) error, string) {
+	gate, placeholder, inject := c.Gate, c.Placeholder, c.Inject
 	if len(inject) == 0 {
 		return nil, ""
+	}
+	if len(c.Fields) > 0 {
+		return func(s []byte) error { _, *failed = store.FieldValues(c, s); return *failed }, "the credential's secret fields"
 	}
 	if gate == slack.Gate {
 		kind := slack.KindOfPlaceholder(placeholder)
@@ -1166,7 +1276,11 @@ func secretCheck(gate, placeholder string, inject []store.Injection, failed *err
 	}
 	switch inject[0].Scheme {
 	case store.SchemeSigV4:
-		return func(s []byte) error { _, *failed = sigv4.ParseSecret(s); return *failed }, "an AWS key pair sigv4 can sign with"
+		what := "an AWS key pair sigv4 can sign with"
+		if _, ok := sigv4.LookupR2(inject[0].Host); ok {
+			what = "an R2 key pair sigv4 can sign with"
+		}
+		return func(s []byte) error { _, *failed = sigv4.ParseSecretOn(inject[0].Host, s); return *failed }, what
 	case store.SchemeGoogleOAuth:
 		return func(s []byte) error { _, *failed = gcp.ParseRoot(s); return *failed }, "a Google root, an authorized_user or service_account file"
 	case store.SchemeAzureOAuth:
@@ -1217,7 +1331,7 @@ func checkInjections(allow []allowlist.Rule, inject []store.Injection) error {
 
 func checkInjectionName(inj store.Injection) error {
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
 		if inj.Name != "" {
 			return errors.New("name must be empty for this scheme")
 		}
@@ -1229,6 +1343,8 @@ func checkInjectionName(inj store.Injection) error {
 		if !httpTokenPattern.MatchString(inj.Name) {
 			return errors.New("header name must be an HTTP token")
 		}
+	case store.SchemeFields:
+		// store.ValidateFields checks the placements against the fields.
 	default:
 		return errors.New("unknown scheme")
 	}
@@ -1396,6 +1512,14 @@ func (a *tokenSetCredentialsAction) check(limits) error {
 	}
 	if len(a.Request) > 0 && len(a.Request) != keybox.IDSize {
 		return errors.New("request must be a 16-byte credential request id")
+	}
+	// An audit log may hold a request without a stamp, from an earlier version;
+	// the commit refuses a new one.
+	if a.Stamp != "" && len(a.Request) == 0 {
+		return errors.New("stamp goes with request")
+	}
+	if a.Stamp != "" && !tokenStampPattern.MatchString(a.Stamp) {
+		return errors.New("stamp must be 32 lowercase hex digits")
 	}
 	return checkCredentialIDs(a.Credentials)
 }

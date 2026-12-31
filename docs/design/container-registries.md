@@ -84,8 +84,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   ask 90 s on every host, its registry included, longer than containerd's
   30 s (below); a `fly deploy`'s grant from its build record covers the push,
   so the push does not ask. The skill gives a BuildKit container with the
-  env file's proxy and CA for builds (`gate/skills/scro/SKILL.md`, "Work on
-  Fly.io").
+  env file's proxy and CA for builds (`gate/skills/scro/references/fly.md`).
 - **Stream routes** are a fixed table with one row, `registry.fly.io`'s
   blob `PATCH` and `PUT` (`proxy/internal/streamroute/streamroute.go`).
   The gate decides from method, path and headers, and the body streams with
@@ -124,7 +123,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
 - **The hold is one number per gate module** (`holdMillis` in
   `gate/packages/core/src/gate-module.ts`): `aws` 0, `cloudflare` and
   `railway` 50 s, `slack` 25 s, `github`, `gcp`, `googleworkspace`, `azure`,
-  `fly`, `hetzner` and the generic gate 90 s (each module's `gate.ts`;
+  `fly`, `hetzner`, `ssbroker`, `polar` and the generic gate 90 s (each module's `gate.ts`;
   `route/index.ts`). dockerd on the
   containerd image store waits at most 30 s for response headers
   (`docs/ghcr-preset.md` §3.4).
@@ -144,8 +143,8 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   `credHelpers`, no podman `auth.json` and no `~/.ecr/cache.json`. GLOSSARY
   "bypass" says a keychain entry and a credential helper stay outside what
   it can read.
-- **`scro key import`** reads `.env` files, `~/.aws` and gh's login, not
-  Docker's (`gate/apps/cli/src/intake/sources/`). gh's login is listed as a
+- **`scro key import`** reads `.env` files, `~/.aws`, the npm, PyPI and
+  crates.io tokens and gh's login, not Docker's (`gate/apps/cli/src/intake/sources/`). gh's login is listed as a
   left-behind source and never stored (C321, C452).
 
 ## 3. Per registry
@@ -627,7 +626,7 @@ Linux steps. Per setup:
 |---|---|---|---|---|
 | dockerd on Linux | an `EnvironmentFile=` drop-in, or `daemon.json` `proxies` ([daemon proxy](https://docs.docker.com/engine/daemon/proxy/)) | `SSL_CERT_FILE` in the same file: the system roots plus the proxy CA | root | dockerd; running containers stop unless `live-restore` is on |
 | rootless dockerd | the same, under `~/.config/systemd/user/` | the same | none | the user's dockerd |
-| a BuildKit container | `-e HTTPS_PROXY`, as built for Fly (skill, "Work on Fly.io") | a mounted copy of the bundle | none | none |
+| a BuildKit container | `-e HTTPS_PROXY`, as built for Fly (`gate/skills/scro/references/fly.md`) | a mounted copy of the bundle | none | none |
 | podman, crane, oras, skopeo on Linux | the env file, under `scro run` | the env file | none | none |
 | Docker Desktop | Settings, Resources, Proxies, "Containers proxy", manual `https://host:port`; for Basic proxy auth Desktop "prompts for credentials and caches them in the OS credential store" ([settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/)) | the proxy CA in the System keychain, set to "Always Trust" ([CA certificates](https://docs.docker.com/engine/network/ca-certs/)) | an admin password | Desktop |
 

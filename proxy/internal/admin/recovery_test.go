@@ -79,6 +79,10 @@ func TestRecoveryRoleDelay(t *testing.T) {
 	if _, err := server.VerifyAudit(e.dir); err != nil {
 		t.Fatal(err)
 	}
+	// The cancelled revocation leaves the role, so it counts nowhere.
+	if got := e.counts.Snapshot().RecoveryRoles; got["started"] != 1 || got["activated"] != 1 || len(got) != 2 {
+		t.Fatalf("recovery role counts = %v", got)
+	}
 }
 
 func TestRecoveryRolePreservesPendingOfferAndCooldown(t *testing.T) {
@@ -112,6 +116,9 @@ func TestRecoveryRolePreservesPendingOfferAndCooldown(t *testing.T) {
 	st := e.store.Snapshot()
 	if st.Passkeys[0].Recovery != nil || len(st.SecurityChanges) != 1 || st.SecurityChanges[0].CancelledAt == nil {
 		t.Fatal("role revocation did not preserve the cancelled change")
+	}
+	if got := e.counts.Snapshot().RecoveryRoles; got["started"] != 1 || got["activated"] != 1 || got["revoked"] != 1 || len(got) != 3 {
+		t.Fatalf("recovery role counts = %v", got)
 	}
 	code, resp := e.act(removeAction(second), first.cred, nil, nil)
 	wantError(t, "cooldown after role revocation", code, resp, http.StatusConflict, "security_change_cancelled")

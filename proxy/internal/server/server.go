@@ -25,12 +25,14 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/attestation"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/canaries"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/fetch"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
@@ -40,6 +42,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -112,6 +115,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	if cfg.HostedClaimSocket && cfg.HostedClaim == nil {
 		return errors.New("the hosted claim socket requires hosted claim setup")
+	}
+	if cfg.HostedClaimSocketPath != "" && !cfg.HostedClaimSocket {
+		return errors.New("the hosted claim socket path requires the hosted claim socket")
 	}
 	if o.Clock == nil {
 		o.Clock = vault.SystemClock()
@@ -241,12 +247,14 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err != nil {
 		return err
 	}
+	counts := counters.New(presets.Names())
 	// The credential offers and requests live in memory only and only while
 	// the vault is unlocked (docs/design/key-onboarding.md §4.3, §4.4).
 	// scro add-key and scro request-key reach them only through the agent host.
 	box, err := keybox.New(keybox.Options{
-		Now:      o.Clock.Now,
-		Unlocked: func() bool { return v.State() == vault.Unlocked },
+		Now:        o.Clock.Now,
+		Unlocked:   func() bool { return v.State() == vault.Unlocked },
+		BatchEnded: func(s keybox.OfferState) { counts.BatchOffer(s.String()) },
 	})
 	if err != nil {
 		return err
@@ -310,6 +318,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	var proxyCanaries proxy.CanaryRecorder
 	var proxyCanaryDecoys proxy.CanaryDecoyStore
 	var fetchCanaryEvents fetch.CanaryEvents
+	var counterCanaries canaryCounts
 	if cfg.BreachCanaries {
 		var canaryWake canaries.WakeFunc
 		if r, ok := relay.(*gate.Relay); ok && r != nil {
@@ -337,6 +346,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		proxyCanaries = canaryMgr
 		proxyCanaryDecoys = canaryMgr
 		fetchCanaryEvents = canaryMgr
+		counterCanaries = canaryMgr
 	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
 	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClient(o, cfg), Now: o.Clock.Now})
@@ -359,7 +369,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return fmt.Errorf("SCRO_PROXY_ATTESTATION_ROOT: %w", err)
 		}
 	}
-	attestService := attestation.NewService(nil, attestInterDER, attestRootDER, func() string {
+	proxyCADigest := func() string {
 		if brokerCA == nil {
 			return ""
 		}
@@ -368,13 +378,66 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return ""
 		}
 		return sha256Hex
-	})
+	}
+	var vaultCertSPKI, uiCertSPKI func() (string, error)
+	if cfg.AttestationVaultCert != "" {
+		vaultPath := cfg.AttestationVaultCert
+		vaultCertSPKI = func() (string, error) {
+			return attestation.LeafSPKISHA256FromFile(vaultPath)
+		}
+	}
+	if cfg.AttestationUICert != "" {
+		uiPath := cfg.AttestationUICert
+		uiCertSPKI = func() (string, error) {
+			return attestation.LeafSPKISHA256FromFile(uiPath)
+		}
+	}
+	hostedBindings := attestation.HostedBindings{
+		Required:       cfg.HostedClaim != nil,
+		SettingsSHA256: cfg.AttestationSettingsSHA256,
+		VaultTLSSPKI:   vaultCertSPKI,
+		UITLSSPKI:      uiCertSPKI,
+	}
+	var attestService admin.AttestationService
+	hasAzureAttest := cfg.AttestationAzureSKRURL != "" ||
+		cfg.AttestationAzureMAAEndpoint != "" ||
+		cfg.AttestationAzureCCEPolicyFile != ""
+	if hasAzureAttest {
+		if cfg.AttestationAzureSKRURL == "" || cfg.AttestationAzureMAAEndpoint == "" || cfg.AttestationAzureCCEPolicyFile == "" {
+			return errors.New("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL, SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT, and SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE must be set together")
+		}
+		if cfg.AttestationSettingsSHA256 == "" || cfg.AttestationVaultCert == "" || cfg.AttestationUICert == "" {
+			return errors.New("azure SKR attestation requires SCRO_PROXY_ATTESTATION_SETTINGS_SHA256, SCRO_PROXY_ATTESTATION_VAULT_CERT, and SCRO_PROXY_ATTESTATION_UI_CERT")
+		}
+		ccePolicy, err := attestation.LoadCCEPolicyBase64File(cfg.AttestationAzureCCEPolicyFile)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE: %w", err)
+		}
+		azureSvc, err := attestation.NewAzureSKRService(attestation.AzureSKRConfig{
+			Endpoint:        cfg.AttestationAzureSKRURL,
+			MAAEndpoint:     cfg.AttestationAzureMAAEndpoint,
+			CCEPolicy:       ccePolicy,
+			ProxyCADigest:   proxyCADigest,
+			Bindings:        hostedBindings,
+			IntermediateDER: attestInterDER,
+			RootDER:         attestRootDER,
+		})
+		if err != nil {
+			return fmt.Errorf("azure attestation: %w", err)
+		}
+		attestService = azureSvc
+	} else {
+		awsSvc := attestation.NewService(nil, attestInterDER, attestRootDER, proxyCADigest)
+		awsSvc.SetHostedBindings(hostedBindings)
+		attestService = awsSvc
+	}
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
 		primaryProxyHost = cfg.ProxyHosts[0]
 	}
 	adminHandler, err := admin.New(admin.Options{
+		Counters:             counts,
 		HostedClaim:          cfg.HostedClaim,
 		Store:                st,
 		Vault:                v,
@@ -507,6 +570,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		proxyPGBroker = pgBrokerInstance
 	}
 	px, err = proxy.New(proxy.Config{
+		Counters:               counts,
 		CA:                     brokerCA,
 		Tokens:                 adapter,
 		Credentials:            adapter,
@@ -519,6 +583,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		TrustedRouters:         cfg.TrustedRouters,
 		GateProcess:            cfg.GateProcess,
 		GateTimeout:            cfg.GateTimeout,
+		BodyPreviewLimit:       cfg.BodyPreviewLimit,
+		Gates:                  cfg.Gates,
 		Requests:               records,
 		Intakes:                intakes,
 		Keys:                   proxyKeys,
@@ -575,7 +641,16 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if pgBrokerInstance != nil {
 		v.OnClose(pgBrokerInstance.Clear)
 	}
+	counterReads := &counterSource{
+		store: st, vault: v, audit: auditLog, counts: counts, canaries: counterCanaries,
+		settings: counters.Settings{
+			MountWait:      cfg.DataDirWaitTimeout > 0,
+			SeamSecretFile: cfg.GateProcess != nil && cfg.GateProcess.HasSeamSecretFile(),
+		},
+	}
+	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
+		Counters:      counterReads,
 		Credentials:   adapter,
 		PGTargets:     st,
 		Tokens:        adapter,
@@ -652,7 +727,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	served := make(chan error, 4)
 	var claimSrv *http.Server
 	if cfg.HostedClaimSocket {
-		l, err := listenHostedClaims(dataDir)
+		l, err := listenHostedClaims(dataDir, cfg.HostedClaimSocketPath)
 		if err != nil {
 			return err
 		}
@@ -720,10 +795,19 @@ loop:
 				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
 				continue
 			}
+			if err := gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, next).Validate(); err != nil {
+				logger.Error("gate preview limits reload failed; keeping previous settings", "file", cfg.GatesFile, "err", err)
+				continue
+			}
 			if err := fetchHandler.ReloadGates(next); err != nil {
 				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
 				continue
 			}
+			if err := px.ReloadGates(next); err != nil {
+				logger.Error("gate preview limits reload failed", "file", cfg.GatesFile, "err", err)
+				continue
+			}
+			counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, next))
 			logger.Info("fetch lists reloaded", "file", cfg.GatesFile)
 		case err := <-served:
 			runErr = err
@@ -930,6 +1014,11 @@ func (a *adapter) Tokens() []store.Token {
 	return a.store.Snapshot().Tokens
 }
 
+// JWTTrusts implements fetch.Tokens.
+func (a *adapter) JWTTrusts() []store.JWTTrust {
+	return a.store.JWTTrusts()
+}
+
 // Agents lists the stored tokens' agent ids, sorted and unique, for
 // GET /v1/agents.
 func (a *adapter) Agents() []string {
@@ -1029,6 +1118,11 @@ func (k *keys) SealKeyPQ() ([]byte, error) { return k.vault.SealKeyPQ() }
 // CheckCustomOffer checks a Custom offer by the credential form's rules (C297).
 func (k *keys) CheckCustomOffer(o keybox.Offer) error { return admin.CheckCustomOffer(o) }
 
+// CheckSetRules checks a proposed credential.set_rules change by admin's rules.
+func (k *keys) CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	return admin.CheckSetRules(c, allow, ask, deny, inject)
+}
+
 // CheckOfferOverlap checks whether adding preset (with env) to forAgents would
 // clash with a stored credential on any of those tokens.
 func (k *keys) CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string) {
@@ -1039,9 +1133,10 @@ func (k *keys) CheckOfferOverlap(preset string, env, forAgents []string) (code, 
 	return ov.Code, ov.CredentialID, ov.Message
 }
 
-// ReleaseCredentials removes credIDs from tokenID with no passkey tap.
-func (k *keys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
-	return k.admin.ReleaseCredentials(tokenID, agentAddr, credIDs)
+// CheckBatchOverlap checks whether a batch's entries would give a stored token
+// one placeholder name twice.
+func (k *keys) CheckBatchOverlap(entries []keybox.BatchEntry) (code, message string) {
+	return k.admin.CheckBatchOverlap(entries)
 }
 
 func (k *keys) SetCredentialsOff() bool { return k.setCredentialsOff }

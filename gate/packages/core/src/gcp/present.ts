@@ -10,7 +10,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
@@ -19,6 +19,7 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   pointerToken,
   renderBounds,
@@ -134,10 +135,17 @@ const oneOf = (collection: string): string =>
  */
 export const gcpOperationWords = (methodId: string): string => {
   const parts = methodId.split(".")
-  const verb = operationWords(parts.at(-1) ?? methodId)
+  const last = parts.at(-1) ?? methodId
+  const verb = operationWords(last)
   const collection = parts.length > 2 ? parts.at(-2) : undefined
   if (collection === undefined) return verb
-  return verb.includes(" ") ? `${verb} of ${oneOf(collection)}` : `${verb} ${oneOf(collection)}`
+  if (collection === "chat" && last === "completions") return "Chat completions"
+  if (collection === "openapi") return `OpenAPI ${verb.toLowerCase()}`
+  const effectiveCollection = collection.toLowerCase() === last.toLowerCase() && parts.length > 3 ? parts.at(-3) : collection
+  if (effectiveCollection === undefined) return verb
+  const thing = oneOf(effectiveCollection)
+  if (verb.toLowerCase() === thing || verb.toLowerCase().endsWith(` ${thing}`)) return verb
+  return verb.includes(" ") ? `${verb} of ${thing}` : `${verb} ${thing}`
 }
 
 const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
@@ -167,7 +175,7 @@ const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.userAgent === undefined
           ? []
           : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
@@ -229,7 +237,7 @@ const grant = (intent: GcpIntent, width: string, scope: GcpGrantScope): GrantPre
       ...(scope.operationMatch === undefined ? [] : [{ ref: "/operationMatch", label: "Operation match", style: "code" } satisfies ViewItem]),
       ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
       ...(scope.locationMatch === undefined ? [] : [{ ref: "/locationMatch", label: "Location match", style: "code" } satisfies ViewItem]),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       ...targetItems("/targets", scope.targets, ""),
       ...(scope.resource === "" ? [] : [{ ref: "/resource", label: "Resource", style: "code" } satisfies ViewItem]),
@@ -258,22 +266,24 @@ export const gcpAskedAction = (intent: GcpIntent): GcpAction | undefined => {
 export const gcpGrantOffer = (policy: GcpPolicy, intent: GcpIntent): GrantOffer | null => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return null
-  const cap = gcpGrantCapFor(policy, action.action)
-  if (cap === "none") return null
+  if (gcpGrantCapFor(policy, action.action) === "none") return null
   const choices = offeredGcpGrantWidths(policy, action).flatMap((width) => {
+    const widthCap = gcpGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const gcpNoGrantReason = (policy: GcpPolicy, intent: GcpIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = gcpAskedAction(intent)
   if (action === undefined) return undefined
   if (gcpGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

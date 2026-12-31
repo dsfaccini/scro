@@ -5,7 +5,7 @@
  *
  * It classifies nothing into a policy and offers only "This request only"
  * (no grant, no Stop asking). For known destructive routes, and the Polar
- * items the `polar` preset asks about (`polar.ts`), it looks up the
+ * items of a credential stored before the gate `polar` (`polar.ts`), it looks up the
  * target resource through the read-through fetch with the same credential,
  * flagging a `danger` line when an address matches the scro VM's own; a failed
  * lookup makes the ask unreviewable, so the gate denies it.
@@ -19,13 +19,13 @@ import { type AuthorizeRequest, authorizeRequestBody, type DenyShape } from "../
 import { plainPath, readPath } from "../aws/read/url"
 import type { CredentialChoiceOf, DeniedRequest, GateModule, GatePresenter, GateTypes, GatheredIntent, Unclassified } from "../gate-module"
 import type { GrantOf } from "../grant"
-import { GrantCap, GrantLimit } from "../grant"
+import { agentIdLabel, GrantCap, GrantLimit } from "../grant"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import { Mode } from "../mode"
-import { type ActionMeta, type DecisionOf, noMatch, type PolicyRules } from "../policy"
+import { type ActionMeta, type DecisionOf, grantCapsIssue, noMatch, type PolicyRules } from "../policy"
 import { type ContextLine, contextLine, type ViewItem, type ViewSection } from "../render-model"
 import { unshownContext, unshownFact, wholeBody } from "../unshown"
-import { resourceIn } from "./match"
+import { matchesLiteral, resourceIn } from "./match"
 import { gatherPolar, type PolarCall, polarCall, polarHost } from "./polar"
 
 export const routeGateId = "route"
@@ -72,7 +72,7 @@ export type RouteRule = typeof RouteRule.Type
 export const RoutePolicy = Schema.Struct({
   rules: Schema.Array(RouteRule),
   grantCaps: Schema.Array(Schema.Struct({ action: RouteActionName, cap: GrantCap })),
-})
+}).check(Schema.makeFilter((policy) => grantCapsIssue(() => routeActionMeta, policy.grantCaps)))
 export type RoutePolicy = typeof RoutePolicy.Type
 
 export const routeDefaultPolicy: RoutePolicy = { rules: [], grantCaps: [] }
@@ -152,8 +152,16 @@ interface ParsedRoute {
   readonly method: string
   readonly path: string
   readonly url: string
-  readonly kind: "tailscale.device.delete" | "tailscale.device.expire" | "hetzner.server.delete" | "polar" | "generic"
+  readonly kind:
+    | "tailscale.device.delete"
+    | "tailscale.device.expire"
+    | "hetzner.server.delete"
+    | "npm.trust.add"
+    | "npm.trust.remove"
+    | "polar"
+    | "generic"
   readonly resourceId?: string
+  readonly packageName?: string
   readonly polar?: PolarCall
 }
 
@@ -171,7 +179,33 @@ const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar">, string
   "tailscale.device.delete": "Delete a Tailscale device",
   "tailscale.device.expire": "Expire a Tailscale device's key",
   "hetzner.server.delete": "Delete a Hetzner server",
+  "npm.trust.add": "Add an npm trusted publisher",
+  "npm.trust.remove": "Remove an npm trusted publisher",
   generic: "API request",
+}
+
+const npmTrustCall = (
+  method: string,
+  segments: ReadonlyArray<string>,
+): { readonly kind: "npm.trust.add"; readonly packageName: string } | { readonly kind: "npm.trust.remove"; readonly packageName: string; readonly resourceId: string } | undefined => {
+  if (segments.length < 4 || !matchesLiteral("-", segments[0] ?? "") || !matchesLiteral("package", segments[1] ?? "")) return undefined
+  if (method === "POST") {
+    if (segments.length === 4 && matchesLiteral("trust", segments[3] ?? "")) {
+      return { kind: "npm.trust.add", packageName: segments[2] ?? "" }
+    }
+    if (segments.length === 5 && matchesLiteral("trust", segments[4] ?? "")) {
+      return { kind: "npm.trust.add", packageName: `${segments[2] ?? ""}/${segments[3] ?? ""}` }
+    }
+  }
+  if (method === "DELETE") {
+    if (segments.length === 5 && matchesLiteral("trust", segments[3] ?? "")) {
+      return { kind: "npm.trust.remove", packageName: segments[2] ?? "", resourceId: segments[4] ?? "" }
+    }
+    if (segments.length === 6 && matchesLiteral("trust", segments[4] ?? "")) {
+      return { kind: "npm.trust.remove", packageName: `${segments[2] ?? ""}/${segments[3] ?? ""}`, resourceId: segments[5] ?? "" }
+    }
+  }
+  return undefined
 }
 
 const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.Result<ParsedRoute, Unclassified> => {
@@ -196,6 +230,15 @@ const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.
   if (host === "api.hetzner.cloud") {
     const deleted = method === "DELETE" ? resourceIn("v1/servers/*", segments) : undefined
     if (deleted !== undefined) return routeAt(["v1", "servers", deleted], "hetzner.server.delete", deleted)
+  }
+  if (host === "registry.npmjs.org") {
+    const trust = npmTrustCall(method, segments)
+    if (trust !== undefined) {
+      return Result.map(routeAt(segments, trust.kind, "resourceId" in trust ? trust.resourceId : undefined), (route) => ({
+        ...route,
+        packageName: trust.packageName,
+      }))
+    }
   }
   if (host === polarHost) {
     const asked = polarCall(method, segments)
@@ -382,6 +425,37 @@ const gatherTarget = (call: AuthorizeRequest): Effect.Effect<Pick<GatheredIntent
         unreviewable: [],
       }
     }
+    if (parsed.kind === "npm.trust.add") {
+      const pkg = parsed.packageName ?? ""
+      return {
+        facts: [
+          fact("route:title", "Action", routeTitle(parsed)),
+          fact("route:summary", "Summary", `add an npm trusted publisher for ${pkg}`),
+          fact("npm:package", "Package", pkg, true),
+          fact("npm:trusted_publisher", "Bypasses scro", "yes"),
+          fact("route:host", "Host", parsed.host, true),
+          fact("route:path", "Path", parsed.path, true),
+          ...askRuleFacts(call),
+        ],
+        unreviewable: [],
+      }
+    }
+    if (parsed.kind === "npm.trust.remove") {
+      const pkg = parsed.packageName ?? ""
+      const id = parsed.resourceId ?? ""
+      return {
+        facts: [
+          fact("route:title", "Action", routeTitle(parsed)),
+          fact("route:summary", "Summary", `remove an npm trusted publisher for ${pkg}`),
+          fact("npm:package", "Package", pkg, true),
+          fact("npm:trust_id", "Trusted publisher id", id, true),
+          fact("route:host", "Host", parsed.host, true),
+          fact("route:path", "Path", parsed.path, true),
+          ...askRuleFacts(call),
+        ],
+        unreviewable: [],
+      }
+    }
     if (parsed.polar !== undefined) {
       const get = (url: string) =>
         resolver.fetch(credentialId, url).pipe(
@@ -519,7 +593,7 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
       heroItems.push({
         label: source === undefined ? f.label : `${f.label} from ${source}`,
         ref: `/facts/${i}/value`,
-        style: f.key === "route:host" || f.key === "route:path" ? "agent" : f.code ? "code" : "plain",
+        style: f.code ? "code" : "plain",
       })
     })
     // The first section shows the address as sent when it carries a query.
@@ -531,7 +605,7 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
       {
         title: "Request",
         items: [
-          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
           ...("credential" in intent ? [{ label: "Credential", ref: "/credential/id", style: "code" as const }] : []),
           { label: "Method", ref: "/request/method", style: "code" },
           ...(query ? [] : [url]),
@@ -555,9 +629,21 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
  * the unshown fields' warning when the request has a body.
  */
 export const routeApprovalContext = (intent: RouteIntent): ReadonlyArray<ContextLine> => [
-  ...intent.facts.flatMap((f) =>
-    f.key.endsWith(":self") && f.value === "yes" ? [contextLine(f.label, "This target matches one of the scro VM's own addresses.", "danger")] : [],
-  ),
+  ...intent.facts.flatMap((f) => {
+    if (f.key.endsWith(":self") && f.value === "yes") {
+      return [contextLine(f.label, "This target matches one of the scro VM's own addresses.", "danger")]
+    }
+    if (f.key === "npm:trusted_publisher" && f.value === "yes") {
+      return [
+        contextLine(
+          "Trusted publisher bypasses scro",
+          "Approving this lets a CI workflow publish this package with its own OIDC token, with no approval in scro.",
+          "danger",
+        ),
+      ]
+    }
+    return []
+  }),
   ...unshownContext(intent.facts),
 ]
 

@@ -31,7 +31,7 @@ services:
       default:
         ipv4_address: ${SCRO_R21_GATE_IPV4:-172.30.0.12}
     volumes:
-      # Per-role 0600 regular file copy owned 1000:1000 (node:24-slim USER node).
+      # Per-role 0600 regular file copy owned 1000:1000 (the gate image's user).
       - /etc/scro-fence/gate/admission.key:/etc/scro-fence/admission.key:ro
 
   caddy:

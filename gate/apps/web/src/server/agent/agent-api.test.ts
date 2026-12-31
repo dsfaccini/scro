@@ -5,7 +5,9 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
   AgentError,
+  AgentGrants,
   AgentProposals,
   actionNames,
   actions,
@@ -40,6 +42,7 @@ import {
   queue,
   runOutHold,
   setUpPhone,
+  signDraft,
   signPolicy,
   settle,
   TestWorld,
@@ -50,10 +53,14 @@ import {
 import { ActivityReply, AuditReply } from "../../lib/activity-api"
 import { getActivity, listAudit } from "../activity"
 import { AgentBlocks } from "../approvals/agent-blocks"
+import { GrantStore } from "../approvals/grant-store"
 import { denyApprovalRoute } from "../approvals/handlers"
 import { appLayer } from "../app-layer"
 import { WebConfig } from "../config"
+import { Gates } from "../gate-registry"
 import { FrozenBranches } from "../github/frozen-branches"
+import { mcpStores } from "../mcp/pages"
+import { createPolicyDraft } from "../policy/handlers"
 import { listProposals as listProposalsRoute, maxOpenProposalsPerAgent, rejectProposal } from "../policy/proposals"
 import { agentCallsPerMinute } from "./rate-limit"
 import { agentSignature, replayMemory } from "./signature"
@@ -210,9 +217,12 @@ describe("agent signature", () => {
     Effect.gen(function* () {
       const reply = yield* laptop.get(agentPaths.whoami)
       assert.strictEqual(reply.status, 200)
-      assert.deepStrictEqual(yield* decode(Whoami)(reply), {
+      const me = yield* decode(Whoami)(reply)
+      const policyGates = (yield* Gates).filter((g) => g.hasPolicy).map((g) => g.id)
+      assert.deepStrictEqual(me, {
         agentId: "laptop",
         policyVersion: null,
+        policyVersions: Object.fromEntries(policyGates.map((id) => [id, null])),
         origin,
         github: {
           lookups: { from: "config", credential: "github-main", held: null },
@@ -440,7 +450,7 @@ describe("agent endpoints", () => {
       )
       assert.deepStrictEqual(
         reply.conditionTokens.map((t) => t.token),
-        ["~DEFAULT_BRANCH", "~GATE_LABEL", "~BOT"],
+        ["~DEFAULT_BRANCH", "~GATE_LABEL", "~BOT", "~SELF"],
       )
     }).pipe(Effect.provide(testLayer)),
   )
@@ -799,6 +809,71 @@ describe("agent endpoints", () => {
       assert.include(unpinned.message, "--match-head-commit")
       const elsewhere = yield* raw(laptop, { method: "GET", url: "https://example.com/" })
       assert.deepStrictEqual([elsewhere.mode, elsewhere.decidedBy], ["deny", "classifier"])
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("can allows anonymous public GitHub release asset redirect and direct CDN host while keeping other routes denied or gated", () =>
+    Effect.gen(function* () {
+      yield* listAcme
+      const download = yield* raw(laptop, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool_linux_amd64.tar.gz",
+      })
+      assert.deepStrictEqual([download.mode, download.actions], ["allow", []])
+      assert.include(download.message, "anonymously")
+      assert.include(download.message, "release-assets.githubusercontent.com")
+
+      // Works even for an agent whose token holds no GitHub credential.
+      const noGh = new TestAgent("no-gh", "aws:aws-prod")
+      const downloadNoGh = yield* raw(noGh, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz",
+      })
+      assert.strictEqual(downloadNoGh.mode, "allow")
+
+      const cdnRoot = yield* raw(laptop, {
+        method: "GET",
+        url: "https://release-assets.githubusercontent.com/",
+      })
+      assert.deepStrictEqual([cdnRoot.mode, cdnRoot.actions], ["allow", []])
+      assert.include(cdnRoot.message, "NO_PROXY")
+
+      const cdnSigned = yield* raw(noGh, {
+        method: "GET",
+        url: "https://release-assets.githubusercontent.com/github-production-release-asset-1/2?sp=r&sig=abc",
+      })
+      assert.strictEqual(cdnSigned.mode, "allow")
+
+      // Non-matching methods, queries, bodies, routes, and hosts stay denied by classifier.
+      for (const req of [
+        { method: "POST", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz" },
+        { method: "HEAD", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz?foo=1" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz", body: "x" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/latest/download/tool.tar.gz" },
+        { method: "GET", url: "https://github.com/acme/tool/archive/refs/tags/v1.2.3.tar.gz" },
+        { method: "POST", url: "https://release-assets.githubusercontent.com/" },
+        { method: "GET", url: "https://sub.release-assets.githubusercontent.com/a/b" },
+        { method: "GET", url: "https://objects.githubusercontent.com/a/b" },
+      ]) {
+        const res = yield* raw(laptop, req)
+        assert.deepStrictEqual([res.mode, res.decidedBy], ["deny", "classifier"], `${req.method} ${req.url}`)
+      }
+
+      // Authenticated release API calls keep their normal REST classifier & policy path.
+      const apiAsset = yield* raw(laptop, {
+        method: "GET",
+        url: "https://api.github.com/repos/acme/web/releases/assets/123",
+      })
+      assert.deepStrictEqual([apiAsset.mode, apiAsset.actions[0]?.action], ["allow", "read"])
+
+      // A blocked agent is denied even on public release downloads.
+      yield* (yield* AgentBlocks).replace([{ agentId: "laptop", instanceId: null, until: 3_600_000 }], 0)
+      const blocked = yield* raw(laptop, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz",
+      })
+      assert.deepStrictEqual([blocked.mode, blocked.decidedBy], ["deny", "block"])
     }).pipe(Effect.provide(testLayer)),
   )
 
@@ -1183,7 +1258,7 @@ describe("agent approvals", () => {
 
   const pktLine = (line: string) => `${(Buffer.byteLength(line) + 4).toString(16).padStart(4, "0")}${line}`
 
-  it.effect("persona-01 §2: can answers a tag grant only for the commit it was approved for", () => {
+  it.effect("persona-01 §2: tag.push refuses timed grants (grantCap none) and can reports policy ask", () => {
     const world = worldWithPrs()
     world.github = { ...world.github, commits: [{ repo: "octo/hello", sha: shaA }] }
     const tagPush: AgentRequest = {
@@ -1196,7 +1271,8 @@ describe("agent approvals", () => {
       const { browser, phone } = yield* setUpPhone
       const held = yield* Effect.forkChild(brokerCall(tagPush))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 409)
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
       const tag = (sha?: string) =>
         ask(laptop, {
@@ -1204,9 +1280,8 @@ describe("agent approvals", () => {
           action: "tag.push",
           targets: { repo: "octo/hello", tag: "v1.4.0", ...(sha === undefined ? {} : { sha }) },
         })
-      assert.strictEqual((yield* tag(shaA)).decidedBy, "grant")
-      for (const moved of [yield* tag(), yield* tag("b".repeat(40))]) {
-        assert.deepStrictEqual([moved.mode, moved.decidedBy], ["ask", "policy"])
+      for (const query of [yield* tag(shaA), yield* tag(), yield* tag("b".repeat(40))]) {
+        assert.deepStrictEqual([query.mode, query.decidedBy], ["ask", "policy"])
       }
     }).pipe(Effect.provide(worldLayer(world)))
   })
@@ -1386,4 +1461,314 @@ describe("agent approvals", () => {
       yield* Fiber.join(held)
     }).pipe(Effect.provide(worldLayer(world)))
   })
+
+  it.effect("whoami returns per-gate policyVersions across signed gates alongside GitHub policyVersion", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      yield* signPolicy(browser, phone, { base: null, policy: defaultPolicy(["acme"]), confirmLoosening: true })
+      const hetznerPolicyReply = yield* laptop.get(`${agentPaths.policy}?gate=hetzner`)
+      const hetznerBody = Schema.decodeUnknownSync(Schema.Struct({ policy: Schema.Unknown }))(hetznerPolicyReply.body)
+      const hetznerDraft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", {
+        gate: "hetzner",
+        base: null,
+        policy: hetznerBody.policy,
+      })
+      assert.strictEqual(hetznerDraft.status, 200)
+      assert.strictEqual((yield* signDraft(phone, hetznerDraft, true)).status, 200)
+
+      const me = yield* laptop.get(agentPaths.whoami).pipe(Effect.flatMap(decode(Whoami)))
+      assert.strictEqual(me.policyVersion, 1)
+      assert.strictEqual(me.policyVersions?.github, 1)
+      assert.strictEqual(me.policyVersions?.hetzner, 1)
+      assert.strictEqual(me.policyVersions?.aws, null)
+      assert.isUndefined(me.policyVersions?.route)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("proposals supports ?gate= filtering and refuses unknown or policy-less gates", () =>
+    Effect.gen(function* () {
+      const ghCreated = yield* laptop.post(agentPaths.proposals, {
+        edits: [{ _tag: "AddRule", rule: { action: "label.manage", repo: "acme/web", mode: "allow" } }],
+        reason: "GitHub labels",
+      })
+      assert.strictEqual(ghCreated.status, 201)
+      const hzCreated = yield* laptop.post(agentPaths.proposals, {
+        gate: "hetzner",
+        edits: [{ _tag: "AddRule", rule: { action: "server.delete", server: "ci-*", mode: "allow" } }],
+        reason: "Hetzner CI servers",
+      })
+      assert.strictEqual(hzCreated.status, 201)
+
+      const all = yield* laptop.get(agentPaths.proposals).pipe(Effect.flatMap(decode(AgentProposals)))
+      assert.strictEqual(all.proposals.length, 2)
+      assert.isUndefined(all.gate)
+
+      const onlyHetzner = yield* laptop.get(`${agentPaths.proposals}?gate=hetzner`).pipe(Effect.flatMap(decode(AgentProposals)))
+      assert.strictEqual(onlyHetzner.gate, "hetzner")
+      assert.strictEqual(onlyHetzner.policyVersion, null)
+      assert.deepStrictEqual(onlyHetzner.proposals.map((p) => p.gate), ["hetzner"])
+
+      const badGate = yield* laptop.get(`${agentPaths.proposals}?gate=route`)
+      assert.strictEqual(badGate.status, 404)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("grants returns only active timed grants covering the caller and respects gate and session-group scoping", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* setUpPhone
+      const held = yield* Effect.forkChild(brokerCall(merge(12)))
+      yield* holding(1)
+      const [approvalId = ""] = yield* pendingApprovals(browser)
+      yield* runOutHold()
+      yield* Fiber.join(held)
+
+      const now = yield* Clock.currentTimeMillis
+      const grants = yield* GrantStore
+      // Machine-wide grant for laptop
+      const machineGrant = yield* grants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "git.push",
+          repo: "acme/web",
+          wholeRepo: false,
+          targets: { branch: "feature/*" },
+          limit: { minutes: 30, uses: 5 },
+        },
+        now,
+      })
+      // Group-scoped grant for fw:tok12345678:g_alpha on laptop
+      const alphaGroup = "fw:tok12345678:g_alpha"
+      const alphaGrant = yield* grants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          groupId: alphaGroup,
+          action: "pr.merge",
+          repo: "acme/web",
+          wholeRepo: true,
+          targets: {},
+          limit: { minutes: 15, uses: 2 },
+        },
+        now,
+      })
+      // Group-scoped grant for another group on laptop
+      yield* grants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          groupId: "fw:tok12345678:g_beta",
+          action: "pr.merge",
+          repo: "acme/secret",
+          wholeRepo: true,
+          targets: {},
+          limit: { minutes: 15, uses: 2 },
+        },
+        now,
+      })
+      // Grant for another machine
+      yield* grants.create({
+        approvalId,
+        scope: {
+          agentId: "desktop",
+          action: "git.push",
+          repo: "acme/other",
+          wholeRepo: false,
+          targets: { branch: "main" },
+          limit: { minutes: 30, uses: 5 },
+        },
+        now,
+      })
+      // Revoked grant for laptop (must not appear)
+      const revoked = yield* grants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "label.manage",
+          repo: "acme/web",
+          wholeRepo: true,
+          targets: {},
+          limit: { minutes: 10, uses: 1 },
+        },
+        now,
+      })
+      yield* grants.revoke(revoked.id, now, "person")
+
+      // Direct machine caller sees only machine-wide grant (not alpha or beta group grants, not desktop's, not revoked).
+      const direct = yield* laptop.get(agentPaths.grants).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(direct.grants.map((g) => g.id), [machineGrant.id])
+      assert.strictEqual(direct.grants[0]?.gate, "github")
+      assert.strictEqual(direct.grants[0]?.action, "git.push")
+      assert.strictEqual(direct.grants[0]?.used, 0)
+      assert.strictEqual(direct.grants[0]?.uses, 5)
+
+      // Group alpha caller sees alpha group grant + machine-wide grant, soonest-expiring first, never beta's.
+      const alphaReply = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=alpha`, instanceId: `${alphaGroup}/m_1` }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(alphaReply.grants.map((g) => g.id), [alphaGrant.id, machineGrant.id])
+      assert.strictEqual(alphaReply.grants[0]?.groupId, alphaGroup)
+
+      // Gate filter works and unknown gate returns 400.
+      const awsOnly = yield* laptop.get(`${agentPaths.grants}?gate=aws`).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(awsOnly.grants, [])
+      const unknownGate = yield* laptop.get(`${agentPaths.grants}?gate=nope`)
+      assert.strictEqual(unknownGate.status, 400)
+
+      // Held-credential filtering: a caller without a GitHub credential receives no GitHub grants (neither unfiltered nor with ?gate=github).
+      const noCreds = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=nocreds`, agentCredentials: "" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(noCreds.grants, [])
+      const awsCredOnly = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?gate=github&n=awsonly`, agentCredentials: "aws:aws-main" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(awsCredOnly.grants, [])
+
+      // Cross-credential MCP isolation: a caller holding mcp:mcp-a sees only mcp-a grants, never mcp-b grants; a GitHub-only caller sees none.
+      const mcpGrants = yield* mcpStores.grants
+      const mcpGrantA = yield* mcpGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "mcp.tool_call",
+          width: "tool",
+          credential: "mcp-a",
+          target: "search",
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      yield* mcpGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "mcp.tool_call",
+          width: "tool",
+          credential: "mcp-b",
+          target: "delete_all",
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      const mcpCallerA = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=mcpa`, agentCredentials: "mcp:mcp-a" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(mcpCallerA.grants.map((g) => g.id), [mcpGrantA.id])
+      assert.strictEqual(mcpCallerA.grants[0]?.gate, "mcp")
+      assert.notInclude(JSON.stringify(mcpCallerA), "mcp-b")
+      assert.notInclude(JSON.stringify(mcpCallerA), "delete_all")
+
+      // GitHub-only caller does not see any MCP grants.
+      const ghOnlyAfterMcp = yield* laptop.get(agentPaths.grants).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(ghOnlyAfterMcp.grants.map((g) => g.id), [machineGrant.id])
+    }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
+  )
+
+  it.effect("blocks returns caller-scoped blocks, standing denies, and own frozen branches without cross-machine leaks", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* setUpPhone
+      const now = yield* Clock.currentTimeMillis
+      // 1. Open and deny (with standing=true) an approval for laptop, and another for desktop.
+      const heldLaptop = yield* Effect.forkChild(brokerCall(merge(12)))
+      yield* holding(1)
+      const [laptopApprovalId = ""] = yield* pendingApprovals(browser)
+      yield* runOutHold()
+      yield* Fiber.join(heldLaptop)
+      assert.strictEqual(
+        (yield* browser.post(denyApprovalRoute, "/api/approvals/deny", {
+          approvalId: laptopApprovalId,
+          standing: true,
+          reason: "Wait for QA",
+        })).status,
+        200,
+      )
+
+      const heldDesktop = yield* Effect.forkChild(brokerCall({ ...merge(13), agentId: "desktop" }))
+      yield* holding(1)
+      const [desktopApprovalId = ""] = yield* pendingApprovals(browser)
+      yield* runOutHold()
+      yield* Fiber.join(heldDesktop)
+      assert.strictEqual(
+        (yield* browser.post(denyApprovalRoute, "/api/approvals/deny", {
+          approvalId: desktopApprovalId,
+          standing: true,
+          reason: "Secret desktop deny",
+        })).status,
+        200,
+      )
+
+      // 2. Blocks on laptop and desktop.
+      yield* (yield* AgentBlocks).replace(
+        [
+          { agentId: "laptop", instanceId: null, until: now + 3_600_000 },
+          { agentId: "desktop", instanceId: null, until: now + 7_200_000 },
+        ],
+        now,
+      )
+
+      // 3. Frozen branches triggered by laptop vs desktop; desktop asked to unfreeze laptop's branch.
+      const frozen = yield* FrozenBranches
+      yield* frozen.freeze(
+        [{ prRepo: "octo/hello", pr: 12, repo: "octo/hello", branch: "feat-laptop", headSha: "a".repeat(40) }],
+        "laptop",
+        now,
+      )
+      yield* frozen.askUnfreeze("octo/hello", 12, now, "desktop", now + 1000)
+      yield* frozen.freeze(
+        [{ prRepo: "octo/secret", pr: 99, repo: "octo/secret", branch: "feat-desktop", headSha: "b".repeat(40) }],
+        "desktop",
+        now,
+      )
+
+      // Laptop sees its own block, its own standing deny, and its own frozen branch (without revealing desktop's name).
+      const laptopBlocks = yield* laptop.get(agentPaths.blocks).pipe(Effect.flatMap(decode(AgentBlocksReply)))
+      assert.strictEqual(laptopBlocks.block?.until, now + 3_600_000)
+      assert.isNull(laptopBlocks.instanceBlock)
+      assert.deepStrictEqual(
+        laptopBlocks.standingDenies.map((d) => ({ id: d.approvalId, reason: d.denyReason })),
+        [{ id: laptopApprovalId, reason: "Wait for QA" }],
+      )
+      assert.deepStrictEqual(laptopBlocks.frozenBranches, [
+        {
+          repo: "octo/hello",
+          branch: "feat-laptop",
+          prRepo: "octo/hello",
+          pr: 12,
+          headSha: "a".repeat(40),
+          frozenAt: now,
+          unfreezeAsked: true,
+        },
+      ])
+      assert.notInclude(JSON.stringify(laptopBlocks), "desktop")
+      assert.notInclude(JSON.stringify(laptopBlocks), "octo/secret")
+
+      // A caller with no GitHub credential sees no frozen branches.
+      const noGithub = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.blocks}?n=nogh`, agentCredentials: "" }),
+      ).pipe(Effect.flatMap(decode(AgentBlocksReply)))
+      assert.deepStrictEqual(noGithub.frozenBranches, [])
+
+      // A JWT cloud-job instance does not see machine-level frozen branches or direct-token standing denies.
+      const jwtReply = yield* send(
+        yield* brokerRequest("laptop", {
+          method: "GET",
+          path: `${agentPaths.blocks}?n=jwt`,
+          instanceId: "jwt:ci:repo:octo/other:push",
+        }),
+      ).pipe(Effect.flatMap(decode(AgentBlocksReply)))
+      assert.deepStrictEqual(jwtReply.standingDenies, [])
+      assert.deepStrictEqual(jwtReply.frozenBranches, [])
+
+      // Any non-fw: ephemeral instance prefix also fails closed for frozen branches.
+      const otherEphemeral = yield* send(
+        yield* brokerRequest("laptop", {
+          method: "GET",
+          path: `${agentPaths.blocks}?n=ephem`,
+          instanceId: "run:ephemeral:123",
+        }),
+      ).pipe(Effect.flatMap(decode(AgentBlocksReply)))
+      assert.deepStrictEqual(otherEphemeral.frozenBranches, [])
+    }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
+  )
 })

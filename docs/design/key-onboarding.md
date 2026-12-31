@@ -173,7 +173,7 @@ action names no `offer`.
 scro add-key <preset> [--for <machine name>]... [--label <text>] [--folder <name>] [--region <region>]...
              [--allow <rule>]... [--drop-deny <rule>]... [--stdin]
 scro add-key custom --host <host>... --allow <rule>... --inject <injection>... [--deny <rule>]...
-             [--env <name>]... [--for <machine name>]... [--label <text>] [--folder <name>] [--stdin]
+             [--field <field>]... [--env <name>]... [--for <machine name>]... [--label <text>] [--folder <name>] [--stdin]
 ```
 
 **A key for a service with no preset** (C297): `custom` takes its hosts,
@@ -188,11 +188,20 @@ check runs, the CLI says so and turns the terminal's echo off, dropping
 what the person types, so a key pasted before the prompt neither shows nor
 reaches the shell after an error; it says when it dropped input, and
 Ctrl-C stops it (C385). The offer
-carries them as `hosts`, `deny`, `inject` and `env`, each absent when
+carries them as `hosts`, `deny`, `inject`, `env` and `fields`, each absent when
 empty, and the agent host checks them again. The store screen shows every
 host, rule, injection and name in red, and its button waits for the second
 confirmation; `credential.add` checks the same rules at the challenge and
 stores the key only on the offer's hosts.
+
+**A key with several values** (C-multifield-custom-credentials): each
+`--field` names one credential field, `app_key secret` or
+`client_id identifier VALUE`, with `env=NAME` after it for its variable, and
+each `--inject` line one placement, such as `header X-App-Key <- app_key`,
+`basic user:password` or `query key <- app_key`. The CLI asks for each secret
+field at a hidden prompt of its own, or reads one line of stdin for each, and
+seals them together. It refuses a secret written into `--field` without
+repeating it. `scro key replace` asks for every secret field again.
 
 **The CLI.**
 
@@ -213,7 +222,8 @@ stores the key only on the offer's hosts.
   `POST /v1/credential-offers`
   `{offer_id, preset, label, folder, for, regions, allow, drop_deny, enc, ciphertext}`,
   plus `google_root`, `{type, client_id | client_email}`, exactly for the
-  preset `gcp`, whose `regions` are Vertex AI locations (C335), and
+  preset `gcp`, whose `regions` are Vertex AI locations (C335) (the preset `ss-broker`
+  puts its one admin host in `regions`), and
   `{type, client_id, account, scopes}` for the preset `google-workspace`,
   whose key is a Google sign-in the CLI runs (`gate/apps/cli/src/keys/google-sign-in.ts`,
   `proxy/docs/formats.md`, "Google root offers").
@@ -254,6 +264,14 @@ tells their own from one an agent sent at the same moment.
 waiting offer and request under "Waiting for you" (Now, C197; the approvals
 queue until Now exists), each row opening the vault page, and the vault
 page's Credentials view lists them where keys are added.
+
+**Several credentials in one offer** (C-batch-key-add): `scro key add-batch
+FILE [--stdin]` reads a JSON file that describes 2 to 32 credentials and holds
+no key, asks for each distinct key once, and sends one batch offer. Credentials
+that name one `key_name` store the same key, each with its own id, rules and
+machines. The offer's code covers every sealed key. The routes and bounds are
+in `proxy/docs/ARCHITECTURE.md`, "Keys from a machine"; the action, in
+`proxy/docs/formats.md`.
 
 ### 4.4 Credential requests: `scro request-key`
 
@@ -302,8 +320,8 @@ The proxy process holds the offers and requests; the gate process notifies.
   No secret, no sealed bytes. `503` while locked. It becomes seam §10.
 - The gate process polls it every 3 s: the person waits at the computer, and
   the 1 min polls of §7 and §9 are too slow for that. It sends one notice
-  per new item on the lock alerts' channels, Web Push and ntfy, under the
-  approvals' window of one a minute per agent (`noticeWindowMillis`), and
+  per new item on the lock alerts' channels, Web Push and ntfy, under a
+  window of one a minute per agent (`noticeWindowMillis`), and
   its sweep (C263) closes a notice once the read no longer lists the item.
   The gate app lists each item under Now's Waiting for you, with Store or
   Add, which opens this page's `#offer=` or `#request=` (C260).
@@ -396,9 +414,11 @@ A credential offer:
 stateDiagram-v2
   direction LR
   [*] --> waiting: send
-  waiting --> stored: credential.add naming it commits
+  waiting --> stored: credential.add or credential.add_many naming it commits
+  waiting --> rejected: Reject all, a batch offer only
   waiting --> closed: 10 min, lock, restart
   stored --> closed: 10 min after send, lock, restart
+  rejected --> closed: 10 min after send, lock, restart
 ```
 
 A credential request:
@@ -459,10 +479,13 @@ stateDiagram-v2
   storing --> failed: refused
   failed --> reading: Start again
   ready --> dismissed: Dismiss
+  ready --> rejected: Reject all, a batch offer only
+  failed --> rejected: Reject all, a batch offer only
   waitingForKey --> dismissed: Dismiss
   handedToEdit --> [*]
   done --> [*]: Done
   dismissed --> [*]
+  rejected --> [*]
   gone --> [*]: Back to credentials
 ```
 
@@ -473,7 +496,7 @@ stateDiagram-v2
 | waitingForKey | who asked and when; the step on the computer; a paste field; a stored credential of the preset with "Let it use this"; Dismiss. No store button: no key yet (R1) |
 | ready | the store screen of §6.5: the source, the code for an offer, "Machines that use it", for a Cloudflare key the store choice (C365), More, the one line of what it signs, the button; the fold "Everything the passkey signs" |
 | prompting, storing | the button disabled, "Follow your device's passkey prompt." |
-| done | in place of everything: the credential id, which agents get which names, the next step as a button (R5): with "Let agents do what this token allows", the link to the gate app's page that signs it (`docs/design/service-onboarding.md` §6.7) |
+| done | in place of everything: the credential id, which agents get which names, the next step as a button (R5): with "Let agents do what this token allows", the link to the gate app's page that signs it, unless Cloudflare's active policy already allows actions on that account, in which case that state is shown with no asks warning or sign button (`docs/design/service-onboarding.md` §6.7) |
 | failed | under the button: the refusal in words and **Start again**, the code under Details (F18) |
 | gone | one sentence and **Back to credentials** |
 | dismissed | the Credentials view; the offer waits until it closes, as a passkey offer's Dismiss hides it on this page only |
@@ -641,6 +664,17 @@ Dismiss
 (`app.js`); the stored-credential line shows only when one of the preset
 exists.
 
+**Store a batch** (`scro key add-batch`, C-batch-key-add): the source and code
+lines, then one card per credential with its key ("Key 1, 40 characters,
+shared with write"), key check, machines, hosts, placeholder names, rules, gate,
+folder and id. What widens a preset shows in red, and one checkbox confirms all
+of it; names of the credential's own show in red without it, as for one key.
+The buttons come after the last card and do not stick to the screen, so the
+person passes every card. The page checks every key first and says so under the
+code; a key its service refuses, or a service that does not answer, keeps **Store
+all 3 with passkey** off and offers **Check again**. **Reject all 3** drops the
+batch without a passkey, after a second press confirms it. Nothing on the screen is editable.
+
 **Done:**
 
 ```
@@ -652,7 +686,7 @@ buildbox gets DEEPSEEK_API_KEY at its next scro run.
 With no agent: "Stored as deepseek-k3n9x2ab. No machine uses it yet." with
 **Let a machine use it** before **Done** (ui-states §4.9).
 
-**Gone:** "This key no longer waits: it was stored, it was not stored by
+**Gone:** "This offer no longer waits: it was stored or rejected, it was not stored by
 12:14, or the vault locked." For a request: "This request is closed:
 buildbox has a DeepSeek key, it was not answered by 13:03, or the vault
 locked." Then **Back to credentials**.
@@ -678,6 +712,7 @@ each.
 | Flow | Today | Designed |
 |---|---|---|
 | A key made on the computer, for one existing token | 3 and a second confirmation, the key carried to the phone, the setup command carried back | **1**, nothing carried |
+| 2 to 32 keys made on the computer (`scro key add-batch`) | 1 each | **1** |
 | A key pasted on the phone, for one existing token | 3 and a second confirmation, the setup command carried | **1** |
 | An agent asks; the person sends from the computer | no flow | **1** |
 | `.env` import of up to 32 keys | 2 | 1 (step 5, §9) |

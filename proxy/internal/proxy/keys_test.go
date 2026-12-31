@@ -29,7 +29,6 @@ type testKeys struct {
 	*keybox.Box
 	pk                []byte
 	pkPQ              []byte
-	release           func(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error)
 	overlap           func(preset string, env, forAgents []string) (code, credentialID, message string)
 	setCredentialsOff *bool
 }
@@ -39,6 +38,10 @@ func (k testKeys) SealKeyPQ() ([]byte, error) { return k.pkPQ, nil }
 
 func (k testKeys) CheckCustomOffer(o keybox.Offer) error { return admin.CheckCustomOffer(o) }
 
+func (k testKeys) CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	return admin.CheckSetRules(c, allow, ask, deny, inject)
+}
+
 func (k testKeys) CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string) {
 	if k.overlap != nil {
 		return k.overlap(preset, env, forAgents)
@@ -46,12 +49,7 @@ func (k testKeys) CheckOfferOverlap(preset string, env, forAgents []string) (cod
 	return "", "", ""
 }
 
-func (k testKeys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
-	if k.release != nil {
-		return k.release(tokenID, agentAddr, credIDs)
-	}
-	return nil, credIDs, nil, nil
-}
+func (k testKeys) CheckBatchOverlap([]keybox.BatchEntry) (code, message string) { return "", "" }
 
 func (k testKeys) SetCredentialsOff() bool {
 	return k.setCredentialsOff != nil && *k.setCredentialsOff
@@ -77,34 +75,6 @@ func newKeysHarness(t *testing.T) (*harness, *keybox.Box, []byte) {
 			Box:  box,
 			pk:   sk.PublicKey().Bytes(),
 			pkPQ: skPQ.PublicKey().Bytes(),
-			release: func(tokenID, _ string, credIDs []string) ([]string, []string, []string, error) {
-				if !c.Vault.Unlocked() {
-					return nil, nil, nil, vault.ErrLocked
-				}
-				h.state.mu.Lock()
-				defer h.state.mu.Unlock()
-				tok := h.state.tokens[tokenID]
-				var released, notUsed, left []string
-				for _, cid := range credIDs {
-					if tok.MayUse(cid) {
-						released = append(released, cid)
-					} else {
-						notUsed = append(notUsed, cid)
-					}
-				}
-				for _, cid := range tok.Credentials {
-					if !slices.Contains(released, cid) {
-						left = append(left, cid)
-					}
-				}
-				if len(released) > 0 {
-					slices.Sort(released)
-					tok.Credentials = left
-					h.state.tokens[tokenID] = tok
-					box.RecordReleases(tokenID, released)
-				}
-				return released, notUsed, left, nil
-			},
 		}
 		c.Keys, c.CAHash, c.VaultOrigin = tk, "a1b2c3d4", "https://vault.example.com"
 	})
@@ -190,11 +160,14 @@ func TestKeyRoutes(t *testing.T) {
 	intakeRefused(t, "an unknown offer's result", h.intakePost("POST", "/v1/credential-offers/result", `{"offer_id":"`+b64u(bytes.Repeat([]byte{9}, 16))+`"}`), http.StatusNotFound, "not_found")
 
 	// The token's setup lines as stored: its credentials have no env.
+	// Without X-Scro-No-Proxy-Hosts: 1, release-assets.githubusercontent.com is
+	// omitted for compatibility with already-released CLIs.
 	r = h.intakePost("GET", "/v1/setup-lines", "")
 	var lines struct {
 		Lines []string `json:"lines"`
 	}
-	want := presets.SetupLines(presets.TokenCredentials(h.state.tokens[h.tokenID], h.state.creds), "a1b2c3d4", NoProxy())
+	legacyNoProxy := slices.DeleteFunc(slices.Clone(NoProxy()), func(e string) bool { return e == presets.ReleaseAssetsHost })
+	want := presets.SetupLines(presets.TokenCredentials(h.state.tokens[h.tokenID], h.state.creds), "a1b2c3d4", legacyNoProxy)
 	// Released CLIs admit this exact line when refreshing, including through scro run.
 	want[1] = `cat "$roots" "$HOME/.config/scro/ca.pem" > "$HOME/.config/scro/ca-bundle.pem.$$"; mv -f "$HOME/.config/scro/ca-bundle.pem.$$" "$HOME/.config/scro/ca-bundle.pem"`
 	if err := json.Unmarshal([]byte(r.body), &lines); r.status != http.StatusOK || err != nil || !slices.Equal(lines.Lines, want) {
@@ -307,6 +280,35 @@ func TestGoogleWorkspaceOffer(t *testing.T) {
 	}
 	if kind := secretKindOf(store.Credential{Gate: "googleworkspace", Inject: []store.Injection{{Scheme: store.SchemeGoogleOAuth}}}, "google-workspace"); kind != "google-workspace" {
 		t.Errorf("secret_kind %q", kind)
+	}
+}
+
+// TestGoogleSearchConsoleOffer: an offer of the preset google-search-console
+// requires a Google root (service_account or authorized_user, with neither
+// account nor scopes), and secretKindOf reports "gcp" for replace.
+func TestGoogleSearchConsoleOffer(t *testing.T) {
+	t.Parallel()
+	h, box, pk := newKeysHarness(t)
+	id := bytes.Repeat([]byte{6}, keybox.IDSize)
+	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "google-search-console"), []byte(`{"type":"service_account"}`))
+	saRoot := map[string]any{"type": "service_account", "client_email": "gsc@demo.iam.gserviceaccount.com"}
+	for name, extra := range map[string]map[string]any{
+		"no google_root":      nil,
+		"with account":        {"google_root": map[string]any{"type": "authorized_user", "client_id": "cid", "account": "a@example.com"}},
+		"with scopes":         {"google_root": map[string]any{"type": "authorized_user", "client_id": "cid", "scopes": []string{"openid"}}},
+		"with regions":        {"google_root": saRoot, "regions": []string{"us-central1"}},
+		"missing client_mail": {"google_root": map[string]any{"type": "service_account", "client_id": "cid"}},
+	} {
+		intakeRefused(t, name, h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-search-console", extra, enc, ct)), 400, "bad_request")
+	}
+	if r := h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-search-console", map[string]any{"google_root": saRoot}, enc, ct)); r.status != http.StatusCreated {
+		t.Fatalf("offer = %d %s", r.status, r.body)
+	}
+	if o, err := box.Offer(id); err != nil || o.GoogleRoot == nil || o.GoogleRoot.ClientEmail != "gsc@demo.iam.gserviceaccount.com" {
+		t.Fatalf("recorded %+v, %v", o, err)
+	}
+	if kind := secretKindOf(store.Credential{Inject: []store.Injection{{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth}}}, "google-search-console"); kind != "gcp" {
+		t.Errorf("secret_kind %q, want gcp", kind)
 	}
 }
 

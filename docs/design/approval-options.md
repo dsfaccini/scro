@@ -248,6 +248,13 @@ A word that names what the request reaches, such as its pull request, is a
 choice too when the action has a wider width. Picking a width that needs a
 grant while the sentence says "just once" also picks a time.
 
+When scro knows other names a target may stand for, such as other Workers of the
+account, the target opens a sheet of checkboxes instead of the device's picker (C-observed-values). The request's
+own name is ticked and stays so, and `+2` after it counts the ones the person
+added. Adding one to a narrower yes, such as "just once", also picks a time and
+the wider width that holds several names; the sheet says what that covers, and
+unticking the last one goes back to the yes it opened on.
+
 Then Deny and one filled button: "Review and approve", or "Review the policy
 change". A word with one choice is plain text, so an action with neither 2 nor
 3 shows a sentence with nothing to pick (§6.4).
@@ -320,7 +327,8 @@ The vault page repeats the sentence from the signed values:
 ```
 
 With a grant, the sentence ends "until 18:40 up to 20 times", the button reads
-"Allow until 18:40 with passkey", and the person can change the time there. The
+"Allow until 18:40 with passkey", and the person can change the time and (when
+the choice's use cap exceeds 1) use count there (C-vault-choice-caps-and-uses). The
 page offers no other width and no approve once (C287): the lines under the
 sentence name that grant alone. After the tap the page shows the outcome and
 "Back to scro", which leads to `/approvals/<id>/next` (C217).
@@ -341,7 +349,10 @@ sentence name that grant alone. After the tap the page shows the outcome and
   minutes under a cap of 1 h or less, hours above; one over the cap is
   refused with the cap named. Under a cap shorter than 4 h the default is
   1 h, or the cap when it is shorter still; 15 min is the default only when
-  it is the cap (C-grant-duration-choices). A time over the cap is listed and
+  it is the cap (C-grant-duration-choices). A policy may offer other durations
+  in place of these; the cap and a typed time stay on offer, and the default is
+  then 4 h, else 1 h, else the longest up to 4 h, else the shortest
+  (C-policy-grant-durations). A time over the cap is listed and
   cannot be picked. 4 h is a block of work, so
   a kind the person grants costs one or two taps a day.
 - **Uses start at the cap,** a runaway bound. The person can lower them in the
@@ -361,18 +372,19 @@ agent's text, as it builds the grant offer today (`grantOffer`).
 
 | Ask | Option 2 widths, narrowest first | Option 2 exclusions | Option 3 rule, before where-chips |
 |---|---|---|---|
-| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (fixed) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
-| `git.push` to `release/*` | today's: that branch at any commit (`exact`, since only the default branch pins) and the whole repo | `forced` (fixed, new); `sensitive` (fixed) | as above with `branch release/*` |
-| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (fixed) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
+| `git.push` to the default branch | any commit to that branch (new width, §6.5) | `forced` (fixed); `sensitive` (excluded on every newly offered push grant) | `git.push · R · branch ~DEFAULT_BRANCH, forced false, sensitive false · allow` |
+| `git.push` to `release/*` | that branch at any commit (`exact`; `release/*` never gets a whole-repo grant, C-github-grant-scoping) | `forced` (fixed); `sensitive` (excluded on every newly offered push grant) | as above with `branch release/*` |
+| `pr.merge` | any PR into that base (`anyPr` keeping a known `base`) | `fork` (fixed); `sensitive` (excluded on every newly offered merge grant) | `pr.merge · R · base ~DEFAULT_BRANCH` (or `release/*` for a release base; or any non-default, non-release base with companion `ask` guards for `~DEFAULT_BRANCH` and `release/*`), `fork false, sensitive false · allow` |
 | `pr.auto_merge` | that PR at any head; any PR into that base | as `pr.merge` | as `pr.merge` |
 | `label.add` and `label.remove` of a label that is not an ask label, `branch.delete`, `pr.retarget`, `review.dismiss`, `comment.delete` | today's widths (`offeredGrantWidths`) | none | reusable rule, below (`release/*` base on `pr.retarget`; `author ~BOT` when dismissing a bot's review) |
 | `label.manage` of a label that is not an ask label | today's widths (`offeredGrantWidths`) | none | `label.manage · R · allow` plus companion `ask` guard on `label ~GATE_LABEL` (refused when the label itself is an ask label) |
 | An ask label's add or remove | only this PR, on a PR whose head is in the repo (D265) | — | none: an ask label is there to ask on each add; the person drops it from the list in the policy editor |
 | `review.approve`, `workflow.rerun` of a run `pull_request` did not trigger, `tag.delete` | today's widths, under today's 1 h cap | — | reusable rule, below (`release/*` base on `review.approve`; `tag v*` or non-`v*` tags with a `tag v*` `ask` guard on `tag.delete`) |
-| `tag.push`, `workflow.dispatch`, `status.set` | none: their pins stay (D121, D203, D264) | — | `tag.push` (new tag): `forced false`, with `tag v*` for release tags or a companion `tag v*` `ask` guard for non-release tags; moving an existing tag (`forced true`) keeps the exact tag. `workflow.dispatch` and `status.set`: the narrowest rule |
+| `tag.push`, `workflow.dispatch`, `status.set` | none (cap `none`; their pins stay, D121, D203, D264, C-github-grant-scoping) | — | `tag.push` (new tag): `forced false`, with `tag v*` for release tags or a companion `tag v*` `ask` guard for non-release tags; moving an existing tag (`forced true`) keeps the exact tag. `workflow.dispatch` and `status.set`: the narrowest rule |
 | An allow-by-default write on an unlisted owner, such as `pr.edit` | none (cap `—`) | — | "List pydantic as your owner": `AddOwner`, plus the credential map entry for the credential the request went out with when the map lacks one (item 19). Its sentence says what listing allows: every agent may then write there as on the person's other owners, pushes included |
 | `bot.invoke` with an exact command | none (cap `none`) | — | D277's rule, which the page already links as "Always allow …" |
-| An action that asks by default with cap `none`: `secret.write`, `variable.write`, `release.publish`, `release.delete`, `deployment.create`, `environment.approve`, `workflow.approve`, `workflow.manage`, `repo.create`, `repo.fork`, `gist.write`, `issue.delete`, `credential.remove`, `access.remove`, `write.other`, and `bot.invoke` without a command | none | — | none: "`none` means every request needs its own approval" (`gate/docs/actions.md`). The policy page stays open to the person |
+| An action that asks by default with cap `none`: `secret.write`, `variable.write`, `release.publish`, `release.delete`, `deployment.create`, `environment.approve`, `workflow.approve`, `workflow.manage`, `repo.fork`, `gist.write`, `issue.delete`, `credential.remove`, `access.remove`, `write.other`, and `bot.invoke` without a command | none | — | none: no timed grant can be created, and each request needs its own approval unless a signed rule allows it (`gate/docs/actions.md`). The policy page stays open to the person |
+| `repo.create`, and `repo.settings` / `repo.protection` when a policy rule asks instead of denies (C-repo-scaffolding-grant-caps) | none for `repo.create` (scoped 15 min, 5 uses grants live in grant bundles); `exact` only (no `wholeRepo`) under 15 min, 5 uses for `repo.settings` and `repo.protection` | — | none: scaffolding stays short-lived rather than creating standing `allow` rules |
 | A request with more than one `ask` action | none (the grant offer needs exactly one, vault-relay §5.4) | — | none |
 
 **The narrowest useful rule** names the action, the exact repo, and the
@@ -644,7 +656,7 @@ An estimate, for sizing; nothing here is built.
 The same three options, built after GitHub (§12 Q11) for every other gate
 (`docs/design/gate-parity.md` G1 to G3): "This request only"; "Requests like
 this, until 18:40" over the gate's grant widths and caps (AWS `exact` and
-`keyPrefix`, Google Cloud `exact`, Cloudflare `exact`, `anyOperation`, and on `ai.invoke` model calls `modelFamily` and `anyModel`);
+`keyPrefix`, Google Cloud `exact`, Cloudflare `exact`, `anyOperation`, `anyResource` (on `d1.query`, `d1.write`, `kv.write` and `r2.object_write`), and on `ai.invoke` model calls `modelFamily` and `anyModel`);
 "Requests like this, from now on" over its rule scope, narrowest reusable
 reach first: on AWS this resource or named target (`{account, region, when}`),
 then the whole account; on Cloudflare this resource or zone (`{account, zone}`,
@@ -655,11 +667,15 @@ or Storage object's resource is its bucket. A target the gate could not read
 stays out of the rule and the sentence says the rule reaches any. A grant or
 a version settles the waiting approvals it lets through, ends the yeses it
 makes pointless, and cannot be signed over a deny that stands, as on GitHub.
-A Cloudflare deploy's, Worker settings', Worker route's, tail's and D1
-export's approval opens with its width
-picked at the cap (C351, C379, C519), the one exception to §6.3's narrowest pick.
+A Cloudflare deploy's, Worker settings', Worker route's, tail's, D1
+export's and R2 upload part's approval opens with its width
+picked at the cap (C351, C379, C519, C-r2-s3-uploads), the one exception to §6.3's narrowest pick.
 The AWS gate's asks do not hold: its settled approval lets the agent's retry
 through.
+
+A create the gate can track also offers `teardown`, as "just once, and delete
+it within 1 h" in the time picker: the create goes once, and only the delete of
+what it made follows (C-tracked-create-teardown).
 
 ## 8. Dependencies
 

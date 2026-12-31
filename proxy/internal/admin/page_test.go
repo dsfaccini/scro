@@ -354,6 +354,18 @@ var providerKeyPages = map[string]bool{
 	"https://e2b.dev":                  true,
 	"https://polar.sh":                 true,
 	"https://sandbox.polar.sh":         true,
+	"https://fal.ai":                   true,
+	"https://vercel.com":               true,
+	"https://app.planetscale.com":      true,
+	"https://app.scrapecreators.com":   true,
+	"https://www.agent37.com":          true,
+	"https://fish.audio":               true,
+	"https://console.scaleway.com":     true,
+	"https://dev.meta.ai":              true,
+	"https://www.npmjs.com":            true,
+	"https://pypi.org":                 true,
+	"https://test.pypi.org":            true,
+	"https://crates.io":                true,
 }
 
 // docsOrigin is the one other origin index.html names: the help's link, opened

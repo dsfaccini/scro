@@ -16,6 +16,10 @@ export {
   FlyGrantWidth,
   flyGrantWidths,
   flyGrantWidthsFor,
+  flyTeardownCreate,
+  flyTeardownMode,
+  flyTeardownTarget,
+  flyWidthCapFor,
   FlyTargetsSchema,
 } from "./grant"
 export { flyMaxMutationFields, flyMutationType, flyQueryType, flySchema, readFlyGraphql } from "./graphql"
@@ -97,7 +101,17 @@ export {
   maxFlyDiffWork,
 } from "./policy-diff"
 export { flyApprovalContext, flyAskedAction, type FlyGateTypes, flyGrantOffer, flyNoGrantReason, flyOperationWords, flyPreselectedWidth, flyPresenter } from "./present"
-export { applyFlyEdits, flyEditsWithoutEffect, flyEditGuide, flyEditText, FlyPolicyEdit, FlyProposalChange, flyRuleText } from "./proposal"
+export {
+  applyFlyEdits,
+  flyEditGuide,
+  flyEditsWithoutEffect,
+  flyEditText,
+  FlyPolicyEdit,
+  FlyProposalChange,
+  flyRuleText,
+  flyShadowedAddedRules,
+  flyShadowWarnings,
+} from "./proposal"
 export { flyApiHost, flyDeclaredHeaders, flyHosts, flyMachinesHost, flyRegistryHost, flyWebHost } from "./read"
 export { flyAppAxis, flyOperationAxis, flyResourceAxis, flyScopeAxes } from "./scope-axes"
 export { flyLetsThrough, flyPolicyEnds, flyRuleReach, type FlyStopAskingDraft, flyStopAskingDrafts, type FlyStopAskingReach } from "./stop-asking"
@@ -111,4 +125,4 @@ export {
   flyStandingDenyKey,
   flyTargetText,
 } from "./recheck"
-export { flyReachWords, flyTargetNames } from "./reach-words"
+export { flyReachChips, flyReachWords, flyTargetNames } from "./reach-words"

@@ -1,6 +1,6 @@
 import { createRouter } from "@tanstack/react-router"
 import { getGlobalStartContext } from "@tanstack/react-start"
-import type { TextSize } from "./lib/text-size"
+import type { TextSize } from "./lib/text-size-cookie"
 import { routeTree } from "./routeTree.gen"
 
 export function getRouter() {

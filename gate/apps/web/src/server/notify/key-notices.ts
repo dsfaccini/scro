@@ -3,7 +3,7 @@
  * polls the notice read every 3 s, since the person waits at the computer
  * for the phone, and notifies every device of each new credential offer and
  * credential request, with a link to it on the vault page. An agent notifies
- * at most once a `noticeWindowMillis`, as approvals do: an item held back
+ * at most once a `noticeWindowMillis`: an item held back
  * goes out, on its own, at a poll once its agent's window is over, if the
  * read still lists it. A passkey offer, which no agent sends, notifies as
  * its own kind with no window: the proxy process holds one offer at a time,
@@ -12,11 +12,11 @@
  * waiting list in every push names, so a device closes the key notices of
  * items that no longer wait (C263).
  */
-import { withArticle } from "@scro/core"
+import { offerNoun, withArticle } from "@scro/core"
 import { Clock, Duration, Effect, Layer, Option, Ref, Schedule } from "effect"
 import { WebConfig } from "../config"
 import type { NoticeKind } from "../../lib/approval-api"
-import type { KeyNotice, ProxyNotice } from "../proxy-notices"
+import { batchPreset, type KeyNotice, type ProxyNotice } from "../proxy-notices"
 import { listedNotices, ProxyReads } from "../proxy-reads"
 import { noticeWindowMillis } from "./approval-notices"
 import { waitingId } from "../../lib/waiting-api"
@@ -53,19 +53,32 @@ const sender = (item: KeyNotice) => (item.token_label === "" ? item.agent_id : i
 export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body"> => {
   switch (item.kind) {
     case "credential_offer": {
-      const titled = withArticle(item.title)
+      const batch = item.preset === batchPreset
+      const noun = offerNoun({ title: item.title, batch })
       return {
-        title: `${titled.charAt(0).toUpperCase()}${titled.slice(1)} key from ${sender(item)} waits`,
-        body: `Code ${item.code}. Store it on the vault page.`,
+        title: `${noun.charAt(0).toUpperCase()}${noun.slice(1)} from ${sender(item)} ${batch ? "wait" : "waits"}`,
+        body: `Code ${item.code}. Store ${batch ? "them" : "it"} on the vault page.`,
       }
     }
     case "credential_request":
       if ("add" in item) {
+        if (item.add === 0) {
+          return {
+            title: `${sender(item)} asks to release ${item.remove === 1 ? "a credential" : `${item.remove} credentials`}`,
+            body: "Review it on the vault page.",
+          }
+        }
         const parts: Array<string> = []
         if (item.add > 0) parts.push(`Add ${item.add}`)
         if (item.remove > 0) parts.push(`remove ${item.remove}`)
         const summary = parts.join(", ") || "Change credentials"
         return { title: `${sender(item)} asks to change its credentials`, body: `${summary} on the vault page.` }
+      }
+      if (item.rules === true) {
+        return { title: `${sender(item)} asks to change its ${item.title} key's rules`, body: "Review the rules on the vault page." }
+      }
+      if (item.delete === true) {
+        return { title: `${sender(item)} asks to delete ${withArticle(item.title)} key`, body: "Review it on the vault page." }
       }
       return item.names === true
         ? { title: `${sender(item)} asks to rename its ${item.title} key's names`, body: "Review the names on the vault page." }

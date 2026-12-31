@@ -32,8 +32,8 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
   ceremonies to the gate process (`docs/seam.md` §5).
 - The **fetch listener** serves `/v1/fetch`, the passkey read,
   `/v1/passkeys`, the vault state read, `/v1/vault-state`, the credential
-  read, `/v1/credentials`, the token expiry read, `/v1/token-expiries`, and
-  the notice read, `/v1/notices`, to the gate process on the compose-internal network and
+  read, `/v1/credentials`, the token expiry read, `/v1/token-expiries`,
+  the notice read, `/v1/notices`, and the counter read, `/v1/counters`, to the gate process on the compose-internal network and
   answers only private peers. Deployment keeps it
   off the agent's network path, and the proxy refuses to tunnel to it (see
   Network guard).
@@ -61,15 +61,19 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/store` | Persistent records (credentials, tokens, passkeys, cloud jobs, vault metadata) in `state.json`. |
 | `internal/audit` | Hash-chained append-only `audit.jsonl`. |
 | `internal/blocks` | The blocks in force, in `blocks.json`: start, lift, and the check before a request and before the credential is attached (see "Blocks"). |
-| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add` and the credential offer and request reads, embedded vault page. Keeps the passkey list as last verified. |
-| `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries` and `/v1/notices`. |
-| `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
+| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add`, `credential.add_many`, the credential offer and request reads, a batch offer's reject, embedded vault page. Keeps the passkey list as last verified. |
+| `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries`, `/v1/notices` and `/v1/counters`. |
+| `internal/counters` | The closed lists of telemetry's counters and the counts kept in memory since the start (`docs/seam.md`, "Counter read"). |
+| `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9); and, apart from that table, the R2 S3 hosts, their key pair, declared headers and digest (`LookupR2`, `docs/design/cloudflare.md` §7.8). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
 | `internal/railway` | What the proxy process knows of `backboard.railway.com`: its GraphQL path and `railway up`'s upload route (`UpRoute`), the envelopes the Railway CLI prints (`ErrorBody`, `UpErrorBody`) and the phrases it misreads (`Misread`), and the gate `railway`'s fetch budget and rate limit floor (`Pause`), `docs/design/railway.md` §7, §8.3. Pure. |
 | `internal/workspace` | What the proxy process knows of Google Workspace: the hosts and the paths a credential attaches on (`Attaches`), the routes it refuses whatever they carry (`CheckRoute`), the gate's two read-through lookups (`Lookup`), the declared headers, and the mail preview the gate decides a message by (`ParseMail`, `docs/seam.md` §1 "Mail preview"). Pure. |
 | `internal/fly` | What the proxy process knows of Fly.io's hosts, `api.fly.io`, `api.machines.dev`, `registry.fly.io` and `fly.io`: the surface each route takes (`SurfaceOf`), the envelopes flyctl prints on each (`GraphQLErrorBody`, `RESTErrorBody`, `RegistryErrorBody`), the declared headers and the form of a stored Fly token (`CheckToken`), `docs/design/fly.md` §5. Pure. |
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
+| `internal/ssbroker` | What the proxy process knows of the admin API of session-syncer's message broker: its gate id (`ssbroker`), the shape of the admin host a person names (`HostPattern`), the routes the preset allows (`Routes`), and the broker's error shape (`ErrorBody`, `RefusalBody`). Pure. |
+| `internal/npm` | What the proxy process knows of `registry.npmjs.org`: the audit routes, the declared headers `npm-otp` and `npm-auth-type`, which of them a request record redacts, and the refusal shape npm prints. Pure. |
+| `internal/polar` | What the proxy process knows of `api.polar.sh`: its gate id (`polar`), the declared header `polar-version`, the default read-through fetch paths of single items (`DefaultFetchPaths`), and Polar's error shape (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
 | `internal/passroute` | The pass route table: the methods and paths the proxy listener forwards with no credential and no gate call (`Lookup`). Pure. |
@@ -77,7 +81,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s and `cloudflare-r2`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -103,8 +107,8 @@ For each `CONNECT host:port` on the proxy listener:
    A JWT sign-in that reaches no exchange gets a text that says why. The
    first `407` on a connection keeps it open for the retry with credentials;
    a second closes it (D128).
-2. **Route the connection.** A host that appears in any credential's allow rules
-   is a **credentialed host**. The proxy terminates TLS for it with a leaf
+2. **Route the connection.** A host that appears in any credential's allow or
+   ask rules is a **credentialed host**. The proxy terminates TLS for it with a leaf
    certificate from the proxy CA when the token may use a credential naming
    it, and for every token when a credential with a gate or ask rules names
    it (C556). A host of the Google host table, a Google Workspace host and
@@ -116,9 +120,11 @@ For each `CONNECT host:port` on the proxy listener:
    a credential naming them. For a token that may use an `azure`
    credential every `*.vault.azure.net` host is terminated, named or not: a
    scro placeholder sent to a vault no credential names is refused with the way
-   to add it, and any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
-   them, gets a **blind tunnel** if the network guard allows it, otherwise
-   `403`.
+   to add it, and any other request goes on as the client sent it; unnamed
+   Key Vault hosts share the per-caller blind-tunnel rate limit and run
+   `Config.CheckTunnelHost` before TLS termination or DNS resolution. Any other host, a credentialed host for any other token among
+   them, gets a **blind tunnel** if the per-caller rate limit and network guard allow it, otherwise
+   `429` (with `Retry-After`) or `403` (C-blind-tunnel-connect-limit).
    **Other names of a host.** When a `CONNECT` uses another name for a
    host the proxy terminates for the token, the proxy looks for the host's
    own name (C567). It drops the dot that ends a fully qualified name, in
@@ -156,7 +162,8 @@ For each HTTP request inside a terminated connection:
    nothing of a body for 2 minutes gets `408` (C-recheck-before-attach).
    **Stream route.** A request on a row of the stream route table
    (`internal/streamroute`), a registry blob upload's `PATCH` or `PUT` on
-   `registry.fly.io` with a gated credential, is the exception: the proxy
+   `registry.fly.io` with a gated credential, or an R2 object `PUT` on an R2 S3
+   host that declares its length and SHA-256, is the exception: the proxy
    asks the gate at step 6 before it reads the body, with `body_streamed`,
    and on `allow` streams the body upstream as it arrives, with no 64 MiB cap
    and no room in the body budget; after `Expect: 100-continue` it answers
@@ -183,8 +190,10 @@ For each HTTP request inside a terminated connection:
    tunnel. Its login
    headers are `Authorization`, read as the Basic password or the value after
    the scheme, and each header a preset or a credential on the host injects
-   into, such as `x-api-key` on `api.anthropic.com`; one holds a value, and
-   none holds a placeholder: a value with `scro`, or `cram` from before the
+   into, such as `x-api-key` on `api.anthropic.com`; one holds a value other
+   than a stored credential's identifier field, and neither they, nor a Basic
+   user, nor a query parameter such a credential fills hold a
+   placeholder: a value with `scro`, or `cram` from before the
    rename, as a word (with no letter or digit beside it), as every
    placeholder the vault page builds or a preset sets has it, or a
    stored credential's placeholder. A stale placeholder, or one of another
@@ -196,6 +205,12 @@ For each HTTP request inside a terminated connection:
    while unlocked, without it while locked (D48), since the request opens
    nothing in the vault. An ephemeral token ends at a vault lock (C550), so
    it carries no own login after one. An upgrade never goes this way.
+   **Public registry read.** On `registry.npmjs.org`, `test.pypi.org` and
+   `crates.io`, a `GET` or `HEAD` with no `Authorization`, and such a post to
+   npm's audit routes, goes upstream with the forwarded headers and no
+   credential, for every token and while locked too, with the machine token
+   checked as for an own login (`publicRegistryRead`,
+   C-package-registry-presets).
    **Upgrade.** A request with an `Upgrade` header, on any host, goes to the
    WebSocket handshake instead of the steps below
    (`docs/design/websocket.md` §4). It is refused before the dial unless it
@@ -242,26 +257,23 @@ For each HTTP request inside a terminated connection:
    `Authorization` value after its scheme word, which must be the
    injection's, ignoring case; for `basic` the password of the one
    `Authorization: Basic` value; for `header` the one value of the named
-   header. It is compared, never logged, and dropped with every client
-   credential header at step 7. None, or several outside one group that no
-   placeholder picks → `403` with a refusal that names why (see Refusals). On
-   `api.cloudflare.com` the placeholder picks among several gated or not,
-   and several that no placeholder picks → `403`, so a gate there sees one
-   candidate (C348). On `backboard.railway.com` one match is the candidate;
-   of several, a credential group's too, the placeholder the request carries
-   in `Authorization` or `project-access-token` picks one, a request that
-   carries neither gets the one under `RAILWAY_TOKEN`, else
-   `RAILWAY_API_TOKEN`, and any other → `403` (`docs/design/railway.md` §7.1). On a host of the
-   gate `fly` the placeholder picks among several, as on
-   `api.cloudflare.com`, and flyctl's `Bearer` before a placeholder counts
-   for a `flyv1` injection (`docs/design/fly.md` §5.1). On `slack.com` and
-   `files.slack.com` it picks among several too, such as a bot's and a
-   user's token. On a host of the sigv4 host table, the access key ID in
-   `Authorization` picks one AWS credential when several match or the token
-   holds another under distinct access key placeholder names. The ID must
-   equal the effective placeholder of exactly one AWS credential the token
-   may use, and that credential must match the request. Otherwise the proxy
-   returns `403` (C-aws-placeholder-selection).
+   header; for `mcp_oauth` the bearer token matches either the stored
+   placeholder or `scro-mcp-<credential_id>`. It is compared, never logged,
+   and dropped with every client credential header at step 7. None, or several
+   outside a GitHub credential group that no placeholder picks → `403` with a
+   refusal that names why (see Refusals). Every gate except `github` (and
+   `pg`, which routes on `pg.scro.agent` by target contract and operation
+   kind) selects one candidate in the proxy process before calling the gate
+   (`docs/design/credential-selection.md`) (C-placeholder-selection-default):
+   Cloudflare, Fly.io, Hetzner Cloud, Slack, `ssbroker`, Polar, direct LLM, remote MCP, generic
+   ask-rule (`route`) and ungated credentials pick by placeholder when several
+   match; Railway picks by placeholder and falls back to `RAILWAY_TOKEN` then
+   `RAILWAY_API_TOKEN` when neither header is sent (`docs/design/railway.md`
+   §7.1); Google Cloud, Google Workspace and Azure require the bearer
+   placeholder on their host tables; and on the sigv4 host table the access
+   key ID in `Authorization` picks one AWS credential when several match or
+   the token holds another under distinct access key placeholder names
+   (C-aws-placeholder-selection).
    A candidate that does not fit the host gives `403`. On the exact URL the
    proxy would send, before it reads the body, it applies the refusals of
    `docs/design/aws-proxy.md` §4 (see Refusals).
@@ -292,8 +304,9 @@ For each HTTP request inside a terminated connection:
    credential stamp, from the record step 7 opens), `agent_addr` (the agent
    connection's peer IP, so the gate can tell an approver on the agent's own
    network, D114), the forwarded headers and the gate's declared headers, the URL,
-   the body SHA-256 and the first 64 KiB of the body, 1 MiB on the gate
-   `github` (C-github-body-preview) and on the gate `azure`. `deny` → return the gate's
+   the body SHA-256 and the body preview (up to `64 KiB` by default, `1 MiB` on
+   `github`, `azure` and `ssbroker`, configurable from `4 KiB` to `4 MiB` globally or per
+   gate, C-github-body-preview, C-configurable-body-preview-cap). `deny` → return the gate's
    status, content type and body verbatim. A deny status is 400 to 599, or 200
    in one of the deny shapes (a GraphQL error for `POST /graphql`, a git push
    rejection for `POST …/git-receive-pack`, `docs/formats.md` "Deny shapes",
@@ -301,11 +314,14 @@ For each HTTP request inside a terminated connection:
    carries the row's `signing` and takes only the AWS deny shapes, a call of
    the gates `gcp` and `googleworkspace` only Google's error object, one of
    the gate `azure` only Azure's error object, one of the gate
-   `cloudflare` only Cloudflare's envelope, one of the gate `railway`
+   `cloudflare` only Cloudflare's envelope, or on an R2 S3 host the AWS
+   rest-xml shape, one of the gate `railway`
    only the shape the Railway CLI prints on its route, one of the gate
    `fly` only the shape flyctl prints on its route, one of the gate
-   `hetzner` only Hetzner Cloud's v1 error envelope, and one of the gate
-   `slack` only the Web API's error shape, and every
+   `hetzner` only Hetzner Cloud's v1 error envelope, one of the gate
+   `slack` only the Web API's error shape, one of the gate `polar` only
+   Polar's error shape, and one of the gate `ssbroker` only the broker's error
+   shape, and every
    deny carries `pending_approval` (`docs/seam.md` §1); any other deny →
    `503`. An
    unreachable gate process denies reads too: there is no degraded pass-through
@@ -346,6 +362,9 @@ For each HTTP request inside a terminated connection:
    and decodes none, so the proxy relays the bytes S3 sends (C63).
 9. **Scrub.** Replace any occurrence of the plaintext credential, and of the
    value the injection sent (`token …`, `Bearer …`, the Basic base64 value;
+   for `fields`, each secret field, each placement that sends one, and their
+   JSON-escaped, base64 (for Basic) and URL-encoded forms, as the common
+   encoders write them;
    for `sigv4`, the signature, the secret access key and the access key id), in
    response headers and body with `[scro:redacted]`. A response body
    that still carries a `Content-Encoding` after the transport → `502`: the
@@ -398,7 +417,8 @@ every refusal is Google's error object with the reason `SCRO_DENIED`
 (`docs/design/google-cloud.md` §3). On a host of the Azure host table every
 refusal is Azure's error object with the code `ScroDenied`, and on
 `login.microsoftonline.com` it is OAuth's `{"error","error_description"}`,
-which MSAL prints. On `api.cloudflare.com` every refusal is
+which MSAL prints. On an R2 S3 host every refusal is S3's error XML, as on an
+AWS rest-xml host. On `api.cloudflare.com` every refusal is
 Cloudflare's v4 envelope with the code `9403`, which Wrangler and `cf` print
 (`docs/formats.md` "Deny shapes", C346). On `backboard.railway.com` a refusal
 of `railway up`'s upload, `POST /project/*/environment/*/up`, is `400` with
@@ -413,11 +433,21 @@ any other status; the registry's error envelope with code `DENIED` on
 route; the last two with the refusal's own status (`docs/design/fly.md`
 §5.3). On `api.hetzner.cloud` every refusal is Hetzner Cloud's v1 error
 envelope, `{"error": {"code": "scro_denied", "message": "scro: …"}}`, with the
-refusal's own status (`docs/formats.md` "Deny shapes"). On `slack.com` and
+refusal's own status (`docs/formats.md` "Deny shapes"). On
+`registry.npmjs.org` a refusal repeats its message in the member `error`, the
+only one npm prints: the proxy process adds it to the generic gate's too. On `slack.com` and
 `files.slack.com` every refusal is the Web API's error shape with `error`
 `scro_denied`: with status `200` on `slack.com`, since Slack's Node SDK drops
 the body of any other status, and with the refusal's own status on
-`files.slack.com`, so no client saves a refusal as the file. A gate's own
+`files.slack.com`, so no client saves a refusal as the file. On
+`api.polar.sh` every refusal is Polar's error shape,
+`{"error": "ScroDenied", "detail": "scro: …"}`, with the refusal's own
+status; when Polar's answer to a write was lost, the status is `403`, since a
+client may resend after a 5xx by itself, and `detail` says what to read before
+sending it again. On a host that a
+credential of the gate `ssbroker` names, every refusal is the broker's error
+shape, `{"error": "scro_denied", "message": "scro: …"}`, with the refusal's
+own status. Every other gate
 deny passes through verbatim, and the `407` on the proxy listener stays plain
 text.
 
@@ -476,7 +506,7 @@ log adds the internal detail without header values.
 | 403 | the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it |
 | 400 | the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm |
 | 400 | this AWS host takes no request Content-Encoding; send the body unencoded |
-| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the AWS gate does not declare; send the request without it |
+| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it |
 | 400 | the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name |
 | 400 | this AWS host takes no query string, not even a bare ?; send every parameter in the body |
 | 400 | the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form |
@@ -495,6 +525,8 @@ log adds the internal detail without header values.
 | 403 | Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root |
 | 502 | the proxy process could not get a Google access token; try again in a minute |
 | 403 | the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again |
+| 403 | {host} is not in scro's Google Cloud host table, so scro cannot attach a Google Cloud credential there; hand this step to the person |
+| 403 | the credential {credential} does not name {host}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {host}/** and, under How the secret is sent, {host} google_oauth |
 | 401 | this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes |
 | 403 | a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs |
 | 400 | Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own |
@@ -505,6 +537,8 @@ log adds the internal detail without header values.
 | 400 | the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what} |
 | 403 | Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE |
 | 403 | the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again |
+| 401 | this Google Search Console host takes only the placeholder of a google-search-console credential this token may use, as the bearer token; send the value of GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN |
+| 403 | the matching credential does not fit this host: searchconsole.googleapis.com takes only an ungated google-search-console credential with google_oauth injections; ask the person to add the preset google-search-console |
 | 403 | this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself |
 | 403 | the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential |
 | 400 | the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time |
@@ -520,6 +554,9 @@ log adds the internal detail without header values.
 | 403 | the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own operation that returns it, such as list keys, which asks the person |
 | 400 | the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it |
 | 400 | the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process |
+| 403 | the matching credential does not fit this host: an R2 S3 host takes only a credential with the gate cloudflare and sigv4 injections; ask the person to add the preset cloudflare-r2 |
+| 400 | the body does not match the SHA-256 the request declares, so the proxy process ended the upload before R2 had all of it; send the part again with the SHA-256 of its bytes |
+| 413 | a body over the proxy process's limit goes to R2 only with a Content-Length and its SHA-256 in x-amz-content-sha256; set payload_signing_enabled = true under s3 in the AWS config, or upload in smaller parts |
 | 400 | api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded |
 | 403 | several Railway credentials match {route}, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names |
 | 403 | no rule allows a WebSocket on {route}; ask the person whether the token should open WebSockets on this route |
@@ -536,6 +573,8 @@ log adds the internal detail without header values.
 | 403 | {route} asks for a phone call over SIP, which no rule allows; send transport.type "webrtc", or hand the step to the person (a route of the SIP call table; the request's other faults there, `docs/design/websocket.md` §8.4, each take a reason of `sipCallReasons`, `sipCallQuery` or `sipCallType` in `refusal.go` with this status) |
 | 403 | {route} sets workload identity, egress credential transforms or an egress proxy, which scro refuses; omit iam, network.rules and network.egressProxy, or hand the step to the person (a route of the E2B sandbox-create table, `internal/e2b`; each fault takes a reason of `e2bCreateReasons`, `e2bCreateQuery` or `e2bCreateType` in `refusal.go` with this status) |
 | 403 | GitHub refused the vaulted token {credential} on {route} (needs {permissions}); ask the person to add that permission to the token at https://github.com/settings/personal-access-tokens (and check repository access), then send the request again (when a GitHub-gated request gets HTTP 403 with at least one validated `name=level` pair in `X-Accepted-GitHub-Permissions`, a token-permission error body, `X-RateLimit-Remaining` not `0`, and no `Retry-After`) |
+| 400 | anonymous GitHub release asset download must not carry a request body; send GET without a body (C-public-github-release-assets) |
+| 403 | anonymous GitHub release asset download requires an HTTPS 302 or 307 redirect to release-assets.githubusercontent.com; check that the repository, release tag and asset are public, or use the GitHub API for private releases (C-public-github-release-assets) |
 
 A carried socket that the proxy process ends gets a close frame whose reason
 is `scro: ` and one of the reasons of `docs/design/websocket.md` §7, at most
@@ -556,8 +595,11 @@ in snake case.
 ## Allowlist
 
 - A rule is `{host, methods, path}`. `host` is lowercase, port 443 implied.
-  `methods` is a list or `["*"]`. `path` is a segment glob: `*` matches one
-  segment, a final `**` matches zero or more segments.
+  `methods` is a list or `["*"]`. `path` is a path glob: a segment
+  that is only `*` matches one segment; a `*` beside other characters, as in
+  `app-*`, `*.tgz` or `pre*post`, matches zero or more characters within its
+  segment; a final `**` matches zero or more segments. `**` is always a whole
+  segment: `a**` is refused (C-path-rule-globs).
 - The method `WEBSOCKET` names a WebSocket upgrade, which is a `GET` with an
   `Upgrade` header. An allow rule matches an upgrade only by `WEBSOCKET`, so
   its route is a socket route; a deny or ask rule matches one on its host and
@@ -567,13 +609,22 @@ in snake case.
 - Matching is case-insensitive and ignores duplicate and trailing slashes. A
   request path with a `.` or `..` segment, or a percent-encoded `/`, `\` or `.`,
   matches nothing. On the rest-json rows of the sigv4 host table, on Cloud
-  Storage and on `api.cloudflare.com` a `%2F` inside one segment passes and
-  matches as part of that segment (C40, C336, C345); there a deny rule also
-  matches the path with each `%2F` read as a `/`, so it holds however the
-  server decodes one.
+  Storage, on `api.cloudflare.com`, on `searchconsole.googleapis.com`, and on
+  `registry.npmjs.org`, whose scoped names npm sends as `@scope%2fname`, a
+  `%2F` inside one segment passes and matches as part of that segment (C40,
+  C336, C345, C-presets-fishaudio-scaleway-meta-gsc,
+  C-package-registry-presets); on
+  `searchconsole.googleapis.com` a percent-encoded `http://` or `https://` URL
+  segment (including `://` and an optional single trailing `/`, with no dot
+  segments or other empty segments) also passes for `{siteUrl}` and
+  `{feedpath}`. On all of those hosts a deny or ask rule also matches the path
+  with each `%2F` read as a `/`, so it holds however the server decodes one.
+  There the `*` of a glob such as `app-*` matches no `%2F` in an allow rule,
+  and does in a deny or ask rule; a segment that is only `*` matches it in
+  each.
 - Deny rules win over allow rules. Presets ship deny rules for every route whose
-  response contains a new credential. A literal segment in a deny rule also matches
-  it followed by `.suffix` or `:suffix` (D31, D146). On AWS one route, `POST /`,
+  response contains a new credential. A segment in a deny or ask rule also matches
+  what it matches followed by `.suffix` or `:suffix` (D31, D146). On AWS one route, `POST /`,
   serves many operations, so the AWS gate's locked actions deny the minting
   ones and the mint guard withholds any IAM, STS or SSM answer that carries a
   new credential (`PRODUCT.md` "Allowlist", C52).
@@ -596,7 +647,7 @@ provider headers (D143), a second fixed list: `anthropic-version`,
 `x-goog-upload-header-content-length`, `x-goog-upload-header-content-type`,
 `x-goog-upload-file-name`, `http-referer`, `x-title`, `x-openrouter-title`,
 `x-openrouter-categories`, `x-hf-bill-to` (D158), `x-pinecone-api-version` (D166),
-and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
+`polar-version`, and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
 still sees exactly what the gate saw (D23). Neither list names a header
 that carries a credential. An own login (Request path, step 4) keeps every
 header but those for this hop, `Expect` and `Accept-Encoding`, and skips
@@ -624,6 +675,19 @@ and Wrangler's preview session token, whose value the request record
 redacts. Any other `cf-*`, `tus-*` or `upload-*` header, an R2 key header
 and a `content-encoding` on any request but an R2 object put → `400`.
 
+On an R2 S3 host the credential sends the names of
+`docs/testdata/r2_headers.json` and the prefix `x-amz-meta-`. Any other
+`x-amz-*` header but the ones the proxy replaces or drops, any `cf-*`, `tus-*`
+or `upload-*` header, and an R2 key header → `400`
+(`docs/design/cloudflare.md` §7.8).
+
+On `registry.npmjs.org` a credential without a gate sends npm's declared
+headers instead of the provider headers (`internal/npm` `DeclaredNames`):
+`npm-otp`, the one-time password of the account's second factor, whose value
+the request record redacts, and `npm-auth-type`. They stay in `request_hash`,
+so a publish npm repeats with a one-time password asks the person again
+(C-package-registry-presets).
+
 A forwarded, provider or declared header that appears twice → `400`, and so
 does any one name under a declared prefix. User-Agent is the exception: its
 lines are joined with a space into one (C89). A request
@@ -639,11 +703,13 @@ Each credential has one injection per credentialed host:
 |---|---|
 | `bearer` | `Authorization: Bearer {secret}` |
 | `token` | `Authorization: token {secret}` |
+| `key` | `Authorization: Key {secret}` |
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
-| `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`) or of Google Workspace, and on their shared token host. |
-| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table; the read-through fetch refuses it until the AWS fetch is built (C51). |
+| `fields` | A credential with fields only: each of its placements puts credential fields in a header, in `Authorization: Basic` or in a query parameter (`formats.md`, "Credential fields"). The request's own `Authorization`, `Proxy-Authorization` and `Cookie`, and every header and query parameter a placement fills, are dropped first; a parameter name counts in any case, and a query that hides one behind a bad escape or a `;` is refused (`could not be attached`). A carried socket takes no injection with a query placement. |
+| `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`), Google Workspace, Google Search Console (`searchconsole.googleapis.com`), and their shared token host. |
+| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table, or on an R2 S3 host, where the region is `auto` and the secret is an R2 API token's key pair (`docs/design/cloudflare.md` §7.8); the read-through fetch refuses it until the AWS fetch is built (C51). |
 
 The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 `basic` with name `x-access-token` on `github.com` for git smart HTTP.
@@ -678,6 +744,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `pydantic-ai-gateway` | `gateway-us.pydantic.dev`, `gateway-eu.pydantic.dev` | `bearer` | `/proxy/**` | none |
 | `refuseless` | `api.refuseless.com` | `bearer` | `/v1/**` | `/v1/top-ups/**` |
 | `orcarouter` | `api.orcarouter.ai` | `bearer` | `/v1/**`, `/v1beta/**` | none |
+| `meta` | `api.meta.ai` | `bearer` | `POST` `/v1/responses`, `/v1/chat/completions`; `GET` `/v1/models`, `/muse-code/models` | `/muse-code/key/**` |
 | `logfire` | `logfire-us.pydantic.dev`, `logfire-eu.pydantic.dev` | `header` `Authorization` | `POST` `/v1/traces`, `/v1/metrics`, `/v1/logs`; `GET` `/v1/info` | none |
 | `logfire-read` | `logfire-us.pydantic.dev`, `logfire-eu.pydantic.dev` | `header` `Authorization` | `POST` `/v2/query`; `GET` `/v1/read-token-info`, `/v1/schemas` | none |
 | `tavily` | `api.tavily.com` | `bearer` | `/**` | `/org-usage/**`, `/logs/**` |
@@ -687,17 +754,32 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `google-workspace` | `gmail.googleapis.com` | `google_oauth` | `/gmail/v1/**`, `/upload/gmail/v1/**` | none |
 | | `www.googleapis.com` | `google_oauth` | `/drive/v3/**`, `/upload/drive/v3/**`, `/resumable/upload/drive/v3/**`, `/calendar/v3/**` | none |
 | | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
+| `google-search-console` | `searchconsole.googleapis.com` | `google_oauth` | `GET` `/webmasters/v3/sites/**`; `POST` `/webmasters/v3/sites/*/searchAnalytics/query`, `/v1/urlInspection/index:inspect`; ask on `PUT` `DELETE` `/webmasters/v3/sites/*`, `/webmasters/v3/sites/*/sitemaps/*` | none |
+| | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
 | `cloudflare` | `api.cloudflare.com` | `bearer` | `/client/v4/**` | `/client/v4/` + `POST` `user/tokens`, `accounts/*/tokens`; `PUT` `user/tokens/*`, `accounts/*/tokens/*`, `user/tokens/*/value`, `accounts/*/tokens/*/value`; `PUT` `DELETE` `memberships/*`; `PATCH` `user`; `POST` `accounts/*/oauth_clients`, `accounts/*/oauth_clients/*/rotate_secret`, `accounts/*/stream/keys`, `accounts/*/artifacts/namespaces/*/tokens`, `accounts/*/magic/ipsec_tunnels/psk`, `accounts/*/magic/ipsec_tunnels/*/psk_generate`, `accounts/*/mnm/vpc-flows/token`, `zones/*/client_certificates`; `POST` `PUT` `PATCH` `accounts/*/members/**`, `accounts/*/access/service_tokens/**`, `zones/*/access/service_tokens/**`; `POST` `PUT` `PATCH` `DELETE` `accounts/*/roles/**`, `accounts/*/iam/**`, `user/invites/**`, `organizations/**`, `accounts/*/billing/**`, `accounts/*/subscriptions/**`, `user/billing/**`, `accounts/*/ai-gateway/billing/topup/config`; `accounts/*/client-secret`, `accounts/*/ai-gateway/billing/topup`; `POST` `accounts/*/pay-invoice`, `accounts/*/bulk/subscriptions`; `POST` `PUT` `DELETE` `zones/*/subscription`, `zones/*/subscriptions`, `user/subscriptions`, `user/subscriptions/*`; `DELETE` `accounts/*/ai-gateway/billing/spending-limit`; `accounts/*/r2/temp-access-credentials`, `accounts/*/cfd_tunnel/*/token`, `accounts/*/cfd_tunnel/*/management`, `accounts/*/warp_connector/*/token`, `accounts/*/images/v1/keys/**`, `accounts/*/devices/override_codes`, `accounts/*/devices/*/override_codes`, `accounts/*/devices/registrations/*/override_codes`, `zones/*/logpush/edge/jobs`; `GET` `POST` `PUT` `PATCH` `accounts/*/builds/workers/*/deploy_hooks/**` |
+| `cloudflare-r2` | `{a}.r2.cloudflarestorage.com`, `{a}.eu.r2.cloudflarestorage.com`, `{a}.fedramp.r2.cloudflarestorage.com` | `sigv4` | `/**` | none: the gate takes five upload requests and refuses the rest |
 | `hetzner-cloud` | `api.hetzner.cloud` | `bearer` | `/v1/**` | `/v1/servers/*/actions/` + `reset_password`, `request_console`, `enable_rescue`, `rebuild`, `create_image`, `enable_backup` |
 | `tailscale` | `api.tailscale.com` | `bearer` | `/api/v2/**` | `/api/v2/` + `DELETE` `device/*`, `tailnet/*`; `POST` `tailnet/*/keys`, `tailnet/*/acl`, `users/**`, `tailnet/*/posture/integrations`; `PUT` `DELETE` `tailnet/*/keys/*`; `PATCH` `tailnet/*/settings`; `PATCH` `DELETE` `posture/integrations/*`; `device/*/expire`, `device/*/authorized`, `device/*/tags`, `device/*/key`, `device/*/attributes/*`, `tailnet/*/device-attributes`, `oauth/**`, `tailnet/*/user-invites`, `user-invites/**`, `device/*/device-invites`, `device-invites/**`, `tailnet/*/oauth-apps/**`, `organizations/**`, `tailnet/*/contacts/*/**`, `tailnet/*/webhooks`, `webhooks/**`, `tailnet/*/logging/*/stream`, `tailnet/*/aws-external-id/**` |
 | `railway` | `backboard.railway.com` | `bearer` | `POST` `/graphql/v2`, `/project/*/environment/*/up` | none |
 | `railway-project` | `backboard.railway.com` | `header` `project-access-token` | `POST` `/graphql/v2`, `/project/*/environment/*/up` | none |
 | `fly` | `api.fly.io`, `api.machines.dev`, `registry.fly.io`, `fly.io` | `flyv1`; `basic` `x` on `registry.fly.io` | `POST` `api.fly.io/graphql`; `api.fly.io/api/v1/**`, `api.machines.dev/v1/**`, `registry.fly.io/v2/**`; `GET` `fly.io/api/v1/organizations/*/billing`, `fly.io/api/v1/organizations/*/billing/usage`, `fly.io/api/v1/organizations/*/billing/spend_alert` | `api.fly.io/api/v1/` + `sessions/**`, `cli_sessions/**`, `postgres/*/users/*/rotate_password`, `postgresv2/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials`, `postgresv2/*/users/*/credentials`; `api.machines.dev/v1/` + `apps/*/deploy_token`, `tokens/oidc`, `tokens/kms`, `postgres/*/users/*/rotate_password`; `GET` `postgres/*/users/*/credentials` |
 | `slack`, `slack-user` | `slack.com`, `files.slack.com` | `bearer` | `slack.com/api/*`; `GET` `files.slack.com/files-pri/**` | `slack.com/api/` + `admin`, `oauth`, `openid`, `tooling`, `apps.manifest`, `apps.auth`, `apps.connections`, `rtm`, each with every method below it, such as `admin.users.list` |
+| `ss-broker` | the one host the person names (`{h}`) | `bearer` | `/v1/admin/` + `GET` `machines`, `machines/*`, `audit`, `directory`, `pending-devices`, `pending-devices/*`; `POST` `enroll`, `revoke`, `directory`; `DELETE` `pending-devices/*` | none |
 | `vultr` | `api.vultr.com` | `bearer` | `/v2/**` | `/v2/` + `users/**`, `apikeys/**`, `organizations/**`, `invitation/**`, `groups/**`, `roles/**`, `policies/**`, `role-trusts/**`, `assumed-roles/**`, `oidc/**`, `subaccounts/**`, `object-storage/*/regenerate-keys`, `registry/*/docker-credentials`, `registry/*/robots`, `registry/*/robot/**`, `kubernetes/clusters/*/config`, `databases/*/users/**`, `inference/**`, `vpns/*/endpoints/**`, `bare-metals/*/vnc`, `instances/*/reinstall`, `bare-metals/*/reinstall` |
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
-| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
+| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; each write the gate `polar` classifies, by name, such as `POST` `/v1/products`, `/v1/refunds`, `PATCH` `/v1/subscriptions/*` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`; `POST` `PUT` `PATCH` `DELETE` `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`, `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
+| `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
+| `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
+| `planetscale` | `api.planetscale.com` | `header` `Authorization` | `GET` `/v1/organizations/**`, `GET` `/v1/user`; ask rules cover branch and backup deletes | `POST` `/v1/organizations/*/databases/*/branches/*/passwords/**`, `/v1/organizations/*/databases/*/branches/*/roles/**`; `/v1/organizations/*/service-tokens/**`, `/v1/organizations/*/oauth-applications/**`, `/v1/oauth/**`; `POST` `PUT` `PATCH` `DELETE` `/v1/organizations/*/members/**`, `/v1/organizations/*/invitations/**`, `/v1/organizations/*/teams/**`, `/v1/organizations/*/databases/*/webhooks/**`; `DELETE` `/v1/organizations/*/databases/*` |
+| `scrapecreators` | `api.scrapecreators.com` | `header` `x-api-key` | `GET` `POST` `/**` | none |
+| `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
+| `fishaudio` | `api.fish.audio` | `bearer` | `GET` `POST` `PATCH` `DELETE` `/v1/agent/**`, `/model/**`; `POST` `/v1/tts/**`, `/v1/asr`, `/v1/audio/**`, `/v1/voice-design`; `GET` `/apikey/self` | `/v1/auth/tokens/**`, `/v1/api-keys/**`, `/wallet/**`, `/v1/audit-logs/**` |
+| `scaleway` | `api.scaleway.com` | `header` `X-Auth-Token` | `GET` `/**`; ask on `POST` `PUT` `PATCH` `DELETE` `/**` | `POST` `PUT` `PATCH` `DELETE` `/iam/*/` + `api-keys/**`, `jwts/**`, `policies/**`, `rules/**`, `groups/**`, `users/**`, `ssh-keys/**`; `/secret-manager/**`, `/k8s/*/regions/*/clusters/*/kubeconfig` |
+| `npm` | `registry.npmjs.org` | `bearer` | `GET` `/**`; `POST` `/-/npm/v1/security/advisories/bulk`, `/-/npm/v1/security/audits/quick`, `/-/stage/package/*`, `/-/stage/package/*/*`; ask, with a package as one segment or two, on `PUT` a package (publish, deprecate), `PUT` `DELETE` its `-rev/*` and `DELETE` its tarball's `-rev/*` (unpublish, maintainers), and under `/-/package/*/` on `PUT` `DELETE` `dist-tags/*`, `POST` `access`, `POST` `trust`, `DELETE` `trust/*` and writes to `collaborators/**` | `/-/npm/v1/tokens/**`, `/-/npm/v1/oidc/**`, `/-/org/**`, `/-/team/**`, `/-/user/**`; `POST` `PUT` `PATCH` `DELETE` `/-/npm/v1/user/**`; `POST` `PUT` `/-/v1/login` |
+| `pypi` | `upload.pypi.org` | `basic` `__token__` | ask on `POST` `/legacy` | none |
+| `testpypi` | `test.pypi.org` | `basic` `__token__` | `POST` `/legacy` | `/_/oidc/**` |
+| `crates-io` | `crates.io` | `header` `Authorization` | `/api/v1/` + `GET` `crates/**`, `users/**`, `summary`; ask on `PUT` `crates/new`, `DELETE` `crates/*/*/yank`, `PUT` `crates/*/*/unyank` | `/api/v1/` + `PUT` `DELETE` `crates/*/owners`; `me/tokens/**`, `trusted_publishing/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -746,7 +828,8 @@ allowed paths. The LLM
 presets have no gate (D144, D156, C4). Of the service presets
 `cloudflare` has one, the gate `cloudflare`, so its deny rules are the floor:
 the routes the gate locks or denies, while it decides reads and removals
-(C355, `docs/design/cloudflare.md` §7.2). Both Railway presets carry the gate
+(C355, `docs/design/cloudflare.md` §7.2). `cloudflare-r2` carries the same
+gate (§7.8 there). Both Railway presets carry the gate
 `railway`, and their floor is their two allow rules: Railway's GraphQL API
 carries reads, secret reads, deploys and credential mints on one path, so no
 deny rule tells them apart, and the gate decides inside both, while the
@@ -771,14 +854,18 @@ placeholder, `xoxb-scro-…` or `xoxp-scro-…`, tells which preset it is of
 (`presets.Of`), and a credential stores only a token of that kind, of an app
 with token rotation off (`slack.CheckToken`). `www.slack.com`,
 `api.slack.com`, a workspace's own host and `hooks.slack.com` are in neither
-preset.
+preset. The preset `ss-broker` carries the gate `ssbroker`
+(C-session-syncer-broker). Each broker runs on a host of its own, so the
+person names that host when they store the key, and the gate of the credential,
+not its host, tells that a request needs the gate. A credential with this gate
+names one host, covers only `/v1/admin/` and sends a bearer token
+(`checkSSBroker`).
 
-Polar's two presets have no gate (C-polar-preset). `polar` names each write
-that changes or removes something with an ask rule, which the generic gate
-holds; a route that no allow, ask or deny rule names is refused. It denies a
-refund and a subscription change, since their bodies alone say how much money
-moves and the generic gate shows no body. `polar-sandbox` has no ask or deny
-rule.
+The preset `polar` carries the gate `polar` (C-polar-gate), which reads each
+write's body and looks up the order, subscription or customer it changes. The
+preset names each write the gate classifies; a route that no allow or deny
+rule names is refused. `polar-sandbox` has no gate and no ask or deny rule
+(C-polar-preset).
 
 Clients that do not go through the proxy process (D165, D166): `xai_sdk`, which
 pydantic-ai's `XaiProvider` uses, speaks gRPC over HTTP/2 and ignores an
@@ -867,6 +954,11 @@ preset `aws` for every host of the sigv4 host table. S3 path style comes from
 `scro setup aws` on the machine, not a setup line (`docs/deploy.md`,
 "Running the preset `aws`").
 
+The preset `cloudflare-r2` (`internal/presets/cloudflarer2.go`) holds host
+templates too: `{a}`, a Cloudflare account ID, in its three S3 hosts. Its setup
+lines are `AWS_CA_BUNDLE="$SSL_CERT_FILE"`,
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `R2_ACCOUNT_ID={a}`.
+
 The Hugging Face hub is read-only (D137, D157). A download of a Xet or LFS file
 answers `302` to a URL signed for that file on a CDN host; the client follows
 it through a blind tunnel. `huggingface_hub` with `hf_xet` first asks for a Xet
@@ -894,21 +986,31 @@ SDK) and `CO_API_KEY` (pydantic-ai), `openrouter` `OPENROUTER_API_KEY`,
 `ZAI_CODING_PLAN_API_KEY` (Goose), `minimax` `MINIMAX_API_KEY`, `typesafe`
 `TYPESAFE_API_KEY`,
 `pydantic-ai-gateway` `PYDANTIC_AI_GATEWAY_API_KEY`, `refuseless`
-`REFUSELESS_API_KEY`, `orcarouter` `ORCAROUTER_API_KEY`, `logfire`
+`REFUSELESS_API_KEY`, `orcarouter` `ORCAROUTER_API_KEY`, `meta` `META_API_KEY`,
+`google-search-console` `GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN`, `fishaudio` `FISH_API_KEY`,
+`scaleway` `SCW_SECRET_KEY`, `logfire`
 `LOGFIRE_TOKEN`, `logfire-read` `LOGFIRE_READ_TOKEN` (logfire-mcp), `tavily`
 `TAVILY_API_KEY`, `tinify` `TINIFY_KEY` (its README; the SDK reads none),
 `pinecone` `PINECONE_API_KEY`, `elevenlabs` `ELEVENLABS_API_KEY`,
 `cloudflare` `CF_API_TOKEN` and `CLOUDFLARE_API_TOKEN` (wrangler),
+`cloudflare-r2` `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, apart from the
+AWS CLI's names so that an AWS credential keeps those,
 `hetzner-cloud` `HCLOUD_TOKEN` (hcloud), `tailscale` `TS_API_KEY`,
 `azure` `AZURE_CLIENT_SECRET` (azure-identity; `scro setup azure` logs `az`
 in with it), `railway` `RAILWAY_API_TOKEN` and `railway-project` `RAILWAY_TOKEN` (the
 Railway CLI), `fly` `FLY_ACCESS_TOKEN` and `FLY_API_TOKEN` (flyctl), `slack`
-`SLACK_BOT_TOKEN` (Bolt), `slack-user` `SLACK_USER_TOKEN`, `vultr`
+`SLACK_BOT_TOKEN` (Bolt), `slack-user` `SLACK_USER_TOKEN`, `ss-broker`
+`SS_BROKER_ADMIN_TOKEN`, `vultr`
 `VULTR_API_KEY` (vultr-cli and terraform-provider-vultr), `e2b` `E2B_API_KEY`
-(E2B CLI and JS/Python SDKs). A preset may also carry `placeholder`, the value its
+(E2B CLI and JS/Python SDKs), `npm` `NODE_AUTH_TOKEN` (`actions/setup-node`),
+`NPM_CONFIG_TOKEN` (`bun publish`) and `NPM_TOKEN` (npm's docs), each of which
+npm and pnpm read only through a line in `.npmrc`, `pypi` and `testpypi`
+`TWINE_PASSWORD` (twine) and `UV_PUBLISH_TOKEN` (uv), and `crates-io`
+`CARGO_REGISTRY_TOKEN` (Cargo). A preset may also carry `placeholder`, the value its
 placeholder names get, and `setup`, its own setup lines (D163): GitHub's
 `setup` is the three git lines; Hugging Face's is `HF_HUB_DISABLE_XET=1` and
-its placeholder `hf_scro`; `claude-code`'s placeholder is
+its placeholder `hf_scro`; `pypi`'s and `testpypi`'s are
+`TWINE_USERNAME=__token__`; `claude-code`'s placeholder is
 `sk-ant-oat01-scro`, in the setup token's shape; `e2b`'s placeholder is
 `e2b_scro`, preserving the `e2b_` prefix; `slack`'s is `xoxb-scro` and
 `slack-user`'s `xoxp-scro`, each in its token's shape; both Railway presets' are `RAILWAY_NO_TELEMETRY=1`,
@@ -943,6 +1045,21 @@ machine.
   is not an interface address, so the person names it. `serve` warns at start
   when `SCRO_PROXY_SELF_ADDRS` is empty. The vault origin host is not resolved: behind
   a CDN its addresses are the CDN's, not the VM's.
+- Each machine token has a per-caller rate limit on blind-tunnel `CONNECT`
+  attempts (`DefaultTunnelRatePerMin` = 120/min sustained, `DefaultTunnelBurst`
+  = 40 burst, enforced while the vault is locked too) that returns
+  `429 Too Many Requests` with `Retry-After` before any DNS lookup
+  (C-blind-tunnel-connect-limit). Persistent machine tokens and their forwarder
+  sessions and subsessions key on token ID (`tok:<token_id>`); ephemeral tokens
+  minted via JWT exchange key on verified `InstanceID` (`eph:<instance_id>`,
+  falling back to `eph-trust:<trust_id>` or `tok:<token_id>`), so re-exchanging
+  a JWT does not reset the budget. Wildcard unnamed Azure Key Vault hosts
+  (`*.vault.azure.net` not named by any credential the token may use) and
+  pending MCP OAuth enrollment hosts share this budget; named credentialed
+  hosts, the agent host, and `pg.scro.agent` do not. Any pre-dial blind-tunnel
+  host check (`Config.CheckTunnelHost`) also runs before TLS termination or DNS
+  resolution on blind tunnels and unnamed Azure Key Vault hosts, so refused
+  hostnames emit zero DNS queries.
 
 ## Vault
 
@@ -1043,7 +1160,7 @@ uninitialized ──setup──▶ locked ──unlock(duration)──▶ unlock
   what an agent can do with the stored credentials: `token.mint`,
   `token.renew`, `token.replace`, `token.set_credentials` that adds a
   credential, `credential.set_tokens` that gives one, `token.set_cidrs`,
-  `credential.put`, `credential.put_many`, `credential.add`,
+  `credential.put`, `credential.put_many`, `credential.add`, `credential.add_many`,
   `credential.replace`, `credential.set_rules`, `jwt_trust.put`,
   `jwt_trust.remove` (C275) and `block.lift`. These get `403 approves_only` once its
   assertion verifies, and the vault page offers only the passkeys that unlock
@@ -1226,7 +1343,8 @@ A key made on a computer reaches the vault sealed to a seal key
 credential offers and credential requests in memory only.
 
 ```
-— ──send──▶ waiting ──credential.add / credential.replace──▶ stored
+— ──send──▶ waiting ──credential.add / add_many / replace──▶ stored
+               │ └──reject (a batch offer)──▶ rejected
                │                          │
                └── 10 min after send, lock, restart ──▶ closed
 ```
@@ -1247,22 +1365,27 @@ credential offers and credential requests in memory only.
   sorted and unique, and `SCRO_PROXY_VAULT_ORIGIN` when set, for
   `scro key add --for` to check against and build mint requests, and
   `scro key add --wizard` to list, C543, C564);
-  `POST /v1/credential-releases {credentials}` drops named credential ids or
-  preset names from the asking token while unlocked (`409 vault_locked` while
-  locked, `400 unknown_credential` on an unknown name), appends
-  `token.release_credentials`, and records each release in memory for 1 h so
-  a later refusal names it; `POST /v1/credential-offers`,
+  `POST /v1/credential-releases`, which older CLIs call, answers
+  `409 approval_required` and changes nothing (C-key-release-approval);
+  `POST /v1/credential-offers`,
   `POST /v1/credential-offers/check` and
   `POST /v1/credential-offers/result`.
   `POST /v1/credential-requests` takes `{preset, secret_page?, env?}` for a
-  preset key, `{credential, env}` for a names request, or
-  `{credentials, release?}` for a credential change request naming stored
-  credential ids to add and/or remove (`403 action_off` when
-  `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `400` on release-only — use
-  `POST /v1/credential-releases`). One open change request per token: an
+  preset key, `{credential, env}` for a names request, `{credential, rules}`
+  for a rules request (`scro key rules propose`),
+  `{custom, env}` for a key of a service with no preset (`scro key request
+  custom`), `{delete, reason}` for a delete request (`scro key delete`), or
+  `{credentials?, release?}` for a credential change request naming stored
+  credential ids to add, to remove or both (`403 action_off` when
+  `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `409 not_used` when the token uses
+  none of the names to release). A signed release stays in memory for 1 h so
+  a later refusal names it. One open change request per token: an
   identical ask returns the existing id, a different one replaces it. Its
   `/result` returns `state: "decided"` with `credentials`, `matched`, and
-  `agent_id` once applied. With `env`, a preset request asks under those
+  `agent_id` once applied. A person rejects a change, custom or delete request
+  with `DELETE /v1/credential-requests/{id}` on the vault listener, which takes
+  a reader and no assertion; the result then carries `rejected`, with
+  the state `decided` for a change request and `rejected` for the others. With `env`, a preset request asks under those
   placeholder names in place of the preset's,
   which a token that has a key of the preset may ask too: answered once
   the token uses a credential of the preset whose names hold them, `409
@@ -1273,16 +1396,26 @@ credential offers and credential requests in memory only.
   names of a credential the token uses: `404 unknown_credential` for one it
   does not use, `409 has_names` when it has them, `409 name_taken` as above;
   one open per token and credential, the latest ask naming the names;
-  answered once the credential has exactly them. Every ask answers
-  `{request_id, expires_at, url, title}`, `url` the vault page's `#request=`
-  link, which opens Edit placeholders with the asked names for a names request, and
-  `title` the preset's title, which `scro key request` prints, empty for a
-  names request.
+  answered once the credential has exactly them. A rules request,
+  `{credential, rules}` (`rules` holding optional `replace`, `allow`, `ask`,
+  `deny`, `remove_allow`, `remove_ask`, `remove_deny`, and for `custom`
+  credentials `hosts` and `inject`), asks for new route rules on a credential
+  the token uses: `404 unknown_credential` for one it does not use, `409
+  has_rules` when its rules already match, and `400 bad_request` when
+  validation or `CheckSetRules` refuses it; one open per token and credential,
+  the latest ask replacing its proposal; its `/result` returns `state:
+  "answered"` with `credential_id` and `matched` once `credential.set_rules`
+  commits or the credential's rules match while the token uses it. Every ask
+  answers `{request_id, expires_at, url, title}`, `url` the vault page's
+  `#request=` link (opening Edit placeholders for a names request and Edit
+  rules prefilled with the proposed diff and widening warnings for a rules
+  request), and `title` the preset's title, which `scro key request` prints,
+  empty for a names, rules, change or delete request.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,
-  which needs one, `gcp`, its Vertex AI locations, and `azure`, its Key Vault
-  names, allow rules on the preset's hosts and the preset's deny
+  which needs one, `gcp`, its Google Cloud locations, `azure`, its Key Vault
+  names, and `ss-broker`, its one admin host, allow rules on the preset's hosts and the preset's deny
   rules it proposes to drop (`scro key add --allow` and `--drop-deny`), and
   the sealed key. A replace offer (`scro key replace <credential id>`)
   instead carries `{offer_id, preset, replaces,
@@ -1292,7 +1425,7 @@ credential offers and credential requests in memory only.
   `certificate`, and both ids are lowercase GUIDs, none a secret. The vault
   page shows them, and the tap stores the key only if it is that service
   principal's. A Custom offer (preset `custom`, C297) names no preset:
-  it carries `hosts`, `deny`, `inject` and `env` too, each absent when
+  it carries `hosts`, `deny`, `inject`, `env` and `fields` too, each absent when
   empty, and `admin.CheckCustomOffer` checks them by the credential form's
   rules (`400 bad_request`, "this custom key is refused: …"); `check` takes
   the same members without the key and answers `200 {}`, so `scro key add
@@ -1308,27 +1441,49 @@ credential offers and credential requests in memory only.
   points the person to `scro key replace <id>` before reading a key. A `check`
   carrying `{replace}` verifies that the credential id is stored (`404
   not_found` otherwise) and answers `200 {id, preset, label, secret_kind}`
-  (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
+  (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, `r2`, or `secret`). The box records the sender's machine name, token id and label
   and agent addr, and answers `201 {offer_id, code, for, expires_at,
   answers}`. At most 8 wait (`409 offers_full`); an id sent before → `409
-  offer_exists`. `result`, by the sending token only, answers `{state,
+  offer_exists`. A batch offer (`scro key add-batch`, C-batch-key-add) is
+  `POST /v1/credential-offers/batch` with `{offer_id, values, credentials}`:
+  `values` is 1 to 32 sealed keys, each `{enc, ciphertext}`; `credentials` is
+  2 to 32 entries, each `value`, the index of the key it stores, and the
+  members of a credential offer but the sealed key. Values are numbered by
+  first use, and entries that share one have the same kind of key: `aws`
+  shares only with `aws`, and `fly` only with `fly`. It takes a body of at
+  most 640 KiB, no `gcp`, `google-workspace`, `google-search-console`, `azure` or `mcp`
+  entry (`400 bad_request`, naming the entry), and answers `201 {offer_id,
+  code, expires_at}`. `POST /v1/credential-offers/batch/check` takes
+  `{credentials}` alone, at most 128 KiB, and answers `200 {}`, so the CLI refuses before it
+  reads a key. A batch answers no credential request. Its `result` adds
+  `credentials`, `[{credential_id, agents, env}]` in the entries' order once
+  stored, and its `state` may be `rejected`. `result`, by the sending token only, answers `{state,
   credential_id, agents, env}`; a closed or unknown offer → `404`.
 - The vault listener serves `GET /v1/credential-offers` (the waiting ones,
   to a browser with a read cookie, C302)
   and `GET /v1/credential-offers/{offer_id}` with a read cookie: everything but
   the sealed bytes, plus
-  `sealed_sha256` and the key's length. `seal_key` is in `GET /v1/status`
+  `sealed_sha256` and the key's length; a batch offer has `batch`, its entries
+  as such offers, each with its `value`. `DELETE
+  /v1/credential-offers/{offer_id}` with a read cookie rejects a batch offer
+  that waits and wipes its sealed bytes (`404` for another offer). `seal_key` is in `GET /v1/status`
   while unlocked. `POST /v1/check-key` (with a read cookie, while unlocked)
   opens a waiting offer (filling `env` from the stored credential for a replace
   offer) or a key the vault page sealed to a seal key, runs
   the preset's read-only service check (`internal/keycheck`, never following
   redirects and never logging the secret or response body), and returns `ok`,
-  `failed` or `not_checked` before the store tap.
+  `failed` or `not_checked` before the store tap; for a single-account
+  Cloudflare key, it also reads the account's active Cloudflare policy state
+  from the gate (`docs/seam.md`, "Cloudflare store-choice policy read") when
+  available. For a batch offer it checks every entry and answers `{entries}`,
+  one result per entry; the box keeps each, and `credential.add_many` reads
+  them.
 - `credential.add` (`docs/formats.md`) stores the credential and adds it to
   the tokens it names with one commit and one audit record; `credential.replace`
   rotates a stored credential's secret in place, keeping its id, rules,
   placeholder names, tokens and policies; either one naming an offer moves the
-  offer to `stored` with its result.
+  offer to `stored` with its result. `credential.add_many` stores a batch
+  offer's credentials with one commit and one audit record, or none of them.
 - Every offer closes at a lock and at an unlock, since it lives in the window
   it was sent in, and at a restart. A closed offer's sealed bytes are wiped.
   Without an agent host, the reads and an action naming an offer → `404
@@ -1423,12 +1578,14 @@ credential offers and credential requests in memory only.
 - The lock icon on a machine's and a cloud job's card blocks it for an hour,
   or lifts its block (see "Blocks"). A block of a whole machine starts after
   one confirm, and a lift goes straight to the passkey; for a cloud job with
-  connected or blocked runs, `openBlockDialog` asks which. While a
+  connected, recently signed-in, blocked, or linked runs, `openBlockDialog`
+  asks which and preselects a linked run. While a
   block is in force the icon is filled, in the warning color, and the card
   shows a badge, such as "Blocked 58 min". On a phone that badge takes the
   place of the text before it, so the card keeps its height. The page reads
   the blocks with its lists and every 15 s.
-- `#machine=<machine name>[&return=<return path>]`, the gate app's link,
+- `#machine=<machine name>[&instance=<instance id>][&return=<return path>]`,
+  the gate app's link,
   opens the machine's or the cloud job's card, marked, with the focus on its
   lock icon. It blocks nothing by itself. The notice after a block or a lift
   links back to the return path.
@@ -1456,14 +1613,22 @@ credential offers and credential requests in memory only.
   says that an Edit secret puts it in the group. The rule
   editor holds one rule per line as the tap dialog shows it
   (`GET POST api.example.com/v1/**`) and one injection per line
-  (`api.anthropic.com header x-api-key`). The credential carries the preset's
-  gate: `github` for the GitHub preset, `aws` for the preset `aws`, none for
-  the others (C4, D144). A preset with `host_params` adds its fields: for
+  (`api.anthropic.com header x-api-key`). For Custom, a Fields box takes one
+  credential field per line, `app_key secret env=EXAMPLE_APP_KEY` or
+  `client_id identifier VALUE`, and the form then shows one secret input per
+  secret field and takes one placement per injection line
+  (`api.example.com header X-App-Key <- app_key`, `basic user:password`,
+  `query key <- app_key`). A query placement needs the second confirmation.
+  The credential carries the preset's
+  gate: `github` for the GitHub preset, the one its preset names, or none
+  (C4, D144). A preset with `host_params` adds its fields: for
   `aws`, the regions, the services and optional bucket names, which fill the
   rule editor, and the access key ID and secret access key in place of the
   secret, joined with `:` before sealing; an `ASIA` key ID is refused next to
   its field before any tap. For `azure`: the service principal's JSON in place
-  of the secret, and optional Key Vault names.
+  of the secret, and optional Key Vault names. For `ss-broker`: the broker's
+  one admin host. For `cloudflare-r2`: the account ID, which fills its three
+  hosts, and the access key ID and secret access key.
 - A preset's `secret_page`, an `https` URL, is linked under the secret field in
   a new tab with `noopener noreferrer`. The GitHub preset's opens GitHub's new
   fine-grained token page with the name, the description and write on
@@ -1621,26 +1786,26 @@ credential offers and credential requests in memory only.
   `~/.config/scro/ca.pem`; a heredoc that writes the setup lines to the
   token's env file under `umask 077`, so mode `0600`: `~/.config/scro/env`,
   or `~/.config/scro/env.<machine name>` when that has another agent's
-  `HTTPS_PROXY` line (`pickEnvFile`, C426); then, by the
-  variant picked under "Where scro applies" (C137), either a `printf` of how
+  `HTTPS_PROXY` line (`pickEnvFile`, C426); then, by
+  variant (C137), either a `printf` of how
   to load the env file in one shell, start one agent or an MCP server with it
   through `scro run` (C151), or start one agent without the CLI (**Env file
   only**, the default), or the line `. "$HOME/.config/scro/env"` added once to
   `~/.$(basename "$SHELL")rc` and that line, so the shell that runs it has the
   lines too (**Every shell**); for `env.<machine name>` both variants print the
   hints with `scro run --agent`. The page writes the
-  CA only when the PEM holds nothing but certificates. Above **Copy setup
-  line**, the page shows the command to run on the machine
-  (`scro setup env --connect` for **Env file only**,
-  `scro setup env --connect --every-shell` for **Every shell**, or
-  `sudo scro setup forwarder --user NAME` from an admin terminal for **Token
-  forwarder**, which keeps the machine token under its own OS user and
-  hides "Without the scro CLI"). **Copy setup line** copies the setup line,
+  CA only when the PEM holds nothing but certificates. The page shows one setup line, the same
+  for every way to set the machine up (C-one-setup-line). Above **Copy setup
+  line** it names the default command, `sudo scro setup forwarder --user NAME`
+  from an admin terminal, which keeps the machine token under its own OS user.
+  Under "Other ways to set it up" it folds `scro setup env --connect` (**Env
+  file only**) and `scro setup env --connect --every-shell` (**Every shell**),
+  each with its hint and, under "Without the scro CLI", its setup command with
+  its line count and copy icon. **Copy setup line** copies
   `https://AGENT:TOKEN@HOST:PORT ca-sha256=HEX`, the SHA-256 of the CA's DER (C497),
-  to paste at that command's hidden prompt, and waits for the CA read; if the
-  read fails, it copies the setup command and a line before it offers the
-  download. The line folds under "Show the setup line", and the setup command
-  under it, "Without the scro CLI", with its line count and copy icon. "Copied" shows inside the
+  to paste at the command's hidden prompt, and waits for the verified CA read;
+  if the read fails, the page withholds the line and the commands and offers a
+  retry. The line folds under "Show the setup line". "Copied" shows inside the
   button, which keeps its width; on a touch screen an info hint beside it
   says the copy reaches a Mac only with Handoff on, which the page cannot
   check (C261).
@@ -1681,20 +1846,26 @@ credential offers and credential requests in memory only.
   plus the proxy CA. Each load uses `mktemp` in the bundle's directory and
   renames the completed file into place with mode 0644 (C-atomic-ca-bundle).
   A failed write leaves the existing bundle in place. `GET /v1/setup-lines`
-  keeps the bundle line released CLIs accept. The updated CLI uses the atomic
-  form when loading an older env file, even offline, and saves it when a refresh
-  succeeds. The lines also set
-  `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
+  keeps the bundle line released CLIs accept and omits
+  `release-assets.githubusercontent.com` from `NO_PROXY` unless the client sends
+  `X-Scro-No-Proxy-Hosts: 1` (C-public-github-release-assets). The updated CLI
+  uses the atomic form when loading an older env file, even offline, sends
+  `X-Scro-No-Proxy-Hosts: 1`, and saves it when a refresh succeeds. The lines
+  also set `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
   `~/.config/scro/certs`, which curl checks the proxy listener against, with
   `GET /v1/status`'s `ca_hash` (C202); `REQUESTS_CA_BUNDLE`, which
   Python `requests` and botocore read; `NODE_EXTRA_CA_CERTS`; and
   `NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}"`, so Node's `fetch` and
   `https` module use `HTTPS_PROXY` unless a value is already set (C203),
   always; `NO_PROXY` and `no_proxy` from
-  `GET /v1/status`'s `no_proxy`, less a prefix that holds an IPv4 allow host
-  of one of the credentials, and `127.0.0.1` after `::1` while `127.0.0.0/8`
-  stays, since Node matches no prefix (`noProxyEntries` in
-  `assets/vault.js`); the `setup`
+  `GET /v1/status`'s `no_proxy` (`localhost`, `::1`, IPv4 prefixes, and
+  `release-assets.githubusercontent.com` unless any stored credential overlaps
+  it under curl's `NO_PROXY` suffix rules), less a prefix that holds an IPv4
+  host of one of the token's credentials, less
+  `release-assets.githubusercontent.com` when any host of one of the token's
+  credentials overlaps it, and `127.0.0.1` after `::1` while `127.0.0.0/8`
+  stays, since Node matches no prefix (`noProxyEntries` in `assets/vault.js`);
+  the `setup`
   lines of each preset that names the credential (`presetsNaming`: one of
   its allow hosts, and for a preset without a gate its injection there; GitHub's
   git lines, Hugging Face's `HF_HUB_DISABLE_XET=1`); then `export NAME=VALUE`
@@ -1846,7 +2017,9 @@ credential offers and credential requests in memory only.
 - Three links fill a form (C150, C179). `parseLinkFragment` in `assets/vault.js`
   reads the fragment, and the page replaces it in the address bar and the
   history with `history.replaceState` before any other code of the page
-  runs. `#setup=<code>`, which `scro-host setup-code --qr` draws, fills
+  runs. A link opened in a page already open, by a `hashchange`, is taken the
+  same way; the page reads the lists again before it acts on it, and waits for
+  a flow in progress, such as a passkey tap, to end. `#setup=<code>`, which `scro-host setup-code --qr` draws, fills
   **Setup code** while the vault needs setup. `#mint=<machine name>&cidr=<IPv4>/32&host=<proxy host>`,
   the mint request `scro token request` prints, opens the mint form once the
   vault is set up and unlocked, after the unlock while it is locked, with
@@ -1908,7 +2081,8 @@ credential offers and credential requests in memory only.
   fine pointer (D133).
 - Taps per flow: setup 2 (create, possession; 3 when the authenticator does not
   evaluate PRF at create), unlock 1, each gate ceremony 1, a new credential 1
-  (`credential.add`, its tokens with it), a credential offer 1, Edit secret 2 (read the vault key,
+  (`credential.add`, its tokens with it), a credential offer 1, a batch offer 1
+  for up to 32 credentials, Edit secret 2 (read the vault key,
   sign), `credential.put_many` 2 for up to 32 credentials (read the vault key
   and seal every secret, sign), `passkey.add` 4–5 for a passkey that unlocks
   (read the vault key, create, PRF if needed, possession, assertion) and 3 for
@@ -1987,8 +2161,8 @@ hand-offs and the checks; `make test-js` runs it against
   same-address warning of gate D222 from `agent_addr` and `viewer_addr`. The
   grant control shows the grant picked on the approval page, the offer's
   `chosen`, and no other width: the gate writes its lines for that grant
-  alone (gate C287). The time in the sentence is a `<select>` of its
-  durations, up to the offer's cap, with "another time…" to type one; the
+  alone (gate C287). The time in the sentence is a `<select>` of the
+  policy's durations, or the default ones, up to the choice's cap, with "another time…" to type one; the
   page adds the limit to the choice's scope and signs the RFC 8785 text.
   With none chosen the page approves once. Under the grant's sentence it
   lists, one line each, the gate's "Replaces" and "Stays denied" lines: the
@@ -2027,7 +2201,7 @@ hand-offs and the checks; `make test-js` runs it against
 `internal/admin` on the vault listener. JSON in and out; binary values are
 base64url without padding. Every response has `Cache-Control: no-store`.
 Request bodies are at most 64 KiB, or 512 KiB for a challenge or action
-request whose action is `credential.put_many`, and decoded strictly: unknown
+request whose action is `credential.put_many` or `credential.add_many`, and decoded strictly: unknown
 members and trailing data → `400`. Errors are `{"error": code, "message": text}`; the
 message never echoes request data. Every response, page, API and relay alike, carries
 `Content-Security-Policy` (`default-src 'self'`, no inline script or style,
@@ -2038,9 +2212,9 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1` and every IPv4 address the network guard refuses, as prefixes, which the setup lines put in `NO_PROXY`, C137) |
+| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
-| `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`) |
+| `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, fields, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`; `fields` is absent for a single secret, and a secret field has no `value`) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
 | `GET /v1/audit?limit=n&fetch=f&before=b` | — | read cookie; `{records: [...], next_before: idx \| null}`, up to `n` (default 100, at most 1000) matching records, oldest first; `fetch=exclude` counts every record but `fetch.get` and `fetch.call`, `fetch=only` only those, no `fetch` all records (D127); `before` is a non-negative 0-based line index (`0` returns `[]` and `next_before: null`), and `next_before` is the oldest returned record's 0-based index when an older matching record exists |
 | `GET /v1/ca.pem` | — | the proxy CA certificate, PEM |
@@ -2048,7 +2222,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 | `GET /`, `GET /assets/{name}` | — | the vault page (HTML, CSS, JavaScript modules), gzipped when the request takes gzip |
 | `POST /v1/challenges` | `{action}` | `{nonce, challenge, expires_at}` |
 | `POST /v1/actions` | `{action, nonce, …}` | `{ok: true}`; `ca.replace` returns `{ok: true, ca_hash, ca_curve, ca_sha256}`, `token.mint` returns `{token, id, agent_id, expires_at}`, `token.replace` the same and `revoked`, `token.renew` `{id, agent_id, expires_at}`, `token.set_credentials` `{id, agent_id, credentials}`, `token.set_label` `{id, agent_id, label}`, `token.set_alerts` `{id, agent_id, alerts_s}`, `credential.set_label` `{id, label}`, `token.set_cidrs` `{id, agent_id, source_cidrs}`, `intake.open` `{intake_id, code, expires_at}`, `jwt_trust.put` `{ok: true, jwt_trust}` |
-| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at}]`, the runs that hold a live ephemeral token, newest first |
+| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at, connected}]`, listing live runs and disconnected runs that signed in within `RecentRunWindow` (1 h, up to 64 per trust in memory), connected first and newest first |
 | `GET /v1/blocks` | — | read cookie; `{blocks: [{agent_id, instance_id, started_at, ends_at}]}`, those in force (`instance_id` is absent for a block of a whole machine or cloud job; see "Blocks") |
 | `POST /v1/blocks` | `{agent_id, instance_id?}` | read cookie; the block, started or started again for an hour; `404` when no machine token or cloud job has the machine name, `415` for a content type but `application/json` |
 | `POST /v1/jwt-trusts/check` | `{id, ...}` | `{ok, jwks_uri, key_count, control_status?, foreign_status?, error?}`: setup-time JWKS and optional control/foreign JWT check in an isolated verifier (read-cookie protected, requires unlocked vault) |
@@ -2070,6 +2244,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 | `credential.put` | `assertion`, `ciphertext` |
 | `credential.put_many` | `assertion`, `ciphertexts` (one per item, in the action's order) |
 | `credential.add`, `credential.replace` | `assertion`, `sealed`; with `offer`, `assertion` only |
+| `credential.add_many` | `assertion` |
 | `passkey.add` | `assertion`, `registration`, `possession`; with `offer`, `assertion` only |
 | every other kind | `assertion` |
 
@@ -2145,11 +2320,12 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   credentials holds is refused with `409 name_taken`, since the setup
   lines give the name only the first holder's placeholder: `token.mint`,
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
-  `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
+  `credential.add`, `credential.add_many`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials for GitHub or AWS may
-  share a name. Cloudflare, Google, Google Workspace, Azure, Railway, Fly.io
-  and Slack require a name for each holder
-  (C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
+  share a name. Every other gate and ungated credential requires a distinct
+  placeholder name for each holder on one machine token
+  (`docs/design/credential-selection.md`) (C-placeholder-selection-default,
+  C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
   two credentials shared before this stays until a change touches one of
   them.
   `credential.set_folder` (`ids`, `folder`) moves stored credentials into a
@@ -2164,7 +2340,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   that lists it, each with its record MAC sealed again (C463); a token from
   before C463 may still list it, and the page marks it deleted there. The proxy process checks only the id
   rule: the vault page assigns ids.
-- A credential stored by `credential.put`, `put_many`, `credential.add` or
+- A credential stored by `credential.put`, `put_many`, `credential.add`, `add_many` or
   `credential.replace` carries a key hint (C472), so the person can find the key on its
   provider's page. The proxy process sets it from the opened secret: the
   last 4 characters of a secret of at least 20 printable ASCII characters
@@ -2227,6 +2403,9 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   secret with the matching seal key, checks it as the intake checks a value and as an
   AWS key pair for `sigv4`, seals it under the vault key, and commits the
   credential and each token's list with its record MAC at once.
+- `credential.add_many` (`offer`, `credentials`) stores every credential of a
+  batch offer under `credential.add`'s checks, all or none ("Keys from a
+  machine", C-batch-key-add).
 - `credential.replace` (`id`, `sealed_sha256`, `offer`) rotates a stored
   credential's secret in place from a secret sealed to a seal key.
   It opens the sealed secret, checks its shape
@@ -2246,7 +2425,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   app's offer, its possession and the offer list work either way.
 - Status codes: `400` invalid request or content, `401` nonce, assertion,
   registration or possession fails, `403` wrong setup code or vault key,
-  `token.set_credentials`, `credential.set_tokens` or a `credential.add` with
+  `token.set_credentials`, `credential.set_tokens`, or a `credential.add` or `credential.add_many` with
   `tokens` turned off (`action_off`), a signer that approves
   only for an action that needs a passkey that unlocks (`approves_only`), or a
   passkey record MAC (`passkey_mac`) or the state (`state_mac`) does not verify,
@@ -2447,8 +2626,9 @@ together with the gate PM.
   and no other host takes one with the gate `aws`, else `403`. A `sigv4`
   injection off the table gets `403` too.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
-  (segment globs, comma-separated) as well as the allowlist. When the variable
-  is unset, `hetzner` defaults to `/v1/servers/*` and `route` defaults to
+  (path globs, comma-separated) as well as the allowlist. When the variable
+  is unset, `hetzner` defaults to `/v1/servers/*`, `polar` to
+  `polar.DefaultFetchPaths` and `route` defaults to
   `/api/v2/device/*,/v1/servers/*` and the Polar item paths in
   `route.DefaultFetchPaths`, and `azure` to `azure.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL
@@ -2587,7 +2767,7 @@ Authorization: Bearer {seam secret}
   body or `x_amz_target`, nor an S3 `GET`'s subresource, its query string:
   the audit record holds both.
 
-## Passkey read, vault state read, credential read, token expiry read, notice read, request record read, relay and the vault page's checks
+## Passkey read, vault state read, credential read, token expiry read, notice read, request record read, counter read, relay and the vault page's checks
 
 The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
 
@@ -2605,11 +2785,13 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   budget, writes no audit record, and logs only a refused read, since the
   gate process polls it every minute for lock alerts.
 - `GET /v1/credentials` on the fetch listener authenticates the same way and
-  serves the id, gate, credential group and display label of each stored
-  credential with a gate, only while unlocked (`503` otherwise), so the gate
-  process reads GitHub with the one GitHub credential when no id is
-  configured (C149). It spends no fetch budget, writes no audit record, and
-  logs only a refused read.
+  serves the id, gate, credential group, display label, and (for `aws`
+  credentials) permitted regional `sts_regions`, `stamp` and holding `agents`
+  of each stored credential with a gate, only while unlocked (`503` otherwise), so the gate process reads
+  GitHub with the one GitHub credential when no id is configured (C149) and
+  prefills AWS STS account-check regions, and the AWS gate checks a proposed
+  first account (C-aws-initial-map-proposal). It spends no fetch budget, writes no
+  audit record, and logs only a refused read.
 - `GET /v1/token-expiries` on the fetch listener authenticates the same way
   and serves the id, machine name, label, expiry and expiry alerts of each stored
   token with an alert, only while unlocked (`503` otherwise), for the gate's
@@ -2630,6 +2812,13 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   `docs/seam.md` §11). It spends no fetch budget, writes no audit record,
   and logs only a refused bearer, method or id, since the gate process reads
   it for every pending approval every 15 s.
+- `GET /v1/counters` on the fetch listener authenticates the same way and
+  serves telemetry's counts under closed names (`docs/seam.md`, "Counter
+  read"): the vault's inventory, `null` while locked, the vault audit log's
+  records in the range the gate asks for, and the counts since the start. It
+  spends no fetch budget, writes no audit record, and logs only a refused or
+  failed read. The gate process reads it once an hour, and only while
+  telemetry is on.
 - `POST /v1/relay/{name}` on the vault listener forwards a vault page call to
   `{SCRO_PROXY_GATE_URL}/v1/vault/{name}` through the gate transport (2 s
   idle timeout), with the seam secret, `X-Scro-Vault-Origin` and the
@@ -2750,8 +2939,9 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   `folder` by the folder rule; a non-empty `id` and a `label` by the label
   rule (both set_label kinds); a non-empty `id` and `source_cidrs`, at least
   one canonical prefix; a non-empty `id` and `alerts_s` by the alerts rule
-  (C179); a non-empty `id`, at least one allow rule, a deny list and at
-  least one injection, unchecked against the allowlist rules (C205). The
+  (C179); a non-empty `id`, an `allow` list and an optional `ask` list with
+  at least one allow or ask rule between them, a deny list and at least one
+  injection, unchecked against the allowlist rules (C205). The
   vault page shows it as "Credential rules changed · {id} · now {n}
   allow rules, {n} deny rules, {n} injections"; a non-empty `id` and `env` by
   the D150 rule, sorted and unique, where a name C204 refuses in an action

@@ -49,7 +49,7 @@ WHEEL_DISTRIBUTION = re.sub(r"[-_.]+", "_", PYPI).lower()
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?")
 GITHUB_ARCHIVE_MEMBERS = (COMMAND, "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES")
 README = string.Template((PACKAGING / "README.md").read_text()).substitute(NAMES)
-# npm's description and PyPI's Summary: scroDescription in site/pages.ts, after the package's role (C-scro-description-hardware-bound).
+# npm's description and PyPI's Summary: shared scroDescription, after the package's role (C-scro-description-hardware-bound).
 SUMMARY = f"CLI and MCP server for {COMMAND}, a self-hosted credential broker for AI coding agents: they use your keys without holding them, with hardware-bound tokens and passkey approvals."
 SITE = "https://scro.dev"
 

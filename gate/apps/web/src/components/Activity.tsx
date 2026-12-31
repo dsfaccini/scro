@@ -15,6 +15,7 @@ import type { HistoryRangePreset } from "../lib/reads"
 import { clockTime, formatTime } from "../lib/time"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
+import { ProviderLabel } from "./ProviderIcon"
 import { ListTitle } from "./QueueItem"
 import { Ago, Badge, Button, Card, EmptyState } from "./ui"
 
@@ -269,9 +270,9 @@ export function HistoryFilterBar({
       )}
       <div id={drawerId} className="history-filters-drawer" data-open={open}>
         <label className="field">
-          <span className="field-label">Machine</span>
+          <span className="field-label">Machine or cloud job</span>
           <select value={agent} onChange={(event) => onAgent(event.target.value)}>
-            <option value="">Every machine</option>
+            <option value="">Every machine and cloud job</option>
             {agentOptions.map((a) => (
               <option key={a} value={a}>
                 {revealInvisible(a)}
@@ -375,8 +376,7 @@ export function EndedList({
                     <code translate="no">{revealInvisible(yes.agentId)}</code> may {yes.reach}
                   </span>
                   <span className="list-meta history-meta">
-                    <Badge tone="neutral">{revealInvisible(yes.gate)}</Badge>
-                    {endedWords(yes)} ·{" "}
+                    <ProviderLabel gate={yes.gate} compact /> {endedWords(yes)} ·{" "}
                     {scope === undefined ? (
                       "machine-wide"
                     ) : (
@@ -454,7 +454,7 @@ export function HistoryList({
                     <ListTitle title={item.title} />
                     <span className="list-meta history-meta">
                       <Badge tone={words.tone}>{words.badge}</Badge>
-                      <Badge tone="neutral">{revealInvisible(gateName(item.gate))}</Badge> {words.line}
+                      <ProviderLabel gate={item.gate} compact /> {words.line}
                       {item.granted && ", and more like it until a time"} · <code>{revealInvisible(item.agentId)}</code>
                       {item.instanceId != null && (
                         <>

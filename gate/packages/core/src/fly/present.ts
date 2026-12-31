@@ -13,7 +13,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -21,8 +21,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -30,8 +30,9 @@ import {
   type ViewSection,
 } from "../render-model"
 import { anySentence, namedTarget, sentenceLabel } from "../sentence"
+import { teardownWidth } from "../teardown"
 import { flyActions } from "./actions"
-import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
+import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor, flyTeardownMode, flyWidthCapFor } from "./grant"
 import { type FlyIntent, type FlyIntentAction, flyIntentAction } from "./intent"
 import type { FlyCallAction, FlyResolver } from "./lookup"
 import { type FlyCredential, flyGrantCapFor, type FlyPolicy, type FlyRule, type FlyTargetKey } from "./policy"
@@ -69,6 +70,7 @@ const actionItems = (i: number, a: FlyIntentAction, prefix: string): ReadonlyArr
     code(`${at}/mode`, `${prefix}Mode`),
     ...(a.app === undefined || a.app === "" ? [] : [supplied(`${at}/app`, `${prefix}App`)]),
     ...(a.org === undefined || a.org === "" ? [] : [code(`${at}/org`, `${prefix}Org from the request or Fly.io`)]),
+    ...(a.orgAlias === undefined ? [] : [code(`${at}/orgAlias`, `${prefix}Org alias`)]),
     ...(a.resource === undefined || a.resource === "" ? [] : [supplied(`${at}/resource`, `${prefix}Resource`)]),
     ...a.unknown.map((_, j): ViewItem => code(`${at}/unknown/${j}`, `${prefix}Named in a part scro could not read`)),
   ]
@@ -90,8 +92,44 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 
-/** An operation's operation words: `Machines_update` reads "Machines update", `graphql:setSecrets` "Set secrets"; a `scro:` or `graphql:` prefix stays out. */
-export const flyOperationWords = (operationId: string): string => operationWords(operationId.replace(/^(scro|graphql):/, ""))
+const knownOperationWords: Readonly<Record<string, string>> = {
+  Apps_delete: "Delete app",
+  "scro:build-create": "Create build",
+  "scro:build-finish": "Finish build",
+  "scro:release-create": "Create release",
+  "scro:release-update": "Update release",
+  "scro:egress-ip-promote": "Promote egress IP",
+  "scro:registry-manifest-write": "Write image manifest",
+  "scro:registry-manifest-delete": "Delete image manifest",
+  "scro:registry-blob-delete": "Delete image blob",
+  "scro:registry-upload-start": "Start image upload",
+  "scro:registry-upload": "Upload image layer",
+  "scro:registry-upload-cancel": "Cancel image upload",
+  "scro:org-postgres-create": "Create Postgres cluster",
+  "scro:org-postgresv2-create": "Create Postgres cluster",
+  "scro:postgres-attach": "Attach Postgres cluster",
+  "scro:postgresv2-attach": "Attach Postgres cluster",
+  "scro:postgres-detach": "Detach Postgres cluster",
+  "scro:postgresv2-detach": "Detach Postgres cluster",
+  "scro:postgres-backup": "Backup Postgres cluster",
+  "scro:postgresv2-backup": "Backup Postgres cluster",
+  "scro:postgres-restore": "Restore Postgres cluster",
+  "scro:postgresv2-restore": "Restore Postgres cluster",
+  "scro:postgres-database-create": "Create Postgres database",
+  "scro:postgresv2-database-create": "Create Postgres database",
+  "scro:postgres-extension-enable": "Enable Postgres extension",
+  "scro:postgresv2-extension-enable": "Enable Postgres extension",
+  "scro:postgres-extension-disable": "Disable Postgres extension",
+  "scro:postgresv2-extension-disable": "Disable Postgres extension",
+  "scro:postgres-user-create": "Create Postgres user",
+  "scro:postgresv2-user-create": "Create Postgres user",
+  "scro:postgres-user": "Update or delete Postgres user",
+  "scro:postgresv2-user": "Update or delete Postgres user",
+}
+
+/** An operation's operation words: `Machines_update` reads "Machines update", `graphql:setSecrets` "Set secrets", `scro:release-create` "Create release"; a `scro:` or `graphql:` prefix stays out. */
+export const flyOperationWords = (operationId: string): string =>
+  knownOperationWords[operationId] ?? operationWords(operationId.replace(/^(scro|graphql):/, "")).replace(/\badd on\b/gi, "add-on")
 
 /** The approval's view: the action that needs approval, its app and resource, the operation and the credential; what scro found; the other actions; the request. */
 const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
@@ -114,7 +152,7 @@ const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        code("/agentId", "Machine name"),
+        code("/agentId", agentIdLabel(intent)),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         code("/request/method", "HTTP method"),
         code("/request/sentUrl", "URL as sent"),
@@ -126,25 +164,46 @@ const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
+const isShownTarget = (value: string | undefined): value is string =>
+  value !== undefined && value !== "" && value !== "(none)" && value !== "(unknown)"
+
 /** A choice's label, from its scope only: what any request it covers does, in words. */
 const widthLabel = ({ action, width, targets }: FlyGrantScope): string => {
   if (width === "exact") return "This operation on these targets only"
-  const app = targets.app ?? "any app"
-  return sentenceLabel(anySentence(action, flyReachWords[action], width === "wholeApp" ? `anything in app ${app}` : `${namedTarget(flyTargetNames, targets.resource ?? "")} (${app})`))
+  const shownApp = isShownTarget(targets.app) ? targets.app : undefined
+  if (width === teardownWidth) return sentenceLabel([{ kind: "word", text: `create one Machine in app ${shownApp ?? "(unknown)"}, then delete only that Machine` }])
+  const shownOrg = isShownTarget(targets.org) ? targets.org : undefined
+  if (width === "wholeApp") {
+    const place = shownApp !== undefined ? `anything in app ${shownApp}` : shownOrg !== undefined ? `anything in org ${shownOrg}` : "any app"
+    return sentenceLabel(anySentence(action, flyReachWords[action], place))
+  }
+  const resource = isShownTarget(targets.resource) ? namedTarget(flyTargetNames, targets.resource) : ""
+  const target =
+    resource !== ""
+      ? shownApp !== undefined
+        ? `${resource} (${shownApp})`
+        : resource
+      : shownApp !== undefined
+        ? `app ${shownApp}`
+        : shownOrg !== undefined
+          ? `org ${shownOrg}`
+          : "any target"
+  return sentenceLabel(anySentence(action, flyReachWords[action], target))
 }
 
 /** One grant choice at `width`. */
-const grant = (_intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPresentation => {
+const grant = (intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
   return {
     label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),
-      code("/agentId", "Machine name"),
+      code("/agentId", agentIdLabel(intent)),
       code("/width", "Width"),
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Fly.io operation")]),
-      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, k))),
+      ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
+      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, scope.deletes !== undefined && k === "resource" ? "resource before the create" : k))),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },
     ],
@@ -165,10 +224,29 @@ export const flyAskedAction = (intent: FlyIntent): FlyCallAction | undefined => 
   return asked.length === 1 && only !== undefined ? flyIntentAction(intent, only) : undefined
 }
 
+/** `machine.write` operations that belong to a `fly deploy` sequence and preselect `wholeApp`. */
+const deployMachineWriteOperations: ReadonlySet<string> = new Set([
+  "Machines_create",
+  "Machines_update",
+  "Machines_start",
+  "Machines_restart",
+  "Machines_uncordon",
+  "scro:build-create",
+  "scro:build-finish",
+  "scro:release-create",
+  "scro:release-update",
+  "scro:registry-manifest-write",
+  "graphql:createBuild",
+  "graphql:startBuild",
+  "graphql:finishBuild",
+  "graphql:createRelease",
+  "graphql:updateRelease",
+])
+
 /** The width a Fly approval preselects for `action`, if any (§6.5). */
 export const flyPreselectedWidth = (action: FlyCallAction): FlyGrantWidth | undefined => {
   const widths = flyGrantWidthsFor(action)
-  if (action.action === "machine.write" && widths.includes("wholeApp")) return "wholeApp"
+  if (action.action === "machine.write" && deployMachineWriteOperations.has(action.operationId) && widths.includes("wholeApp")) return "wholeApp"
   if (action.action === "machine.exec" && widths.includes("anyOperation")) return "anyOperation"
   return undefined
 }
@@ -182,22 +260,24 @@ export const flyPreselectedWidth = (action: FlyCallAction): FlyGrantWidth | unde
 export const flyGrantOffer = (policy: FlyPolicy, intent: FlyIntent): GrantOffer | null => {
   const action = flyAskedAction(intent)
   if (action === undefined) return null
-  const cap = flyGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = flyGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
+  if (flyGrantCapFor(policy, action.action) === "none") return null
+  const choices = flyGrantWidthsFor(action).flatMap((width) => {
+    const cap = flyWidthCapFor(policy, action, width)
+    if (cap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || flyTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
     const scope = flyGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const flyNoGrantReason = (policy: FlyPolicy, intent: FlyIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = flyAskedAction(intent)
   if (action === undefined) return undefined
   if (flyGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

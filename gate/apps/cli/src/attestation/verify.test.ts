@@ -7,7 +7,15 @@ import lowFirmware from "../../test/fixtures/attestation/low-firmware.json"
 import manifest from "../../test/fixtures/attestation/manifest.json"
 import signed from "../../test/fixtures/attestation/signed-negatives.json"
 import { readManifest } from "./schema.js"
-import { verifyAttestation } from "./verify.js"
+import { createSyntheticAuthority } from "./test-fixtures.js"
+import {
+  type AttestationProvider,
+  type ExpectedAttestationBindings,
+  REQUIRED_RUNTIME_BINDINGS,
+  type RuntimeBindingKey,
+  verifyAttestation,
+  verifyAttestationWithBindings,
+} from "./verify.js"
 
 const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
 const pin = readFileSync(new URL("../../test/fixtures/attestation/manifest-key.sha256", import.meta.url), "utf8").trim()
@@ -37,8 +45,46 @@ const awsReleaseWithoutCsp = {
   intermediateSha256: baseAwsRelease.intermediateSha256,
 }
 
-const verify = (bundle: object, releaseManifest: object = manifest) =>
-  verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest))
+const verify = (bundle: object, releaseManifest: object = manifest, expected?: ExpectedAttestationBindings) =>
+  verifyAttestation(JSON.stringify(bundle), JSON.stringify(releaseManifest), expected)
+
+const expectedBindings: ExpectedAttestationBindings = {
+  proxyCaSha256: "11".repeat(32),
+  settingsSha256: "22".repeat(32),
+  vaultTlsSpkiSha256: "33".repeat(32),
+  uiTlsSpkiSha256: "44".repeat(32),
+}
+const awsExpected = expectedBindings
+
+const bindingToExpectedKey: Record<RuntimeBindingKey, keyof ExpectedAttestationBindings> = {
+  proxy_ca_sha256: "proxyCaSha256",
+  settings_sha256: "settingsSha256",
+  vault_tls_spki_sha256: "vaultTlsSpkiSha256",
+  ui_tls_spki_sha256: "uiTlsSpkiSha256",
+}
+
+const providerBundleBuilder = (
+  authority: ReturnType<typeof createSyntheticAuthority>,
+  provider: AttestationProvider,
+  overrides: {
+    readonly nonce: string
+    readonly proxyCaSha256?: string
+    readonly settingsSha256?: string
+    readonly vaultTlsSpkiSha256?: string
+    readonly uiTlsSpkiSha256?: string
+  },
+): string => {
+  if (provider === "aws") {
+    return authority.buildAwsBundle({
+      nonce: overrides.nonce,
+      proxyCaSha256: overrides.proxyCaSha256 ?? "11".repeat(32),
+      settingsSha256: overrides.settingsSha256 ?? "22".repeat(32),
+      vaultTlsSpkiSha256: overrides.vaultTlsSpkiSha256 ?? "33".repeat(32),
+      uiTlsSpkiSha256: overrides.uiTlsSpkiSha256 ?? "44".repeat(32),
+    })
+  }
+  return authority.buildAzureBundle(overrides)
+}
 
 const flipByte = (value: string, offset: number, encoding: "base64" | "base64url" = "base64") => {
   const bytes = Buffer.from(value, encoding)
@@ -60,15 +106,170 @@ describe("offline attestation verification", () => {
   })
 
   it("passes the Microsoft-endorsed Azure evidence at the inclusive Genoa firmware floors", () => {
-    expect(verify(azure)).toMatchObject({ status: "pass", tier: "Endorsed", warnings: [] })
+    expect(verify(azure, manifest, expectedBindings)).toMatchObject({ status: "pass", tier: "Endorsed", warnings: [] })
   })
 
   it("passes the AWS VLEK evidence at the inclusive Milan firmware floors", () => {
-    expect(verify(aws)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+    expect(verify(aws, manifest, awsExpected)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+  })
+
+  it.each([
+    ["missing proxy_ca_sha256", signed.missingProxyCa, /proxy_ca_sha256/i],
+    ["missing settings_sha256", signed.missingSettings, /settings_sha256/i],
+    ["missing vault_tls_spki_sha256", signed.missingVaultSpki, /vault_tls_spki_sha256/i],
+    ["missing ui_tls_spki_sha256", signed.missingUiSpki, /ui_tls_spki_sha256/i],
+    ["excess runtimeData property", signed.excessRuntimeProperty, /runtime data/i],
+  ])("rejects AWS bundle with %s", (_label, replacement, message) => {
+    expect(verify({ ...aws, ...replacement }, manifest, awsExpected)).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(message),
+    })
+  })
+
+  it.each([
+    ["missing expected proxy_ca_sha256", { ...awsExpected, proxyCaSha256: undefined }, /requires an expected proxy_ca_sha256/i],
+    ["missing expected settings_sha256", { ...awsExpected, settingsSha256: undefined }, /requires an expected settings_sha256/i],
+    ["missing expected vault_tls_spki_sha256", { ...awsExpected, vaultTlsSpkiSha256: undefined }, /requires an expected vault_tls_spki_sha256/i],
+    ["missing expected ui_tls_spki_sha256", { ...awsExpected, uiTlsSpkiSha256: undefined }, /requires an expected ui_tls_spki_sha256/i],
+    ["omitted expected bindings object", undefined, /requires an expected proxy_ca_sha256/i],
+  ])("fails closed on AWS bundle when %s rather than checking presence alone", (_label, expected, message) => {
+    expect(verify(aws, manifest, expected)).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(message),
+    })
+  })
+
+  it.each([
+    ["proxy_ca_sha256", { ...awsExpected, proxyCaSha256: "ff".repeat(32) }, /proxy_ca_sha256/i],
+    ["settings_sha256", { ...awsExpected, settingsSha256: "ff".repeat(32) }, /settings_sha256/i],
+    ["vault_tls_spki_sha256", { ...awsExpected, vaultTlsSpkiSha256: "ff".repeat(32) }, /vault_tls_spki_sha256/i],
+    ["ui_tls_spki_sha256", { ...awsExpected, uiTlsSpkiSha256: "ff".repeat(32) }, /ui_tls_spki_sha256/i],
+    ["uppercase expected digest", { ...awsExpected, settingsSha256: "AA".repeat(32) }, /lowercase hex/i],
+  ])("rejects mismatched or malformed expected %s on AWS bundle", (_label, expected, message) => {
+    expect(verify(aws, manifest, expected)).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(message),
+    })
+  })
+
+  it("enforces caller-supplied expected challenge on AWS and Azure bundles", () => {
+    expect(verify(aws, manifest, { ...awsExpected, challenge: aws.nonce })).toMatchObject({
+      status: "pass",
+      tier: "Attested",
+      warnings: [],
+    })
+    expect(verify(azure, manifest, { ...expectedBindings, challenge: azure.nonce })).toMatchObject({
+      status: "pass",
+      tier: "Endorsed",
+      warnings: [],
+    })
+    expect(verify(aws, manifest, { ...awsExpected, challenge: "stale-or-different-challenge" })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/expected challenge/i),
+    })
+    expect(verify(azure, manifest, { ...expectedBindings, challenge: "stale-or-different-challenge" })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/expected challenge/i),
+    })
+    expect(verify(azure, manifest, { ...expectedBindings, challenge: "invalid challenge with spaces" })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/URL-safe/i),
+    })
+    expect(verify(aws, manifest, { ...awsExpected, live: true })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/caller-generated challenge/i),
+    })
+    expect(verify(aws, manifest, { ...awsExpected, challenge: aws.nonce, live: true })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/observed vault_tls_spki_sha256/i),
+    })
+  })
+
+  it("requires every binding in REQUIRED_RUNTIME_BINDINGS on every provider and fails closed when omitted or mismatched", () => {
+    const authority = createSyntheticAuthority()
+    vi.stubEnv(pinName, authority.manifestKeySha256)
+    const providers: ReadonlyArray<AttestationProvider> = ["aws", "azure"]
+    expect(Object.keys(REQUIRED_RUNTIME_BINDINGS).sort()).toEqual([...providers].sort())
+    const nonce = "provider-exhaustive-nonce"
+    const fullPins = {
+      proxyCaSha256: "11".repeat(32),
+      settingsSha256: "22".repeat(32),
+      vaultTlsSpkiSha256: "33".repeat(32),
+      uiTlsSpkiSha256: "44".repeat(32),
+    }
+
+    for (const provider of providers) {
+      const bundle = providerBundleBuilder(authority, provider, { nonce, ...fullPins })
+      expect(verifyAttestation(bundle, authority.manifestJson, { ...fullPins, challenge: nonce })).toMatchObject({
+        status: "pass",
+        tier: provider === "aws" ? "Attested" : "Endorsed",
+        warnings: [],
+      })
+
+      for (const bindingKey of REQUIRED_RUNTIME_BINDINGS[provider]) {
+        const expectedKey = bindingToExpectedKey[bindingKey]
+        const missingExpected: ExpectedAttestationBindings = { ...fullPins, [expectedKey]: undefined }
+        expect(verifyAttestation(bundle, authority.manifestJson, missingExpected)).toMatchObject({
+          status: "fail",
+          message: expect.stringMatching(new RegExp(`requires an expected ${bindingKey}`, "i")),
+        })
+
+        const mismatchedExpected: ExpectedAttestationBindings = { ...fullPins, [expectedKey]: "ff".repeat(32) }
+        expect(verifyAttestation(bundle, authority.manifestJson, mismatchedExpected)).toMatchObject({
+          status: "fail",
+          message: expect.stringMatching(new RegExp(bindingKey, "i")),
+        })
+
+        if (provider === "azure") {
+          const withoutBinding = authority.buildAzureBundle({ nonce, ...fullPins, [expectedKey]: undefined })
+          expect(verifyAttestation(withoutBinding, authority.manifestJson, fullPins)).toMatchObject({
+            status: "fail",
+            message: expect.stringMatching(new RegExp(`missing required ${bindingKey}`, "i")),
+          })
+        }
+      }
+
+      expect(verifyAttestation(bundle, authority.manifestJson)).toMatchObject({
+        status: "fail",
+        message: expect.stringMatching(/requires an expected proxy_ca_sha256/i),
+      })
+    }
+
+    // Pre-enrollment deferProxyCaPin still requires proxy_ca_sha256 in runtimeData while deferring its expected pin.
+    const azureMissingProxyCa = authority.buildAzureBundle({
+      nonce,
+      settingsSha256: fullPins.settingsSha256,
+      vaultTlsSpkiSha256: fullPins.vaultTlsSpkiSha256,
+      uiTlsSpkiSha256: fullPins.uiTlsSpkiSha256,
+    })
+    expect(
+      verifyAttestationWithBindings(azureMissingProxyCa, authority.manifestJson, {
+        settingsSha256: fullPins.settingsSha256,
+        vaultTlsSpkiSha256: fullPins.vaultTlsSpkiSha256,
+        uiTlsSpkiSha256: fullPins.uiTlsSpkiSha256,
+        deferProxyCaPin: true,
+      }).result,
+    ).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/missing required proxy_ca_sha256/i),
+    })
+
+    const azureFull = authority.buildAzureBundle({ nonce, ...fullPins })
+    expect(
+      verifyAttestationWithBindings(azureFull, authority.manifestJson, {
+        settingsSha256: fullPins.settingsSha256,
+        vaultTlsSpkiSha256: fullPins.vaultTlsSpkiSha256,
+        uiTlsSpkiSha256: fullPins.uiTlsSpkiSha256,
+        deferProxyCaPin: true,
+      }),
+    ).toMatchObject({
+      result: { status: "pass", tier: "Endorsed", warnings: [] },
+      proxyCaSha256: fullPins.proxyCaSha256,
+    })
   })
 
   it("warns when Genoa firmware, SNP and microcode are below their floors", () => {
-    const result = verify(lowFirmware)
+    const result = verify(lowFirmware, manifest, expectedBindings)
     expect(result).toMatchObject({ status: "warn", tier: "Endorsed" })
     expect(result.warnings).toEqual([
       expect.stringMatching(/firmware.*AMD-SB-3020/i),
@@ -81,7 +282,7 @@ describe("offline attestation verification", () => {
     ["version 3", signed.versionThreeReport],
     ["missing launch mitigation", signed.noLaunchMitigationReport],
   ])("warns when the mitigations are unconfirmed due to %s", (_label, report) => {
-    expect(verify({ ...aws, report })).toMatchObject({
+    expect(verify({ ...aws, report }, manifest, awsExpected)).toMatchObject({
       status: "warn",
       tier: "Attested",
       warnings: [expect.stringMatching(/AMD-SB-3020 mitigation/i)],
@@ -130,14 +331,14 @@ describe("offline attestation verification", () => {
     ["a signed MAA token for different report data", { ...azure, maaToken: signed.wrongMaaReportData }, /MAA claims.*SNP report/i],
     ["a signed MAA token endorsing another measurement", { ...azure, maaToken: signed.wrongMaaEndorsement }, /MAA claims.*SNP report/i],
   ])("rejects %s", (_label, evidence, message) => {
-    expect(verify(evidence)).toMatchObject({ status: "fail", message: expect.stringMatching(message) })
+    expect(verify(evidence, manifest, expectedBindings)).toMatchObject({ status: "fail", message: expect.stringMatching(message) })
   })
 
   it("rejects an altered MAA signature", () => {
     const [header, claims, signature] = azure.maaToken.split(".")
     if (!header || !claims || !signature) throw new Error("Missing synthetic MAA token segment")
     const maaToken = `${header}.${claims}.${flipByte(signature, 0, "base64url")}`
-    expect(verify({ ...azure, maaToken })).toMatchObject({ status: "fail", message: expect.stringMatching(/MAA.*signature/i) })
+    expect(verify({ ...azure, maaToken }, manifest, expectedBindings)).toMatchObject({ status: "fail", message: expect.stringMatching(/MAA.*signature/i) })
   })
 
   it.each([
@@ -160,8 +361,10 @@ describe("offline attestation verification", () => {
 
     it("accepts either approved VLEK cloud provider ID from cspIds", () => {
       const multiManifest = signManifest([{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws", "synthetic-other-cloud"] }])
-      expect(verify(aws, multiManifest)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
-      expect(verify({ ...aws, certificates: { ...aws.certificates, leaf: signed.wrongCspLeaf } }, multiManifest)).toMatchObject({
+      expect(verify(aws, multiManifest, awsExpected)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+      expect(
+        verify({ ...aws, certificates: { ...aws.certificates, leaf: signed.wrongCspLeaf } }, multiManifest, awsExpected),
+      ).toMatchObject({
         status: "pass",
         tier: "Attested",
         warnings: [],
@@ -170,7 +373,7 @@ describe("offline attestation verification", () => {
 
     it("accepts a single-entry cspIds list matching the bundle", () => {
       const singleManifest = signManifest([{ ...awsReleaseWithoutCsp, cspIds: ["synthetic-aws"] }])
-      expect(verify(aws, singleManifest)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
+      expect(verify(aws, singleManifest, awsExpected)).toMatchObject({ status: "pass", tier: "Attested", warnings: [] })
     })
 
     it.each([

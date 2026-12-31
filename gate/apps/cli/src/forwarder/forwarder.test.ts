@@ -4,16 +4,20 @@
  * (`docs/design/token-forwarder.md` §4, §5, §7).
  */
 import { execFile } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer as createHttpServer } from "node:http"
-import { createServer as createHttpsServer } from "node:https"
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https"
 import { connect, createServer as createTcpServer, Socket } from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { createServer as createTlsServer } from "node:tls"
-import { assert, describe, it } from "@effect/vitest"
+import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Schema } from "effect"
+import { vi } from "vitest"
 import packageJson from "../../package.json" with { type: "json" }
+import { AttestationTransport, makeLiveAttestationTransport } from "../attestation/live"
+import { createSyntheticAuthority, serveHttpsEndpoint } from "../attestation/test-fixtures"
 import { doctorFoundExitCode } from "../cli"
 import type { CommandResult } from "../gateway/setup"
 import { writeAtomically } from "../intake/rewrite"
@@ -22,6 +26,7 @@ import {
   agentIdOf,
   capabilityTokenAgentsOf,
   capabilityTokenPairsOf,
+  capabilityTokenUrlOf,
   envFileText,
   gitCredentialLines,
   hasCapabilityTokenLine,
@@ -35,20 +40,25 @@ import {
 import { subjectHash } from "../keys/cert-dir"
 import { setupFromLine } from "../keys/setup-proxy"
 import { serveProxyTLS, testProxyCA } from "../keys/test-proxy-listener"
+import type { MachineTokenStatus } from "../proxy-refusal"
 import { fakeClipboard, runCli, scriptedKeys } from "../run-cli"
 import { serviceLogCapBytes, type StartWait } from "../service-log"
 import { canBindIPv6Loopback, resolveActivatedFds, socketActivatedEnv, systemdActivatedFds } from "../socket-activation"
+import { type EnrollFetch } from "./enroll"
+import { machineOfferCode } from "./keys"
 import { type ForwarderLogEntry, isValidConnectTarget, parseProxyBasicAuth, startForwarderServer } from "./server"
 import {
   fetchSetupLinesViaForwarder,
   ForwarderSystem,
   groupNamesOf,
   type OsUserInfo,
+  hasTouchIdSudo,
   parseSudoRights,
   pickFreeDarwinRoleUid,
   renderForwarderLaunchDaemon,
   renderForwarderSystemdSocket,
   renderForwarderSystemdUnit,
+  separateUserSteps,
   validateExistingForwarderUser,
 } from "./setup"
 import {
@@ -964,6 +974,12 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
     readonly start?: StartWait
     /** The service manager shows the forwarder running only once its start was waited for, as launchd may. */
     readonly runsOnlyOnceStarted?: boolean
+    readonly enrollFetch?: EnrollFetch | undefined
+    readonly sudoUser?: string
+    /** System config files by path; any other is missing. */
+    readonly systemFiles?: Readonly<Record<string, string>>
+    /** What the proxy listener says of an old machine token (default: nothing). */
+    readonly tokenStatus?: (proxyUrl: URL) => MachineTokenStatus
   }) => {
     const root = mkdtempSync(join(tmpdir(), "scro-fw-sys-"))
     const paths = {
@@ -1093,10 +1109,169 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
             return start
           }),
         fetchSetupLines: () => Effect.succeed(options.servedLines),
+        sudoUser: () => options.sudoUser,
+        readSystemFile: (path) => Effect.succeed(options.systemFiles?.[path]),
+        tokenStatus: (proxyUrl) => Effect.succeed(options.tokenStatus?.(proxyUrl) ?? "unknown"),
+        ...(options.enrollFetch === undefined ? {} : { enrollFetch: options.enrollFetch }),
       }),
     )
     return { root, paths, calls, starts, users, faults, layer }
   }
+
+  /** Runs a setup with a pasted setup line for the OS user `agent`, on a machine that answers as `options` says. */
+  const pasteSetup = (
+    options: Parameters<typeof makeTestForwarderSystem>[0] & {
+      readonly groups?: ReadonlyArray<string>
+      readonly faults?: Readonly<Record<string, string>>
+      /** The machine token the env file holds before setup. */
+      readonly oldToken?: string
+      /** The old token's proxy, when it is not the new one's. */
+      readonly oldProxy?: string
+      readonly json?: boolean
+    },
+  ) =>
+    Effect.gen(function* () {
+      const ca = testProxyCA(["IP:127.0.0.1"])
+      const leaf = ca.leaves[0]
+      if (leaf === undefined) return assert.fail("no leaf")
+      const listener = yield* serveProxyTLS(leaf, ca.pem)
+      const home = mkdtempSync(join(tmpdir(), "scro-fw-weak-"))
+      const asked: Array<string> = []
+      const sys = makeTestForwarderSystem({
+        users: { agent: { name: "agent", group: "staff", uid: 1001, gid: 1001, groups: options.groups ?? ["staff"], home } },
+        ...options,
+        tokenStatus: (url) => {
+          asked.push(url.password)
+          return options.tokenStatus?.(url) ?? "unknown"
+        },
+      })
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const dir of [home, sys.root]) rmSync(dir, { recursive: true, force: true })
+        }),
+      )
+      for (const [command, stdout] of Object.entries(options.faults ?? {})) sys.faults.set(command, { code: 0, stdout, stderr: "" })
+      if (options.oldToken !== undefined) {
+        mkdirSync(join(home, ".config", "scro"), { recursive: true, mode: 0o700 })
+        const proxy = options.oldProxy ?? `127.0.0.1:${listener.port}`
+        writeFileSync(join(home, ".config", "scro", "env"), `export HTTPS_PROXY=https://box1-claude:${options.oldToken}@${proxy}\n`, { mode: 0o600 })
+      }
+      const line = `https://box1-claude:${tokenB}@127.0.0.1:${listener.port} ca-sha256=${ca.sha256}`
+      const result = yield* runCli(
+        { url: "http://127.0.0.1:9", forwarderSystem: sys.layer, keys: scriptedKeys({ stdin: line }).layer },
+        ...(options.json === true ? ["--json"] : []),
+        "setup",
+        "forwarder",
+        "--user",
+        "agent",
+        "--stdin",
+      )
+      assert.strictEqual(result.code, 0, result.err.join("\n"))
+      return { out: result.out.join("\n"), err: result.err.join("\n"), asked }
+    })
+
+  const passwordSudo = { code: 0, stdout: "User agent may run the following commands:\n    (ALL) ALL\n", stderr: "" }
+
+  it.effect("warns that the forwarder protects little for an administrator or the person's own login, and names the steps to a user of the agents' own", () =>
+    Effect.gen(function* () {
+      const consoleOwner = "stat -f %Su /dev/console"
+      const touchId = "# sudo_local\nauth       sufficient     pam_tid.so\n"
+
+      const mac = yield* pasteSetup({
+        sudoOut: passwordSudo,
+        groups: ["staff", "admin"],
+        faults: { [consoleOwner]: "agent\n" },
+        systemFiles: { "/etc/pam.d/sudo_local": touchId },
+      })
+      assert.include(
+        mac.err,
+        "the token forwarder protects little here: agent is your own login user and has sudo with a password or Touch ID, so one prompt you approve lets an agent running as agent read the token store.",
+      )
+      assert.include(mac.err, "sudo sysadminctl -addUser agents -password -")
+      assert.include(mac.err, "sudo scro setup forwarder --user agents")
+
+      // An administrator without a sudo rule still becomes root through a system dialog.
+      const group = yield* pasteSetup({ groups: ["staff", "admin"], faults: { [consoleOwner]: "root\n" } })
+      assert.include(group.err, "agent is an administrator (group admin), so")
+
+      const graphical = yield* pasteSetup({
+        platform: "linux",
+        faults: {
+          "loginctl show-user agent --property=Display --value": "c2\n",
+          "loginctl show-session c2 --property=Type --value": "wayland\n",
+        },
+      })
+      assert.include(graphical.err, "agent is your own login user, so an agent running as agent shares your login session and can act as you there.")
+      assert.include(graphical.err, "sudo useradd --create-home --shell /bin/bash agents")
+
+      const ranSudo = yield* pasteSetup({ platform: "linux", sudoUser: "agent", sudoOut: passwordSudo, json: true })
+      assert.notInclude(ranSudo.err, "protects little")
+      assert.include(ranSudo.out, "agent is your own login user and has sudo with a password, so")
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("warns of nothing for an unprivileged user of the agents' own", () =>
+    Effect.gen(function* () {
+      const mac = yield* pasteSetup({
+        sudoUser: "alice",
+        faults: { "stat -f %Su /dev/console": "alice\n" },
+        systemFiles: { "/etc/pam.d/sudo": "auth sufficient pam_tid.so\n" },
+      })
+      const linux = yield* pasteSetup({
+        platform: "linux",
+        sudoUser: "alice",
+        faults: {
+          "loginctl show-user agent --property=Display --value": "7\n",
+          "loginctl show-session 7 --property=Type --value": "tty\n",
+        },
+      })
+      for (const run of [mac, linux]) assert.notInclude(run.err, "warning:")
+    }).pipe(Effect.scoped),
+  )
+
+  it("reads an active pam_tid line only", () => {
+    assert.isTrue(hasTouchIdSudo("auth       sufficient     pam_tid.so"))
+    assert.isTrue(hasTouchIdSudo("auth include sudo_local\nauth sufficient /usr/lib/pam/pam_tid.so.2 # Touch ID"))
+    assert.isFalse(hasTouchIdSudo("#auth       sufficient     pam_tid.so\nauth required pam_opendirectory.so"))
+  })
+
+  it("prints enroll or paste setup steps for an isolated agents user on macOS and Linux", () => {
+    assert.include(separateUserSteps("darwin", true), "sudo sysadminctl -addUser agents -password -")
+    assert.include(separateUserSteps("darwin", true), "sudo scro setup forwarder --enroll --user agents --vault URL")
+    assert.include(separateUserSteps("linux", true), "sudo useradd --create-home --shell /bin/bash agents")
+    assert.include(separateUserSteps("linux", false), "sudo scro setup forwarder --user agents")
+  })
+
+  it("capabilityTokenUrlOf skips malformed percent-encoding without throwing", () => {
+    const text = [
+      "export HTTPS_PROXY=https://box1-claude:scro_%ZZ@proxy.example.com:8080",
+      `export HTTPS_PROXY=https://box1-claude:${tokenA}@proxy.example.com:8080`,
+    ].join("\n")
+    const found = capabilityTokenUrlOf(text, tokenA)
+    assert.strictEqual(found?.hostname, "proxy.example.com")
+    assert.strictEqual(capabilityTokenUrlOf(text, "scro_missing"), undefined)
+  })
+
+  it.effect("asks to revoke the old direct token only while it still works, and says how to tell when it cannot check", () =>
+    Effect.gen(function* () {
+      const active = yield* pasteSetup({ oldToken: tokenA, tokenStatus: () => "active" })
+      assert.include(active.err, "previously held a direct machine token for box1-claude, which is still active. Once forwarding works, revoke that old token on the vault page")
+      assert.deepStrictEqual(active.asked, [tokenA])
+
+      const revoked = yield* pasteSetup({ oldToken: tokenA, tokenStatus: () => "inactive" })
+      assert.notInclude(revoked.err, "revoke")
+
+      const unknown = yield* pasteSetup({ oldToken: tokenA })
+      assert.include(unknown.err, "scro could not check whether it is still active. If you chose Revoke it with the same tap on the vault page, it is already revoked. If you chose Keep it,")
+
+      // The new proxy CA vouches for no other endpoint, so the old token never goes to one.
+      const elsewhere = yield* pasteSetup({ oldToken: tokenA, oldProxy: "old.example.com:8080", tokenStatus: () => "active" })
+      assert.include(elsewhere.err, "scro could not check whether it is still active.")
+      assert.deepStrictEqual(elsewhere.asked, [])
+
+      for (const run of [active, revoked, unknown, elsewhere]) assert.notInclude(run.out + run.err, tokenA)
+    }).pipe(Effect.scoped),
+  )
 
   /** A store that forwards each agent id for its OS user, as setup leaves it. */
   const writeTestStore = (paths: { readonly storeDir: string }, agents: Readonly<Record<string, string>>) =>
@@ -4616,6 +4791,472 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
           rmSync(work, { recursive: true, force: true })
           rmSync(sys.root, { recursive: true, force: true })
         }
+      }).pipe(Effect.scoped),
+    )
+  })
+
+  describe("setup forwarder --attest-manifest", () => {
+    const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
+    const authority = createSyntheticAuthority()
+
+    beforeEach(() => {
+      vi.stubEnv(pinName, authority.manifestKeySha256)
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    })
+
+    it.effect("enforces setup-derived proxy_ca_sha256, live TLS leaf SPKIs, and settings_sha256 before writing store or env", () =>
+      Effect.gen(function* () {
+        const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+        const [vaultLeaf, uiLeaf] = tlsCa.leaves
+        if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+        const proxyCa = testProxyCA(["IP:127.0.0.1"])
+        const [proxyLeaf] = proxyCa.leaves
+        if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+        const listener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+        const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
+        const settingsSha256 = "22".repeat(32)
+        let mode: "match" | "wrong-ca" = "match"
+        let vaultSpki = ""
+        const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
+          const nonce = new URL(req.url ?? "/", "https://127.0.0.1").searchParams.get("nonce") ?? ""
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(
+            authority.buildAwsBundle({
+              nonce,
+              proxyCaSha256: mode === "wrong-ca" ? "ee".repeat(32) : proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
+        })
+        vaultSpki = vaultServer.spkiSha256
+
+        const work = mkdtempSync(join(tmpdir(), "scro-fw-attest-"))
+        const homeBad = mkdtempSync(join(tmpdir(), "scro-fw-attest-bad-"))
+        const homeOk = mkdtempSync(join(tmpdir(), "scro-fw-attest-ok-"))
+        const manifestPath = join(work, "manifest.json")
+        writeFileSync(manifestPath, authority.manifestJson, "utf8")
+        const attestationTransport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+
+        const sysBad = makeTestForwarderSystem({
+          platform: "linux",
+          users: {
+            agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home: homeBad },
+            scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+          },
+        })
+        const sysOk = makeTestForwarderSystem({
+          platform: "linux",
+          users: {
+            agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home: homeOk },
+            scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+          },
+        })
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rmSync(work, { recursive: true, force: true })
+            rmSync(homeBad, { recursive: true, force: true })
+            rmSync(homeOk, { recursive: true, force: true })
+            rmSync(sysBad.root, { recursive: true, force: true })
+            rmSync(sysOk.root, { recursive: true, force: true })
+          }),
+        )
+
+        const line = `https://box-attested:${tokenA}@127.0.0.1:${listener.port} ca-sha256=${proxyCa.sha256}`
+
+        // Mismatch fails closed: no token store record, no env file written.
+        mode = "wrong-ca"
+        const rFail = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysBad.layer,
+            keys: scriptedKeys({ stdin: line }).layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--stdin",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rFail.code, 1)
+        assert.match(rFail.err.join("\n"), /proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysBad.paths.storeDir, "box-attested")))
+        assert.isFalse(existsSync(join(homeBad, ".config", "scro", "env")))
+
+        // --enroll --proxy --ca-sha256 fails closed before opening any enrollment offer on mismatch.
+        const rEnrollFail = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysBad.layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--proxy",
+          `127.0.0.1:${listener.port}`,
+          "--ca-sha256",
+          proxyCa.sha256,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rEnrollFail.code, 1)
+        assert.match(rEnrollFail.err.join("\n"), /proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysBad.paths.storeDir, "box-attested")))
+
+        // Matching attestation succeeds and installs the forwarder record + env.
+        mode = "match"
+        const rOk = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysOk.layer,
+            keys: scriptedKeys({ stdin: line }).layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--stdin",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rOk.code, 0, rOk.err.join("\n"))
+        assert.isTrue(existsSync(agentRecordPath(sysOk.paths.storeDir, "box-attested")))
+        assert.isTrue(existsSync(join(homeOk, ".config", "scro", "env")))
+
+        // Refuses --attest-* on maintenance and standalone canary modes.
+        const rUpgrade = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--upgrade",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+        )
+        assert.strictEqual(rUpgrade.code, 1)
+        assert.match(rUpgrade.err.join("\n"), /only be used when installing or enrolling/i)
+
+        const rCanaries = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--canaries",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+        )
+        assert.strictEqual(rCanaries.code, 1)
+        assert.match(rCanaries.err.join("\n"), /only be used when installing or enrolling/i)
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("verifies live attestation BEFORE opening machine offers on --enroll --vault and pins admitted ca_sha256", () =>
+      Effect.gen(function* () {
+        const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+        const [vaultLeaf, uiLeaf] = tlsCa.leaves
+        if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+        const proxyCa = testProxyCA(["IP:127.0.0.1"])
+        const [proxyLeaf] = proxyCa.leaves
+        if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+        const listener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+        const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
+        const settingsSha256 = "22".repeat(32)
+        const offerRequests: Array<string> = []
+        let admittedCaSha256 = proxyCa.sha256
+        let vaultSpki = ""
+
+        const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
+          const url = req.url ?? "/"
+          if (req.method === "GET" && url.startsWith("/v1/attestation?")) {
+            const nonce = new URL(url, "https://127.0.0.1").searchParams.get("nonce") ?? ""
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(
+              authority.buildAwsBundle({
+                nonce,
+                proxyCaSha256: proxyCa.sha256,
+                settingsSha256,
+                vaultTlsSpkiSha256: vaultSpki,
+                uiTlsSpkiSha256: uiServer.spkiSha256,
+              }),
+            )
+            return
+          }
+          offerRequests.push(`${req.method ?? ""} ${url}`)
+          if (req.method === "GET" && url === "/v1/machine-offers/challenge") {
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(
+              JSON.stringify({
+                challenge: randomBytes(32).toString("base64url"),
+                nonce: "enroll-nonce-1",
+                expires_at: "2030-01-01T00:00:00Z",
+              }),
+            )
+            return
+          }
+          const chunks: Array<Buffer> = []
+          req.on("data", (c: Buffer) => chunks.push(c))
+          req.on("end", () => {
+            const bodyText = Buffer.concat(chunks).toString("utf8")
+            if (req.method === "POST" && url === "/v1/machine-offers") {
+              const parsed = Schema.decodeUnknownSync(
+                Schema.fromJsonString(
+                  Schema.Struct({
+                    public_key: Schema.String,
+                    secret_sha256: Schema.String,
+                    replace_token_id: Schema.optionalKey(Schema.String),
+                  }),
+                ),
+              )(bodyText)
+              const offerIdBytes = Buffer.alloc(16, 0x42)
+              const code = machineOfferCode(
+                offerIdBytes,
+                Buffer.from(parsed.public_key, "base64url"),
+                Buffer.from(parsed.secret_sha256, "base64url"),
+                parsed.replace_token_id ?? "",
+              )
+              res.writeHead(201, { "content-type": "application/json" })
+              res.end(
+                JSON.stringify({
+                  offer_id: offerIdBytes.toString("base64url"),
+                  code,
+                  expires_at: "2030-01-01T00:00:00Z",
+                }),
+              )
+              return
+            }
+            if (req.method === "POST" && url === "/v1/machine-offers/status") {
+              res.writeHead(200, { "content-type": "application/json" })
+              res.end(
+                JSON.stringify({
+                  state: "admitted",
+                  token_id: "AAECAwQFBgc",
+                  agent_id: "box-enrolled",
+                  expires_at: "2030-01-01T00:00:00Z",
+                  ca_sha256: admittedCaSha256,
+                  proxy_host: "127.0.0.1",
+                  proxy_port: listener.port,
+                }),
+              )
+              return
+            }
+            res.writeHead(404)
+            res.end()
+          })
+        })
+        vaultSpki = vaultServer.spkiSha256
+
+        const customEnrollFetch: EnrollFetch = (url, init) =>
+          new Promise((resolve, reject) => {
+            const parsed = new URL(url)
+            const req = httpsRequest(
+              {
+                host: parsed.hostname,
+                port: Number(parsed.port),
+                path: `${parsed.pathname}${parsed.search}`,
+                method: init?.method ?? "GET",
+                headers: { ...init?.headers, connection: "close" },
+                ca: [tlsCa.pem],
+                rejectUnauthorized: true,
+                agent: false,
+              },
+              (res) => {
+                const chunks: Array<Buffer> = []
+                res.on("data", (c: Buffer) => chunks.push(c))
+                res.on("end", () => {
+                  const text = Buffer.concat(chunks).toString("utf8")
+                  resolve({ status: res.statusCode ?? 0, text: async () => text })
+                })
+                res.on("error", reject)
+              },
+            )
+            req.on("error", reject)
+            if (init?.body !== undefined) req.write(init.body, "utf8")
+            req.end()
+          })
+
+        const work = mkdtempSync(join(tmpdir(), "scro-fw-enroll-attest-"))
+        const homeFail = mkdtempSync(join(tmpdir(), "scro-fw-enroll-fail-"))
+        const homeMismatch = mkdtempSync(join(tmpdir(), "scro-fw-enroll-ca-"))
+        const homeOk = mkdtempSync(join(tmpdir(), "scro-fw-enroll-ok-"))
+        const manifestPath = join(work, "manifest.json")
+        writeFileSync(manifestPath, authority.manifestJson, "utf8")
+        const attestationTransport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+
+        const makeSys = (home: string) =>
+          makeTestForwarderSystem({
+            platform: "linux",
+            users: {
+              agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home },
+              scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+            },
+            enrollFetch: customEnrollFetch,
+          })
+        const sysFail = makeSys(homeFail)
+        const sysMismatch = makeSys(homeMismatch)
+        const sysOk = makeSys(homeOk)
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rmSync(work, { recursive: true, force: true })
+            rmSync(homeFail, { recursive: true, force: true })
+            rmSync(homeMismatch, { recursive: true, force: true })
+            rmSync(homeOk, { recursive: true, force: true })
+            rmSync(sysFail.root, { recursive: true, force: true })
+            rmSync(sysMismatch.root, { recursive: true, force: true })
+            rmSync(sysOk.root, { recursive: true, force: true })
+          }),
+        )
+
+        // 1. Rejects http:// --vault and mismatched --attest-vault origins before any network call.
+        const rHttp = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          "http://127.0.0.1:8081",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rHttp.code, 1)
+        assert.match(rHttp.err.join("\n"), /must use https:\/\//i)
+
+        const rDiffOrigin = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-vault",
+          uiServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rDiffOrigin.code, 1)
+        assert.match(rDiffOrigin.err.join("\n"), /must match --vault/i)
+
+        // 2. Fail-before-offer: wrong settings_sha256 aborts BEFORE GET /v1/machine-offers/challenge.
+        const rPreFail = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          "dd".repeat(32),
+        )
+        assert.strictEqual(rPreFail.code, 1)
+        assert.match(rPreFail.err.join("\n"), /settings_sha256.*Nothing was written/i)
+        assert.deepStrictEqual(offerRequests, [], "no machine-offer request may run when pre-enrollment attestation fails")
+        assert.isFalse(existsSync(join(homeFail, ".config", "scro", "env")))
+
+        // 3. Post-admission CA mismatch fails closed before writing store or env.
+        admittedCaSha256 = "ee".repeat(32)
+        const rCaMismatch = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysMismatch.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rCaMismatch.code, 1)
+        assert.match(rCaMismatch.err.join("\n"), /does not match the attested proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysMismatch.paths.storeDir, "box-enrolled")))
+        assert.isFalse(existsSync(join(homeMismatch, ".config", "scro", "env")))
+
+        // 4. Happy path: pre-enrollment attestation passes, offer completes, admitted ca_sha256 matches, store + env written.
+        offerRequests.length = 0
+        admittedCaSha256 = proxyCa.sha256
+        const rOk = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rOk.code, 0, rOk.err.join("\n"))
+        assert.deepStrictEqual(offerRequests, [
+          "GET /v1/machine-offers/challenge",
+          "POST /v1/machine-offers",
+          "POST /v1/machine-offers/status",
+        ])
+        assert.isTrue(existsSync(agentRecordPath(sysOk.paths.storeDir, "box-enrolled")))
+        assert.isTrue(existsSync(join(homeOk, ".config", "scro", "env")))
+        assert.strictEqual(
+          createHash("sha256").update(readFileSync(join(homeOk, ".config", "scro", "ca.pem"))).digest("hex"),
+          createHash("sha256").update(proxyCa.pem).digest("hex"),
+        )
       }).pipe(Effect.scoped),
     )
   })

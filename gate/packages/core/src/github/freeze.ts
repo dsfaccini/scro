@@ -6,7 +6,8 @@
  * - GitHub's auto-merge (D176).
  * - A bot a chatops command or mention tells to merge, queue or approve the
  *   PR (spar-08 §2, spar-10 §1c): an approving review the bot submits later
- *   counts for whatever head the PR has then.
+ *   counts for whatever head the PR has then. Copilot's Agent Merge too, which
+ *   GitHub's `auto_merge` field does not show (C-bot-start-routes).
  * - A merge bot that acts on a merge label (spar-10 §1b): adding one merges
  *   the PR once the bot sees it.
  */

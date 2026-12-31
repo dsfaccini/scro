@@ -1,0 +1,1297 @@
+diff --git a/cmd/azmount/filemanager/cache.go b/cmd/azmount/filemanager/cache.go
+index 99a9688bd62fc7cc408236c2c83c6b7d5a6b171d..7f74946c041c559f4378a9c452bed1acc310948f 100644
+--- a/cmd/azmount/filemanager/cache.go
++++ b/cmd/azmount/filemanager/cache.go
+@@ -27,6 +27,8 @@ type FileManager struct {
+ 	// Cache handler
+ 	cache     *lru.Cache
+ 	blockSize int64
++	numBlocks int
++	dirty     map[int64]bool
+ 
+ 	// Mutex for the block cache
+ 	mutex sync.Mutex
+@@ -44,50 +46,96 @@ type FileManager struct {
+ // Global state of the file manager
+ var fm FileManager
+ 
+-func onEvict(key interface{}, value interface{}) {
+-	blockIndex := key.(int64)
+-	bytes, ok := value.(*[]byte)
+-	if !ok {
+-		panic(fmt.Errorf("cast failed for block"))
+-	}
+-
+-	err := fm.uploadBlock(blockIndex, *bytes)
+-	if err != nil {
+-		panic(errors.Wrapf(err, "Can't upload block %d", blockIndex))
+-	}
+-}
+-
+ func InitializeCache(blockSize int, numBlocks int, readWrite bool) error {
+ 	fm.mutex.Lock()
+ 	defer fm.mutex.Unlock()
+ 
+-	var cache *lru.Cache
+-	var err error
+-
+-	if readWrite {
+-		cache, err = lru.NewWithEvict(numBlocks, onEvict)
+-	} else {
+-		cache, err = lru.New(numBlocks)
+-	}
+-
++	// Do not register an LRU eviction callback: golang-lru removes an entry
++	// before invoking the callback, so an upload failure would silently drop
++	// dirty data (or panic and tear down the FUSE process). Eviction is
++	// performed explicitly in evictOneLocked before inserting a new entry.
++	cache, err := lru.New(numBlocks)
+ 	if err != nil {
+ 		return errors.Wrap(err, "Failed to initialize RAM cache")
+ 	}
+ 	fm.cache = cache
+ 	fm.readWrite = readWrite
+ 	fm.blockSize = int64(blockSize)
++	fm.numBlocks = numBlocks
++	fm.dirty = make(map[int64]bool)
++
++	return nil
++}
+ 
++// evictOneLocked flushes and removes the least-recently-used cache entry.
++// Clean entries are evicted without uploading. If uploading a dirty entry
++// fails, the entry remains in the cache and stays marked dirty so a later
++// eviction or ClearCache call can retry. Caller must hold fm.mutex.
++func evictOneLocked() error {
++	key, value, ok := fm.cache.GetOldest()
++	if !ok {
++		return nil
++	}
++	oldestIndex := key.(int64)
++	if fm.readWrite && fm.dirty[oldestIndex] {
++		bytes, ok := value.(*[]byte)
++		if !ok {
++			return fmt.Errorf("cache cast failed for block %d", oldestIndex)
++		}
++		if err := fm.uploadBlock(oldestIndex, *bytes); err != nil {
++			return errors.Wrapf(err, "Can't upload block %d", oldestIndex)
++		}
++		delete(fm.dirty, oldestIndex)
++	}
++	fm.cache.Remove(oldestIndex)
+ 	return nil
+ }
+ 
+-// This clears cache. It is only needed for testing purposes.
++// ClearCache flushes all dirty blocks (when read-write) and evicts cached
++// entries. If uploading a dirty block fails, remaining dirty blocks are still
++// attempted, failed blocks stay cached and dirty for retry, and the first
++// upload error is returned.
+ func ClearCache() error {
+ 	fm.mutex.Lock()
+ 	defer fm.mutex.Unlock()
+ 
+-	fm.cache.Purge()
++	if !fm.readWrite {
++		fm.cache.Purge()
++		return nil
++	}
+ 
+-	return nil
++	var firstErr error
++	for _, key := range fm.cache.Keys() {
++		blockIndex := key.(int64)
++		if !fm.dirty[blockIndex] {
++			fm.cache.Remove(blockIndex)
++			continue
++		}
++		value, ok := fm.cache.Peek(blockIndex)
++		if !ok {
++			delete(fm.dirty, blockIndex)
++			continue
++		}
++		bytes, ok := value.(*[]byte)
++		if !ok {
++			err := fmt.Errorf("cache cast failed for block %d", blockIndex)
++			if firstErr == nil {
++				firstErr = err
++			}
++			continue
++		}
++		if err := fm.uploadBlock(blockIndex, *bytes); err != nil {
++			wrapped := errors.Wrapf(err, "Can't upload block %d", blockIndex)
++			if firstErr == nil {
++				firstErr = wrapped
++			}
++			continue
++		}
++		delete(fm.dirty, blockIndex)
++		fm.cache.Remove(blockIndex)
++	}
++
++	return firstErr
+ }
+ 
+ func GetFileSize() int64 {
+@@ -102,7 +150,8 @@ func IsReadWrite() bool {
+ 	return fm.readWrite
+ }
+ 
+-// Utility function to check if the block is in the cache and get it if it is
++// Utility function to check if the block is in the cache and get it if it is.
++// Caller must hold fm.mutex.
+ func GetBlockFromCache(blockIndex int64) ([]byte, error) {
+ 	i, ok := fm.cache.Get(blockIndex)
+ 	if ok {
+@@ -124,45 +173,59 @@ func DownloadBlock(blockIndex int64) ([]byte, error) {
+ 	return dat, nil
+ }
+ 
+-func GetBlock(blockIndex int64) ([]byte, error) {
+-	fm.mutex.Lock()
+-	defer fm.mutex.Unlock()
+-
+-	// Check bounds
++func getBlockLocked(blockIndex int64) ([]byte, error) {
++	if fm.contentLength <= 0 {
++		return []byte{}, errors.New("Invalid file size (0)")
++	}
+ 	if blockIndex < 0 {
+-		errorString := fmt.Sprintf("Invalid block index (%d)", blockIndex)
+-		return []byte{}, errors.New(errorString)
++		return []byte{}, fmt.Errorf("Invalid block index (%d)", blockIndex)
+ 	}
+ 
+ 	maxIndex := (fm.contentLength - 1) / fm.blockSize
+ 	if blockIndex > maxIndex {
+-		errorString := fmt.Sprintf("Block index over limit (%d > %d)", blockIndex, maxIndex)
+-		return []byte{}, errors.New(errorString)
++		return []byte{}, fmt.Errorf("Block index over limit (%d > %d)", blockIndex, maxIndex)
+ 	}
+ 
+-	// Check if this block is in the cache
++	// Check if this block is in the cache. GetBlockFromCache already promotes
++	// the entry to MRU without altering its dirty state.
+ 	dat, err := GetBlockFromCache(blockIndex)
+ 	if err != nil {
+ 		return []byte{}, err
+ 	}
+-	// If it isn't in the cache, download it
+-	if dat == nil {
+-		dat, err = DownloadBlock(blockIndex)
+-		if err != nil {
++	if dat != nil {
++		return dat, nil
++	}
++
++	// Download before evicting so a failed download never drops a cached block.
++	dat, err = DownloadBlock(blockIndex)
++	if err != nil {
++		return []byte{}, err
++	}
++
++	for fm.cache.Len() >= fm.numBlocks {
++		if err := evictOneLocked(); err != nil {
+ 			return []byte{}, err
+ 		}
+ 	}
+ 
+-	// Save data to the cache
+ 	fm.cache.Add(blockIndex, &dat)
+ 
+-	return dat, err
++	return dat, nil
++}
++
++func GetBlock(blockIndex int64) ([]byte, error) {
++	fm.mutex.Lock()
++	defer fm.mutex.Unlock()
++
++	return getBlockLocked(blockIndex)
+ }
+ 
+ func GetBytes(offset int64, to int64) ([]byte, error) {
++	fm.mutex.Lock()
++	defer fm.mutex.Unlock()
++
+ 	if offset < 0 || to < 0 {
+-		errorString := fmt.Sprintf("GetBytes(%d, %d): negative pointer", offset, to)
+-		return []byte{}, errors.New(errorString)
++		return []byte{}, fmt.Errorf("GetBytes(%d, %d): negative pointer", offset, to)
+ 	}
+ 
+ 	// If going over the end of the file, return fewer bytes than requested
+@@ -172,44 +235,46 @@ func GetBytes(offset int64, to int64) ([]byte, error) {
+ 
+ 	// The end must go after the start
+ 	if offset > to {
+-		errorString := fmt.Sprintf("GetBytes(%d, %d): invalid pointers", offset, to)
+-		return []byte{}, errors.New(errorString)
+-	}
+-	// This function is always asked to read 4KB aligned to a 4KB boundary, so
+-	// there is never a risk of having to cross block boundaries. However,
+-	// check that this is actually true in case that changes in the future.
+-	startBlockIndex := offset / fm.blockSize
+-	endBlockIndex := (to - 1) / fm.blockSize
+-	if startBlockIndex != endBlockIndex {
+-		errorString := fmt.Sprintf("GetBytes(%d, %d): unsupported", offset, to)
+-		return []byte{}, errors.New(errorString)
++		return []byte{}, fmt.Errorf("GetBytes(%d, %d): invalid pointers", offset, to)
+ 	}
+ 
+-	blockIndex := offset / fm.blockSize
+-	offsetInsideBlock := offset - (blockIndex * fm.blockSize)
+-	toInsideBlock := to - (blockIndex * fm.blockSize)
+-
+-	dat, err := GetBlock(blockIndex)
+-	if err != nil {
+-		return []byte{}, err
++	// A read can span cache blocks: the loop device sends requests of up to
++	// 512 KiB at any 4 KiB offset.
++	out := make([]byte, 0, to-offset)
++	for pos := offset; pos < to; {
++		blockIndex := pos / fm.blockSize
++		blockStart := blockIndex * fm.blockSize
++		end := min(to, blockStart+fm.blockSize)
++		dat, err := getBlockLocked(blockIndex)
++		if err != nil {
++			return []byte{}, err
++		}
++		if end-blockStart > int64(len(dat)) {
++			return []byte{}, fmt.Errorf("GetBytes(%d, %d): block %d is short", offset, to, blockIndex)
++		}
++		out = append(out, dat[pos-blockStart:end-blockStart]...)
++		pos = end
+ 	}
+-	return dat[offsetInsideBlock:toInsideBlock], err
++	return out, nil
+ }
+ 
+-func SetBlock(blockIndex int64, blockOffset int64, data []byte) error {
+-	fm.mutex.Lock()
+-	defer fm.mutex.Unlock()
+-
+-	// Check bounds
++func setBlockLocked(blockIndex int64, blockOffset int64, data []byte) error {
++	if !fm.readWrite {
++		return errors.New("cache is read-only")
++	}
++	if fm.contentLength <= 0 {
++		return errors.New("Invalid file size (0)")
++	}
+ 	if blockIndex < 0 {
+-		errorString := fmt.Sprintf("Invalid block index (%d)", blockIndex)
+-		return errors.New(errorString)
++		return fmt.Errorf("Invalid block index (%d)", blockIndex)
+ 	}
+ 
+ 	maxIndex := (fm.contentLength - 1) / fm.blockSize
+ 	if blockIndex > maxIndex {
+-		errorString := fmt.Sprintf("Block index over limit (%d > %d)", blockIndex, maxIndex)
+-		return errors.New(errorString)
++		return fmt.Errorf("Block index over limit (%d > %d)", blockIndex, maxIndex)
++	}
++	if blockOffset < 0 {
++		return fmt.Errorf("Invalid block offset (%d)", blockOffset)
+ 	}
+ 
+ 	// Check if this block is in the cache
+@@ -217,54 +282,63 @@ func SetBlock(blockIndex int64, blockOffset int64, data []byte) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	// If it isn't in the cache, download it
+ 	if dat == nil {
+ 		dat, err = DownloadBlock(blockIndex)
+ 		if err != nil {
+ 			return err
+ 		}
++		if blockOffset > int64(len(dat)) || int64(len(data)) > int64(len(dat))-blockOffset {
++			return fmt.Errorf("SetBlock(%d, %d): write of %d bytes exceeds block length %d", blockIndex, blockOffset, len(data), len(dat))
++		}
++		for fm.cache.Len() >= fm.numBlocks {
++			if err := evictOneLocked(); err != nil {
++				return err
++			}
++		}
++		copy(dat[blockOffset:], data)
++		fm.cache.Add(blockIndex, &dat)
++		fm.dirty[blockIndex] = true
++		return nil
++	}
++
++	if blockOffset > int64(len(dat)) || int64(len(data)) > int64(len(dat))-blockOffset {
++		return fmt.Errorf("SetBlock(%d, %d): write of %d bytes exceeds block length %d", blockIndex, blockOffset, len(data), len(dat))
+ 	}
+-	content := &dat
++	copy(dat[blockOffset:], data)
++	fm.dirty[blockIndex] = true
++	return nil
++}
+ 
+-	copy((*content)[blockOffset:], data)
+-	fm.cache.Add(blockIndex, content)
++func SetBlock(blockIndex int64, blockOffset int64, data []byte) error {
++	fm.mutex.Lock()
++	defer fm.mutex.Unlock()
+ 
+-	return err
++	return setBlockLocked(blockIndex, blockOffset, data)
+ }
+ 
+ func SetBytes(offset int64, data []byte) error {
++	fm.mutex.Lock()
++	defer fm.mutex.Unlock()
++
+ 	if offset < 0 {
+-		errorString := fmt.Sprintf("SetBytes(%d): negative pointer", offset)
+-		return errors.New(errorString)
++		return fmt.Errorf("SetBytes(%d): negative pointer", offset)
+ 	}
+-
+-	var to = offset + int64(len(data))
+-
+-	// If going over the end of the file, write fewer bytes than requested
+-	if to > fm.contentLength {
+-		to = fm.contentLength
++	if offset > fm.contentLength {
++		return fmt.Errorf("SetBytes(%d, %d): invalid pointers", offset, offset+int64(len(data)))
+ 	}
+ 
+-	// The end must go after the start
+-	if offset > to {
+-		errorString := fmt.Sprintf("SetBytes(%d, %d): invalid pointers", offset, to)
+-		return errors.New(errorString)
+-	}
++	// Clamp to end of file without overflowing int64.
++	to := offset + min(int64(len(data)), fm.contentLength-offset)
+ 
+-	// This function is always asked to write 4KB aligned to a 4KB boundary, so
+-	// there is never a risk of having to cross block boundaries. However,
+-	// check that this is actually true in case that changes in the future.
+-	startBlockIndex := offset / fm.blockSize
+-	endBlockIndex := (to - 1) / fm.blockSize
+-	if startBlockIndex != endBlockIndex {
+-		errorString := fmt.Sprintf("SetBytes(%d, %d): unsupported", offset, to)
+-		return errors.New(errorString)
++	// A write can span cache blocks, as a read can (GetBytes).
++	for pos := offset; pos < to; {
++		blockIndex := pos / fm.blockSize
++		blockStart := blockIndex * fm.blockSize
++		end := min(to, blockStart+fm.blockSize)
++		if err := setBlockLocked(blockIndex, pos-blockStart, data[pos-offset:end-offset]); err != nil {
++			return err
++		}
++		pos = end
+ 	}
+-	blockIndex := offset / fm.blockSize
+-	offsetInsideBlock := offset - (blockIndex * fm.blockSize)
+-
+-	// get number of bytes to write
+-	numBytesToWrite := to - offset
+-
+-	return SetBlock(blockIndex, offsetInsideBlock, data[:numBytesToWrite])
++	return nil
+ }
+diff --git a/cmd/azmount/filemanager/cache_test.go b/cmd/azmount/filemanager/cache_test.go
+index 49759ab048c799f03d795d75a1427034239851f6..1ef90efa2c2b5db8b661d037a5cf996555ef2d26 100644
+--- a/cmd/azmount/filemanager/cache_test.go
++++ b/cmd/azmount/filemanager/cache_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"io"
+ 	"os"
+ 	"path"
++	"sync"
+ 	"testing"
+ 
+ 	"github.com/pkg/errors"
+@@ -206,12 +207,12 @@ func Test_GetBytes_Unsupported(t *testing.T) {
+ 	// errors in the checks.
+ 	GetBytesShouldSucceed(t, BLOCK_SIZE, BLOCK2_OFFSET)
+ 	GetBytesShouldSucceed(t, BLOCK_SIZE, BLOCK2_OFFSET-1)
+-	GetBytesShouldFail(t, BLOCK_SIZE, BLOCK2_OFFSET+1)
+-	GetBytesShouldFail(t, BLOCK_SIZE-1, BLOCK2_OFFSET)
++	GetBytesShouldSucceed(t, BLOCK_SIZE, BLOCK2_OFFSET+1)
++	GetBytesShouldSucceed(t, BLOCK_SIZE-1, BLOCK2_OFFSET)
+ 	GetBytesShouldSucceed(t, BLOCK_SIZE+1, BLOCK2_OFFSET)
+ 
+-	// Test bigger size than allowed
+-	GetBytesShouldFail(t, BLOCK_SIZE, BLOCK3_OFFSET)
++	// A read may span multiple blocks
++	GetBytesShouldSucceed(t, BLOCK_SIZE, BLOCK3_OFFSET)
+ }
+ 
+ // Test getting blocks outside of bounds, and the ones right at the limits.
+@@ -337,20 +338,418 @@ func Test_SetBytes_Unsupported(t *testing.T) {
+ 	// Test negative start index
+ 	SetBytesShouldFail(t, -1, dataBlock)
+ 
+-	// Test data larger than a block
+-	SetBytesShouldFail(t, 100, largeData)
++	// Data past the end of the file is clamped
++	SetBytesShouldSucceed(t, 100, largeData)
+ 
+ 	// Test offset larger than file
+ 	SetBytesShouldFail(t, REFERENCE_FILE_SIZE+1, dataBlock)
+ 
+ 	// Test offset values around a block boundary to test for off-by-one
+ 	// errors in the checks.
+-	SetBytesShouldSucceed(t, BLOCK_SIZE, dataBlock) // can write up to a block of data
+-	SetBytesShouldFail(t, BLOCK_SIZE-1, dataBlock)  // crossing a block boundary is not allowed
+-	SetBytesShouldFail(t, BLOCK_SIZE+1, dataBlock)
+-	SetBytesShouldFail(t, BLOCK_SIZE, twoDataBlocks)
+-	SetBytesShouldFail(t, BLOCK_SIZE-1, twoDataBlocks)
+-	SetBytesShouldFail(t, BLOCK_SIZE+1, twoDataBlocks)
++	SetBytesShouldSucceed(t, BLOCK_SIZE, dataBlock)   // can write up to a block of data
++	SetBytesShouldSucceed(t, BLOCK_SIZE-1, dataBlock) // a write may span blocks
++	SetBytesShouldSucceed(t, BLOCK_SIZE+1, dataBlock)
++	SetBytesShouldSucceed(t, BLOCK_SIZE, twoDataBlocks)
++	SetBytesShouldSucceed(t, BLOCK_SIZE-1, twoDataBlocks)
++	SetBytesShouldSucceed(t, BLOCK_SIZE+1, twoDataBlocks)
++}
++
++// setupIsolatedCache swaps the global filemanager state for a small in-memory
++// backing store so eviction and failure paths can be exercised deterministically.
++func setupIsolatedCache(t *testing.T, blockSize int, numBlocks int, totalBlocks int64, readWrite bool) map[int64][]byte {
++	t.Helper()
++
++	saved := FileManager{
++		contentLength: fm.contentLength,
++		cache:         fm.cache,
++		blockSize:     fm.blockSize,
++		numBlocks:     fm.numBlocks,
++		dirty:         fm.dirty,
++		downloadBlock: fm.downloadBlock,
++		uploadBlock:   fm.uploadBlock,
++		readWrite:     fm.readWrite,
++	}
++	t.Cleanup(func() {
++		fm.mutex.Lock()
++		fm.contentLength = saved.contentLength
++		fm.cache = saved.cache
++		fm.blockSize = saved.blockSize
++		fm.numBlocks = saved.numBlocks
++		fm.dirty = saved.dirty
++		fm.downloadBlock = saved.downloadBlock
++		fm.uploadBlock = saved.uploadBlock
++		fm.readWrite = saved.readWrite
++		fm.mutex.Unlock()
++	})
++
++	store := make(map[int64][]byte, totalBlocks)
++	for i := int64(0); i < totalBlocks; i++ {
++		b := make([]byte, blockSize)
++		for j := range b {
++			b[j] = byte(i)
++		}
++		store[i] = b
++	}
++
++	if err := InitializeCache(blockSize, numBlocks, readWrite); err != nil {
++		t.Fatalf("InitializeCache: %v", err)
++	}
++	fm.contentLength = totalBlocks * int64(blockSize)
++	fm.downloadBlock = func(idx int64) ([]byte, error) {
++		src, ok := store[idx]
++		if !ok {
++			return nil, fmt.Errorf("missing block %d", idx)
++		}
++		cp := make([]byte, len(src))
++		copy(cp, src)
++		return cp, nil
++	}
++	fm.uploadBlock = func(idx int64, data []byte) error {
++		cp := make([]byte, len(data))
++		copy(cp, data)
++		store[idx] = cp
++		return nil
++	}
++	return store
++}
++
++// A write that spans blocks reads back intact, across a cache flush.
++func Test_SetBytes_SpanningBlocks(t *testing.T) {
++	if !IsReadWrite() {
++		t.Skip("Skipping write test because the cache is read-only")
++	}
++	data := GenerateRandomData(2 * BLOCK_SIZE)
++	offset := int64(BLOCK_SIZE / 2)
++	if err := SetBytes(offset, data); err != nil {
++		t.Fatalf("SetBytes: %s", err)
++	}
++	if err := ClearCache(); err != nil {
++		t.Fatalf("ClearCache: %s", err)
++	}
++	got, err := GetBytes(offset, offset+int64(len(data)))
++	if err != nil {
++		t.Fatalf("GetBytes: %s", err)
++	}
++	if !bytes.Equal(got, data) {
++		t.Fatalf("read back differs from the write")
++	}
++}
++
++func Test_DirtyEviction_FlushesDirtyOnly(t *testing.T) {
++	const blockSize = 4096
++	store := setupIsolatedCache(t, blockSize, 2, 6, true)
++
++	var uploads []int64
++	fm.uploadBlock = func(idx int64, data []byte) error {
++		uploads = append(uploads, idx)
++		cp := make([]byte, len(data))
++		copy(cp, data)
++		store[idx] = cp
++		return nil
++	}
++
++	// Load block 0 as clean (read only).
++	if _, err := GetBlock(0); err != nil {
++		t.Fatalf("GetBlock(0): %v", err)
++	}
++	// Modify block 1 (dirty).
++	want1 := bytes.Repeat([]byte{0xA1}, blockSize)
++	if err := SetBlock(1, 0, want1); err != nil {
++		t.Fatalf("SetBlock(1): %v", err)
++	}
++	// Load block 2 -> evicts clean block 0; no upload should happen.
++	if _, err := GetBlock(2); err != nil {
++		t.Fatalf("GetBlock(2): %v", err)
++	}
++	if len(uploads) != 0 {
++		t.Fatalf("expected no upload for clean block eviction, got uploads %v", uploads)
++	}
++	// Load block 3 -> evicts dirty block 1; block 1 must be uploaded with modified data.
++	if _, err := GetBlock(3); err != nil {
++		t.Fatalf("GetBlock(3): %v", err)
++	}
++	if len(uploads) != 1 || uploads[0] != 1 {
++		t.Fatalf("expected upload of block [1], got %v", uploads)
++	}
++	if !bytes.Equal(store[1], want1) {
++		t.Fatalf("evicted dirty block 1 was not persisted intact")
++	}
++	// Load block 4 -> evicts clean block 2; no extra upload.
++	if _, err := GetBlock(4); err != nil {
++		t.Fatalf("GetBlock(4): %v", err)
++	}
++	if len(uploads) != 1 {
++		t.Fatalf("expected no extra upload for clean block 2, got %v", uploads)
++	}
++}
++
++func Test_DirtyEviction_ReadHitPreservesDirty(t *testing.T) {
++	const blockSize = 4096
++	store := setupIsolatedCache(t, blockSize, 2, 5, true)
++
++	want0 := bytes.Repeat([]byte{0x5A}, blockSize)
++	if err := SetBlock(0, 0, want0); err != nil {
++		t.Fatalf("SetBlock(0): %v", err)
++	}
++	want1 := bytes.Repeat([]byte{0x6B}, blockSize)
++	if err := SetBlock(1, 0, want1); err != nil {
++		t.Fatalf("SetBlock(1): %v", err)
++	}
++	// Read block 0: promotes it to MRU and must NOT clear its dirty flag.
++	got0, err := GetBytes(0, blockSize)
++	if err != nil {
++		t.Fatalf("GetBytes(0): %v", err)
++	}
++	if !bytes.Equal(got0, want0) {
++		t.Fatalf("GetBytes(0) mismatch")
++	}
++	// Load block 2 -> evicts block 1 first (since 0 was promoted).
++	if _, err := GetBlock(2); err != nil {
++		t.Fatalf("GetBlock(2): %v", err)
++	}
++	if !bytes.Equal(store[1], want1) {
++		t.Fatalf("dirty block 1 not persisted on eviction")
++	}
++	// Load block 3 -> evicts block 0, which must still be persisted.
++	if _, err := GetBlock(3); err != nil {
++		t.Fatalf("GetBlock(3): %v", err)
++	}
++	if !bytes.Equal(store[0], want0) {
++		t.Fatalf("dirty block 0 lost after read hit and eviction")
++	}
++}
++
++func Test_DirtyEviction_UploadFailureRetainsBlock(t *testing.T) {
++	const blockSize = 4096
++	store := setupIsolatedCache(t, blockSize, 2, 4, true)
++
++	failUpload := true
++	fm.uploadBlock = func(idx int64, data []byte) error {
++		if failUpload {
++			return errors.New("transient blob error")
++		}
++		cp := make([]byte, len(data))
++		copy(cp, data)
++		store[idx] = cp
++		return nil
++	}
++
++	want0 := bytes.Repeat([]byte{0xD0}, blockSize)
++	if err := SetBlock(0, 0, want0); err != nil {
++		t.Fatalf("SetBlock(0): %v", err)
++	}
++	want1 := bytes.Repeat([]byte{0xD1}, blockSize)
++	if err := SetBlock(1, 0, want1); err != nil {
++		t.Fatalf("SetBlock(1): %v", err)
++	}
++
++	// Capacity pressure tries to evict dirty block 0; upload fails.
++	// Must return an error (never panic) and retain block 0 in cache as dirty.
++	if _, err := GetBlock(2); err == nil {
++		t.Fatalf("expected error when evicting dirty block with failing upload")
++	}
++	if fm.cache.Len() != 2 {
++		t.Fatalf("expected cache len 2 after failed eviction, got %d", fm.cache.Len())
++	}
++	if !fm.dirty[0] {
++		t.Fatalf("expected block 0 to remain marked dirty after failed upload")
++	}
++	got0, err := GetBytes(0, blockSize)
++	if err != nil {
++		t.Fatalf("GetBytes(0) after failed eviction: %v", err)
++	}
++	if !bytes.Equal(got0, want0) {
++		t.Fatalf("cached dirty block 0 data was corrupted or dropped")
++	}
++
++	// Once uploads recover, ClearCache flushes both dirty blocks intact.
++	failUpload = false
++	if err := ClearCache(); err != nil {
++		t.Fatalf("ClearCache after recovery: %v", err)
++	}
++	if fm.cache.Len() != 0 || len(fm.dirty) != 0 {
++		t.Fatalf("expected empty cache and dirty map, got len=%d dirty=%d", fm.cache.Len(), len(fm.dirty))
++	}
++	if !bytes.Equal(store[0], want0) || !bytes.Equal(store[1], want1) {
++		t.Fatalf("dirty blocks not persisted after upload recovery")
++	}
++}
++
++func Test_DirtyEviction_DownloadFailureDoesNotEvict(t *testing.T) {
++	const blockSize = 4096
++	store := setupIsolatedCache(t, blockSize, 2, 4, true)
++
++	uploads := 0
++	fm.uploadBlock = func(idx int64, data []byte) error {
++		uploads++
++		cp := make([]byte, len(data))
++		copy(cp, data)
++		store[idx] = cp
++		return nil
++	}
++	origDownload := fm.downloadBlock
++	fm.downloadBlock = func(idx int64) ([]byte, error) {
++		if idx == 2 {
++			return nil, errors.New("network error")
++		}
++		return origDownload(idx)
++	}
++
++	if err := SetBlock(0, 0, bytes.Repeat([]byte{0x11}, blockSize)); err != nil {
++		t.Fatalf("SetBlock(0): %v", err)
++	}
++	if err := SetBlock(1, 0, bytes.Repeat([]byte{0x22}, blockSize)); err != nil {
++		t.Fatalf("SetBlock(1): %v", err)
++	}
++	if _, err := GetBlock(2); err == nil {
++		t.Fatalf("expected download error")
++	}
++	if uploads != 0 || fm.cache.Len() != 2 || !fm.dirty[0] {
++		t.Fatalf("failed download evicted cached dirty block (uploads=%d len=%d dirty0=%v)", uploads, fm.cache.Len(), fm.dirty[0])
++	}
++}
++
++func Test_ClearCache_PartialUploadFailureRetainsFailedOnly(t *testing.T) {
++	const blockSize = 4096
++	store := setupIsolatedCache(t, blockSize, 4, 4, true)
++
++	failBlock1 := true
++	fm.uploadBlock = func(idx int64, data []byte) error {
++		if idx == 1 && failBlock1 {
++			return errors.New("block 1 upload failed")
++		}
++		cp := make([]byte, len(data))
++		copy(cp, data)
++		store[idx] = cp
++		return nil
++	}
++
++	want := make([][]byte, 3)
++	for i := int64(0); i < 3; i++ {
++		want[i] = bytes.Repeat([]byte{byte(0xC0 + i)}, blockSize)
++		if err := SetBlock(i, 0, want[i]); err != nil {
++			t.Fatalf("SetBlock(%d): %v", i, err)
++		}
++	}
++	// Load block 3 clean.
++	if _, err := GetBlock(3); err != nil {
++		t.Fatalf("GetBlock(3): %v", err)
++	}
++
++	if err := ClearCache(); err == nil {
++		t.Fatalf("expected ClearCache error when block 1 upload fails")
++	}
++	// Blocks 0 and 2 must be persisted and evicted; block 3 clean and evicted; block 1 retained and dirty.
++	if !bytes.Equal(store[0], want[0]) || !bytes.Equal(store[2], want[2]) {
++		t.Fatalf("healthy dirty blocks were not persisted during partial ClearCache failure")
++	}
++	if fm.cache.Len() != 1 || !fm.dirty[1] {
++		t.Fatalf("expected only dirty block 1 retained, got cache len=%d dirty=%v", fm.cache.Len(), fm.dirty)
++	}
++
++	failBlock1 = false
++	if err := ClearCache(); err != nil {
++		t.Fatalf("ClearCache retry: %v", err)
++	}
++	if fm.cache.Len() != 0 || len(fm.dirty) != 0 {
++		t.Fatalf("expected empty cache after retry, got len=%d dirty=%v", fm.cache.Len(), fm.dirty)
++	}
++	if !bytes.Equal(store[1], want[1]) {
++		t.Fatalf("retried dirty block 1 not persisted intact")
++	}
++}
++
++func Test_DirtyEviction_SpanningWriteUnderPressure(t *testing.T) {
++	const blockSize = 4096
++	const numBlocks = 2
++	const totalBlocks = 8
++	setupIsolatedCache(t, blockSize, numBlocks, totalBlocks, true)
++
++	// Write 6 blocks starting mid-block across a 2-block cache to force repeated evictions.
++	payload := GenerateRandomData(6 * blockSize)
++	offset := int64(blockSize / 2)
++	if err := SetBytes(offset, payload); err != nil {
++		t.Fatalf("SetBytes: %v", err)
++	}
++	if err := ClearCache(); err != nil {
++		t.Fatalf("ClearCache: %v", err)
++	}
++	got, err := GetBytes(offset, offset+int64(len(payload)))
++	if err != nil {
++		t.Fatalf("GetBytes: %v", err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("spanning write under eviction pressure did not round-trip intact")
++	}
++}
++
++func Test_SetBlock_ReadOnlyRejected(t *testing.T) {
++	setupIsolatedCache(t, 4096, 2, 4, false)
++	if err := SetBlock(0, 0, []byte{1, 2, 3, 4}); err == nil {
++		t.Fatalf("expected SetBlock to fail on read-only cache")
++	}
++}
++
++func Test_SetBlock_ShortBlockRejected(t *testing.T) {
++	const blockSize = 4096
++	setupIsolatedCache(t, blockSize, 2, 2, true)
++	fm.contentLength = blockSize + 512
++	fm.downloadBlock = func(idx int64) ([]byte, error) {
++		if idx == 1 {
++			return make([]byte, 512), nil
++		}
++		return make([]byte, blockSize), nil
++	}
++	if err := SetBlock(1, 256, make([]byte, 512)); err == nil {
++		t.Fatalf("expected SetBlock to reject write exceeding short block length")
++	}
++	if fm.cache.Len() != 0 {
++		t.Fatalf("rejected write should not have inserted block into cache")
++	}
++}
++
++func Test_ConcurrentReadWrite_NoRace(t *testing.T) {
++	const blockSize = 4096
++	setupIsolatedCache(t, blockSize, 2, 6, true)
++
++	start := make(chan struct{})
++	var wg sync.WaitGroup
++	errs := make(chan error, 8)
++	for g := 0; g < 4; g++ {
++		wg.Add(2)
++		go func(id int) {
++			defer wg.Done()
++			<-start
++			buf := bytes.Repeat([]byte{byte(id + 1)}, blockSize+512)
++			for i := 0; i < 20; i++ {
++				off := int64((i+id)%4)*blockSize + 1024
++				if err := SetBytes(off, buf); err != nil {
++					errs <- err
++					return
++				}
++			}
++		}(g)
++		go func(id int) {
++			defer wg.Done()
++			<-start
++			for i := 0; i < 20; i++ {
++				off := int64((i+id)%4)*blockSize + 512
++				if _, err := GetBytes(off, off+blockSize+512); err != nil {
++					errs <- err
++					return
++				}
++			}
++		}(g)
++	}
++	close(start)
++	wg.Wait()
++	close(errs)
++	for err := range errs {
++		t.Fatalf("concurrent read/write failed: %v", err)
++	}
++	if err := ClearCache(); err != nil {
++		t.Fatalf("ClearCache: %v", err)
++	}
+ }
+ 
+ // Test setting blocks outside of bounds, and the ones right at the limits.
+diff --git a/cmd/remotefs/azurefs.go b/cmd/remotefs/azurefs.go
+index b2c4bd42f2b950f0ceb67d1d3072a8fa3e3ed934..aa900b30975c054535e4f0dccedac4bbfb6007f3 100644
+--- a/cmd/remotefs/azurefs.go
++++ b/cmd/remotefs/azurefs.go
+@@ -36,6 +36,10 @@ var (
+ 	_containerMountAzureFilesystem = containerMountAzureFilesystem
+ 	_cryptsetupOpen                = cryptsetupOpen
+ 	_cryptsetupOpenWithHeaderFile  = cryptsetupOpenWithHeaderFile
++	_isBlank                       = isBlank
++	_attachLoop                    = attachLoop
++	_detachLoop                    = detachLoop
++	_formatBlank                   = formatBlank
+ 	ioutilWriteFile                = os.WriteFile
+ 	osMkdirAll                     = os.MkdirAll
+ 	osRemoveAll                    = os.RemoveAll
+@@ -342,15 +346,38 @@ func containerMountAzureFilesystem(tempDir string, index int, fs AzureFilesystem
+ 	var deviceName = fmt.Sprintf("remote-crypt-%d", index)
+ 	var deviceNamePath = "/dev/mapper/" + deviceName
+ 
++	blank, err := _isBlank(imageLocalFile)
++	if err != nil {
++		return errors.Wrapf(err, "failed to probe %s", imageLocalFile)
++	}
++	loop, err := _attachLoop(imageLocalFile)
++	if err != nil {
++		return errors.Wrap(err, "failed to attach a loop device")
++	}
++	keepLoop := false
++	defer func() {
++		if !keepLoop {
++			if detachErr := _detachLoop(loop); detachErr != nil {
++				logrus.WithError(detachErr).Warnf("failed to detach loop device %s", loop)
++			}
++		}
++	}()
++	if blank {
++		if err := _formatBlank(loop, keyFilePath, index); err != nil {
++			return errors.Wrap(err, "failed to format the blank image")
++		}
++	}
++
+ 	logrus.Debugf("Opening device at: %s", deviceNamePath)
+-	err = _cryptsetupOpen(imageLocalFile, deviceName, keyFilePath)
++	err = _cryptsetupOpen(loop, deviceName, keyFilePath)
+ 	if err != nil {
+ 		logrus.Warnf("Initial cryptsetup open failed: %v. Attempting fallback approach with separate LUKS header...", err)
+-		err = _cryptsetupOpenWithHeaderFile(imageLocalFile, deviceName, keyFilePath)
++		err = _cryptsetupOpenWithHeaderFile(loop, deviceName, keyFilePath)
+ 		if err != nil {
+ 			return errors.Wrapf(err, "cryptsetup open failed: %s", deviceName)
+ 		}
+ 	}
++	keepLoop = true
+ 	logrus.Debugf("Device opened: %s", deviceName)
+ 
+ 	// 4) Mount block device as a read-only filesystem.
+diff --git a/cmd/remotefs/format.go b/cmd/remotefs/format.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5550afb81ab5875383c8d8e58adfc08429fa7ca3
+--- /dev/null
++++ b/cmd/remotefs/format.go
+@@ -0,0 +1,88 @@
++//go:build linux
++// +build linux
++
++// A blank blob is formatted inside the TEE with the released key so no copy
++// of the key or the unencrypted disk exists outside the measured container group.
++
++package main
++
++import (
++	"fmt"
++	"io"
++	"os"
++	"os/exec"
++	"strings"
++
++	"github.com/pkg/errors"
++	"github.com/sirupsen/logrus"
++)
++
++// blankProbe is how much of the image must be zero for it to count as blank.
++// LUKS2 places its primary header at offset 0 and its secondary header at 16 KiB.
++const blankProbe = 1 << 20
++
++var runCommand = defaultRunCommand
++
++func defaultRunCommand(name string, args ...string) (string, error) {
++	out, err := exec.Command(name, args...).CombinedOutput()
++	if err != nil {
++		return "", errors.Wrapf(err, "%s %s: %s", name, strings.Join(args, " "), string(out))
++	}
++	return strings.TrimSpace(string(out)), nil
++}
++
++// attachLoop gives cryptsetup a block device: on the FUSE file itself,
++// cryptsetup 2.4 fails luksFormat and open (it falls back to a header copy).
++func attachLoop(imageLocalFile string) (string, error) {
++	return runCommand("losetup", "--find", "--show", imageLocalFile)
++}
++
++func detachLoop(loop string) error {
++	_, err := runCommand("losetup", "--detach", loop)
++	return err
++}
++
++func isBlank(imageLocalFile string) (bool, error) {
++	f, err := os.Open(imageLocalFile)
++	if err != nil {
++		return false, err
++	}
++	defer f.Close()
++	buf := make([]byte, blankProbe)
++	if _, err := io.ReadFull(f, buf); err != nil {
++		return false, errors.Wrap(err, "read the image's first MiB")
++	}
++	for _, b := range buf {
++		if b != 0 {
++			return false, nil
++		}
++	}
++	return true, nil
++}
++
++// formatBlank writes a LUKS2 header and an ext4 file system to the loop device.
++func formatBlank(loop string, keyFilePath string, index int) error {
++	logrus.Infof("Blank image: formatting %s inside the TEE", loop)
++	if _, err := runCommand("cryptsetup", "luksFormat", "--type", "luks2", loop, "--key-file", keyFilePath,
++		"--batch-mode", "--sector-size", "4096", "--cipher", "aes-xts-plain64",
++		// The key is 32 random bytes from HKDF, so a slow KDF adds nothing.
++		"--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"); err != nil {
++		return err
++	}
++	name := fmt.Sprintf("remote-format-%d", index)
++	if _, err := runCommand("cryptsetup", "open", loop, name, "--key-file", keyFilePath); err != nil {
++		return err
++	}
++	_, mkfsErr := runCommand("mkfs.ext4", "-q", "-E", "nodiscard", "/dev/mapper/"+name)
++	if _, closeErr := runCommand("cryptsetup", "close", name); closeErr != nil {
++		if mkfsErr == nil {
++			return closeErr
++		}
++		logrus.WithError(closeErr).Warnf("failed to close %s after mkfs error", name)
++	}
++	if mkfsErr != nil {
++		return mkfsErr
++	}
++	logrus.Infof("Blank image formatted")
++	return nil
++}
+diff --git a/cmd/remotefs/format_test.go b/cmd/remotefs/format_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b3ea8c65b8222cea0e835335aa0d658ff04a418
+--- /dev/null
++++ b/cmd/remotefs/format_test.go
+@@ -0,0 +1,290 @@
++//go:build linux
++// +build linux
++
++package main
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++)
++
++func TestIsBlank(t *testing.T) {
++	dir := t.TempDir()
++
++	writeFile := func(name string, data []byte) string {
++		t.Helper()
++		p := filepath.Join(dir, name)
++		if err := os.WriteFile(p, data, 0o600); err != nil {
++			t.Fatalf("WriteFile(%s): %v", name, err)
++		}
++		return p
++	}
++
++	blankPath := writeFile("blank.img", make([]byte, blankProbe))
++	got, err := isBlank(blankPath)
++	if err != nil || !got {
++		t.Fatalf("isBlank(blank) = (%v, %v), want (true, nil)", got, err)
++	}
++
++	for _, tc := range []struct {
++		name   string
++		offset int
++	}{
++		{"primary-luks-header", 0},
++		{"backup-luks-header", 16 * 1024},
++		{"end-of-probe", blankProbe - 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			buf := make([]byte, blankProbe)
++			buf[tc.offset] = 1
++			p := writeFile(tc.name+".img", buf)
++			got, err := isBlank(p)
++			if err != nil || got {
++				t.Fatalf("isBlank(%s) = (%v, %v), want (false, nil)", tc.name, got, err)
++			}
++		})
++	}
++
++	shortPath := writeFile("short.img", make([]byte, blankProbe-1))
++	if _, err := isBlank(shortPath); err == nil {
++		t.Fatalf("isBlank(short) should fail closed")
++	}
++
++	if _, err := isBlank(filepath.Join(dir, "missing.img")); err == nil {
++		t.Fatalf("isBlank(missing) should return an error")
++	}
++}
++
++func TestFormatBlank_CommandSequence(t *testing.T) {
++	orig := runCommand
++	t.Cleanup(func() { runCommand = orig })
++
++	var calls [][]string
++	runCommand = func(name string, args ...string) (string, error) {
++		calls = append(calls, append([]string{name}, args...))
++		return "", nil
++	}
++
++	if err := formatBlank("/dev/loop7", "/tmp/keyfile", 0); err != nil {
++		t.Fatalf("formatBlank: %v", err)
++	}
++
++	want := [][]string{
++		{
++			"cryptsetup", "luksFormat", "--type", "luks2", "/dev/loop7", "--key-file", "/tmp/keyfile",
++			"--batch-mode", "--sector-size", "4096", "--cipher", "aes-xts-plain64",
++			"--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000",
++		},
++		{"cryptsetup", "open", "/dev/loop7", "remote-format-0", "--key-file", "/tmp/keyfile"},
++		{"mkfs.ext4", "-q", "-E", "nodiscard", "/dev/mapper/remote-format-0"},
++		{"cryptsetup", "close", "remote-format-0"},
++	}
++	if !reflect.DeepEqual(calls, want) {
++		t.Fatalf("commands =\n%v\nwant\n%v", calls, want)
++	}
++}
++
++func TestFormatBlank_ClosesMapperOnMkfsFailure(t *testing.T) {
++	orig := runCommand
++	t.Cleanup(func() { runCommand = orig })
++
++	var calls []string
++	runCommand = func(name string, args ...string) (string, error) {
++		calls = append(calls, name+" "+strings.Join(args, " "))
++		if name == "mkfs.ext4" {
++			return "", errors.New("mkfs boom")
++		}
++		return "", nil
++	}
++
++	err := formatBlank("/dev/loop3", "/tmp/keyfile", 2)
++	if err == nil || !strings.Contains(err.Error(), "mkfs boom") {
++		t.Fatalf("expected mkfs error, got %v", err)
++	}
++	if len(calls) != 4 || calls[3] != "cryptsetup close remote-format-2" {
++		t.Fatalf("expected cryptsetup close after mkfs failure, got calls: %v", calls)
++	}
++}
++
++func TestFormatBlank_StopsOnLuksFormatFailure(t *testing.T) {
++	orig := runCommand
++	t.Cleanup(func() { runCommand = orig })
++
++	var calls int
++	runCommand = func(name string, args ...string) (string, error) {
++		calls++
++		return "", errors.New("format boom")
++	}
++
++	if err := formatBlank("/dev/loop3", "/tmp/keyfile", 0); err == nil {
++		t.Fatalf("expected luksFormat error")
++	}
++	if calls != 1 {
++		t.Fatalf("expected only luksFormat to run, got %d calls", calls)
++	}
++}
++
++func stubMountDeps(t *testing.T) {
++	t.Helper()
++	origAzmount := _azmountRun
++	origOpen := _cryptsetupOpen
++	origOpenHeader := _cryptsetupOpenWithHeaderFile
++	origIsBlank := _isBlank
++	origAttach := _attachLoop
++	origDetach := _detachLoop
++	origFormat := _formatBlank
++	origStat := osStat
++	origMkdir := osMkdirAll
++	origMount := unixMount
++	origRemove := osRemoveAll
++	t.Cleanup(func() {
++		_azmountRun = origAzmount
++		_cryptsetupOpen = origOpen
++		_cryptsetupOpenWithHeaderFile = origOpenHeader
++		_isBlank = origIsBlank
++		_attachLoop = origAttach
++		_detachLoop = origDetach
++		_formatBlank = origFormat
++		osStat = origStat
++		osMkdirAll = origMkdir
++		unixMount = origMount
++		osRemoveAll = origRemove
++	})
++
++	allowTestingWithRawKey = true
++	t.Cleanup(func() { allowTestingWithRawKey = false })
++
++	_azmountRun = func(string, string, bool, string, string, string, bool) error { return nil }
++	osStat = func(string) (os.FileInfo, error) { return nil, nil }
++	osMkdirAll = func(string, os.FileMode) error { return nil }
++	unixMount = func(string, string, string, uintptr, string) error { return nil }
++	osRemoveAll = func(string) error { return nil }
++}
++
++func TestContainerMountAzureFilesystem_BlankFormatsAndKeepsLoop(t *testing.T) {
++	stubMountDeps(t)
++	dir := t.TempDir()
++	mountPoint := filepath.Join(dir, "share")
++
++	formatted := false
++	detached := false
++	opened := ""
++	_isBlank = func(string) (bool, error) { return true, nil }
++	_attachLoop = func(string) (string, error) { return "/dev/loop9", nil }
++	_detachLoop = func(string) error { detached = true; return nil }
++	_formatBlank = func(loop, key string, idx int) error {
++		formatted = true
++		if loop != "/dev/loop9" || idx != 0 {
++			t.Fatalf("unexpected formatBlank args: %s %d", loop, idx)
++		}
++		return nil
++	}
++	_cryptsetupOpen = func(src, dev, key string) error {
++		opened = src
++		return nil
++	}
++
++	fs := AzureFilesystem{
++		AzureUrl:        "https://example.invalid/disk.img",
++		MountPoint:      mountPoint,
++		RawKeyHexString: strings.Repeat("aa", 32),
++		ReadWrite:       true,
++	}
++	if err := containerMountAzureFilesystem(dir, 0, fs); err != nil {
++		t.Fatalf("containerMountAzureFilesystem: %v", err)
++	}
++	if !formatted {
++		t.Fatalf("expected blank image to be formatted")
++	}
++	if opened != "/dev/loop9" {
++		t.Fatalf("opened %q, want /dev/loop9", opened)
++	}
++	if detached {
++		t.Fatalf("active loop device must not be detached on success")
++	}
++}
++
++func TestContainerMountAzureFilesystem_NonBlankSkipsFormat(t *testing.T) {
++	stubMountDeps(t)
++	dir := t.TempDir()
++
++	formatted := false
++	_isBlank = func(string) (bool, error) { return false, nil }
++	_attachLoop = func(string) (string, error) { return "/dev/loop4", nil }
++	_detachLoop = func(string) error { return nil }
++	_formatBlank = func(string, string, int) error { formatted = true; return nil }
++	_cryptsetupOpen = func(src, dev, key string) error {
++		if src != "/dev/loop4" {
++			t.Fatalf("opened %q, want /dev/loop4", src)
++		}
++		return nil
++	}
++
++	fs := AzureFilesystem{
++		AzureUrl:        "https://example.invalid/disk.img",
++		MountPoint:      filepath.Join(dir, "share"),
++		RawKeyHexString: strings.Repeat("bb", 32),
++	}
++	if err := containerMountAzureFilesystem(dir, 0, fs); err != nil {
++		t.Fatalf("containerMountAzureFilesystem: %v", err)
++	}
++	if formatted {
++		t.Fatalf("non-blank image must not be formatted")
++	}
++}
++
++func TestContainerMountAzureFilesystem_DetachesLoopOnFormatFailure(t *testing.T) {
++	stubMountDeps(t)
++	dir := t.TempDir()
++
++	detached := ""
++	openCalled := false
++	_isBlank = func(string) (bool, error) { return true, nil }
++	_attachLoop = func(string) (string, error) { return "/dev/loop5", nil }
++	_detachLoop = func(loop string) error { detached = loop; return nil }
++	_formatBlank = func(string, string, int) error { return errors.New("format failed") }
++	_cryptsetupOpen = func(string, string, string) error { openCalled = true; return nil }
++
++	fs := AzureFilesystem{
++		AzureUrl:        "https://example.invalid/disk.img",
++		MountPoint:      filepath.Join(dir, "share"),
++		RawKeyHexString: strings.Repeat("cc", 32),
++	}
++	if err := containerMountAzureFilesystem(dir, 0, fs); err == nil {
++		t.Fatalf("expected format error")
++	}
++	if openCalled {
++		t.Fatalf("cryptsetupOpen must not run when formatBlank fails")
++	}
++	if detached != "/dev/loop5" {
++		t.Fatalf("detached = %q, want /dev/loop5", detached)
++	}
++}
++
++func TestContainerMountAzureFilesystem_DetachesLoopOnCryptsetupFailure(t *testing.T) {
++	stubMountDeps(t)
++	dir := t.TempDir()
++
++	detached := ""
++	_isBlank = func(string) (bool, error) { return false, nil }
++	_attachLoop = func(string) (string, error) { return "/dev/loop6", nil }
++	_detachLoop = func(loop string) error { detached = loop; return nil }
++	_cryptsetupOpen = func(string, string, string) error { return errors.New("open failed") }
++	_cryptsetupOpenWithHeaderFile = func(string, string, string) error { return errors.New("fallback failed") }
++
++	fs := AzureFilesystem{
++		AzureUrl:        "https://example.invalid/disk.img",
++		MountPoint:      filepath.Join(dir, "share"),
++		RawKeyHexString: strings.Repeat("dd", 32),
++	}
++	if err := containerMountAzureFilesystem(dir, 0, fs); err == nil {
++		t.Fatalf("expected cryptsetup error")
++	}
++	if detached != "/dev/loop6" {
++		t.Fatalf("detached = %q, want /dev/loop6", detached)
++	}
++}

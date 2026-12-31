@@ -83,6 +83,7 @@ good=(--prefix you --region fra --gate-host scro.example.com --vault-host vault.
 for bad in "--prefix you --region fra --gate-host scro.example.com" \
   "--prefix you --region fra --gate-host vault.example.com --vault-host vault.example.com" \
   "--prefix you --region fra --gate-host a.vault.example.com --vault-host vault.example.com" \
+  "--prefix you --region fra --gate-host scro.example.com --vault-host vault.example.com --telemetry yes" \
   "--prefix You --region fra --gate-host scro.example.com --vault-host vault.example.com"; do
   # shellcheck disable=SC2086 # the flags split on purpose
   if run $bad 2>/dev/null; then fail "accepted: $bad"; fi
@@ -118,6 +119,8 @@ gate -c fly.caddy.toml --ha=false --no-public-ips --yes --buildkit-addr tcp://12
 
 grep -qx '  SCRO_GATE_ORIGIN = "https://scro.example.com"' "$t/scro/gate/fly.gate.toml" || fail "gate config"
 grep -qx '  SCRO_GATE_PROXY_FETCH_URL = "http://you-proxy.internal:8082"' "$t/scro/gate/fly.gate.toml" || fail "gate fetch URL"
+grep -qx '  SCRO_GATE_TELEMETRY = "off"' "$t/scro/gate/fly.gate.toml" || fail "telemetry is not off by default"
+grep -qx '  SCRO_GATE_DEPLOYMENT = "fly"' "$t/scro/gate/fly.gate.toml" || fail "gate deployment"
 grep -qx '  SCRO_PROXY_SELF_ADDRS = "203.0.113.1,2001:db8::2"' "$t/scro/proxy/fly.proxy.toml" || fail "proxy self addresses"
 grep -qx '  SCRO_PROXY_VAULT_ORIGIN = "https://vault.example.com"' "$t/scro/proxy/fly.proxy.toml" || fail "vault origin"
 [[ $(grep -c '^\[\[services\]\]' "$t/scro/gate/fly.caddy.toml") == 2 ]] || fail "Caddy services"
@@ -126,7 +129,8 @@ grep -qx '  scro.example.com A 203.0.113.3' <<<"$out" || fail "DNS records: $out
 grep -qx '  vault.example.com AAAA 2001:db8::4' <<<"$out" || fail "DNS records: $out"
 
 cp "$t/state/apps" "$t/apps.1"
-run "${good[@]}" >/dev/null
+run "${good[@]}" --telemetry local >/dev/null
+grep -qx '  SCRO_GATE_TELEMETRY = "local"' "$t/scro/gate/fly.gate.toml" || fail "--telemetry was not written"
 [[ $(cat "$t/state/apps") == $(cat "$t/apps.1") && $(wc -l <"$t/state/volumes") -eq 3 && $(wc -l <"$t/state/ips") -eq 4 ]] ||
   fail "the second run created again"
 [[ $(grep -c '^SCRO_GATE_SEAM_SECRET=' "$t/state/secrets-you-gate") == 1 ]] || fail "the second run set a new seam secret"
@@ -147,5 +151,28 @@ if APP_ORG_SLUG=you-personal-42 run "${good[@]}" --org other-org 2>/dev/null; th
   fail "accepted mismatched --org"
 fi
 ! grep -vq '^curl ' "$t/state/calls" || fail "mismatched --org reached fly: $(cat "$t/state/calls")"
+
+# A checkout builds both images; a deploy bundle, which holds no proxy source, deploys the release's.
+grep -qx '  dockerfile = "apps/web/Dockerfile"' "$t/scro/gate/fly.gate.toml" || fail "a checkout does not build the gate"
+! grep -q '^\[build\]' "$t/scro/proxy/fly.proxy.toml" || fail "a checkout names a proxy image"
+rm -rf "$t/scro/proxy"
+gate_digest=sha256:$(printf 'a%.0s' {1..64}) proxy_digest=sha256:$(printf 'b%.0s' {1..64})
+cat >"$t/scro/gate/deploy/release.json" <<EOF
+{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:9.9.9@$proxy_digest", "gate": "ghcr.io/dsfaccini/scro-gate:9.9.9@$gate_digest"}}
+EOF
+run "${good[@]}" >/dev/null
+[[ $(grep -A1 -x '\[build\]' "$t/scro/gate/fly.gate.toml") == "[build]"$'\n'"  image = \"ghcr.io/dsfaccini/scro-gate@$gate_digest\"" ]] ||
+  fail "the bundle's gate image: $(cat "$t/scro/gate/fly.gate.toml")"
+[[ $(grep -A1 -x '\[build\]' "$t/scro/proxy/fly.proxy.toml") == "[build]"$'\n'"  image = \"ghcr.io/dsfaccini/scro-proxy@$proxy_digest\"" ]] ||
+  fail "the bundle's proxy image: $(cat "$t/scro/proxy/fly.proxy.toml")"
+! grep -q dockerfile "$t/scro/gate/fly.gate.toml" || fail "the bundle builds the gate"
+: >"$t/state/calls"
+echo '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:latest", "gate": "ghcr.io/dsfaccini/scro-gate:latest"}}' >"$t/scro/gate/deploy/release.json"
+if run "${good[@]}" 2>/dev/null; then fail "accepted an image without a digest"; fi
+[[ ! -s $t/state/calls ]] || fail "an unpinned image reached fly or curl"
+printf '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:9.9.9@%s", "gate": "ghcr.io/dsfaccini/scro-gate\\"\\n[env]:9.9.9@%s"}}\n' \
+  "$proxy_digest" "$gate_digest" >"$t/scro/gate/deploy/release.json"
+if run "${good[@]}" 2>/dev/null; then fail "accepted an image name with TOML metacharacters"; fi
+[[ ! -s $t/state/calls ]] || fail "a malformed image name reached fly or curl"
 
 echo "deploy.sh: ok"

@@ -26,6 +26,7 @@ export {
 export {
   BotText,
   ClassifiedAction,
+  CommentDeleteKind,
   CommitSha,
   Owner,
   ownerOf,
@@ -80,6 +81,7 @@ export {
   maxOwnerRepos,
   type ReleaseAsset,
   type ReleaseInfo,
+  type RestCommentKind,
   type VariableRef,
   variableKey,
   type WorkflowFile,
@@ -158,7 +160,15 @@ export {
 } from "./agent-words"
 export { githubRecheckRules, recheckDifference, recheckedTargets, type SignedAction, standingDenyKey } from "./recheck"
 export { gitmodulesPaths, isSensitivePath } from "./sensitive-paths"
-export { type RuleBlocker, ruleBlockers, ruleFixes, type SpecificityDimension, specificityDimensions } from "./rule-reach"
+export {
+  githubShadowedAddedRules,
+  githubShadowWarnings,
+  type RuleBlocker,
+  ruleBlockers,
+  ruleFixes,
+  type SpecificityDimension,
+  specificityDimensions,
+} from "./rule-reach"
 export { sha256, utf8 } from "../digest"
 export { fold } from "../fold"
 export { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
@@ -177,6 +187,7 @@ export {
   chatopsKey,
   chatopsLongerWord,
   chatopsMatchOf,
+  chatopsWordReposOf,
   Conditions,
   type Decision,
   defaultBranchToken,
@@ -191,6 +202,7 @@ export {
   fitsCap,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   GrantCapOverride,
   grantCapFor,
   builtInMergeLabels,
@@ -233,6 +245,7 @@ export {
   noGrantReason,
   offeredGrantWidths,
   pinnedGrantTargets,
+  RepoCreateGrantScopePattern,
   useGrant,
 } from "./grant"
 export {
@@ -306,6 +319,7 @@ export {
   EditConflict,
   EditGuide,
   editGuide,
+  lowerGitHubDesiredPolicy,
   maxRejectReasonLength,
   nextVersion,
   PolicyEdit,
@@ -315,6 +329,7 @@ export {
   ProposalOpen,
   ProposalRejected,
   ProposalState,
+  ProposalWithdrawn,
   proposalTransition,
   StaleProposal,
 } from "./proposal"
@@ -326,7 +341,10 @@ export {
   classifyRequest,
   githubHosts,
   githubRetryRequest,
+  matchPublicReleaseAssetRequest,
   parseStrictJson,
+  type PublicReleaseAssetRoute,
+  releaseAssetsHost,
   type RequestFactsContext,
   requestFactsContext,
   requestOperations,
@@ -341,9 +359,15 @@ export {
   AgentApprovalAction,
   AgentApprovalStatus,
   AgentApprovals,
+  AgentBlockInfo,
+  AgentBlocksReply,
   AgentError,
+  AgentFrozenBranch,
+  AgentGrant,
+  AgentGrants,
   AgentProposal,
   AgentProposals,
+  AgentStandingDeny,
   agentPaths,
   CanAction,
   CanActionAnswer,
@@ -366,6 +390,7 @@ export {
   WhoamiGithubLookupSource,
 } from "./agent-api"
 export {
+  canScopeChatopsWord,
   ChatopsFinding,
   discoverChatops,
   maxWorkflowFileBytes,

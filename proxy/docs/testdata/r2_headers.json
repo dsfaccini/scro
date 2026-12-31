@@ -1,0 +1,24 @@
+{
+  "description": "The headers the proxy process forwards on an account's R2 S3 hosts besides the forwarded set (docs/design/cloudflare.md §7.8). names and prefixes are the declared headers: forwarded, sent on the authorize call and covered by the request hash. x-amz-content-sha256 is on a streamed call only, where it is the body's declared SHA-256. Any other x-amz-*, cf-*, tus-* or upload-* header is refused with 400, but the ones the proxy process replaces or drops: x-amz-date, x-amz-security-token and x-amz-user-agent. internal/sigv4 TestR2HeadersFile pins internal/sigv4 to this file; the gate cloudflare's declared headers there must be names.",
+  "names": [
+    "cache-control",
+    "content-disposition",
+    "content-language",
+    "content-md5",
+    "expires",
+    "x-amz-checksum-algorithm",
+    "x-amz-checksum-crc32",
+    "x-amz-checksum-crc32c",
+    "x-amz-checksum-crc64nvme",
+    "x-amz-checksum-sha1",
+    "x-amz-checksum-sha256",
+    "x-amz-checksum-type",
+    "x-amz-content-sha256",
+    "x-amz-mp-object-size",
+    "x-amz-sdk-checksum-algorithm",
+    "x-amz-storage-class"
+  ],
+  "prefixes": [
+    "x-amz-meta-"
+  ]
+}

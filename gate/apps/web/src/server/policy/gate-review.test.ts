@@ -2,7 +2,10 @@
 // it: the server's answer must decode with the page's own `GateReview`, for
 // every gate the page edits.
 import { readdirSync, readFileSync } from "node:fs"
+import { CloudflarePolicy, cloudflareDefaultPolicy } from "@scro/core/cloudflare"
+import { FlyPolicy, flyDefaultPolicy } from "@scro/core/fly"
 import { agentPaths, ProposalCreated } from "@scro/core/github"
+import { GatePolicyReply } from "@scro/core"
 import { HetznerPolicy, hetznerDefaultPolicy, hetznerPolicyChangePresentation } from "@scro/core/hetzner"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
@@ -115,6 +118,7 @@ describe("a gate's review as the policy page decodes it", () => {
         [
           ["server.delete on server scro-ci: ask → allow", true],
           ["server.rename on server scro-ci: deny → ask", true],
+          ["server.rename on unresolved servers: deny → ask", true],
         ],
       )
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
@@ -134,8 +138,148 @@ describe("a gate's review as the policy page decodes it", () => {
       if (result._tag !== "Success") return
       assert.deepStrictEqual(
         result.success.review?.lines.map((l) => l.text),
-        ["server.rename on server scro-ci: ask → deny"],
+        [
+          "server.rename on server scro-ci: ask → deny",
+          "server.rename on unresolved servers: ask → deny",
+        ],
       )
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("#158: Cloudflare review and agent APIs warn on incomparable deny shadow and clear once resource: * is added", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+      const account = "0123456789abcdef0123456789abcdef"
+      const denyRule = { action: "read", mode: "deny", account: "*", resource: "*", when: { agent: "A" } }
+      const losingAllow = { action: "read", mode: "allow", account, when: { agent: "A" } }
+      const winningAllow = { action: "read", mode: "allow", account, resource: "*", when: { agent: "A" } }
+
+      // Sign baseline v1 containing the deny rule with resource: "*".
+      const v1Policy = Schema.decodeUnknownSync(CloudflarePolicy)({
+        ...cloudflareDefaultPolicy,
+        rules: [...cloudflareDefaultPolicy.rules, denyRule],
+      })
+      const d1 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: null, policy: v1Policy })
+      assert.strictEqual(d1.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d1, true)).status, 200)
+
+      // Draft v2 adding the losing allow (resource omitted): empty diff + shadowed emptyReason + shadowWarnings.
+      const losingDraft = Schema.decodeUnknownSync(CloudflarePolicy)({
+        ...v1Policy,
+        rules: [...v1Policy.rules, losingAllow],
+      })
+      const losingReply = yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "cloudflare", base: 1, policy: losingDraft })
+      const losingReview = yield* decode(GateReview)(losingReply)
+      assert.deepStrictEqual(losingReview.lines, [])
+      assert.strictEqual(losingReview.emptyReason, "shadowed")
+      assert.lengthOf(losingReview.shadowWarnings ?? [], 1)
+      assert.deepStrictEqual(losingReview.shadowWarnings?.[0]?.addFields, [{ field: "resource", value: "*" }])
+      assert.include(losingReview.shadowWarnings?.[0]?.message ?? "", "Never takes effect")
+      assert.include(losingReview.shadowWarnings?.[0]?.message ?? "", '"resource": "*"')
+
+      // Agent proposal adding the losing allow receives shadowWarnings alongside noEffect.
+      const agent = new TestAgent("A")
+      const proposed = yield* agent.post(agentPaths.proposals, {
+        gate: "cloudflare",
+        reason: "Allow reading account",
+        edits: [{ _tag: "AddRule", rule: losingAllow }],
+      })
+      assert.strictEqual(proposed.status, 201, JSON.stringify(proposed.body))
+      const created = yield* decode(ProposalCreated)(proposed)
+      assert.lengthOf(created.noEffect, 1)
+      assert.lengthOf(created.shadowWarnings ?? [], 1)
+      assert.deepStrictEqual(created.shadowWarnings?.[0]?.addFields, [{ field: "resource", value: "*" }])
+
+      // Even if signed anyway, GET /v1/agent/policy?gate=cloudflare reports the shadow warning.
+      const d2 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 1, policy: losingDraft })
+      assert.strictEqual(d2.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d2, false)).status, 200)
+      const shown = yield* agent.get(`${agentPaths.policy}?gate=cloudflare`).pipe(Effect.flatMap(decode(GatePolicyReply)))
+      assert.lengthOf(shown.shadowWarnings ?? [], 1)
+      assert.include(shown.shadowWarnings?.[0]?.message ?? "", '"resource": "*"')
+
+      // Adding resource: "*" to the allow produces a scoped deny -> allow diff and zero shadow warnings.
+      const winningDraft = Schema.decodeUnknownSync(CloudflarePolicy)({
+        ...v1Policy,
+        rules: [...v1Policy.rules, winningAllow],
+      })
+      const winningReply = yield* browser.post(reviewPolicy, "/api/policy/review", { gate: "cloudflare", base: 2, policy: winningDraft })
+      const winningReview = yield* decode(GateReview)(winningReply)
+      assert.isTrue(winningReview.loosens)
+      assert.isAbove(winningReview.lines.length, 0)
+      assert.isUndefined(winningReview.shadowWarnings)
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("#159: Fly empty-diff review explains why and first-ever signing (null -> 1) reads back with no-store", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const phone = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+
+      // Initial read before first-ever signing: version null and Cache-Control: no-store.
+      const initialRes = yield* browser.get(getPolicy, "/api/policy?gate=fly")
+      assert.strictEqual(initialRes.status, 200)
+      assert.strictEqual(initialRes.headers["cache-control"], "no-store")
+      const initial = yield* decode(InForce)(initialRes)
+      assert.strictEqual(initial.version, null)
+
+      // Reviewing unchanged defaults against version: null -> matches_in_force + beyondDefaults.
+      const firstReview = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { gate: "fly", base: null, policy: flyDefaultPolicy })
+        .pipe(Effect.flatMap(decode(GateReview)))
+      assert.deepStrictEqual(firstReview.lines, [])
+      assert.strictEqual(firstReview.emptyReason, "matches_in_force")
+      assert.isTrue(firstReview.beyondDefaults)
+
+      // First-ever signing (version: null -> 1) with a deny rule, then immediate no-store readback.
+      const v1Policy = Schema.decodeUnknownSync(FlyPolicy)({
+        ...flyDefaultPolicy,
+        rules: [...flyDefaultPolicy.rules, { action: "machine.write", mode: "deny", app: "web-prod", resource: "*" }],
+      })
+      const d1 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "fly", base: null, policy: v1Policy })
+      assert.strictEqual(d1.status, 200)
+      const s1 = yield* signDraft(phone, d1, true)
+      assert.strictEqual(s1.status, 200)
+      assert.deepStrictEqual(s1.body, { version: 1 })
+
+      const afterRes = yield* browser.get(getPolicy, "/api/policy?gate=fly")
+      assert.strictEqual(afterRes.status, 200)
+      assert.strictEqual(afterRes.headers["cache-control"], "no-store")
+      const after = yield* decode(InForce)(afterRes)
+      assert.strictEqual(after.version, 1)
+
+      // 1. Unchanged draft against v1 -> matches_in_force.
+      const sameReview = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { gate: "fly", base: 1, policy: v1Policy })
+        .pipe(Effect.flatMap(decode(GateReview)))
+      assert.deepStrictEqual(sameReview.lines, [])
+      assert.strictEqual(sameReview.emptyReason, "matches_in_force")
+
+      // 2. Added rule shadowed by existing deny -> shadowed + shadowWarnings / shadowedRules surfaced.
+      const shadowedDraft = Schema.decodeUnknownSync(FlyPolicy)({
+        ...v1Policy,
+        rules: [...v1Policy.rules, { action: "machine.write", mode: "allow", app: "web-prod", when: { agent: "ci" } }],
+      })
+      const shadowedReview = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { gate: "fly", base: 1, policy: shadowedDraft })
+        .pipe(Effect.flatMap(decode(GateReview)))
+      assert.deepStrictEqual(shadowedReview.lines, [])
+      assert.strictEqual(shadowedReview.emptyReason, "shadowed")
+      assert.lengthOf(shadowedReview.shadowWarnings ?? [], 1)
+
+      // 3. Added redundant rule (read is already allow) -> redundant.
+      const redundantDraft = Schema.decodeUnknownSync(FlyPolicy)({
+        ...v1Policy,
+        rules: [...v1Policy.rules, { action: "read", mode: "allow", app: "web-prod" }],
+      })
+      const redundantReview = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { gate: "fly", base: 1, policy: redundantDraft })
+        .pipe(Effect.flatMap(decode(GateReview)))
+      assert.deepStrictEqual(redundantReview.lines, [])
+      assert.strictEqual(redundantReview.emptyReason, "redundant")
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 

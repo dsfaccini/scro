@@ -32,6 +32,9 @@ const (
 // relayNamePattern is what a relayed name may be: it becomes one path segment.
 var relayNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
+// cloudflareAccountIDPattern matches a 32-character lowercase hex Cloudflare account id.
+var cloudflareAccountIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // Relay is the proxy process's client for the gate process's
 // /v1/vault/{name}, which the vault listener's relay calls (docs/seam.md §5).
 // It is safe for concurrent use.
@@ -200,30 +203,28 @@ func (r *Relay) InspectGateHealth(ctx context.Context, expectedGen string, admis
 
 // WakeSecurityEvents sends a best-effort zero-authority wake poke to Gate's security notice poller (§6.1).
 func (r *Relay) WakeSecurityEvents(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	u := r.base
-	u.Path += "/v1/internal/security-events/wake"
-	u.RawPath = ""
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+r.secret.Reveal())
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.http.Do(req)
-	if err == nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}
+	r.wake(ctx, "/v1/internal/security-events/wake")
+}
+
+// RefreshGenesisWitness asks Gate to read the live first-setup witness again
+// and returns once Gate has answered. The call carries no witness and reports
+// no result: a caller that needs the new witness reads it from
+// InspectGateHealth, which verifies it.
+func (r *Relay) RefreshGenesisWitness(ctx context.Context) {
+	r.wake(ctx, "/v1/internal/fence-witness/refresh")
 }
 
 // WakeCanaryEvents sends a best-effort zero-authority wake poke to Gate's isolated canary alerts poller.
 func (r *Relay) WakeCanaryEvents(ctx context.Context) {
+	r.wake(ctx, "/v1/internal/canary-events/wake")
+}
+
+// wake posts {} to one of Gate's zero-authority internal routes and discards the answer.
+func (r *Relay) wake(ctx context.Context, path string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	u := r.base
-	u.Path += "/v1/internal/canary-events/wake"
+	u.Path += path
 	u.RawPath = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader([]byte("{}")))
 	if err != nil {
@@ -277,4 +278,57 @@ func (r *Relay) HasSecurityDestination(ctx context.Context) (bool, bool) {
 		return false, false
 	}
 	return *out.HasSecurityDestination, true
+}
+
+// CloudflareStoreChoice asks Gate whether its active Cloudflare policy already
+// allows every store-choice action ("Let agents do what this token allows") on
+// accountID. It returns (false, nil, false) on any error, invalid accountID,
+// timeout, non-200 status, or malformed reply so callers omit policy state when
+// Gate is unavailable or predates the endpoint.
+func (r *Relay) CloudflareStoreChoice(ctx context.Context, accountID string) (allows bool, policyVersion *int, ok bool) {
+	if !cloudflareAccountIDPattern.MatchString(accountID) {
+		return false, nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	u := r.base
+	u.Path += "/v1/internal/cloudflare/store-choice"
+	u.RawPath = ""
+	q := url.Values{}
+	q.Set("account", accountID)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false, nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+r.secret.Reveal())
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return false, nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, nil, false
+	}
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return false, nil, false
+	}
+	var out struct {
+		Account       string `json:"account"`
+		Allows        *bool  `json:"allows"`
+		PolicyVersion *int   `json:"policy_version"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Account != accountID || out.Allows == nil {
+		return false, nil, false
+	}
+	if out.PolicyVersion != nil && *out.PolicyVersion < 1 {
+		return false, nil, false
+	}
+	return *out.Allows, out.PolicyVersion, true
 }

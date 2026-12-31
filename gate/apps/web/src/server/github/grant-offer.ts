@@ -54,6 +54,7 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
     action: action.action,
     cap,
     widths,
+    capAt: (width) => grantCapFor(policy, action.action, width),
     group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
     scopeAt: (width, limit) => grantScopeOf({ agentId: intent.agentId, action, limit, width }),
     present: (width, scope) => githubPresenter.grant(intent, width, scope),
@@ -69,7 +70,9 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
  */
 export const checkedGrant = (policy: Policy, intent: Intent, text: string): Result.Result<GrantScope, string> => {
   const action = askedAction(intent)
-  if (action === undefined) return Result.fail("This approval cannot create a grant.")
+  if (action === undefined || action.action === "repo.create") {
+    return Result.fail("This approval cannot create a grant.")
+  }
   const { optional } = grantExclusions(action)
   const expectedGroup = groupOf("instanceId" in intent ? intent.instanceId : undefined)
   return checkedGrantWith({
@@ -109,8 +112,10 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
   })
 }
 
-/** Why the intent's one `ask` action gets no grant, when the action rules it out. */
+/** Why the intent's `ask` actions get no grant, when the actions or policy caps rule it out. */
 export const noGrant = (policy: Policy, intent: Intent): string | null => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = askedAction(intent)
   return action === undefined ? null : (noGrantReason(policy, action) ?? null)
 }
@@ -121,8 +126,7 @@ export const noGrant = (policy: Policy, intent: Intent): string | null => {
  */
 export const approvalContext = (policy: Policy, intent: Intent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const unshown = unshownContext(intent.facts)
-  const action = askedAction(intent)
-  if (action === undefined || offer !== null) return unshown
-  const reason = noGrantReason(policy, action)
-  return [...unshown, ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")])]
+  if (offer !== null) return unshown
+  const reason = noGrant(policy, intent)
+  return [...unshown, ...(reason === null ? [] : [contextLine("No grant", reason, "info")])]
 }

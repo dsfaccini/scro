@@ -6,6 +6,9 @@ import (
 	"io"
 	"slices"
 	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 const (
@@ -25,14 +28,17 @@ var (
 )
 
 // RequestState is a credential request's state: asked until 1 hour since
-// the ask, a vault lock or a restart close it; a change-by-ids request moves
-// to decided when token.set_credentials naming it commits, and stays readable
-// until its hour ends.
+// the ask, a vault lock or a restart close it. A change-by-ids request moves
+// to decided when token.set_credentials naming it commits, and a delete
+// request when its credential is deleted. Any request the person can reject
+// moves to rejected. A decided or rejected request stays readable until its
+// hour ends.
 type RequestState uint8
 
 const (
 	Asked RequestState = iota
 	Decided
+	RequestRejected
 	RequestClosed
 )
 
@@ -42,28 +48,216 @@ func (s RequestState) String() string {
 		return "asked"
 	case Decided:
 		return "decided"
+	case RequestRejected:
+		return "rejected"
 	default:
 		return "closed"
 	}
 }
 
+// RulesProposal is the rules change a rules request (`scro key rules propose`)
+// asks the person to review and sign via `credential.set_rules` on the vault page.
+type RulesProposal struct {
+	Replace       bool
+	Allow         []allowlist.Rule
+	Ask           []allowlist.Rule
+	Deny          []allowlist.Rule
+	Inject        []store.Injection
+	AddedHosts    []string
+	BaseUpdatedAt time.Time
+	AddAllow      []allowlist.Rule
+	AddAsk        []allowlist.Rule
+	AddDeny       []allowlist.Rule
+	RemoveAllow   []allowlist.Rule
+	RemoveAsk     []allowlist.Rule
+	RemoveDeny    []allowlist.Rule
+}
+
+// CustomProposal is the key an agent asks for under the preset custom (scro
+// key request custom): the hosts it reaches, its rules, how it is sent and
+// the label proposed for it. It holds no secret. Request.Env are its
+// placeholder names.
+type CustomProposal struct {
+	Hosts  []string
+	Allow  []allowlist.Rule
+	Ask    []allowlist.Rule
+	Deny   []allowlist.Rule
+	Inject []store.Injection
+	Label  string
+}
+
+func (p *CustomProposal) copy() *CustomProposal {
+	if p == nil {
+		return nil
+	}
+	return &CustomProposal{
+		Hosts: slices.Clone(p.Hosts), Allow: cloneRules(p.Allow), Ask: cloneRules(p.Ask), Deny: cloneRules(p.Deny),
+		Inject: store.CloneInjections(p.Inject), Label: p.Label,
+	}
+}
+
+func (p *CustomProposal) equal(q *CustomProposal) bool {
+	return p.Label == q.Label && slices.Equal(p.Hosts, q.Hosts) && RulesEqual(p.Allow, q.Allow) && RulesEqual(p.Ask, q.Ask) && RulesEqual(p.Deny, q.Deny) && InjectionsEqual(p.Inject, q.Inject)
+}
+
+// AnsweredBy is the first of creds that answers a request for p under names
+// env: it has every name and allows or asks on every host of p.
+func (p *CustomProposal) AnsweredBy(creds []store.Credential, env []string) (store.Credential, bool) {
+	for _, c := range creds {
+		hosts := map[string]bool{}
+		for _, r := range slices.Concat(c.Allow, c.Ask) {
+			if h, err := allowlist.CanonicalHost(r.Host); err == nil {
+				hosts[h] = true
+			}
+		}
+		covers := !slices.ContainsFunc(p.Hosts, func(host string) bool {
+			h, err := allowlist.CanonicalHost(host)
+			return err != nil || !hosts[h]
+		})
+		if covers && !slices.ContainsFunc(env, func(name string) bool { return !slices.Contains(c.Env, name) }) {
+			return c, true
+		}
+	}
+	return store.Credential{}, false
+}
+
+func cloneRules(in []allowlist.Rule) []allowlist.Rule {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]allowlist.Rule, len(in))
+	for i, r := range in {
+		out[i] = allowlist.Rule{Host: r.Host, Methods: slices.Clone(r.Methods), Path: r.Path}
+	}
+	return out
+}
+
+func (p *RulesProposal) copy() *RulesProposal {
+	if p == nil {
+		return nil
+	}
+	return &RulesProposal{
+		Replace:       p.Replace,
+		Allow:         cloneRules(p.Allow),
+		Ask:           cloneRules(p.Ask),
+		Deny:          cloneRules(p.Deny),
+		Inject:        store.CloneInjections(p.Inject),
+		AddedHosts:    slices.Clone(p.AddedHosts),
+		BaseUpdatedAt: p.BaseUpdatedAt,
+		AddAllow:      cloneRules(p.AddAllow),
+		AddAsk:        cloneRules(p.AddAsk),
+		AddDeny:       cloneRules(p.AddDeny),
+		RemoveAllow:   cloneRules(p.RemoveAllow),
+		RemoveAsk:     cloneRules(p.RemoveAsk),
+		RemoveDeny:    cloneRules(p.RemoveDeny),
+	}
+}
+
+// SameRule reports whether a and b match the same canonical host, path, and
+// method set (ignoring method order).
+func SameRule(a, b allowlist.Rule) bool {
+	if a.Path != b.Path {
+		return false
+	}
+	ah, errA := allowlist.CanonicalHost(a.Host)
+	bh, errB := allowlist.CanonicalHost(b.Host)
+	if errA != nil || errB != nil || ah != bh {
+		return false
+	}
+	return slices.Equal(slices.Sorted(slices.Values(a.Methods)), slices.Sorted(slices.Values(b.Methods)))
+}
+
+// RulesEqual reports whether a and b hold the same set of rules regardless of order.
+func RulesEqual(a, b []allowlist.Rule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	used := make([]bool, len(b))
+	for _, ra := range a {
+		found := false
+		for j, rb := range b {
+			if !used[j] && SameRule(ra, rb) {
+				used[j] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// InjectionsEqual reports whether a and b hold the same injections regardless of order.
+func InjectionsEqual(a, b []store.Injection) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	used := make([]bool, len(b))
+	for _, ia := range a {
+		ah, errA := allowlist.CanonicalHost(ia.Host)
+		found := false
+		for j, ib := range b {
+			if used[j] {
+				continue
+			}
+			bh, errB := allowlist.CanonicalHost(ib.Host)
+			if errA == nil && errB == nil && ah == bh && store.SameInjection(ia, ib) {
+				used[j] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// RulesMatch reports whether the given credential rules equal p's target rules.
+func (p *RulesProposal) RulesMatch(allow, ask, deny []allowlist.Rule, inject []store.Injection) bool {
+	if p == nil {
+		return false
+	}
+	return RulesEqual(p.Allow, allow) && RulesEqual(p.Ask, ask) && RulesEqual(p.Deny, deny) && InjectionsEqual(p.Inject, inject)
+}
+
 // Request is one credential request: an agent's ask for a key of a preset,
 // a names request for new placeholder names of a credential its token uses,
-// or a change request by stored credential ids
-// with optional releases at the same tap (docs/design/credential-prompts.md §5).
+// a rules request for new allow/ask/deny rules of a credential its token uses,
+// a custom request for a key of a service with no preset, a delete request
+// for a stored credential, or a change request by stored credential ids to
+// add, release or both at one tap (docs/design/credential-prompts.md §4, §5).
 type Request struct {
 	ID     []byte
 	Preset string
 	// NamesOf is the credential whose placeholder names a names request asks
-	// to change to Env; empty for a request for a key or by ids.
+	// to change to Env; empty for a request for a key, rules, or by ids.
 	NamesOf string
+	// RulesOf is the credential whose rules a rules request asks to change
+	// to Rules; empty for any other request kind.
+	RulesOf string
+	// Rules is the proposed rules change when RulesOf is set.
+	Rules *RulesProposal
+	// DecidedMatched reports whether the committed credential.set_rules matched
+	// Rules exactly, set once a rules request moves to Decided.
+	DecidedMatched bool
+	// Custom is the proposal of a custom request, whose Preset is custom; nil
+	// for any other request kind.
+	Custom *CustomProposal
+	// DeleteOf is the credential a delete request asks to delete, and Reason
+	// why, in the agent's words; empty for any other request kind.
+	DeleteOf string
+	Reason   string
 	// Env are the placeholder names the asked key is to take in place of the
 	// preset's, sorted and unique (scro request-key --env); empty for
 	// the preset's. A token may then ask for a second key of a preset.
 	Env []string
 	// Credentials and Release are the stored credential ids a change request
 	// asks to add to and remove from the asking token, each sorted and unique;
-	// empty for a preset or names request.
+	// empty for a preset, names, or rules request.
 	Credentials []string
 	Release     []string
 	// DecidedCredentials is the asking token's credential list at the commit
@@ -83,7 +277,27 @@ func (r Request) IsChange() bool {
 	return len(r.Credentials) > 0 || len(r.Release) > 0
 }
 
-// Release records one credential taken off a token by scro release-key, kept
+// IsRules reports whether r is a request to change a credential's rules.
+func (r Request) IsRules() bool {
+	return r.RulesOf != "" && r.Rules != nil
+}
+
+// IsDelete reports whether r is a request to delete a stored credential.
+func (r Request) IsDelete() bool { return r.DeleteOf != "" }
+
+// IsRelease reports whether r only takes credentials off its token.
+func (r Request) IsRelease() bool { return len(r.Credentials) == 0 && len(r.Release) > 0 }
+
+// Rejectable reports whether the person can reject r: the agent that asked
+// can tell a rejection from a request that closed.
+func (r Request) Rejectable() bool { return r.IsChange() || r.IsDelete() || r.Custom != nil }
+
+// isPreset reports whether r asks for a key of its preset.
+func (r Request) isPreset() bool {
+	return r.NamesOf == "" && !r.IsChange() && !r.IsRules() && !r.IsDelete() && r.Custom == nil
+}
+
+// Release records one credential taken off a token by scro key release, kept
 // in memory for ReleaseTTL so a refusal can name it (no secret).
 type Release struct {
 	TokenID      string
@@ -113,7 +327,7 @@ func (b *Box) closeRequestsLocked() {
 // asking agent: a request with names takes an offer with the same names.
 func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byte, []string) {
 	for _, r := range b.requests {
-		if r.State == Asked && r.NamesOf == "" && !r.IsChange() && r.Preset == preset && (len(r.Env) == 0 || slices.Equal(r.Env, env)) {
+		if r.State == Asked && r.isPreset() && r.Preset == preset && (len(r.Env) == 0 || slices.Equal(r.Env, env)) {
 			if !slices.Contains(agents, r.Sender.AgentID) {
 				agents = append(agents, r.Sender.AgentID)
 				slices.Sort(agents)
@@ -136,7 +350,7 @@ func (b *Box) Ask(preset, secretPage string, env []string, sender Sender) (Reque
 		return Request{}, false, ErrLocked
 	}
 	for _, r := range b.requests {
-		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.NamesOf == "" && !r.IsChange() && r.Preset == preset && slices.Equal(r.Env, env) {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.isPreset() && r.Preset == preset && slices.Equal(r.Env, env) {
 			r.SecretPage = secretPage
 			return r.copy(), false, nil
 		}
@@ -165,6 +379,215 @@ func (b *Box) AskNames(id, preset string, env []string, sender Sender) (Request,
 	return b.openLocked(Request{Preset: preset, NamesOf: id, Env: slices.Clone(env), Sender: sender})
 }
 
+// AskRules opens a rules request from sender for credential id with proposal
+// prop, or updates the open rules request of the same token and credential
+// with created false: the latest ask names the proposed rules. It needs an
+// unlocked vault and fewer than MaxRequests open.
+func (b *Box) AskRules(id, preset string, prop RulesProposal, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	for _, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.RulesOf == id {
+			r.Preset = preset
+			r.Rules = prop.copy()
+			return r.copy(), false, nil
+		}
+	}
+	return b.openLocked(Request{Preset: preset, RulesOf: id, Rules: prop.copy(), Sender: sender})
+}
+
+// DecideRulesRequests marks every open rules request targeting credID as
+// decided after credential.set_rules commits, recording whether the committed
+// rules match the proposal exactly.
+func (b *Box) DecideRulesRequests(credID string, allow, ask, deny []allowlist.Rule, inject []store.Injection) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if r.State == Asked && r.IsRules() && r.RulesOf == credID {
+			r.State = Decided
+			r.DecidedMatched = r.Rules.RulesMatch(allow, ask, deny, inject)
+		}
+	}
+}
+
+// AskCustom opens a custom request from sender for prop under names env. One
+// open custom request per token and names: asking again with the same proposal
+// returns it, and a different proposal closes it for a new one, so what the
+// person reads under an id never changes.
+func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	if r, ok := b.rejectedLocked(func(r *Request) bool {
+		return r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) && r.Custom.equal(&prop)
+	}); ok {
+		return r, false, nil
+	}
+	for i, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) {
+			if r.Custom.equal(&prop) {
+				return r.copy(), false, nil
+			}
+			r.State = RequestClosed
+			b.requests = slices.Delete(b.requests, i, i+1)
+			break
+		}
+	}
+	return b.openLocked(Request{Preset: "custom", Custom: prop.copy(), Env: slices.Clone(env), Sender: sender})
+}
+
+// AskDelete opens a delete request from sender for the stored credential id
+// with the agent's reason, or returns the open one of the same token,
+// credential and reason with created false. Another reason opens a new
+// request in its place.
+func (b *Box) AskDelete(id, preset, reason string, sender Sender) (Request, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return Request{}, false, ErrLocked
+	}
+	if r, ok := b.rejectedLocked(func(r *Request) bool {
+		return r.Sender.TokenID == sender.TokenID && r.DeleteOf == id && r.Reason == reason
+	}); ok {
+		return r, false, nil
+	}
+	for i, r := range b.requests {
+		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.DeleteOf == id {
+			if r.Reason == reason {
+				return r.copy(), false, nil
+			}
+			r.State = RequestClosed
+			b.requests = slices.Delete(b.requests, i, i+1)
+			break
+		}
+	}
+	return b.openLocked(Request{Preset: preset, DeleteOf: id, Reason: reason, Sender: sender})
+}
+
+// rejectedLocked is the rejected request that same picks, while its hour
+// lasts. The same ask again gives it, so an agent that stopped waiting reads
+// the answer and the person is not asked twice.
+func (b *Box) rejectedLocked(same func(*Request) bool) (Request, bool) {
+	for _, r := range b.requests {
+		if r.State == RequestRejected && same(r) {
+			return r.copy(), true
+		}
+	}
+	return Request{}, false
+}
+
+// DeletedFor is the delete request of tokenID for the credential id that ended
+// in its deletion, while its hour lasts.
+func (b *Box) DeletedFor(tokenID, id string) (Request, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if r.State == Decided && r.Sender.TokenID == tokenID && r.DeleteOf == id {
+			return r.copy(), true
+		}
+	}
+	return Request{}, false
+}
+
+// CheckCustomRequest checks that id names an open custom request.
+func (b *Box) CheckCustomRequest(id []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			if r.Custom == nil {
+				return ErrNoRequest
+			}
+			if r.State != Asked {
+				return ErrRequestDecided
+			}
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
+// DecideCustomRequest marks the open custom request id as decided after
+// credential.add commits, freeing its open slot and stopping later rejection.
+func (b *Box) DecideCustomRequest(id []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if sameID(r.ID, id) && r.Custom != nil && r.State == Asked {
+			r.State = Decided
+			return
+		}
+	}
+}
+
+// CheckDeleteRequest checks that id names an open delete request for credID.
+func (b *Box) CheckDeleteRequest(id []byte, credID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			if !r.IsDelete() || r.DeleteOf != credID {
+				return ErrNoRequest
+			}
+			if r.State != Asked {
+				return ErrRequestDecided
+			}
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
+// DecideDeleteRequests marks every open delete request for credID decided
+// after credential.delete commits.
+func (b *Box) DecideDeleteRequests(credID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if r.State == Asked && r.DeleteOf == credID {
+			r.State = Decided
+		}
+	}
+}
+
+// RejectRequest marks the open request id rejected: it can change nothing
+// any more, and the agent that asked reads that the person said no.
+func (b *Box) RejectRequest(id []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, r := range b.requests {
+		if sameID(r.ID, id) && r.Rejectable() {
+			if r.State != Asked {
+				return ErrRequestDecided
+			}
+			r.State = RequestRejected
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
 // AskCredentials opens a change request from sender for stored credentials to
 // add and release at one tap (docs/design/credential-prompts.md §5.1). One open
 // change request per token: asking again with the same sets returns it; with
@@ -175,6 +598,11 @@ func (b *Box) AskCredentials(credentials, release []string, sender Sender) (Requ
 	b.sweepLocked()
 	if !b.o.Unlocked() {
 		return Request{}, false, ErrLocked
+	}
+	if r, ok := b.rejectedLocked(func(r *Request) bool {
+		return r.Sender.TokenID == sender.TokenID && r.IsChange() && slices.Equal(r.Credentials, credentials) && slices.Equal(r.Release, release)
+	}); ok {
+		return r, false, nil
 	}
 	for i, r := range b.requests {
 		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.IsChange() {
@@ -202,7 +630,7 @@ func (b *Box) CheckRequest(id []byte, tokenID string) error {
 			if !r.IsChange() || r.Sender.TokenID != tokenID {
 				return ErrNoRequest
 			}
-			if r.State == Decided {
+			if r.State != Asked {
 				return ErrRequestDecided
 			}
 			return nil
@@ -212,7 +640,8 @@ func (b *Box) CheckRequest(id []byte, tokenID string) error {
 }
 
 // DecideRequest marks the open change request id for tokenID as decided with
-// the token's committed credential list, keeping it readable until its hour ends.
+// the token's committed credential list, keeping it readable until its hour
+// ends, and records each credential it released for ReleasesFor.
 func (b *Box) DecideRequest(id []byte, tokenID string, credentials []string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -225,11 +654,12 @@ func (b *Box) DecideRequest(id []byte, tokenID string, credentials []string) err
 			if !r.IsChange() || r.Sender.TokenID != tokenID {
 				return ErrNoRequest
 			}
-			if r.State == Decided {
+			if r.State != Asked {
 				return ErrRequestDecided
 			}
 			r.State = Decided
 			r.DecidedCredentials = slices.Clone(credentials)
+			b.recordReleasesLocked(tokenID, slices.DeleteFunc(slices.Clone(r.Release), func(id string) bool { return slices.Contains(credentials, id) }))
 			return nil
 		}
 	}
@@ -261,6 +691,8 @@ func (b *Box) openLocked(r Request) (Request, bool, error) {
 func (r *Request) copy() Request {
 	c := *r
 	c.ID = bytes.Clone(r.ID)
+	c.Rules = r.Rules.copy()
+	c.Custom = r.Custom.copy()
 	c.Env = slices.Clone(r.Env)
 	c.Credentials = slices.Clone(r.Credentials)
 	c.Release = slices.Clone(r.Release)
@@ -288,14 +720,12 @@ func (b *Box) sweepReleasesLocked(now time.Time) {
 	})
 }
 
-// RecordReleases remembers that tokenID released ids at now, for ReleaseTTL,
+// recordReleasesLocked remembers that tokenID released ids now, for ReleaseTTL,
 // replacing any earlier record of the same token and credential.
-func (b *Box) RecordReleases(tokenID string, ids []string) {
+func (b *Box) recordReleasesLocked(tokenID string, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	now := b.o.Now()
 	b.sweepReleasesLocked(now)
 	b.releases = slices.DeleteFunc(b.releases, func(r Release) bool {

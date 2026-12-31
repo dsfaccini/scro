@@ -8,8 +8,10 @@ import { azureEditGuide, AzurePolicyEdit } from "./azure"
 import { gcpEditGuide, GcpPolicyEdit } from "./gcp"
 import { workspaceEditGuide, WorkspacePolicyEdit } from "./googleworkspace"
 import { hetznerEditGuide, HetznerPolicyEdit } from "./hetzner"
+import { polarEditGuide, PolarPolicyEdit } from "./polar"
 import { railwayEditGuide, RailwayPolicyEdit } from "./railway"
 import { slackEditGuide, SlackPolicyEdit } from "./slack"
+import { ssbrokerEditGuide, SsbrokerPolicyEdit } from "./ssbroker"
 
 const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<object>>, Schema.Decoder<unknown>]> = [
   ["aws", awsEditGuide, AwsPolicyEdit],
@@ -21,6 +23,8 @@ const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<obje
   ["fly", flyEditGuide, FlyPolicyEdit],
   ["hetzner", hetznerEditGuide, HetznerPolicyEdit],
   ["slack", slackEditGuide, SlackPolicyEdit],
+  ["ssbroker", ssbrokerEditGuide, SsbrokerPolicyEdit],
+  ["polar", polarEditGuide, PolarPolicyEdit],
 ]
 
 describe("each gate's edit guide", () => {
@@ -28,7 +32,7 @@ describe("each gate's edit guide", () => {
     it(`${gate}: shows one valid example of every edit kind`, () => {
       assert.deepStrictEqual(
         guide.map((g) => g.kind),
-        ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap"],
+        ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap", ...(gate === "aws" ? ["MapCredential"] : [])],
       )
       for (const { kind, example } of guide) {
         const decoded = Schema.decodeUnknownResult(schema, { onExcessProperty: "error" })(JSON.parse(JSON.stringify(example)))

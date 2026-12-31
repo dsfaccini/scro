@@ -1,5 +1,5 @@
 /**
- * The docs site demo's shim (`site/demo/`), which `client.tsx` installs
+ * The website demo's shim, which `client.tsx` installs
  * before the gate app starts. The app runs in an iframe of the demo page, the
  * host. The shim sends every `/api/` request the app makes to the host's fake
  * backend, and every navigation that leaves the app, the hand-off to the

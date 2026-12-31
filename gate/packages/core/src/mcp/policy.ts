@@ -13,8 +13,10 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank, sampleGlobCells } from "../pattern"
 import {
@@ -68,6 +70,8 @@ export const McpGrantCapOverride = Schema.Struct({ action: McpActionNameSchema, 
 export const McpPolicy = Schema.Struct({
   rules: Schema.Array(McpRule),
   grantCaps: Schema.Array(McpGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type McpPolicy = typeof McpPolicy.Type
 
@@ -89,7 +93,7 @@ export const mcpCredentialChoice = (candidates: ReadonlyArray<string>): McpCrede
     ? { _tag: "Chosen", credential: { id: only } }
     : {
         _tag: "Refused",
-        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")})`,
+        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")}): the proxy process chooses one by its placeholder\nSend the placeholder of one credential.`,
       }
 }
 
@@ -118,7 +122,7 @@ export const mcpPolicyRules: PolicyRules<McpCallAction, McpRule, McpPolicy, McpT
   meta,
   otherAction: "mcp.list",
   scopeRank: (rule) => Math.max(rank(rule.tool), rank(rule.uri), rank(rule.prompt), rank(rule.credential)),
-  conditionRanks: (rule) => [rank(rule.when?.agent), rule.when?.schemaSha256 === undefined ? -1 : 1000],
+  conditionRanks: (rule) => [rule.when?.schemaSha256 === undefined ? -1 : 1000],
   matchRule,
 }
 
@@ -171,7 +175,7 @@ export const mcpRuleSpecificity = (rule: McpRule) => specificityWith(mcpPolicyRu
 export const mcpAllowAllPolicy = (policy: McpPolicy, credentialId: string): McpPolicy => {
   const rule: McpRule = { action: "mcp.tool_call", credential: credentialId, mode: "allow" }
   if (policy.rules.some((r) => sameJson(r, rule))) return policy
-  return { rules: [...policy.rules, rule], grantCaps: policy.grantCaps }
+  return { ...policy, rules: [...policy.rules, rule] }
 }
 
 // --- Rule text & diff --------------------------------------------------------
@@ -198,7 +202,12 @@ export const mcpRuleReach = (rule: McpRule): string => {
   }
   if (rule.action === "mcp.resource_read" && rule.uri !== undefined) {
     const srv = rule.credential === undefined ? "" : ` on ${rule.credential}`
-    return revealInvisible(`read resource ${rule.uri}${srv}`)
+    const verb = rule.uri.includes("*") ? "read resources matching" : "read resource"
+    return revealInvisible(`${verb} ${rule.uri}${srv}`)
+  }
+  if (rule.action === "mcp.prompt_get" && rule.prompt !== undefined) {
+    const srv = rule.credential === undefined ? "" : ` on ${rule.credential}`
+    return revealInvisible(`get prompt ${rule.prompt}${srv}`)
   }
   return revealInvisible(`do ${rule.action} on ${scopeText(rule)}`)
 }
@@ -259,10 +268,13 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number 
 
   let left = work
   const modes: Array<McpModeChange> = []
+  const seenModes = new Set<string>()
   let tooLargeToCompare = false
 
   outer: for (const action of mcpActionNames) {
-    const matches = (r: McpRule) => actionPatternMatches("mcp.list", r.action, action, undefined)
+    const matches = (r: McpRule) =>
+      actionPatternMatches("mcp.list", r.action, action, undefined) ||
+      (action === "mcp.list" && r.action.startsWith("mcp.list:"))
     const was = before.rules.filter(matches)
     const now = after.rules.filter(matches)
     if (!rulesDiffer(was, now)) continue
@@ -284,83 +296,77 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number 
       tooLargeToCompare = true
       break outer
     }
+    const distinctSchemas = [...new Set(relevant.flatMap((r) => (r.when?.schemaSha256 === undefined ? [] : [r.when.schemaSha256])))]
+    const schemaSha256s: ReadonlyArray<string | undefined> = [undefined, ...distinctSchemas]
+    const distinctOps =
+      action === "mcp.list"
+        ? [...new Set(relevant.flatMap((r) => (r.action.startsWith("mcp.list:") ? [r.action.slice("mcp.list:".length)] : [])))]
+        : []
+    const ops: ReadonlyArray<{ readonly label: string; readonly value: string | undefined }> = [
+      { label: distinctOps.length > 0 ? "(other)" : "(any)", value: undefined },
+      ...distinctOps.map((op) => ({ label: op, value: op })),
+    ]
     for (const c of creds) {
       for (const t of targets) {
         for (const a of agents) {
-          left -= 1
-          if (left < 0) {
-            tooLargeToCompare = true
-            break outer
-          }
-          const call: McpCallAction = {
-            action,
-            targets: {
-              credential: c.value,
-              ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
-              ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
-              ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
-            },
-            unresolved: [],
-            credential: c.value,
-            serverOrigin: "mcp.example",
-            method: action,
-            ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
-            ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
-            ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
-            bodyTruncated: false,
-            scalarArgs: [],
-            omittedArgs: [],
-          }
-          const b = evaluateActionWorkWith(mcpPolicyRules, before, a.value, call)
-          const n = evaluateActionWorkWith(mcpPolicyRules, after, a.value, call)
-          left -= b.work + n.work
-          if (left < 0) {
-            tooLargeToCompare = true
-            break outer
-          }
-          if (b.decision.mode !== n.decision.mode) {
-            modes.push({
-              action,
-              credential: c.label,
-              target: t.label,
-              agent: a.label,
-              before: b.decision.mode,
-              after: n.decision.mode,
-              loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
-            })
+          for (const op of ops) {
+            for (const schemaSha256 of schemaSha256s) {
+              left -= 1
+              if (left < 0) {
+                tooLargeToCompare = true
+                break outer
+              }
+              const call: McpCallAction = {
+                action,
+                ...(op.value === undefined ? {} : { operation: op.value }),
+                targets: {
+                  credential: c.value,
+                  ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
+                  ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
+                  ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
+                },
+                unresolved: [],
+                credential: c.value,
+                serverOrigin: "mcp.example",
+                method: action,
+                ...(action === "mcp.tool_call" && t.value !== "" ? { tool: t.value } : {}),
+                ...(action === "mcp.resource_read" && t.value !== "" ? { uri: t.value } : {}),
+                ...(action === "mcp.prompt_get" && t.value !== "" ? { prompt: t.value } : {}),
+                ...(schemaSha256 === undefined ? {} : { schemaSha256 }),
+                bodyTruncated: false,
+                scalarArgs: [],
+                omittedArgs: [],
+              }
+              const b = evaluateActionWorkWith(mcpPolicyRules, before, a.value, call)
+              const n = evaluateActionWorkWith(mcpPolicyRules, after, a.value, call)
+              left -= b.work + n.work
+              if (left < 0) {
+                tooLargeToCompare = true
+                break outer
+              }
+              if (b.decision.mode !== n.decision.mode) {
+                const target = op.value !== undefined ? `${action}:${op.value}` : t.label
+                const key = `${action}\0${c.label}\0${target}\0${a.label}\0${b.decision.mode}\0${n.decision.mode}`
+                if (!seenModes.has(key)) {
+                  seenModes.add(key)
+                  modes.push({
+                    action,
+                    credential: c.label,
+                    target,
+                    agent: a.label,
+                    before: b.decision.mode,
+                    after: n.decision.mode,
+                    loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+                  })
+                }
+              }
+            }
           }
         }
       }
     }
   }
   if (tooLargeToCompare) return { modes: [], tooLargeToCompare: true, grantCaps }
-  // Detect schema-pinned allow rule additions/removals that sample without a matching schemaSha256 would otherwise miss.
-  const isMcpActionName = Schema.is(McpActionNameSchema)
-  const sameRule = (x: McpRule, y: McpRule) => sameJson(x, y)
-  for (const r of after.rules) {
-    if (r.when?.schemaSha256 === undefined || before.rules.some((x) => sameRule(x, r))) continue
-    modes.push({
-      action: isMcpActionName(r.action) ? r.action : "mcp.tool_call",
-      credential: r.credential ?? "(other)",
-      target: r.tool ?? "(other)",
-      agent: r.when.agent ?? "(other)",
-      before: "ask",
-      after: r.mode,
-      loosens: r.mode === "allow",
-    })
-  }
-  for (const r of before.rules) {
-    if (r.when?.schemaSha256 === undefined || after.rules.some((x) => sameRule(x, r))) continue
-    modes.push({
-      action: isMcpActionName(r.action) ? r.action : "mcp.tool_call",
-      credential: r.credential ?? "(other)",
-      target: r.tool ?? "(other)",
-      agent: r.when.agent ?? "(other)",
-      before: r.mode,
-      after: "ask",
-      loosens: r.mode === "deny",
-    })
-  }
   modes.sort((x, y) => Number(y.loosens) - Number(x.loosens))
   return { modes, tooLargeToCompare: false, grantCaps }
 }
@@ -528,7 +534,7 @@ export const applyMcpEdits = (policy: McpPolicy, edits: ReadonlyArray<McpPolicyE
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(McpPolicy)({ rules, grantCaps }),
+    Schema.decodeUnknownResult(McpPolicy)({ ...policy, rules, grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }
@@ -557,3 +563,19 @@ export const mcpEditsWithoutEffect = (policy: McpPolicy, edits: ReadonlyArray<Mc
   }
   return out
 }
+
+const mcpShadows = makeShadowChecker(
+  mcpPolicyRules,
+  [
+    { field: "credential", read: (r) => r.credential, rankIndex: 1 },
+    { field: "tool", read: (r) => r.tool, rankIndex: 1 },
+    { field: "uri", read: (r) => r.uri, rankIndex: 1 },
+    { field: "prompt", read: (r) => r.prompt, rankIndex: 1 },
+    agentDimension<McpRule>(),
+    { field: "when.schemaSha256", read: (r) => r.when?.schemaSha256, rankIndex: 3, starCoversUndefined: false },
+  ],
+  mcpRuleText,
+)
+
+export const mcpShadowWarnings = mcpShadows.shadowWarnings
+export const mcpShadowedAddedRules = mcpShadows.shadowedAddedRules

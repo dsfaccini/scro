@@ -17,10 +17,12 @@ import type { ActionName } from "../actions"
 import type { BotText, ClassifiedAction, CommitSha, RepoName, Targets } from "../classified-action"
 import { sha256, utf8 } from "../../digest"
 import { canonicalJson } from "../../intent"
-import { type ReleaseAsset, Resolver } from "../resolver"
+import { type ReleaseAsset, Resolver, type RestCommentKind } from "../resolver"
 import {
   accountActions,
+  assignmentTells,
   botTargets,
+  toldFreely,
   act,
   type Classification,
   chatops,
@@ -181,18 +183,20 @@ const loginsAt = (body: JsonObject, field: string): Result.Result<ReadonlyArray<
 /**
  * The bots an issue or PR request assigns (spar-07 H5): `assignees` and
  * `assignee`, and `agent_assignment`, which hands the issue to the Copilot
- * coding agent.
+ * coding agent. An assignment that tells the agent more has no `command`.
  */
 const assignedBots = (body: JsonObject, targets: Targets, reads?: BotText): Classification =>
   Effect.gen(function* () {
     const logins = [...(yield* fromResult(loginsAt(body, "assignees"))), ...(yield* fromResult(loginsAt(body, "assignee")))]
     const actions = [...(yield* accountActions("assign", logins.map((login) => ({ login })), targets, reads))]
     const agent = body["agent_assignment"]
-    if (agent !== undefined && agent !== null) {
+    if (agent === undefined || agent === null) return actions
+    if (!isJsonObject(agent)) return yield* denied("bad-field", "body field agent_assignment must be an object")
+    if (!actions.some((action) => action.action === "bot.invoke" && action.targets.bot === "@copilot")) {
       const copilot = act("bot.invoke", botTargets(targets, "@copilot", { how: "assign" }))
       actions.push(reads === undefined ? copilot : { ...copilot, botTexts: [reads] })
     }
-    return actions
+    return assignmentTells(agent) ? actions.map(toldFreely) : actions
   })
 
 /** An issue or PR `body`, which GitHub lets a request clear with `null`. */
@@ -311,18 +315,58 @@ const review =
 
 /**
  * Dismissing a review names its author (`author`), looked up by the review's
- * id. A failed lookup leaves the author unknown, so only a rule that names
- * one is affected: it denies, as a rule on any target the action lacks does.
+ * id, and the vaulted token's login (`viewer`) for `~SELF`. A failed lookup
+ * leaves the author unknown, so only a rule that names one is affected: it
+ * denies, as a rule on any target the action lacks does.
  */
 const dismissReview: Handler = (ctx) =>
   Effect.gen(function* () {
     const repo = yield* needRepo(ctx)
+    const resolver = yield* Resolver
     const reviewId = Number(ctx.params.get("review_id"))
     const { pr } = ctx.targets
-    if (pr === undefined || !Number.isSafeInteger(reviewId) || reviewId < 1) return one(act("review.dismiss", ctx.targets))
-    const author = yield* Effect.result((yield* Resolver).reviewAuthor(repo, pr, reviewId))
-    return one(act("review.dismiss", Result.isSuccess(author) ? { ...ctx.targets, author: author.success } : ctx.targets))
+    const author =
+      pr !== undefined && Number.isSafeInteger(reviewId) && reviewId >= 1
+        ? yield* Effect.option(resolver.reviewAuthor(repo, pr, reviewId))
+        : Option.none<string>()
+    const viewer = yield* Effect.option(resolver.viewer(repo))
+    return one(
+      act("review.dismiss", {
+        ...ctx.targets,
+        ...(Option.isSome(author) ? { author: author.value } : {}),
+        ...(Option.isSome(viewer) ? { viewer: viewer.value } : {}),
+      }),
+    )
   })
+
+/**
+ * Deleting a comment via REST permanently removes it (`kind: "delete"`) and
+ * looks up its author and the vaulted token's login (`viewer`). A failed
+ * lookup leaves `author` or `viewer` absent so only rules conditioning on them
+ * fail closed (indeterminate → deny), while policies without an author rule
+ * stay on `ask`.
+ */
+const deleteComment =
+  (commentKind: RestCommentKind): Handler =>
+  (ctx) =>
+    Effect.gen(function* () {
+      const repo = yield* needRepo(ctx)
+      const resolver = yield* Resolver
+      const commentId = Number(ctx.params.get("comment_id"))
+      const author =
+        Number.isSafeInteger(commentId) && commentId >= 1
+          ? yield* Effect.option(resolver.commentAuthor(repo, commentKind, commentId))
+          : Option.none<string>()
+      const viewer = yield* Effect.option(resolver.viewer(repo))
+      return one(
+        act("comment.delete", {
+          ...ctx.targets,
+          kind: "delete",
+          ...(Option.isSome(author) ? { author: author.value } : {}),
+          ...(Option.isSome(viewer) ? { viewer: viewer.value } : {}),
+        }),
+      )
+    })
 
 // ------------------------------------------------------ comments and chatops
 
@@ -467,6 +511,88 @@ const requestReviewers: Handler = (ctx) =>
     const logins = yield* fromResult(loginsAt(body, "reviewers"))
     return [act("pr.edit", ctx.targets), ...(yield* accountActions("review request", logins.map((login) => ({ login })), ctx.targets))]
   })
+
+/** Asking Copilot for a review by its own route: what `requestReviewers` gives for its account. */
+const requestCopilotReview: Handler = (ctx) =>
+  Effect.succeed([
+    act("pr.edit", ctx.targets),
+    act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: "review request" })),
+  ])
+
+/**
+ * Agent Merge has Copilot push to the PR's branch until it can merge. It is
+ * a bot's auto-merge (`pr.auto_merge` with a `command`): GitHub's `auto_merge`
+ * field does not show it, so the freeze of the head branch must last until the
+ * PR closes, and the request pins no head, so the action carries the head the
+ * PR has now. Copilot also acts with its own token, so it is `bot.invoke` too:
+ * a rule that allows auto-merge alone does not let it through.
+ */
+const enableAgentMerge: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const repo = yield* needRepo(ctx)
+    const body = yield* fromResult(objectBody(ctx.body, ["allowed_actions"]))
+    const allowed = body["allowed_actions"]
+    if (!Array.isArray(allowed) || allowed.length === 0 || !allowed.every((name) => typeof name === "string")) {
+      return yield* denied("bad-field", "body field allowed_actions must be a list of action names")
+    }
+    const how = "agent merge"
+    return [
+      yield* withPullBase("pr.auto_merge", { ...ctx.targets, repo, command: how }, true),
+      act("bot.invoke", botTargets(ctx.targets, "@copilot", { how })),
+    ]
+  })
+
+/** Copilot starting on free text the request carries. */
+const copilotReads = (targets: Targets, reads: BotText): ClassifiedAction =>
+  toldFreely({ ...act("bot.invoke", { ...targets, bot: "@copilot" }), botTexts: [reads] })
+
+/**
+ * Running an automation: Copilot follows its stored prompt. A `context` the
+ * request adds goes into that prompt, so it is free text.
+ */
+const runAutomation: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["event", "context"]))
+    const context = posted("automation context", yield* fromResult(optionalString(body, "context")))
+    if (context !== undefined && context.text !== "") return one(copilotReads(ctx.targets, context))
+    return one(act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: `run automation ${ctx.params.get("automation_id") ?? ""}` })))
+  })
+
+/**
+ * Starting a Copilot task on the request's `prompt`. With a `head_ref`,
+ * Copilot commits to that branch, so the task is a push to it too: a frozen
+ * branch denies it.
+ */
+const createAgentTask: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const repo = yield* needRepo(ctx)
+    const body = yield* fromResult(objectBody(ctx.body, ["prompt", "head_ref"]))
+    const task = copilotReads(ctx.targets, { where: "task prompt", text: yield* fromResult(requiredString(body, "prompt")) })
+    const head = yield* fromResult(optionalString(body, "head_ref"))
+    return head === undefined ? [task] : [task, yield* pushToBranchOrDefault(repo, head)]
+  })
+
+/**
+ * Updating a code scanning or Dependabot alert. Assigning it to a bot starts
+ * the bot on it, with the `custom_instructions` of `agent_assignment` as free
+ * text.
+ */
+const updateAlert: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, assigneeFields))
+    const update = writeOther(ctx.operationId, ctx.targets)
+    const agent = body["agent_assignment"]
+    const instructions = isJsonObject(agent)
+      ? posted("agent instructions", yield* fromResult(optionalString(yield* fromResult(objectBody(agent, ["custom_instructions"])), "custom_instructions")))
+      : undefined
+    return [update, ...(yield* assignedBots(body, ctx.targets, instructions?.text === "" ? undefined : instructions))]
+  })
+
+/** A route that starts `bot` on work of its own in the repo, with no text in the request. */
+const startBot =
+  (bot: string, how: string): Handler =>
+  (ctx) =>
+    Effect.succeed([act("bot.invoke", botTargets(ctx.targets, bot, { how }))])
 
 /**
  * `label.manage` for each label name the request touches. A rename also adds the
@@ -878,6 +1004,20 @@ const updateRepo: Handler = (ctx) =>
     return actions
   })
 
+const rawRepoSlugShape = /^[A-Za-z0-9_.-]+$/
+
+const repoSlugFromName = (name: string | undefined): string | undefined => {
+  if (name === undefined || name === "." || name === ".." || !rawRepoSlugShape.test(name)) return undefined
+  return name.toLowerCase()
+}
+
+const withCreatedRepo = (action: ClassifiedAction, name: string | undefined): ClassifiedAction => {
+  const owner = action.targets.owner
+  const slug = repoSlugFromName(name)
+  if (owner === undefined || slug === undefined) return action
+  return { ...action, targets: { ...action.targets, repo: `${owner}/${slug}` } }
+}
+
 /** The owner a body field names, or the token's user when it names none (D83). */
 const ownerFromBody =
   (action: ActionName, field: string): Handler =>
@@ -890,7 +1030,30 @@ const ownerFromBody =
       return one(act(action, { owner }))
     })
 
-const createForViewer: Handler = () => Effect.map(viewerOwner("repo.create"), one)
+const createForViewer: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    const base = yield* viewerOwner("repo.create")
+    return one(withCreatedRepo(base, name))
+  })
+
+const createInOrg: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    return one(withCreatedRepo(act("repo.create", ctx.targets), name))
+  })
+
+const createUsingTemplate: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["owner", "name"]))
+    const owner = (yield* fromResult(optionalString(body, "owner")))?.toLowerCase()
+    const name = yield* fromResult(optionalString(body, "name"))
+    if (owner === undefined) return one(withCreatedRepo(yield* viewerOwner("repo.create"), name))
+    if (!/^[a-z0-9_.-]+$/.test(owner)) return yield* denied("bad-owner", "the owner is not a valid login")
+    return one(withCreatedRepo(act("repo.create", { owner }), name))
+  })
 
 // ------------------------------------------------------------------- tables
 
@@ -915,12 +1078,25 @@ const handlers: { readonly [operationId: string]: Handler } = {
   "pulls/create-review-comment": comment("review.comment"),
   "pulls/create-reply-for-review-comment": comment("review.comment"),
   "pulls/update-review-comment": comment("comment.edit"),
+  "pulls/delete-review-comment": deleteComment("review"),
   "pulls/request-reviewers": requestReviewers,
   "pulls/dismiss-review": dismissReview,
   "pulls/rerequest-reviewers": requestReviewers,
+  "pulls/request-copilot-code-review": requestCopilotReview,
+  "agent-merge/put-agent-merge-enrollment": enableAgentMerge,
+
+  "agent-automations/create-repo-automation-task": runAutomation,
+  "agent-tasks/create-task-in-repo": createAgentTask,
+  "code-scanning/update-alert": updateAlert,
+  "dependabot/update-alert": updateAlert,
+  "code-scanning/create-agentic-autofix": startBot("@copilot", "agentic autofix"),
+  "dependabot/trigger-version-update": startBot("@dependabot", "version update"),
+  "dependabot/trigger-multi-ecosystem-group-update": startBot("@dependabot", "version update"),
 
   "issues/create": createIssue,
   "issues/update": updateIssue,
+  "issues/delete-comment": deleteComment("issue"),
+  "repos/delete-commit-comment": deleteComment("commit"),
   "issues/add-assignees": addAssignees,
   "issues/add-labels": addLabels,
   "issues/set-labels": setLabels,
@@ -987,7 +1163,8 @@ const handlers: { readonly [operationId: string]: Handler } = {
 
   "repos/update": updateRepo,
   "repos/create-fork": ownerFromBody("repo.fork", "organization"),
-  "repos/create-using-template": ownerFromBody("repo.create", "owner"),
+  "repos/create-in-org": createInOrg,
+  "repos/create-using-template": createUsingTemplate,
   "repos/create-for-authenticated-user": createForViewer,
 }
 
@@ -1136,17 +1313,13 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
   ]),
 
   // Contents, merges and releases are handlers above; these are the rest.
-  ...fixed("pr.edit", ["pulls/remove-requested-reviewers"]),
+  // Turning Agent Merge off is what GraphQL's `disablePullRequestAutoMerge` is; it lifts no freeze.
+  ...fixed("pr.edit", ["pulls/remove-requested-reviewers", "agent-merge/delete-agent-merge-enrollment"]),
   ...fixed("pr.update_branch", ["pulls/update-branch"]),
   // Objects in the git database. Only a ref move (`git/create-ref`, `git/update-ref`) makes one part of a branch.
   ...fixed("git.create_object", ["git/create-blob", "git/create-tree", "git/create-commit", "git/create-tag"]),
   ...fixed("review.comment", ["pulls/delete-pending-review"]),
   ...fixed("comment.edit", ["issues/pin-comment", "issues/unpin-comment"]),
-  ...fixed("comment.delete", [
-    "issues/delete-comment",
-    "pulls/delete-review-comment",
-    "repos/delete-commit-comment",
-  ]),
   ...fixed("reaction", [
     "reactions/create-for-commit-comment",
     "reactions/delete-for-commit-comment",
@@ -1215,7 +1388,6 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
     "private-registries/update-org-private-registry",
     "private-registries/delete-org-private-registry",
   ]),
-  ...fixed("repo.create", ["repos/create-in-org"]),
   ...fixed("gist.write", [
     "gists/create",
     "gists/update",
@@ -1462,17 +1634,22 @@ export const categoryActions: { readonly [category: string]: ActionName } = {
   "orgs/security-managers": "org.admin",
   "teams/teams": "org.admin",
   "teams/members": "org.admin",
+  "copilot/copilot-code-review": "repo.admin",
   "copilot/copilot-coding-agent-management": "org.admin",
   "copilot/copilot-content-exclusion-management": "org.admin",
+  "copilot/copilot-team-customizations": "org.admin",
   "copilot/copilot-user-management": "org.admin",
   "billing/budgets": "org.admin",
   "campaigns/campaigns": "org.admin",
   "dependabot/repository-access": "org.admin",
+  "dependabot/runner-settings": "repo.admin",
   "users/users": "account.write",
   "users/emails": "account.write",
   "users/followers": "account.write",
   "users/blocking": "account.write",
   "users/social-accounts": "account.write",
+  "users/issue-fields": "account.write",
+  "users/issue-types": "account.write",
 }
 
 /** A category action at the level of the route: repo, org or account. */

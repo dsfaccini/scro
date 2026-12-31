@@ -5,6 +5,7 @@ import type { GateModule } from "@scro/core"
 import {
   buildPgIntentFromAction,
   classifyPgHttp,
+  coveringPgGrants,
   gatherPgIntent,
   pgActionNames,
   pgCredentialChoice,
@@ -44,7 +45,7 @@ export const pgModule: GateModule<PgGateTypes> = {
   describe: pgActionText,
   denyAnswer: pgDenyAnswer,
   chooseCredential: (call) => pgCredentialChoice(call.credential_ids),
-  coveringGrants: () => undefined,
+  coveringGrants: (policy, decision, grants, request) => coveringPgGrants(policy, decision, grants, request),
   gatherIntent: gatherPgIntent,
   buildIntent: (input) => {
     const first = input.decision.actions[0]?.action
@@ -95,6 +96,7 @@ export const pgGate: ServedGate<PgGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: pgModule.holdMillis,
         summary: pgIntentSummary(record.intent),
         view: pgPresenter.approval(record.intent),
       })

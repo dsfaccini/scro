@@ -25,7 +25,9 @@ import {
   type ClassifiedAction,
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions } from "@scro/core/hetzner"
+import { polarActionNames, polarActions } from "@scro/core/polar"
 import { slackActionNames, slackActions } from "@scro/core/slack"
+import { ssbrokerActionNames, ssbrokerActions } from "@scro/core/ssbroker"
 import { mcpActionNames, mcpActions } from "@scro/core/mcp"
 import { railwayActionNames, railwayActions } from "@scro/core/railway"
 import { Clock, Effect, Fiber, Result, Schema } from "effect"
@@ -133,6 +135,8 @@ describe("capReason completeness across all gates", () => {
       ["azure", azureActionNames.map((n) => [n, azureActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
       ["slack", slackActionNames.map((n) => [n, slackActions[n]])],
+      ["ssbroker", ssbrokerActionNames.map((n) => [n, ssbrokerActions[n]])],
+      ["polar", polarActionNames.map((n) => [n, polarActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],
     ]
@@ -223,7 +227,9 @@ describe("workflow.rerun widths, overlap, recheck, and fork PR G2", () => {
       const held2 = yield* Effect.forkChild(brokerCall(rerunRequest(102)))
       const [id2 = ""] = yield* pendingApprovals(browser)
       assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id2, chosen: { width: "anyWorkflow", minutes: 1440 } })).status, 200)
-      const begun2 = Result.getOrThrow(yield* begin("approval.begin", { approval_id: id2 }))
+      const begun2Legacy = Result.getOrThrow(yield* begin("approval.begin", { approval_id: id2 }))
+      assert.isNull(begun2Legacy.model.grant?.chosen ?? null)
+      const begun2 = Result.getOrThrow(yield* begin("approval.begin", { approval_id: id2, client_capabilities: ["choice_cap_v1"] }))
       assert.isTrue(begun2.model.context.some((line) => line.label === "Replaces"))
       assert.strictEqual((yield* approve(browser, phone, id2, { width: "anyWorkflow", minutes: 1440, uses: 20 })).status, 200)
       assert.strictEqual((yield* Fiber.join(held2)).decision, "allow")

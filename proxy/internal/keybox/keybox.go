@@ -47,17 +47,21 @@ var (
 // OfferState is a credential offer's lifecycle state:
 //
 //	— ──send──▶ waiting ──store──▶ stored
+//	               │ │               │
+//	               │ └──reject──▶ rejected
 //	               │                 │
 //	               └───── close ─────┴──▶ closed
 //
-// close is 10 minutes since the send, a vault lock, or a restart, which drops
-// every offer since they live in memory only. A stored offer stays readable
-// until it closes, so a result lost in transit can be read again.
+// Only a batch offer is rejected. close is 10 minutes since the send, a vault
+// lock, or a restart, which drops every offer since they live in memory only.
+// A stored or rejected offer stays readable until it closes, so a result lost
+// in transit can be read again.
 type OfferState uint8
 
 const (
 	Waiting OfferState = iota
 	Stored
+	Rejected
 	OfferClosed
 )
 
@@ -67,6 +71,8 @@ func (s OfferState) String() string {
 		return "waiting"
 	case Stored:
 		return "stored"
+	case Rejected:
+		return "rejected"
 	case OfferClosed:
 		return "closed"
 	}
@@ -78,8 +84,11 @@ func (s OfferState) String() string {
 type OfferEvent uint8
 
 const (
-	// EventStore is a credential.add naming the offer committing.
+	// EventStore is a credential.add or credential.add_many naming the offer
+	// committing.
 	EventStore OfferEvent = iota
+	// EventReject is the person rejecting a batch offer on the vault page.
+	EventReject
 	// EventClose is expiry, a vault lock or a restart.
 	EventClose
 )
@@ -89,7 +98,9 @@ func Transition(s OfferState, e OfferEvent) (OfferState, error) {
 	switch {
 	case s == Waiting && e == EventStore:
 		return Stored, nil
-	case (s == Waiting || s == Stored) && e == EventClose:
+	case s == Waiting && e == EventReject:
+		return Rejected, nil
+	case (s == Waiting || s == Stored || s == Rejected) && e == EventClose:
 		return OfferClosed, nil
 	}
 	return s, fmt.Errorf("%w: %d in %s", ErrIllegalChange, e, s)
@@ -132,6 +143,8 @@ type Offer struct {
 	Deny   []allowlist.Rule
 	Inject []store.Injection
 	Env    []string
+	// Fields are the named fields of a Custom offer whose key has several.
+	Fields []store.Field
 	// GoogleRoot is what an offer of the preset gcp or google-workspace names
 	// of its key, nil for none.
 	GoogleRoot *GoogleRoot
@@ -162,6 +175,10 @@ type Offer struct {
 	State   OfferState
 	// Result is what credential.add stored, set once Stored.
 	Result *StoredResult
+	// Batch is what a batch offer (scro key add-batch) holds in place of one
+	// key, nil for any other offer. A batch offer's Preset is BatchPreset and
+	// its SealedSHA256 is BatchSHA256 of its values.
+	Batch *Batch
 }
 
 // GoogleRoot is what a credential offer names of the Google root it seals,
@@ -238,12 +255,14 @@ func (r AzureRoot) Names(root azure.Root) bool {
 }
 
 // CheckRoots checks what an offer whose key goes on a credential with gate
-// names of its key: a Google root with gate gcp or googleworkspace, an Azure
-// root with gate azure, and neither with any other.
-func CheckRoots(gate string, google *GoogleRoot, az *AzureRoot) error {
+// (and sealsGoogle when the preset or credential uses google_oauth) names of
+// its key: a Google root when sealsGoogle or workspace.SealsRoot(gate), an
+// Azure root with gate azure, and neither with any other.
+func CheckRoots(gate string, sealsGoogle bool, google *GoogleRoot, az *AzureRoot) error {
+	wantGoogle := sealsGoogle || workspace.SealsRoot(gate)
 	switch {
-	case (google != nil) != workspace.SealsRoot(gate):
-		return errors.New("an offer of the preset gcp or google-workspace names its google_root, and only it does")
+	case (google != nil) != wantGoogle:
+		return errors.New("an offer of the preset gcp, google-workspace or google-search-console names its google_root, and only it does")
 	case (az != nil) != (gate == azure.Gate):
 		return errors.New("an offer of the preset azure names its azure_root, and only it does")
 	case google != nil:
@@ -280,6 +299,9 @@ type Options struct {
 	// Unlocked reports whether the vault is unlocked: offers and requests
 	// live only while it is.
 	Unlocked func() bool
+	// BatchEnded, when set, runs once when a batch offer leaves Waiting, with
+	// the state it entered. It must not call the Box.
+	BatchEnded func(OfferState)
 	// Rand draws request ids; nil means crypto/rand.
 	Rand io.Reader
 }
@@ -316,19 +338,35 @@ func (b *Box) sweepLocked() {
 		if unlocked && now.Before(o.ExpiresAt) {
 			return false
 		}
-		closeOffer(o)
+		b.closeOffer(o)
 		return true
 	})
 	b.sweepRequestsLocked(now, unlocked)
 	b.sweepReleasesLocked(now)
 }
 
-func closeOffer(o *Offer) {
+// batchEnded reports a batch offer that leaves Waiting for next.
+func (b *Box) batchEnded(o *Offer, next OfferState) {
+	if o.Batch != nil && o.State == Waiting && b.o.BatchEnded != nil {
+		b.o.BatchEnded(next)
+	}
+}
+
+func (b *Box) closeOffer(o *Offer) {
 	if next, err := Transition(o.State, EventClose); err == nil {
+		b.batchEnded(o, next)
 		o.State = next
 	}
+	dropSealed(o)
+}
+
+// dropSealed zeroes and drops the sealed keys o holds.
+func dropSealed(o *Offer) {
 	clear(o.Ciphertext)
 	o.Enc, o.Ciphertext = nil, nil
+	if o.Batch != nil {
+		o.Batch.dropSealed()
+	}
 }
 
 // Close closes every offer and request: the vault locked, or a new window
@@ -338,7 +376,7 @@ func (b *Box) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, o := range b.offers {
-		closeOffer(o)
+		b.closeOffer(o)
 	}
 	b.offers = nil
 	b.closeRequestsLocked()
@@ -364,7 +402,8 @@ func copyOffer(o *Offer) Offer {
 	c.Enc, c.Ciphertext = bytes.Clone(o.Enc), bytes.Clone(o.Ciphertext)
 	c.For, c.Regions = slices.Clone(o.For), slices.Clone(o.Regions)
 	c.Allow, c.Ask, c.DropDeny = slices.Clone(o.Allow), slices.Clone(o.Ask), slices.Clone(o.DropDeny)
-	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), slices.Clone(o.Inject), slices.Clone(o.Env)
+	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), store.CloneInjections(o.Inject), slices.Clone(o.Env)
+	c.Fields = slices.Clone(o.Fields)
 	if o.GoogleRoot != nil {
 		r := *o.GoogleRoot
 		r.Scopes = slices.Clone(r.Scopes)
@@ -384,6 +423,7 @@ func copyOffer(o *Offer) Offer {
 		r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
 		c.Result = &r
 	}
+	c.Batch = o.Batch.copy()
 	return c
 }
 
@@ -418,7 +458,7 @@ func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer
 	n := copyOffer(&o)
 	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
 	n.Code = code(n.ID, n.SealedSHA256)
-	if n.Replaces == "" {
+	if n.Replaces == "" && n.Batch == nil {
 		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
 	}
 	b.offers = append(b.offers, &n)
@@ -476,7 +516,7 @@ func (b *Box) Store(id []byte, r StoredResult) error {
 		return ErrNotWaiting
 	}
 	r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
-	clear(o.Ciphertext)
-	o.State, o.Result, o.Enc, o.Ciphertext = next, &r, nil, nil
+	dropSealed(o)
+	o.State, o.Result = next, &r
 	return nil
 }

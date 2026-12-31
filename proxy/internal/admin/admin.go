@@ -30,8 +30,10 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -41,7 +43,7 @@ const (
 	// MaxBodyBytes bounds every request body but those of MaxPutManyBodyBytes.
 	MaxBodyBytes = 64 << 10
 	// MaxPutManyBodyBytes bounds a challenge or action request whose action is
-	// credential.put_many: up to 32 credentials with their rules and ciphertexts.
+	// credential.put_many or credential.add_many: up to 32 credentials with their rules and ciphertexts.
 	MaxPutManyBodyBytes = 512 << 10
 	// DefaultMaxWindow and DefaultMaxTokenTTL apply when Options leaves the limit zero.
 	DefaultMaxWindow   = 7 * 24 * time.Hour
@@ -117,6 +119,8 @@ type AttestationService interface {
 
 // Options wires the handler. Store, Vault, Audit, RelyingParty and CA (or CAPEM) are required.
 type Options struct {
+	// Counters counts for telemetry; nil counts nothing.
+	Counters *counters.Set
 	// HostedClaim binds the initial provisioning operation for hosted setup.
 	HostedClaim  *claim.Link
 	Store        Store
@@ -216,8 +220,8 @@ type Options struct {
 	Blocks Blocks
 	// Canaries manages breach-canary incidents, policy mirrors, and decoy health.
 	Canaries CanaryStore
-	// Runs lists the runs of a cloud job that hold a live ephemeral token,
-	// newest first; nil lists none.
+	// Runs lists connected and recently signed-in runs of a cloud job (within
+	// jwttrust.RecentRunWindow), connected first and newest first; nil lists none.
 	Runs func(trustID string) []jwttrust.Run
 	// Sessions lists recently seen forwarder sessions for a machine name; nil lists none.
 	Sessions func(agentID string) []SessionView
@@ -267,10 +271,19 @@ type Handler struct {
 	offers offerSlot
 	// machineOffers holds waiting 1-tap machine enrollment offers in memory.
 	machineOffers *machineOfferBox
+	// attestLimits rate-limits GET /v1/attestation per IP and globally.
+	attestLimits *attestationRateLimiter
 	// pgTargetOffers holds waiting pg.target.v1 enrollment offers in memory.
 	pgTargetOffers *PGTargetOfferBox
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
+	// genesisRefresh coalesces concurrent proxy->gate first-setup witness
+	// refreshes into at most one in-flight call and one queued follow-up call.
+	genesisRefreshMu        sync.Mutex
+	genesisRefreshStarted   uint64
+	genesisRefreshCompleted uint64
+	genesisRefreshInFlight  *genesisRefreshRun
+	genesisRefreshQueued    *genesisRefreshRun
 	// demo is the review demo's switch: an empty struct in every build but
 	// the scrodemo one (reviewdemo_off.go, reviewdemo_on.go).
 	demo reviewDemoSwitch
@@ -351,6 +364,7 @@ func New(o Options) (*Handler, error) {
 		gates:         slices.Sorted(slices.Values(o.Gates)),
 		challenges:    webauthn.NewChallenges(o.Now),
 		machineOffers: newMachineOfferBox(o.Now),
+		attestLimits:  newAttestationRateLimiter(o.Now),
 		mux:           http.NewServeMux(),
 	}
 	if !o.DisablePGTargetOffers {
@@ -417,8 +431,10 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/intakes/{intake_id}", h.readers(h.intakeRead))
 	h.mux.HandleFunc("GET /v1/credential-offers", h.readers(h.credentialOfferList))
 	h.mux.HandleFunc("GET /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferRead))
+	h.mux.HandleFunc("DELETE /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferReject))
 	h.mux.HandleFunc("GET /v1/credential-requests", h.readers(h.credentialRequestList))
 	h.mux.HandleFunc("GET /v1/credential-requests/{request_id}", h.readers(h.credentialRequestRead))
+	h.mux.HandleFunc("DELETE /v1/credential-requests/{request_id}", h.readers(h.credentialRequestReject))
 	h.mux.HandleFunc("POST /v1/check-key", h.readers(h.checkKey))
 	h.mux.HandleFunc("GET /{$}", h.page)
 	h.mux.HandleFunc("GET /favicon.svg", h.favicon)
@@ -613,7 +629,7 @@ func tooLargeError(limit int) error {
 // action request of n bytes, read under MaxPutManyBodyBytes.
 func checkBodySize(kind string, n int) error {
 	limit := MaxBodyBytes
-	if kind == KindCredentialPutMany {
+	if kind == KindCredentialPutMany || kind == KindCredentialAddMany {
 		limit = MaxPutManyBodyBytes
 	}
 	if n > limit {
@@ -815,6 +831,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		v.SealKey = &sk
 	}
 	st := h.o.Store.Snapshot()
+	if presets.AnyCredentialOverlapsReleaseAssets(st.Credentials) {
+		v.NoProxy = slices.DeleteFunc(v.NoProxy, func(e string) bool { return e == presets.ReleaseAssetsHost })
+	}
 	verified, ok := h.VerifiedPasskeys()
 	v.PasskeysVerified = ok
 	for _, p := range st.Passkeys {
@@ -1039,6 +1058,9 @@ type credentialView struct {
 	UpdatedAt time.Time            `json:"updated_at"`
 	// GoogleGrant is absent off the gate googleworkspace.
 	GoogleGrant *store.GoogleGrant `json:"google_grant,omitempty"`
+	// Fields are absent from a credential with a single secret. A secret
+	// field carries no value.
+	Fields []store.Field `json:"fields,omitempty"`
 }
 
 // credentials lists the stored credentials and the retired credential ids,
@@ -1047,7 +1069,7 @@ func (h *Handler) credentials(w http.ResponseWriter, _ *http.Request) {
 	st := h.o.Store.Snapshot()
 	out := []credentialView{}
 	for _, c := range st.Credentials {
-		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt, c.GoogleGrant})
+		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt.UTC(), c.GoogleGrant, c.Fields})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": out, "retired_credential_ids": nonNilStrings(st.RetiredCredentialIDs)})
 }
@@ -1315,6 +1337,12 @@ func (h *Handler) attestation(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, &apiError{http.StatusServiceUnavailable, "attestation_unavailable", "attestation is not available on this host"})
 		return
 	}
+	addr, _ := viewerAddr(r, h.o.TrustedProxy)
+	if allowed, retryAfter := h.attestLimits.allow(addr); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		h.writeError(w, &apiError{http.StatusTooManyRequests, "rate_limited", "too many attestation requests; try again later"})
+		return
+	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		h.writeError(w, badRequest("query string is invalid"))
@@ -1500,6 +1528,24 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 		}
 	}
 	st := h.o.Store.Snapshot()
+	switch body := a.body.(type) {
+	case *tokenMintAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenReplaceAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenSetCredentialsAction:
+		if err := checkCredentialsNoProxy(st.Credentials, addedCredentials(st, body.ID, body.Credentials)); err != nil {
+			return err
+		}
+	case *jwtTrustPutAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	}
 	if err := checkNamesOnce([]store.Token{{AgentID: agent, Credentials: listed}}, st.Credentials, addedCredentials(st, had, listed)...); err != nil {
 		return err
 	}
@@ -1519,6 +1565,10 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 	}
 	if add, ok := a.body.(*credentialAddAction); ok {
 		_, err := h.checkAdd(h.o.Store.Snapshot(), add)
+		return err
+	}
+	if many, ok := a.body.(*credentialAddManyAction); ok {
+		_, err := h.checkAddMany(h.o.Store.Snapshot(), many)
 		return err
 	}
 	if rep, ok := a.body.(*credentialReplaceAction); ok {

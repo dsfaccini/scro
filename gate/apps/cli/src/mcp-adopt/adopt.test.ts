@@ -290,4 +290,82 @@ describe("scro mcp adopt", () => {
     expect(afterFail.mcpServers.weirdAuth.url).toBe("https://weird.mcp.example/mcp")
     expect(existsSync(adoptStatePath(home))).toBe(false)
   })
+
+  it("does not seal bare PLANETSCALE_SERVICE_TOKEN without pairing PLANETSCALE_SERVICE_TOKEN_ID", async () => {
+    const { home, cwd } = setupFixture()
+    const claudePath = join(home, ".claude.json")
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          pscale: {
+            command: "npx",
+            args: ["-y", "planetscale-mcp"],
+            env: {
+              PLANETSCALE_SERVICE_TOKEN_ID: "tokid123",
+              PLANETSCALE_SERVICE_TOKEN: "pscale_tkn_baresecret1234567890",
+            },
+          },
+          falServer: {
+            command: "npx",
+            args: ["-y", "fal-mcp"],
+            env: {
+              FAL_KEY: "fal_id:fal_secret_1234567890",
+            },
+          },
+        },
+      }),
+    )
+    const sealed: Array<{ readonly fieldName: string; readonly secretValue: string }> = []
+    const res = await adoptMcpConfigs({
+      home,
+      cwd,
+      sealSecret: async (input) => {
+        sealed.push({ fieldName: input.fieldName, secretValue: input.secretValue })
+        return { ok: true, value: { placeholder: "scro-fal-abc12345", code: "1111 2222", offerId: "o-fal" } }
+      },
+    })
+    expect(sealed.map((s) => s.fieldName)).toEqual(["FAL_KEY"])
+    expect(res.unsealedSecrets.some((u) => u.field === "PLANETSCALE_SERVICE_TOKEN")).toBe(true)
+    const after = JSON.parse(readFileSync(claudePath, "utf8"))
+    expect(after.mcpServers.pscale.env.PLANETSCALE_SERVICE_TOKEN).toBe("pscale_tkn_baresecret1234567890")
+    expect(after.mcpServers.pscale.env.PLANETSCALE_SERVICE_TOKEN_ID).toBe("tokid123")
+    expect(after.mcpServers.falServer.env.FAL_KEY).toBe("scro-fal-abc12345")
+  })
+
+  it("adopts FISH_API_KEY, SCW_SECRET_KEY, and META_API_KEY in stdio MCP configs", async () => {
+    const { home, cwd } = setupFixture()
+    const claudePath = join(home, ".claude.json")
+    writeFileSync(
+      claudePath,
+      JSON.stringify({
+        mcpServers: {
+          serviceServer: {
+            command: "npx",
+            args: ["-y", "service-mcp"],
+            env: {
+              FISH_API_KEY: "fish_live_secret_1234567890",
+              SCW_SECRET_KEY: "00000000-1111-2222-3333-444444444444",
+              META_API_KEY: "meta_live_secret_1234567890",
+            },
+          },
+        },
+      }),
+    )
+    const sealed: Array<string> = []
+    const res = await adoptMcpConfigs({
+      home,
+      cwd,
+      sealSecret: async (input) => {
+        sealed.push(input.fieldName)
+        return { ok: true, value: { placeholder: `scro-${input.fieldName.toLowerCase()}`, code: "1234 5678", offerId: `o-${input.fieldName}` } }
+      },
+    })
+    expect(res.unsealedSecrets).toEqual([])
+    expect(sealed).toEqual(["FISH_API_KEY", "SCW_SECRET_KEY", "META_API_KEY"])
+    const after = JSON.parse(readFileSync(claudePath, "utf8"))
+    expect(after.mcpServers.serviceServer.env.FISH_API_KEY).toBe("scro-fish_api_key")
+    expect(after.mcpServers.serviceServer.env.SCW_SECRET_KEY).toBe("scro-scw_secret_key")
+    expect(after.mcpServers.serviceServer.env.META_API_KEY).toBe("scro-meta_api_key")
+  })
 })

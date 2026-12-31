@@ -25,9 +25,9 @@ it runs, copied off the machine, and used for any request the provider accepts.
   allowlist, and only while you have unlocked the vault with a passkey.
 - **The gate process** ([`gate/`](../../gate/)) runs the
   gates. A gate is what the proxy process asks before it attaches a credential
-  of one service. Ten service gates are built — GitHub (`github`), AWS
+  of one service. Twelve service gates are built — GitHub (`github`), AWS
   (`aws`), Google Cloud (`gcp`), Google Workspace (`googleworkspace`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
-  Fly.io (`fly`), Hetzner Cloud (`hetzner`) and Slack (`slack`) — plus the opt-in shared direct
+  Fly.io (`fly`), Hetzner Cloud (`hetzner`), Slack (`slack`), Session Syncer's message broker (`ssbroker`) and Polar (`polar`) — plus the opt-in shared direct
   LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
   (ungated by default), the opt-in named PostgreSQL gate (`pg`, default off),
   and the generic gate (`route`) for presets with ask
@@ -65,7 +65,7 @@ machine ──HTTPS_PROXY──▶ proxy process ──secret attached──▶ 
    address outside the token's source CIDRs, gets `407`. A token set to
    bind at its first use takes the address of its first connection as its
    source CIDR then, while the vault is unlocked.
-2. **Route.** For a credentialed host, one that a credential's allow rules
+2. **Route.** For a credentialed host, one that a credential's allow or ask rules
    name, the proxy process terminates TLS with the proxy CA, which the
    machine trusts through `SSL_CERT_FILE`, `SSL_CERT_DIR`,
    `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`: for a token that may use a
@@ -103,7 +103,8 @@ machine ──HTTPS_PROXY──▶ proxy process ──secret attached──▶ 
   on the vault page`. It comes as JSON, as a GraphQL error for
   `POST /graphql`, and as `remote:` lines for git. The `407` from the proxy
   listener is plain text.
-- A gate's deny passes through verbatim with its status. The GitHub gate's
+- A gate's deny passes through with its status (verbatim except on
+  `registry.npmjs.org`, where the proxy repeats `message` in `error` for npm). The GitHub gate's
   start with `scro: denied`, e.g. `scro: denied repo.delete on …`.
 
 Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
@@ -140,7 +141,8 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
      flow, which gives each its gate. Rotate the
      imported keys afterwards: they sat on the machine.
    - **Import from a machine**, to take the keys `scro key import` finds on the
-     machine: `.env` files, AWS profiles and the `gh` token
+     machine: `.env` files, AWS profiles, the npm, PyPI and crates.io tokens
+     in `~/.npmrc`, `~/.pypirc` and `~/.cargo`, and the `gh` token
      ([`intake.md`](intake.md)). One tap opens an intake and
      shows a code; `scro key import` encrypts what it finds to a one-time key
      your device made and uploads it through the proxy process, which cannot
@@ -202,7 +204,9 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
    and `REQUESTS_CA_BUNDLE`, the copy in `SSL_CERT_DIR`,
    `NODE_USE_ENV_PROXY=1` unless set already, so Node uses the proxy too,
    `NO_PROXY` for the
-   addresses the proxy process never tunnels to, the lines a preset needs
+   addresses the proxy process never tunnels to and
+   `release-assets.githubusercontent.com` (omitted when a stored credential
+   overlaps it), the lines a preset needs
    (GitHub's git lines), and each placeholder, e.g.
    `export GH_TOKEN=scro-github-k3n9x2ab`. Then remove every other real
    secret from the machine: a keychain entry for GitHub, git's credential
@@ -267,6 +271,29 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   a terminal multiplexer, a process on the same terminal or a debugger, can
   read the keystrokes. On such a machine, the agent runs
   `scro key request` and you paste the key on your phone.
+- **Several new keys at once**: `scro key add-batch keys.json` sends 2 to 32
+  credentials for one tap. The file describes them and holds no key; each
+  takes the flags of `scro key add` by name. Credentials with the same
+  `key_name` share one key: you paste that key once, and scro stores it for
+  each as a credential of its own. A `key_name` is a short name you make up,
+  such as `team`: a letter, then up to 31 of a-z, 0-9, `_` and `-`. Leave it
+  out for a key only one credential stores.
+
+  ```json
+  {
+    "credentials": [
+      {"preset": "typesafe", "label": "read", "key_name": "team", "for": ["buildbox"], "env": ["READ_API_KEY"]},
+      {"preset": "typesafe", "label": "write", "key_name": "team", "for": ["laptop"], "env": ["WRITE_API_KEY"]},
+      {"preset": "openai", "label": "ci", "for": ["buildbox"]}
+    ]
+  }
+  ```
+
+  The phone shows every credential in full. One tap stores all of them, or
+  **Reject all** drops them. If a service refuses one of the keys or does not
+  answer, none can be stored; check again there. scro says so where it has no
+  check for a service. A key that is a file or a sign-in (`gcp`,
+  `google-search-console`, `google-workspace`, `azure`) takes `scro key add`.
 - **Rotate a key in place** from your computer: `scro key replace <credential id>`
   reads the new secret at a hidden prompt, seals it for the vault and sends it
   to the vault page, where one tap replaces the secret while keeping the
@@ -287,6 +314,15 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   of a key it uses with `scro key names <credential id> --env <NAME>`,
   which prints a link that opens **Edit placeholders** with those names in red;
   your tap decides.
+- **For a service with no preset**, an agent asks with
+  `scro key request custom` and proposes the hosts, the rules and the name it
+  reads the key from. The vault page shows each in red; you paste the key
+  there and confirm.
+- **An agent asks to give up or delete a key.** `scro key release` asks you to
+  take a credential off its machine's token, which every agent on that machine
+  then loses. `scro key delete` asks you to delete a stored credential for
+  good, and the page names each machine that uses it. Nothing changes until
+  you sign, and you can reject each without a passkey.
 - **One holder per name:** the vault page refuses, before the tap, a change
   that gives a token a placeholder name another of its credentials holds.
   Give one of them another name with **Edit placeholders**. GitHub tokens

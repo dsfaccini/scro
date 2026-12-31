@@ -10,18 +10,23 @@
  * the rules that do decide, by copying each blocker's narrower conditions.
  */
 import { Result, Schema } from "effect"
-import { actionNames } from "./actions"
+import { actionNames, actions, exclusionKeys } from "./actions"
 import { canonicalJson } from "../intent"
+import { revealInvisible } from "../intent-schema"
 import { strictestMode } from "../mode"
 import { globMatches } from "../pattern"
+import { agentDimension, makeShadowChecker, type RuleDimension } from "../shadow"
 import {
   actionPatternMatches,
+  botAuthorToken,
   type Conditions,
   defaultBranchToken,
   gateLabelToken,
+  githubPolicyRules,
   moreSpecific,
   type Policy,
   Rule,
+  selfAuthorToken,
   specificity,
   targetConditionKeys,
 } from "./policy"
@@ -56,11 +61,14 @@ const actionsOverlap = (a: string, b: string): boolean => {
 /** Two globs match a common value: one matches the other's text, since globs are nested or disjoint. */
 const globsOverlap = (a: string, b: string): boolean => globMatches(a, b) || globMatches(b, a)
 
+const isSpecialToken = (value: string): boolean =>
+  value === defaultBranchToken || value === gateLabelToken || value === botAuthorToken || value === selfAuthorToken
+
 const conditionsOverlap = (a: string | boolean | undefined, b: string | boolean | undefined): boolean => {
   if (a === undefined || b === undefined) return true
   if (typeof a === "boolean" || typeof b === "boolean") return a === b
-  // The default branch and the gate labels are some values; they may be any value a glob names.
-  if ([a, b].some((v) => v === defaultBranchToken || v === gateLabelToken)) return true
+  // Dynamic tokens may resolve to any value a glob names.
+  if (isSpecialToken(a) || isSpecialToken(b)) return true
   return globsOverlap(a, b)
 }
 
@@ -83,7 +91,7 @@ const covers = (a: string | boolean | undefined, b: string | boolean | undefined
   if (a === undefined) return true
   if (b === undefined || typeof a === "boolean" || typeof b === "boolean") return a === b
   if (a === b) return true
-  if (a === defaultBranchToken || a === gateLabelToken || b === defaultBranchToken || b === gateLabelToken) return false
+  if (isSpecialToken(a) || isSpecialToken(b)) return false
   return globMatches(a, b)
 }
 
@@ -154,3 +162,47 @@ export const ruleFixes = (policy: Policy, rule: Rule): ReadonlyArray<Rule> => {
   }
   return [...fixes.values()]
 }
+
+const githubShadowRuleText = (rule: Rule): string => {
+  const when = Object.entries(rule.when ?? {}).map(([key, value]) => `${key} ${revealInvisible(String(value))}`)
+  const scope = [`repo ${revealInvisible(rule.repo)}`, ...when].join(", ")
+  return `${rule.mode} ${revealInvisible(rule.action)} on ${scope}`
+}
+
+const githubFoldedConditions: ReadonlySet<string> = new Set(["label", "bot", "command", "author"])
+
+const githubShadows = makeShadowChecker(
+  githubPolicyRules,
+  [
+    { field: "repo", read: (r) => r.repo, rankIndex: 1 },
+    agentDimension<Rule>(),
+    ...targetConditionKeys.map(
+      (key, idx): RuleDimension<Rule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 3 + idx,
+        caseInsensitive: githubFoldedConditions.has(key),
+        starCoversUndefined: key !== "command" && key !== "kind",
+        starAppliesToAction: (a) => actionNames.some((n) => n === a && actions[n].conditions.includes(key)),
+      }),
+    ),
+    {
+      field: "when.ownerListed",
+      read: (r) => r.when?.ownerListed,
+      rankIndex: 3 + targetConditionKeys.length,
+      starCoversUndefined: false,
+    },
+    ...exclusionKeys.map(
+      (key, idx): RuleDimension<Rule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 4 + targetConditionKeys.length + idx,
+        starCoversUndefined: false,
+      }),
+    ),
+  ],
+  githubShadowRuleText,
+)
+
+export const githubShadowWarnings = githubShadows.shadowWarnings
+export const githubShadowedAddedRules = githubShadows.shadowedAddedRules

@@ -47,10 +47,10 @@ const KindFetchCall = "fetch.call"
 // no passkey id, nonce, assertion or duration.
 const KindTokenBind = "token.bind"
 
-// KindTokenReleaseCredentials is the record kind of a credential release: a
-// token taking credentials off its own list with scro release-key
-// (docs/design/credential-prompts.md §4.3). The proxy process writes it while
-// unlocked; the record has no passkey id, nonce, assertion or duration.
+// KindTokenReleaseCredentials is the record kind of a credential release with
+// no passkey. The proxy process writes none (C-key-release-approval); an audit
+// log may hold some, so Verify takes them. The record has no passkey id, nonce,
+// assertion or duration.
 const KindTokenReleaseCredentials = "token.release_credentials"
 
 // KindJWTTrustExchange is the record kind of an ephemeral token minted at
@@ -210,16 +210,6 @@ func TokenBind(t time.Time, id string, prefix netip.Prefix) (Entry, error) {
 	return fetchEntry(t, KindTokenBind, a)
 }
 
-// TokenReleaseCredentials returns the token.release_credentials entry for
-// token id releasing credentials from agentAddr at t.
-func TokenReleaseCredentials(t time.Time, id, agentAddr string, credentials []string) (Entry, error) {
-	a := TokenReleaseCredentialsAction{AgentAddr: agentAddr, Credentials: credentials, ID: id, Kind: KindTokenReleaseCredentials}
-	if err := a.check(); err != nil {
-		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
-	}
-	return fetchEntry(t, KindTokenReleaseCredentials, a)
-}
-
 // JWTTrustExchange returns the jwt_trust.exchange entry for an ephemeral token
 // minted at POST /v1/oidc/exchange at t.
 func JWTTrustExchange(t time.Time, trustID, issuer, sub, instanceID, agentID, tokenID, agentAddr string, ttlS int64) (Entry, error) {
@@ -339,8 +329,8 @@ func FetchCall(t time.Time, gate, credentialID, host, operation string) (Entry, 
 }
 
 // fetchAction is the action of a record the proxy process appends with no
-// passkey: a read-through fetch, a token's first use, a credential release, a
-// JWT exchange or a block's start.
+// passkey: a read-through fetch, a token's first use, a JWT exchange, a
+// block's start, or the credential release of an earlier version.
 type fetchAction interface {
 	FetchGetAction | FetchCallAction | TokenBindAction | TokenReleaseCredentialsAction | JWTTrustExchangeAction | BlockStartAction | CanaryBlockStartAction | CanaryVaultLockAction
 	check() error
@@ -400,6 +390,10 @@ type Entry struct {
 	// stored, which the action names by its sealed secret (C219); "" for
 	// every other kind.
 	CiphertextSHA256 string
+	// CiphertextsSHA256 are the same of each credential that
+	// credential.add_many stored, in the action's order; nil for every other
+	// kind.
+	CiphertextsSHA256 []string
 }
 
 type record struct {
@@ -413,6 +407,8 @@ type record struct {
 	Assertion *recordAssertion   `json:"assertion,omitempty"`
 	// CiphertextSHA256 is credential.add's stored ciphertext hash (C219).
 	CiphertextSHA256 string `json:"ciphertext_sha256,omitempty"`
+	// CiphertextsSHA256 are credential.add_many's stored ciphertext hashes.
+	CiphertextsSHA256 []string `json:"ciphertexts_sha256,omitempty"`
 }
 
 type recordAssertion struct {
@@ -486,7 +482,8 @@ func (l *Log) Append(e Entry) error {
 		Action:    e.Action,
 		DurationS: int64(e.Duration / time.Second),
 		// CiphertextSHA256 is credential.add's only; Verify checks it there.
-		CiphertextSHA256: e.CiphertextSHA256,
+		CiphertextSHA256:  e.CiphertextSHA256,
+		CiphertextsSHA256: e.CiphertextsSHA256,
 	}
 	if len(e.PasskeyID) > 0 {
 		r.PasskeyID = base64.RawURLEncoding.EncodeToString(e.PasskeyID)
@@ -535,6 +532,39 @@ func (l *Log) Tail(n int) ([]json.RawMessage, error) {
 		out[i] = line
 	}
 	return out, nil
+}
+
+// Visit calls f with the kind and window duration of each record written in
+// [since, until). It reads the records the log holds when it starts and lets
+// others append meanwhile. It checks no chain, which Open did.
+func (l *Log) Visit(since, until time.Time, f func(kind string, window time.Duration)) error {
+	l.mu.Lock()
+	info, err := l.f.Stat()
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(l.path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	dec := json.NewDecoder(io.LimitReader(file, info.Size()))
+	for {
+		var r struct {
+			Time      time.Time `json:"time"`
+			Kind      string    `json:"kind"`
+			DurationS int64     `json:"duration_s"`
+		}
+		if err := dec.Decode(&r); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !r.Time.Before(since) && r.Time.Before(until) {
+			f(r.Kind, time.Duration(r.DurationS)*time.Second)
+		}
+	}
 }
 
 // Close closes the file.
@@ -708,6 +738,9 @@ func (v *verifier) record(r record) error {
 	if (r.CiphertextSHA256 != "") != (r.Kind == KindCredentialAdd || r.Kind == KindCredentialReplace) {
 		return errors.New("ciphertext_sha256 belongs to a credential.add or credential.replace record, and only there")
 	}
+	if (r.CiphertextsSHA256 != nil) != (r.Kind == KindCredentialAddMany) {
+		return errors.New("ciphertexts_sha256 belongs to a credential.add_many record, and only there")
+	}
 	// Handles no record in every build but the scrodemo one (reviewdemo_off.go).
 	if handled, err := v.reviewDemoRecord(r); handled {
 		return err
@@ -832,6 +865,8 @@ func (v *verifier) record(r record) error {
 		return checkSetTokens(r)
 	case KindCredentialAdd:
 		return checkAdd(r)
+	case KindCredentialAddMany:
+		return checkAddMany(r)
 	case KindCredentialReplace:
 		return checkReplace(r)
 	case KindExtend:
@@ -1013,7 +1048,9 @@ type putManyItem struct {
 	// Env is absent from records written before credentials carried env (D160).
 	Env json.RawMessage `json:"env"`
 	// Folder, Label and Placeholder are absent for none.
-	Folder      string          `json:"folder"`
+	Folder string `json:"folder"`
+	// Fields are absent from a credential with a single secret.
+	Fields      []store.Field   `json:"fields"`
 	Gate        *string         `json:"gate"`
 	Group       *string         `json:"group"`
 	ID          string          `json:"id"`
@@ -1122,6 +1159,7 @@ func checkSetCredentials(r record) error {
 		ID          string             `json:"id"`
 		Credentials []string           `json:"credentials"`
 		Request     webauthn.Base64URL `json:"request,omitempty"`
+		Stamp       string             `json:"stamp,omitempty"`
 	}
 	if err := dec.Decode(&a); err != nil {
 		return fmt.Errorf("token.set_credentials action: %w", err)
@@ -1159,6 +1197,8 @@ const (
 	KindCredentialSetTokens = "credential.set_tokens"
 	// KindCredentialAdd is the record kind of credential.add (C219).
 	KindCredentialAdd = "credential.add"
+	// KindCredentialAddMany is the record kind of credential.add_many.
+	KindCredentialAddMany = "credential.add_many"
 	// KindCredentialReplace is the record kind of credential.replace.
 	KindCredentialReplace = "credential.replace"
 	// KindSecurityStart records a passkey.add or passkey.remove that became a
@@ -1318,10 +1358,11 @@ func checkRotateRemote(r record) error {
 }
 
 // checkSetRules accepts a credential.set_rules record with no duration whose
-// action is exactly kind, an id, at least one allow rule, a list of deny
-// rules and at least one injection (C205), and, when it adds a gate, a
-// non-empty gate and a group only beside it (C366). The rules stay raw, as in
-// checkPutMany: audit verify checks the record's shape, not the allowlist.
+// action is exactly kind, an id, an allow list and an optional ask list with
+// at least one allow or ask rule between them, a list of deny rules and at
+// least one injection (C205), and, when it adds a gate, a non-empty gate and a
+// group only beside it (C366). The rules stay raw, as in checkPutMany: audit
+// verify checks the record's shape, not the allowlist.
 func checkSetRules(r record) error {
 	a, err := decodeEdit[struct {
 		Kind   string            `json:"kind"`
@@ -1336,8 +1377,8 @@ func checkSetRules(r record) error {
 	if err != nil {
 		return err
 	}
-	if a.ID == "" || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 {
-		return errors.New("credential.set_rules action lacks an id, an allow rule, a deny list or an injection")
+	if a.ID == "" || a.Allow == nil || (len(a.Allow) == 0 && len(a.Ask) == 0) || a.Deny == nil || len(a.Inject) == 0 {
+		return errors.New("credential.set_rules action lacks an id, an allow list, an allow or ask rule, a deny list or an injection")
 	}
 	if a.Gate != nil && *a.Gate == "" || a.Group != nil && (*a.Group == "" || a.Gate == nil) {
 		return errors.New("credential.set_rules action carries an empty gate or group, or a group without a gate")
@@ -1423,36 +1464,92 @@ func checkAdd(r record) error {
 	dec := json.NewDecoder(bytes.NewReader(r.Action))
 	dec.DisallowUnknownFields()
 	var a struct {
-		Kind         string             `json:"kind"`
-		ID           string             `json:"id"`
-		SealedSHA256 string             `json:"sealed_sha256"`
-		Allow        []json.RawMessage  `json:"allow"`
-		Ask          []json.RawMessage  `json:"ask,omitempty"`
-		Deny         []json.RawMessage  `json:"deny"`
-		Inject       []json.RawMessage  `json:"inject"`
-		Gate         *string            `json:"gate"`
-		Group        *string            `json:"group"`
-		Env          []string           `json:"env"`
-		Placeholder  *string            `json:"placeholder"`
-		Folder       *string            `json:"folder"`
-		Label        *string            `json:"label"`
-		Tokens       []string           `json:"tokens"`
-		Offer        webauthn.Base64URL `json:"offer"`
+		Kind string `json:"kind"`
+		addedCredential
+		Offer webauthn.Base64URL `json:"offer"`
 	}
 	if err := dec.Decode(&a); err != nil {
 		return fmt.Errorf("credential.add action: %w", err)
 	}
-	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 || a.Gate == nil || a.Group == nil || a.Env == nil {
-		return errors.New("credential.add action lacks a member")
-	}
-	if err := store.ValidateEnv(a.Env); err != nil {
-		return fmt.Errorf("credential.add action: %w", err)
-	}
-	if a.Tokens != nil && (len(a.Tokens) == 0 || !slices.IsSorted(a.Tokens) || len(slices.Compact(slices.Clone(a.Tokens))) != len(a.Tokens)) {
-		return errors.New("credential.add action: tokens must be absent or sorted, unique ids")
+	if err := a.addedCredential.check(); err != nil {
+		return fmt.Errorf("credential.add action %w", err)
 	}
 	if a.Offer != nil && len(a.Offer) != 16 {
 		return errors.New("credential.add action: offer must be a 16-byte offer id")
+	}
+	return nil
+}
+
+// addedCredential are the members credential.add and each credential.add_many
+// item share.
+type addedCredential struct {
+	ID           string            `json:"id"`
+	SealedSHA256 string            `json:"sealed_sha256"`
+	Allow        []json.RawMessage `json:"allow"`
+	Ask          []json.RawMessage `json:"ask,omitempty"`
+	Deny         []json.RawMessage `json:"deny"`
+	Inject       []json.RawMessage `json:"inject"`
+	Gate         *string           `json:"gate"`
+	Group        *string           `json:"group"`
+	Env          []string          `json:"env"`
+	Placeholder  *string           `json:"placeholder"`
+	Folder       *string           `json:"folder"`
+	Label        *string           `json:"label"`
+	Fields       []store.Field     `json:"fields"`
+	Tokens       []string          `json:"tokens"`
+}
+
+func (a addedCredential) check() error {
+	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) || a.Allow == nil || (len(a.Allow) == 0 && len(a.Ask) == 0) || a.Deny == nil || len(a.Inject) == 0 || a.Gate == nil || a.Group == nil || a.Env == nil {
+		return errors.New("lacks a member")
+	}
+	if err := store.ValidateEnv(a.Env); err != nil {
+		return fmt.Errorf("holds bad names: %w", err)
+	}
+	if a.Tokens != nil && (len(a.Tokens) == 0 || !slices.IsSorted(a.Tokens) || len(slices.Compact(slices.Clone(a.Tokens))) != len(a.Tokens)) {
+		return errors.New("needs tokens to be absent or sorted, unique ids")
+	}
+	return nil
+}
+
+// checkAddMany accepts a credential.add_many record with no duration whose
+// action is exactly its members, 2 to maxPutManyItems credentials with unique
+// ids, and which names each stored ciphertext, 64 hex digits, in their order.
+func checkAddMany(r record) error {
+	if r.DurationS != 0 {
+		return errors.New("a credential.add_many record carries a duration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Action))
+	dec.DisallowUnknownFields()
+	var a struct {
+		Kind        string             `json:"kind"`
+		Offer       webauthn.Base64URL `json:"offer"`
+		Credentials []addedCredential  `json:"credentials"`
+	}
+	if err := dec.Decode(&a); err != nil {
+		return fmt.Errorf("credential.add_many action: %w", err)
+	}
+	if len(a.Offer) != 16 {
+		return errors.New("credential.add_many action: offer must be a 16-byte offer id")
+	}
+	if len(a.Credentials) < 2 || len(a.Credentials) > maxPutManyItems {
+		return fmt.Errorf("credential.add_many action holds %d credentials, want 2 to %d", len(a.Credentials), maxPutManyItems)
+	}
+	if len(r.CiphertextsSHA256) != len(a.Credentials) {
+		return errors.New("a credential.add_many record names one stored ciphertext per credential")
+	}
+	ids := map[string]bool{}
+	for i, c := range a.Credentials {
+		if err := c.check(); err != nil {
+			return fmt.Errorf("credential.add_many credential %d %w", i, err)
+		}
+		if ids[c.ID] {
+			return errors.New("credential.add_many credentials do not have unique ids")
+		}
+		ids[c.ID] = true
+		if !sha256Hex.MatchString(r.CiphertextsSHA256[i]) {
+			return fmt.Errorf("a credential.add_many record names no stored ciphertext for credential %d", i)
+		}
 	}
 	return nil
 }

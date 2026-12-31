@@ -82,7 +82,7 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
         cloudflareTargetChips({ ...intent, agentText: [{ key: "agent:note", label: "Note", text: "spoofed-model" }] }),
         [
           { tone: "a", label: "Model", text: model },
-          { tone: "c", label: "Operation", text: "scro:ai-chat-completions" },
+          { tone: "c", label: "Operation", text: "workers-ai-post-openai-chat" },
         ],
       )
 
@@ -99,8 +99,11 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       if (options !== null) {
         const says = saidOf("cloudflare", cloudflareApprovalPages, intent, options)
         assert.deepStrictEqual(says.choices("exact", "model"), [model, "@cf/meta/*", "any model"])
-        for (const width of ["modelFamily", "anyModel"]) assert.include(says.width(width), "any AI or browser request")
-        assert.notInclude(says.width("exact"), "any AI or browser request")
+        for (const width of ["modelFamily", "anyModel"]) {
+          assert.include(says.width(width), "run AI")
+          assert.include(options.forAWhile?.widths.find((w) => w.key === width)?.scopeDetail ?? "", "any AI or browser request")
+        }
+        assert.notInclude(says.width("exact"), "run AI")
         assert.lengthOf(new Set(says.widths), 4)
         assert.lengthOf(new Set(says.reaches), 3)
       }
@@ -134,7 +137,7 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       const browserIntent = yield* intentOf(browserUrl, browserBody)
       const browserOpts = cloudflareApprovalPages.options?.(askAiPolicy, browserIntent) ?? null
       assert.isNotNull(browserOpts)
-      assert.deepStrictEqual(cloudflareTargetChips(browserIntent), [{ tone: "c", label: "Operation", text: "brapi-post_Content" }])
+      assert.deepStrictEqual(cloudflareTargetChips(browserIntent), [{ tone: "c", label: "Operation", text: "brapi-post_Content-browser-rendering-deprecated" }])
       assert.isUndefined(browserOpts?.scopeAxes?.find((a) => a.id === "model"))
       assert.deepStrictEqual(browserOpts?.forAWhile?.widths.map((w) => w.key), ["exact"])
       assert.deepStrictEqual(browserOpts?.stopAsking?.reaches.map((r) => r.reach), ["account"])

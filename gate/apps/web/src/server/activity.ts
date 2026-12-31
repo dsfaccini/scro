@@ -585,6 +585,7 @@ const reasons: Readonly<Record<string, string>> = {
   frozen: "it would move a frozen branch",
   "freeze-lookup": "scro could not look up a branch to freeze",
   "paired-grant": "allowed by a grant's tracked-ID paired delete",
+  "teardown-grant": "allowed as the delete of what an approved create made",
   unreviewable: "scro could not show it to you well enough to ask",
   changed: "it changed since it was approved",
   malformed: "scro could not read the proxy process's call",
@@ -698,6 +699,8 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       return text(data, "was") === "approved"
         ? "the agent withdrew it before sending the request"
         : "the agent withdrew its approval request"
+    case "proposal.withdraw":
+      return "the agent withdrew its policy proposal"
     case "grant.create":
       return `you granted ${scopeText(data)}`
     case "grant.use":
@@ -758,6 +761,14 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       return `did not track Hetzner server create for paired delete: ${text(data, "reason") ?? "ambiguous outcome"}`
     case "hetzner.paired_delete":
       return `deleted tracked Hetzner server ${text(data, "serverId") ?? ""} (${quotedField(data, "server") ?? ""}) under ${grant}`
+    case "teardown.pending":
+      return `sent the create whose result ${grant} may delete`
+    case "teardown.tracked":
+      return `${grant} may delete ${text(data, "resourceKind") ?? "resource"} ${quotedField(data, "resourceId") ?? ""}, which its create made`
+    case "teardown.untracked":
+      return `${grant} may delete nothing: ${text(data, "reason") ?? "scro could not tell what its create made"}`
+    case "teardown.delete":
+      return `deleted ${text(data, "resourceKind") ?? "resource"} ${quotedField(data, "resourceId") ?? ""}, which the create of ${grant} made`
     case "action.outcome":
     case "action.outcome_unknown": {
       const state = text(data, "state") ?? "unknown"

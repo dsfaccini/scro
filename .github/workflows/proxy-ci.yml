@@ -10,6 +10,7 @@ on:
       - proxy/**
       - .github/workflows/proxy-ci.yml
       - scripts/check-ui-static.mjs
+      - scripts/check-ui-static.test.mjs
       - scripts/browser-a11y-checks.mjs
       - docs/design/tokens.json
       - gate/scripts/headless-chromium.sh
@@ -22,8 +23,9 @@ on:
       - '!proxy/e2e/fake-google/README.md'
       # internal/admin/records_test.go reads it.
       - proxy/docs/vault-relay.md
-      # internal/proxy/proxy_test.go TestSkillProxyMessages reads it.
+      # internal/proxy/proxy_test.go TestSkillProxyMessages reads them.
       - gate/skills/scro/SKILL.md
+      - gate/skills/scro/references/proxy-messages.md
       # internal/config/gatesfile_test.go reads it.
       - gate/deploy/proxy-gate.env.example
       # cmd/scro-ingress-fence/main_test.go reads them.

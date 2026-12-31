@@ -12,6 +12,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
@@ -19,6 +20,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -38,12 +40,15 @@ type Keys interface {
 	// CheckCustomOffer checks a Custom offer's hosts, rules, injections and
 	// placeholder names by the credential form's rules (C297).
 	CheckCustomOffer(o keybox.Offer) error
+	// CheckSetRules checks a proposed credential.set_rules change for stored
+	// credential c by the same rules credential.set_rules enforces.
+	CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error
 	// CheckOfferOverlap checks whether adding preset (with env) to forAgents
 	// would clash with a stored credential on any of those tokens.
 	CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string)
-	// ReleaseCredentials takes credIDs off tokenID's credential list with no
-	// passkey assertion, while unlocked (docs/design/credential-prompts.md §4).
-	ReleaseCredentials(tokenID, agentAddr string, credIDs []string) (released, notUsed, remaining []string, err error)
+	// CheckBatchOverlap checks whether a batch's entries, stored together,
+	// would give a stored token one placeholder name twice.
+	CheckBatchOverlap(entries []keybox.BatchEntry) (code, message string)
 	// ReleasesFor returns recent credential releases of tokenID (1 h TTL).
 	ReleasesFor(tokenID string) []keybox.Release
 	// SetCredentialsOff reports whether SCRO_PROXY_TOKEN_SET_CREDENTIALS=off.
@@ -61,12 +66,18 @@ const (
 	agentsPath         = "/v1/agents"
 	offersPath         = "/v1/credential-offers"
 	offerCheckPath     = "/v1/credential-offers/check"
+	batchPath          = "/v1/credential-offers/batch"
+	batchCheckPath     = "/v1/credential-offers/batch/check"
 	offerResultPath    = "/v1/credential-offers/result"
 	requestsPath       = "/v1/credential-requests"
 	requestResultPath  = "/v1/credential-requests/result"
 	releasesPath       = "/v1/credential-releases"
 	enrollIntentPath   = "/v1/mcp/enroll-intent"
 	pgTargetOffersPath = "/v1/pg-target-offers"
+	// noProxyHostsHeader opts GET /v1/setup-lines into public hostname NO_PROXY
+	// entries (such as release-assets.githubusercontent.com) so released CLIs
+	// whose setup-line check predates hyphenated hostnames keep refreshing.
+	noProxyHostsHeader = "X-Scro-No-Proxy-Hosts"
 )
 
 type keyRoute struct {
@@ -81,8 +92,10 @@ var keyRoutes = map[string]keyRoute{
 	agentsPath:         {http.MethodGet, 0},
 	offersPath:         {http.MethodPost, 32 << 10},
 	offerCheckPath:     {http.MethodPost, 16 << 10},
+	batchPath:          {http.MethodPost, 640 << 10}, // 32 sealed keys of 8 KiB, 400 KiB in base64url, and the entries' 128 KiB
+	batchCheckPath:     {http.MethodPost, 128 << 10},
 	offerResultPath:    {http.MethodPost, 1 << 10},
-	requestsPath:       {http.MethodPost, 4 << 10},
+	requestsPath:       {http.MethodPost, 16 << 10},
 	requestResultPath:  {http.MethodPost, 1 << 10},
 	releasesPath:       {http.MethodPost, 4 << 10},
 	enrollIntentPath:   {http.MethodPost, 4 << 10},
@@ -104,7 +117,7 @@ func isProxyRoute(target string) bool {
 
 var (
 	keysQuery      = intakeRefusal{http.StatusBadRequest, "bad_request", "the key routes take no query string; send the ids in the body"}
-	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
+	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/batch, /v1/credential-offers/batch/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
 	keysNone       = intakeRefusal{http.StatusNotFound, "not_found", "this proxy process serves no credential offers or requests"}
 	keysBadBody    = intakeRefusal{http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)"}
 	keysTooLarge   = intakeRefusal{http.StatusRequestEntityTooLarge, "too_large", "the body is over this route's bound; a sealed key is at most 8 KiB"}
@@ -169,6 +182,9 @@ type customFields struct {
 	Deny   []allowlist.Rule  `json:"deny,omitempty"`
 	Inject []store.Injection `json:"inject,omitempty"`
 	Env    []string          `json:"env,omitempty"`
+	// Fields are the named fields of a key with several values. A secret
+	// field's value travels only in the sealed key.
+	Fields []store.Field `json:"fields,omitempty"`
 }
 
 // offerCheckBody is POST /v1/credential-offers/check: a Custom offer's
@@ -190,15 +206,21 @@ type replaceCheckBody struct {
 
 // secretKindOf reports the secret prompt shape scro key replace uses for c.
 func secretKindOf(c store.Credential, preset string) string {
+	if len(c.Fields) > 0 {
+		return "fields"
+	}
 	for _, in := range c.Inject {
 		if in.Scheme == "sigv4" {
+			if c.Gate == cloudflare.Gate {
+				return "r2"
+			}
 			return "aws"
 		}
 	}
 	if c.Gate == workspace.Gate {
 		return "google-workspace"
 	}
-	if c.Gate == gcp.Gate || preset == "gcp" {
+	if c.Gate == gcp.Gate || preset == "gcp" || preset == "google-search-console" || slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth }) {
 		return "gcp"
 	}
 	if c.Gate == azure.Gate {
@@ -226,8 +248,8 @@ func (p *Proxy) storedCredentialByID(id string) (store.Credential, bool) {
 // checkPresetNames checks what a preset's offer names beside the preset's
 // own members: placeholder names alone, by presets.CheckEnv.
 func checkPresetNames(c customFields) string {
-	if len(c.Hosts)+len(c.Ask)+len(c.Deny)+len(c.Inject) > 0 {
-		return "only a custom offer names hosts, ask rules, deny rules and injections; a preset's come with it"
+	if len(c.Hosts)+len(c.Ask)+len(c.Deny)+len(c.Inject)+len(c.Fields) > 0 {
+		return "only a custom offer names hosts, ask rules, deny rules, injections and fields; a preset's come with it"
 	}
 	if len(c.Env) > 0 {
 		if err := presets.CheckEnv(c.Env); err != nil {
@@ -239,7 +261,7 @@ func checkPresetNames(c customFields) string {
 
 // offerWithPreset is the keybox offer a Custom or static-key MCP offer's fields make, for the check.
 func (c customFields) offerWithPreset(preset string, allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields}
 }
 
 // offer is the keybox offer a Custom offer's fields make, for the check.
@@ -284,7 +306,8 @@ func checkOfferGate(gate string, preset presets.Preset, extraAllow []allowlist.R
 // checkOffer checks an offer's proposals against its preset: agent ids,
 // regions only for the preset aws, which needs at least one, the preset gcp,
 // whose regions are Vertex AI locations, and the preset azure, whose regions
-// are Key Vault names, a label and a
+// are Key Vault names, and the preset ss-broker, whose one region is the
+// broker's admin host, a label and a
 // folder by the store's rules, allow rules on the preset's hosts and deny
 // rules to drop that are the preset's. It returns the sorted, unique for and
 // regions.
@@ -313,12 +336,16 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 		shape = regexp.MustCompile(p.HostParams[param])
 	}
 	for _, r := range in.Regions {
-		if !shape.MatchString(r) {
+		if !shape.MatchString(r) || (param == presets.HostParam && len(r) > ssbroker.MaxHostLen) {
 			switch param {
 			case presets.LocationParam:
 				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"
 			case presets.VaultParam:
 				return nil, nil, "regions holds a value that is not a Key Vault name in lowercase, such as my-vault"
+			case presets.AccountParam:
+				return nil, nil, "regions holds a value that is not a Cloudflare account id, 32 lowercase hex digits"
+			case presets.HostParam:
+				return nil, nil, "regions holds a value that is not a host name in lowercase with no port, such as broker-admin.example.com"
 			}
 			return nil, nil, "regions holds a value that is not an AWS region, such as us-east-1"
 		}
@@ -328,8 +355,12 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 	// the preset azure names Resource Manager whatever the vaults.
 	case templated && len(in.Regions) == 0 && param == presets.RegionParam:
 		return nil, nil, "the preset " + p.Name + " needs at least one region: pass --region"
+	case param == presets.HostParam && len(in.Regions) != 1:
+		return nil, nil, "the preset " + p.Name + " needs exactly one host: pass --host"
+	case param == presets.AccountParam && len(in.Regions) != 1:
+		return nil, nil, "the preset " + p.Name + " needs exactly one account id: pass --account"
 	case !templated && len(in.Regions) > 0:
-		return nil, nil, "only the presets aws, gcp and azure take regions"
+		return nil, nil, "only the presets aws, gcp, azure, ss-broker and cloudflare-r2 take regions"
 	}
 	filled := p.ForRegions(in.Regions)
 	hosts := filled.Hosts()
@@ -368,6 +399,64 @@ func sameRule(a, b allowlist.Rule) bool {
 
 func sortedUnique(s []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s)))
+}
+
+// checkOfferBody checks what an offer proposes, all but its id and its sealed
+// key. It returns the sorted, unique for and regions, or the refusal with
+// its detail.
+func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused *intakeRefusal, detail string) {
+	var problem string
+	if in.Preset == presets.Custom || in.Preset == mcp.Gate {
+		agents, problem = checkCustomOffer(in)
+		if in.Gate != "" {
+			problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
+		}
+		if err := keybox.CheckRoots("", false, in.GoogleRoot, in.AzureRoot); err != nil {
+			problem = err.Error()
+		}
+		if problem == "" {
+			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
+				return nil, nil, &keysBadCustom, err.Error()
+			}
+		}
+	} else {
+		preset, ok := presets.Named(in.Preset)
+		if !ok {
+			none := noPreset()
+			return nil, nil, &none, ""
+		}
+		agents, regions, problem = checkOffer(in, preset)
+		if problem == "" {
+			problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
+		}
+		if names := checkPresetNames(in.customFields); names != "" {
+			problem = names
+		}
+		if problem == "" {
+			if err := keybox.CheckRoots(preset.Gate, sealsGoogle(preset), in.GoogleRoot, in.AzureRoot); err != nil {
+				problem = err.Error()
+			}
+		}
+	}
+	if problem != "" {
+		return nil, nil, &keysBadBody, problem
+	}
+	return agents, regions, nil, ""
+}
+
+// sealsGoogle reports whether p's key is a Google root.
+func sealsGoogle(p presets.Preset) bool {
+	return slices.ContainsFunc(p.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
+}
+
+// proposal is the offer in proposes for the checked agents and regions,
+// without its id, sealed key and sender.
+func (in offerBody) proposal(agents, regions []string) keybox.Offer {
+	return keybox.Offer{
+		Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
+		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, Fields: in.Fields,
+		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
+	}
 }
 
 // serveKeys serves one key route on the agent host. It needs the capability
@@ -424,9 +513,6 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 	fail := func(err error) bool {
 		switch {
 		case errors.Is(err, keybox.ErrLocked), errors.Is(err, vault.ErrLocked):
-			if req.RequestURI == releasesPath {
-				return refuse(intakeRefusal{http.StatusConflict, "vault_locked", "the vault is locked, so nothing attaches now, but the token still lists its credentials. Run this again once the person unlocks it"}, "")
-			}
 			return refuse(keysLocked, "")
 		case errors.Is(err, keybox.ErrOfferExists):
 			return refuse(keysOfferTaken, "")
@@ -463,7 +549,11 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if p.cfg.CAHashFunc != nil {
 			caHash = p.cfg.CAHashFunc()
 		}
-		lines := presets.RefreshSetupLines(tokCreds, caHash, NoProxy())
+		noProxy := p.noProxy()
+		if strings.TrimSpace(req.Header.Get(noProxyHostsHeader)) != "1" {
+			noProxy = slices.DeleteFunc(slices.Clone(noProxy), func(e string) bool { return e == presets.ReleaseAssetsHost })
+		}
+		lines := presets.RefreshSetupLines(tokCreds, caHash, noProxy)
 		credsView := make([]setupCredentialView, 0, len(tokCreds))
 		for _, c := range tokCreds {
 			credsView = append(credsView, setupCredentialView{ID: c.ID, Preset: presets.PresetOf(c), Label: c.Label, Env: nonNil(c.Env)})
@@ -484,7 +574,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			VaultOrigin string   `json:"vault_origin,omitempty"`
 		}{nonNil(agents), p.cfg.VaultOrigin})
 	case releasesPath:
-		return p.serveRelease(body, tok, sender, answer, refuse, fail)
+		return refuse(keysReleaseAsks, "")
 	case enrollIntentPath:
 		return p.serveMCPEnrollIntent(body, tok, answer, refuse)
 	case pgTargetOffersPath:
@@ -536,7 +626,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if rep.Preset != wantPreset {
 				return refuse(keysBadBody, "replaces preset must match the stored credential's preset ("+wantPreset+")")
 			}
-			if err := keybox.CheckRoots(stored.Gate, rep.GoogleRoot, rep.AzureRoot); err != nil {
+			sealsGoogle := slices.ContainsFunc(stored.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
+			if err := keybox.CheckRoots(stored.Gate, sealsGoogle, rep.GoogleRoot, rep.AzureRoot); err != nil {
 				return refuse(keysBadBody, err.Error())
 			}
 			o, err := p.cfg.Keys.Send(keybox.Offer{
@@ -562,48 +653,13 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if len(in.OfferID) != keybox.IDSize || vault.CheckSealed(in.Enc, in.Ciphertext) != nil {
 			return refuse(keysBadOffer, "")
 		}
-		var agents, regions []string
-		var problem string
-		switch {
-		case in.Preset == presets.Custom || in.Preset == mcp.Gate:
-			agents, problem = checkCustomOffer(in)
-			if in.Gate != "" {
-				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
-			}
-			if err := keybox.CheckRoots("", in.GoogleRoot, in.AzureRoot); err != nil {
-				problem = err.Error()
-			}
-			if problem == "" {
-				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
-					return refuse(keysBadCustom, err.Error())
-				}
-			}
-		default:
-			preset, ok := presets.Named(in.Preset)
-			if !ok {
-				return refuse(noPreset(), "")
-			}
-			agents, regions, problem = checkOffer(in, preset)
-			if problem == "" {
-				problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
-			}
-			if names := checkPresetNames(in.customFields); names != "" {
-				problem = names
-			}
-			if problem == "" {
-				if err := keybox.CheckRoots(preset.Gate, in.GoogleRoot, in.AzureRoot); err != nil {
-					problem = err.Error()
-				}
-			}
+		agents, regions, refused, detail := p.checkOfferBody(in)
+		if refused != nil {
+			return refuse(*refused, detail)
 		}
-		if problem != "" {
-			return refuse(keysBadBody, problem)
-		}
-		o, err := p.cfg.Keys.Send(keybox.Offer{
-			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
-			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
-		}, vault.OfferCode)
+		o := in.proposal(agents, regions)
+		o.ID, o.Enc, o.Ciphertext, o.SealedSHA256, o.Sender = in.OfferID, in.Enc, in.Ciphertext, vault.SealedSHA256(in.Enc, in.Ciphertext), sender
+		o, err := p.cfg.Keys.Send(o, vault.OfferCode)
 		if err != nil {
 			return fail(err)
 		}
@@ -633,7 +689,10 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				Preset     string `json:"preset"`
 				Label      string `json:"label"`
 				SecretKind string `json:"secret_kind"`
-			}{stored.ID, preset, stored.Label, secretKindOf(stored, preset)})
+				// SecretFields are the names of the secret fields the new key
+				// holds, absent unless SecretKind is fields.
+				SecretFields []string `json:"secret_fields,omitempty"`
+			}{stored.ID, preset, stored.Label, secretKindOf(stored, preset), stored.SecretFields()})
 		}
 		var in offerCheckBody
 		if err := intake.DecodeStrict(body, &in); err != nil {
@@ -682,6 +741,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			return false
 		}
 		return answer(http.StatusOK, struct{}{})
+	case batchPath, batchCheckPath:
+		return p.serveBatch(req.RequestURI, body, sender, answer, refuse, fail)
 	case offerResultPath:
 		var in struct {
 			OfferID webauthn.Base64URL `json:"offer_id"`
@@ -696,6 +757,11 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		v := offerResultView{State: o.State.String(), Agents: []string{}, Env: []string{}}
 		if o.Result != nil {
 			v.CredentialID, v.Agents, v.Env = o.Result.CredentialID, nonNil(o.Result.Agents), nonNil(o.Result.Env)
+		}
+		if o.Batch != nil {
+			for _, r := range o.Batch.Results {
+				v.Credentials = append(v.Credentials, storedCredentialView{r.CredentialID, nonNil(r.Agents), nonNil(r.Env)})
+			}
 		}
 		return answer(http.StatusOK, v)
 	default:
@@ -715,6 +781,15 @@ type offerResultView struct {
 	CredentialID string   `json:"credential_id"`
 	Agents       []string `json:"agents"`
 	Env          []string `json:"env"`
+	// Credentials are what a stored batch offer became, one per entry in
+	// order; absent from any other result.
+	Credentials []storedCredentialView `json:"credentials,omitempty"`
+}
+
+type storedCredentialView struct {
+	CredentialID string   `json:"credential_id"`
+	Agents       []string `json:"agents"`
+	Env          []string `json:"env"`
 }
 
 type tokenReplyBody struct {
@@ -731,9 +806,10 @@ type tokenInfo struct {
 }
 
 type tokenUpstream struct {
-	LastStatus int        `json:"last_status"`
-	LastAt     time.Time  `json:"last_at"`
-	Last401At  *time.Time `json:"last_401_at"`
+	LastStatus               int        `json:"last_status"`
+	LastAt                   time.Time  `json:"last_at"`
+	Last401At                *time.Time `json:"last_401_at"`
+	Last401MissingPermission string     `json:"last_401_missing_permission,omitempty"`
 }
 
 type tokenCredential struct {
@@ -775,7 +851,7 @@ func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
 			preset = named[0].Name
 		}
 		var hosts []string
-		for _, r := range c.Allow {
+		for _, r := range slices.Concat(c.Allow, c.Ask) {
 			hosts = append(hosts, r.Host)
 		}
 		if c.Gate == "pg" && p.cfg.PGBroker != nil {

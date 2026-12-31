@@ -56,14 +56,17 @@ export const sentenceLabel = (parts: Sentence): string => {
 /** The words a title of an operation opens with when it already reads as something to do. The vault page keeps the same list (`SENTENCE_VERBS`). */
 export const sentenceVerbs: ReadonlySet<string> = new Set(
   (
-    "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
-    "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
-    "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
-    "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-    "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
-    "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
-    "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
-    "unsubscribe update upgrade upload use validate verify watch withdraw write"
+    "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
+    "bundle buy cancel change charge clear close comment commit complete configure confirm control converse convert copy count create " +
+    "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate dispatch " +
+    "dismiss download edit embed enable encrypt enroll execute expire export extend expose fetch finish fork generate get give import insert " +
+    "install invalidate invite invoke issue join kick label leave list lock make manage mark merge mint modify monitor move open organize pass " +
+    "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
+    "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
+    "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
+    "tag tail take terminate transfer trash trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+    "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
+    "write"
   ).split(" "),
 )
 
@@ -93,13 +96,137 @@ export const reachSentence = (reach: string): Sentence => [choice(scopeAxisId, r
  */
 export type ReachPhrase = string | readonly [named: string, anywhere: string]
 
-/** What a yes to any request of `action` lets the agent do, and what joins its target: ` to`, ` of,` or nothing. */
+/**
+ * Short inline verb chip and optional always-visible scope subtitle for a
+ * reach phrase. The chip stays concise (at most 3 words and 36 characters),
+ * and `chip` + `scopeDetail` together cover the full scope of the action.
+ * `joins` is the word placed between `chip` and the target (such as `" on"`
+ * or `" in"`, or `""` when the verb takes a direct object). `anywhere` gives
+ * the chip and subtitle for a grant or rule scoped to a place instead of one
+ * target, matching the second entry of a `[named, anywhere]` `ReachPhrase`.
+ */
+export interface ReachChipVariant {
+  readonly chip: string
+  readonly joins?: string | undefined
+  readonly scopeDetail?: string | undefined
+}
+
+export interface ReachChip extends ReachChipVariant {
+  readonly anywhere?: ReachChipVariant | undefined
+}
+
+/** Maximum UTF-16 code units allowed in an inline `ReachChip.chip`. */
+export const maxReachChipLength = 36
+
+/** Maximum whitespace-separated words allowed in an inline `ReachChip.chip`. */
+export const maxReachChipWords = 3
+
+/** What a yes to any request of `action` lets the agent do, and what joins its target: ` to`, ` of` or nothing. */
 export const anyOperation = (action: string, phrase: ReachPhrase | undefined): { readonly operation: string; readonly joins: string } => {
   const named = phrase === undefined ? `run any ${action} operation on` : typeof phrase === "string" ? phrase : phrase[0]
-  // The joining word stands outside the word the person picks, and a comma never stands alone after it.
-  const [, operation = named, joins = ""] = /^(.+?)( (?:at|from|in|for|of|on|over|to|with),?)?,?$/.exec(named) ?? []
-  return { operation, joins }
+  // The joining word stands outside the word the person picks, and trailing commas never leak into either part.
+  const trimmed = named.replace(/,+$/, "")
+  const [, operation = trimmed, joins = ""] = /^(.+?)( (?:at|from|in|for|of|on|over|to|with))?$/.exec(trimmed) ?? []
+  return { operation: operation.replace(/,+$/, ""), joins }
 }
+
+const isPlaceTarget = (target: string | undefined): boolean =>
+  target !== undefined && (/^any(?:thing| target) .+$/s.test(target) || /^(?:account|app|org|zone) /.test(target))
+
+/**
+ * Short inline chip, joining preposition, and optional always-visible scope
+ * subtitle for an action's reach phrase. Uses an explicit chip override (and
+ * its `anywhere` variant when `target` is a place) when provided; otherwise
+ * uses `anyOperation`'s phrase verbatim when it already fits within 3 words
+ * and 36 characters.
+ */
+export const reachChipOf = (
+  action: string,
+  phrase: ReachPhrase | undefined,
+  override?: ReachChip,
+  target?: string,
+  options?: { readonly anywhere?: boolean },
+): { readonly chip: string; readonly joins: string; readonly scopeDetail?: string | undefined } => {
+  const useAnywhere = options?.anywhere === true || isPlaceTarget(target)
+  if (override !== undefined) {
+    const selected: ReachChipVariant = useAnywhere && override.anywhere !== undefined ? override.anywhere : override
+    return {
+      chip: selected.chip,
+      joins: selected.joins ?? "",
+      ...(selected.scopeDetail === undefined ? {} : { scopeDetail: selected.scopeDetail }),
+    }
+  }
+  const { operation, joins } =
+    useAnywhere && phrase !== undefined && typeof phrase !== "string"
+      ? { operation: phrase[1].replace(/,+$/, ""), joins: "" }
+      : anyOperation(action, phrase)
+  const clean = operation.trim()
+  if (clean.length <= maxReachChipLength && clean.split(/\s+/).filter(Boolean).length <= maxReachChipWords) {
+    return { chip: clean, joins }
+  }
+  const short = clean.split(/\s+/).slice(0, maxReachChipWords).join(" ").replace(/[,;]+$/, "")
+  return {
+    chip: short.length <= maxReachChipLength ? short : boundText(short, maxReachChipLength),
+    joins,
+    scopeDetail: `Covers ${clean}.`,
+  }
+}
+
+/** Structured input for `decidedTitle` (never regex-parses `summary`). */
+export interface DecidedActionInput {
+  /** The gate's action id, such as `worker.deploy`. */
+  readonly action?: string | undefined
+  /** Short plain-English verb override, such as `deploy`. */
+  readonly operation?: string | undefined
+  /** Humanized target name (never raw `worker/...`), such as `api-staging`. */
+  readonly target?: string | undefined
+  /** Optional pre-resolved reach chip for the action. */
+  readonly chip?: ReachChip | undefined
+  /** Optional reach phrase for the action. */
+  readonly phrase?: ReachPhrase | undefined
+  /** Structured sentence parts when available (e.g. `ApprovalDetail.parts`). */
+  readonly parts?: Sentence | undefined
+  /** Fallback summary text used only when no structured phrase or parts exist. */
+  readonly summary: string
+}
+
+const singleLine = (text: string): string => revealInvisible(text.replace(/[\s\u2028\u2029]+/g, " ").trim())
+
+/**
+ * Plain-English wording for "Last approved: ..." / "Last denied: ..." built
+ * from structured action fields or sentence parts — never by regex-parsing
+ * `summary`. Formats untrusted targets via `shownName`, collapses newlines and
+ * tabs, reveals invisible characters, and bounds the result to
+ * `renderBounds.label`. Falls back to `summary` only when no structured phrase
+ * or parts are available.
+ */
+export const decidedTitle = (input: DecidedActionInput): string => {
+  const rawTarget = input.target === undefined ? "" : input.target.trim()
+  const target = rawTarget === "" ? "" : shownName(rawTarget)
+  if (input.operation !== undefined && input.operation.trim() !== "") {
+    const op = singleLine(input.operation)
+    return boundText(target === "" ? op : `${op} ${target}`, renderBounds.label)
+  }
+  if (input.chip !== undefined && input.chip.chip.trim() !== "") {
+    const selected = isPlaceTarget(rawTarget) && input.chip.anywhere !== undefined ? input.chip.anywhere : input.chip
+    const op = singleLine(selected.chip)
+    const joins = selected.joins ?? ""
+    return boundText(target === "" ? op : `${op}${joins} ${target}`, renderBounds.label)
+  }
+  if (input.phrase !== undefined && input.action !== undefined) {
+    const { operation, joins } = anyOperation(input.action, input.phrase)
+    const op = singleLine(operation)
+    if (op !== "") return boundText(target === "" ? op : `${op}${joins} ${target}`, renderBounds.label)
+  }
+  if (input.parts !== undefined && input.parts.length > 0) {
+    const text = singleLine(sentenceText(input.parts))
+    if (text !== "") return boundText(text, renderBounds.label)
+  }
+  return boundText(singleLine(input.summary), renderBounds.label)
+}
+
+/** Alias of `decidedTitle` for approval action summary callers. */
+export const approvalActionSummary = decidedTitle
 
 /** `text` with the kind before its first slash in words: `the Worker api` for `worker/api`. */
 export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, text: string): string => {
@@ -108,8 +235,13 @@ export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, te
   return name === undefined ? text : `${name} ${rest}`
 }
 
-const joined = (operation: string, joins: string, target: string): Sentence =>
-  sentence`${choice("operation", operation)}${{ kind: "word", text: `${joins} ` }}${choice("target", target)}`
+const joined = (operation: string, joins: string, target: string): Sentence => {
+  const cleanOperation = operation.replace(/,+$/, "")
+  const cleanJoins = joins.replace(/,+$/, "")
+  return target === ""
+    ? [choice("operation", cleanOperation)]
+    : sentence`${choice("operation", cleanOperation)}${{ kind: "word", text: `${cleanJoins} ` }}${choice("target", target)}`
+}
 
 /**
  * The sentence of a yes to any request of `action` on `target`. A target that
@@ -118,7 +250,7 @@ const joined = (operation: string, joins: string, target: string): Sentence =>
  */
 export const anySentence = (action: string, phrase: ReachPhrase | undefined, target: string): Sentence => {
   const place = /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ?? (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
-  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return joined(phrase[1].replace(/,$/, ""), "", place)
+  if (phrase !== undefined && typeof phrase !== "string" && place !== undefined) return joined(phrase[1], "", place)
   const { operation, joins } = anyOperation(action, phrase)
   // `read any log of` anything in an org is `read any log` in it.
   if (place !== undefined && joins === " of" && !/^(?:account|app|org|zone) /.test(target)) return joined(operation, "", place)
@@ -137,8 +269,11 @@ export interface OperationWords {
 }
 
 /** The sentence of an operation: `D1 query database on d1/app-db`; `any` reads as every operation of the action. */
-export const operationSentence = (words: OperationWords, reach: { readonly any?: boolean; readonly target?: string } = {}): Sentence =>
-  reach.any === true ? anySentence(words.action, words.any, reach.target ?? words.target) : sentence`${choice("operation", words.operation)} on ${choice("target", reach.target ?? words.target)}`
+export const operationSentence = (words: OperationWords, reach: { readonly any?: boolean; readonly target?: string } = {}): Sentence => {
+  const target = reach.target ?? words.target
+  if (reach.any === true) return anySentence(words.action, words.any, target)
+  return target === "" ? [choice("operation", words.operation)] : sentence`${choice("operation", words.operation)} on ${choice("target", target)}`
+}
 
 /**
  * The sentence of a rule from what it lets the agent do, `do d1.query on
@@ -152,5 +287,11 @@ export const ruleSentence = (action: string, may: string, phrase?: ReachPhrase, 
 }
 
 /** The sentence of a request to a model: the operation, the model and where it runs, each the person's to widen; `rest` follows. */
-export const modelSentence = (words: { readonly operation: string; readonly joins?: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
-  sentence`${choice("operation", words.operation)}${{ kind: "word", text: `${words.joins ?? " on"} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`
+export const modelSentence = (words: {
+  readonly operation: string
+  readonly joins?: string
+  readonly model: string
+  readonly place?: string
+  readonly rest?: string | Sentence
+}): Sentence =>
+  sentence`${choice("operation", words.operation.replace(/,+$/, ""))}${{ kind: "word", text: `${(words.joins ?? " on").replace(/,+$/, "")} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : typeof words.rest === "string" ? [fact(words.rest)] : words.rest}`

@@ -31,7 +31,7 @@ them from their work.
 
 - The design, `docs/design/service-onboarding.md`. You own this file.
 - The pieces service onboarding runs: `scro doctor`, `scro key import` and the
-  intake, `scro key add`, `scro key replace` and `scro key request`, `scro setup`, `scro run`,
+  intake, `scro key add`, `scro key add-batch`, `scro key replace` and `scro key request`, `scro setup`, `scro run`,
   `scro token request`, the vault page's credential form and `.env` import,
   the gate app's onboarding page, and each preset's secret page.
 - The person-facing docs: `gate/docs/getting-started.md` from "Get
@@ -72,9 +72,8 @@ private-only onboarding in the repository that implements it.
 Each change to scro can change service onboarding. Run a review pass when the
 product owner asks for one, and whenever you have no other task.
 
-- Start after the commit that the last row of `review-log.md`, in this
-  folder, names. Review each commit on `origin/main` through the head when
-  the pass starts.
+- Review each commit on `origin/main` since the last pass through the head
+  when the pass starts.
 - A commit changes service onboarding when it changes what a person does,
   sees or keeps from detect to check. Examples:
   - a new preset or gate module, or new rules, placeholder names or refusals
@@ -89,11 +88,9 @@ product owner asks for one, and whenever you have no other task.
   GitHub, AWS and Cloudflare.
 - When a change reaches keys stored before it, name the upgrade rule that
   covers them, such as C315 or C366, or ask the product owner for one.
-- Add one row to `review-log.md`. Commit it with the pass's doc changes.
 
-A pass is done when you judged each commit in its range, each commit that
-changes service onboarding shows in the design, a gap or an owner question,
-and the row is pushed.
+A pass is done when you judged each commit in its range and each commit that
+changes service onboarding shows in the design, a gap or an owner question.
 
 ## Done
 

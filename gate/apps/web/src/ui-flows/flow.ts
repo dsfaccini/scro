@@ -86,7 +86,8 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
   initial: S,
 ): {
   readonly state: S
-  readonly send: (event: E) => void
+  /** Moves the flow by `next`; returns `true` when the move was legal and scheduled a render. */
+  readonly send: (event: E) => boolean
   /** The state now, for a read that resolves after a render: `state` is the one this render shows. */
   readonly peek: () => S
   readonly root: FlowRoot
@@ -95,11 +96,11 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
   const current = useRef(initial)
   const element = useRef<HTMLElement | null>(null)
   const send = useCallback(
-    (event: E) => {
+    (event: E): boolean => {
       const to = flow.next(current.current, event)
       if (to === undefined) {
         console.error(illegalMove(flow.name, current.current._tag, event._tag))
-        return
+        return false
       }
       current.current = to
       if (element.current !== null) {
@@ -107,6 +108,7 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
         element.current.dataset["state"] = to._tag
       }
       setState(to)
+      return true
     },
     [flow],
   )
@@ -205,7 +207,7 @@ export function useApprovalReads<T>(
   }, [])
   const refreshAfterPending = useCallback(() => {
     const previous = pending.current
-    return previous === null ? refresh() : previous.then(refresh, refresh)
+    return previous === null ? refresh() : previous.then(() => refresh(), () => refresh())
   }, [refresh])
 
   useEffect(() => {
@@ -253,4 +255,45 @@ export function useApprovalReads<T>(
     return () => window.clearInterval(timer)
   }, [mode, since])
   return { failed, refresh, refreshAfterPending }
+}
+
+/**
+ * Reads back an approval after a committed mutation (such as `POST /api/approvals/deny`)
+ * until a non-pending outcome arrives, retrying a stale pre-mutation read or transient
+ * readback error before reporting failure.
+ */
+export async function readCommittedDecision<T extends { readonly status: string }>(options: {
+  readonly readInitial: () => Promise<T | undefined>
+  readonly readRetry: () => Promise<T | undefined>
+  readonly onExhausted: (cause: unknown) => void
+  readonly shouldContinue?: () => boolean
+  readonly maxAttempts?: number
+  readonly delay?: (attempt: number) => Promise<void>
+}): Promise<T | undefined> {
+  const maxAttempts = options.maxAttempts ?? 3
+  const shouldContinue = options.shouldContinue ?? (() => true)
+  const delay = options.delay ?? ((attempt: number) => new Promise<void>((resolve) => window.setTimeout(resolve, 100 * (attempt + 1))))
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (!shouldContinue()) return undefined
+    try {
+      const detail = await (attempt === 0 ? options.readInitial() : options.readRetry())
+      if (!shouldContinue()) return undefined
+      if (detail === undefined || detail.status !== "pending") return detail
+      if (attempt === maxAttempts - 1) {
+        options.onExhausted(new Error("approval still pending"))
+        return undefined
+      }
+    } catch (cause) {
+      if (!shouldContinue()) return undefined
+      if (attempt === maxAttempts - 1) {
+        options.onExhausted(cause)
+        return undefined
+      }
+    }
+    if (attempt < maxAttempts - 1) {
+      await delay(attempt)
+      if (!shouldContinue()) return undefined
+    }
+  }
+  return undefined
 }

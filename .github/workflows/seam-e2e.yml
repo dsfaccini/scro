@@ -14,7 +14,7 @@ name: seam e2e
 # the railway gate, its vendored schema and the proxy's Railway envelopes,
 # the fly gate, its vendored models and the proxy's Fly injection, deny
 # shapes and stream routes, the slack gate and the proxy's Slack deny
-# shapes, the shared request hash vectors, the e2e and the
+# shapes, the ssbroker gate and the proxy's broker deny shape, the polar gate and the proxy's Polar deny shape, the shared request hash vectors, the e2e and the
 # fakes, and what both sides build from. The contract docs are not listed,
 # since the e2e reads none of them. A change that moves seam code updates
 # this list in the same commit.
@@ -25,8 +25,10 @@ on:
       - gate/packages/core/src/**
       - gate/apps/web/src/server.ts
       - gate/apps/web/src/routes/v1/authorize.ts
+      - gate/apps/web/src/routes/v1/create-outcome.ts
       - gate/apps/web/src/server/authorize/authorize.ts
       - gate/apps/web/src/server/authorize/flow.ts
+      - gate/apps/web/src/server/teardown/**
       - gate/apps/web/src/server/gates.ts
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/notify/**
@@ -42,6 +44,8 @@ on:
       - gate/packages/core/vendor/fly/**
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
+      - gate/apps/web/src/server/ssbroker/**
+      - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
       - gate/apps/web/src/routes/v1/authorize-action.ts
@@ -86,6 +90,8 @@ on:
       - proxy/internal/canaries/**
       - proxy/internal/devices/**
       - gate/apps/web/src/routes/v1/internal/canary-events/**
+      - gate/apps/web/src/routes/v1/internal/fence-witness/**
+      - gate/apps/web/src/server/fence-witness.ts
       - proxy/docs/testdata/canary_events.json
       - proxy/internal/store/**
       - proxy/cmd/scro-ingress-fence/**
@@ -97,6 +103,8 @@ on:
       - proxy/internal/gate/railwaydeny.go
       - proxy/internal/gate/flydeny.go
       - proxy/internal/gate/slackdeny.go
+      - proxy/internal/gate/ssbrokerdeny.go
+      - proxy/internal/gate/polardeny.go
       - proxy/internal/gate/relay.go
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
@@ -112,6 +120,7 @@ on:
       - proxy/internal/admin/offer_status.go
       - proxy/internal/admin/verifyassertion.go
       - proxy/internal/proxy/enroll.go
+      - proxy/internal/proxy/github_release.go
       - proxy/internal/proxy/keyproof.go
       - proxy/internal/webauthn/offer.go
       - proxy/internal/testing/brokeradmin/brokeradmin.go
@@ -139,6 +148,8 @@ on:
       - proxy/internal/railway/**
       - proxy/internal/fly/**
       - proxy/internal/slack/**
+      - proxy/internal/ssbroker/**
+      - proxy/internal/polar/**
       - proxy/internal/streamroute/**
       - proxy/internal/passroute/**
       - proxy/internal/proxy/agent.go
@@ -146,6 +157,7 @@ on:
       - proxy/internal/proxy/inject.go
       - proxy/internal/proxy/proxy.go
       - proxy/internal/proxy/terminated.go
+      - proxy/internal/proxy/created.go
       - proxy/internal/proxy/bodybudget.go
       - proxy/internal/proxy/guard.go
       - proxy/internal/proxy/recheck.go
@@ -161,6 +173,7 @@ on:
       - proxy/internal/admin/jwt_trust.go
       - proxy/internal/admin/assets/**
       - proxy/internal/presets/aws.go
+      - proxy/internal/presets/cloudflarer2.go
       - proxy/internal/presets/gcp.go
       - proxy/internal/presets/googleworkspace.go
       - proxy/internal/presets/services.go
@@ -222,7 +235,7 @@ jobs:
             needs_chromium: false
           - shard: cloud-a
             files: "src/fly.test.ts src/cloudflare.test.ts src/pg-named-ops.test.ts src/intake.test.ts src/mcp-harnesses.test.ts"
-            needs_uv: false
+            needs_uv: true
             needs_cf: true
             needs_chromium: false
           - shard: cloud-b
@@ -276,7 +289,7 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends "${missing[@]}"
           fi
           /usr/bin/gh --version
-      # The fake AWS, fake Google, and Slack Python SDK clients use uv.
+      # The fake AWS, Cloudflare R2 boto3, fake Google, and Slack Python SDK clients use uv.
       - uses: astral-sh/setup-uv@v10.3.0
         if: matrix.needs_uv
         with:

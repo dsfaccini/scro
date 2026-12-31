@@ -34,9 +34,9 @@ export const llmStopAskingDrafts = (
   machine?: StopAskingMachineReach,
 ): ReadonlyArray<LlmStopAskingDraft> => {
   const action = llmAskedAction(intent)
-  if (action === undefined) return []
+  if (action === undefined || action.unknown.includes("model")) return []
   const pattern = action.action === llmOtherAction ? `${llmOtherAction}:${action.operation ?? ""}` : action.action
-  if (isLlmModelAction(action) && action.model !== undefined && !action.model.includes("*")) {
+  if (action.action === "llm.invoke" && isLlmModelAction(action) && action.model !== undefined && !action.model.includes("*")) {
     const family = llmModelFamily(action.provider, action.model)
     const candidates: ReadonlyArray<RuleDraftCandidate<LlmRule, LlmStopAskingReach>> = [
       { reach: "exact", rule: { action: pattern, provider: action.provider, model: action.model, mode: "allow" }, anyOf: [] },
@@ -47,6 +47,14 @@ export const llmStopAskingDrafts = (
     ]
     return ruleDraftsWith(llmPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
   }
+  if (action.action === "llm.tool_invoke" && isLlmModelAction(action) && action.model !== undefined && !action.model.includes("*")) {
+    // Align with timed grants (`llmGrantWidthsFor`): `llm.tool_invoke` stays pinned to the reviewed model.
+    const candidates: ReadonlyArray<RuleDraftCandidate<LlmRule, LlmStopAskingReach>> = [
+      { reach: "exact", rule: { action: pattern, provider: action.provider, model: action.model, mode: "allow" }, anyOf: [] },
+    ]
+    return ruleDraftsWith(llmPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
+  }
+  if (action.action === "llm.invoke" || action.action === "llm.tool_invoke") return []
   const candidates: ReadonlyArray<RuleDraftCandidate<LlmRule, LlmStopAskingReach>> = [
     { reach: "provider", rule: { action: pattern, provider: action.provider, mode: "allow" }, anyOf: [] },
   ]
@@ -56,10 +64,10 @@ export const llmStopAskingDrafts = (
 export const llmRuleReach = (rule: LlmRule): string => {
   const provider = rule.provider ?? "any provider"
   if (rule.action === "llm.invoke" || rule.action === "llm.tool_invoke") {
-    const target = rule.model === undefined || rule.model === "*" ? `any known model on ${provider}` : `${rule.model} on ${provider}`
+    const target = rule.model === undefined || rule.model === "*" ? `any known model via ${provider}` : `${rule.model} via ${provider}`
     return revealInvisible(`do ${rule.action} on ${target}`)
   }
-  return revealInvisible(`do ${rule.action} on ${provider}`)
+  return revealInvisible(`do ${rule.action} via ${provider}`)
 }
 
 const storedDecision = (policy: LlmPolicy, intent: LlmIntent) =>

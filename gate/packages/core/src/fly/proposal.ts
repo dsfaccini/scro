@@ -7,8 +7,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { diffFlyGrantCaps, diffFlyModes, maxFlyDiffWork } from "./policy-diff"
-import { FlyActionNameSchema, FlyGrantCapOverride, FlyPolicy, FlyRule } from "./policy"
+import { FlyActionNameSchema, FlyGrantCapOverride, FlyPolicy, flyPolicyRules, FlyRule } from "./policy"
 
 export const FlyPolicyEdit = Schema.Union([
   Schema.TaggedStruct("AddRule", { rule: FlyRule }),
@@ -68,7 +69,7 @@ const applyEdit = (draft: Draft, edit: FlyPolicyEdit): string | undefined => {
 
 /** The policy `edits` make of `policy`, or the conflict: an edit that does not apply, or an invalid result. */
 export const applyFlyEdits = (policy: FlyPolicy, edits: ReadonlyArray<FlyPolicyEdit>): Result.Result<FlyPolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
@@ -121,3 +122,17 @@ export const flyEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const flyShadows = makeShadowChecker(
+  flyPolicyRules,
+  [
+    { field: "org", read: (r) => r.org, rankIndex: 1 },
+    agentDimension<FlyRule>(),
+    { field: "app", read: (r) => r.app, rankIndex: 3 },
+    { field: "resource", read: (r) => r.resource, rankIndex: 4 },
+  ],
+  flyRuleText,
+)
+
+export const flyShadowWarnings = flyShadows.shadowWarnings
+export const flyShadowedAddedRules = flyShadows.shadowedAddedRules

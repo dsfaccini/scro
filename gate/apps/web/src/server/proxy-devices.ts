@@ -968,7 +968,10 @@ export const expectedCommitPurposeForOpKind = (
       opKind === "approvals.finish" ||
       opKind === "policy.finish" ||
       opKind === "unfreeze.finish" ||
-      opKind === "audit_export.finish"
+      opKind === "audit_export.finish" ||
+      opKind === "bundle_template.finish" ||
+      opKind === "bundle_activate.finish" ||
+      opKind === "bundle_remove.finish"
     ) {
       return { relayName: opKind, purpose: `relay.finish:${opKind}`, scopedDeny: false }
     }

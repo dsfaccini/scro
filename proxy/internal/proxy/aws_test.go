@@ -736,11 +736,11 @@ func TestAWSRefusalShapes(t *testing.T) {
 // any other such name, which no forwarded or declared name matches.
 func TestForwardedHeaderName(t *testing.T) {
 	t.Parallel()
-	_, err := forwarded(http.Header{"X-Amz-Meta-A ": {"v"}}, extraHeaders(sigv4.Gate, false))
+	_, err := forwarded(http.Header{"X-Amz-Meta-A ": {"v"}}, extraHeaders(sigv4.Gate, false, false, false))
 	if !errors.Is(err, errHeaderName) || headerRefusal(err) != refHeaderName {
 		t.Fatalf("forwarded = %v", err)
 	}
-	fwd, err := forwarded(http.Header{"Content-Type ": {"v"}, "X-Amz-Meta-A": {"v"}}, extraHeaders(sigv4.Gate, false))
+	fwd, err := forwarded(http.Header{"Content-Type ": {"v"}, "X-Amz-Meta-A": {"v"}}, extraHeaders(sigv4.Gate, false, false, false))
 	if err != nil || len(fwd) != 1 || fwd["x-amz-meta-a"] != "v" {
 		t.Fatalf("forwarded = %v, %v", fwd, err)
 	}
@@ -780,7 +780,12 @@ func TestAWSEncodedSlash(t *testing.T) {
 		t.Fatalf("Converse by ARN: %d %q, calls %d", r.status, r.body, len(h.authorizeCalls()))
 	}
 	stream := strings.Replace(awsARNPath, "/converse", "/invoke-with-bidirectional-stream", 1)
-	checkAWSRefusal(t, awsRuntime, h.awsDo(awsRuntime, "POST "+stream+" HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"), refDenyRule)
+	denied := h.awsDo(awsRuntime, "POST "+stream+" HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}")
+	checkAWSRefusal(t, awsRuntime, denied, refDenyRule)
+	// The preset's note names a host template; the stored rule names a real region.
+	if want := "a deny rule matches: scro cannot sign its events, so it fails even if allowed; for text use converse-stream."; !strings.Contains(denied.body, want) {
+		t.Fatalf("bidirectional stream refusal %q, want %q", denied.body, want)
+	}
 	checkAWSRefusal(t, awsS3, h.awsDo(awsS3, "GET /b/a%2Fb HTTP/1.1\r\nHost: {host}\r\n\r\n"), refNotAllowed)
 	checkAWSRefusal(t, awsIAM, h.awsDo(awsIAM, "GET /a%2Fb HTTP/1.1\r\nHost: {host}\r\n\r\n"), refNotAllowed)
 	if len(h.authorizeCalls()) != 1 {

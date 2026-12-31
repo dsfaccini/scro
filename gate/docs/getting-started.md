@@ -43,8 +43,8 @@ passkey. An agent can propose a change; it takes effect only when you sign it.
 
 ## The 10-minute setup
 
-The time is an estimate for after DNS resolves; certificates and image builds
-take their own minutes.
+The time is an estimate for after DNS resolves; certificates and image
+downloads take their own minutes.
 
 1. **A server.** A VM (`docs/deploy/README.md` picks public ports or a
    tailnet), Fly.io (`docs/deploy/fly.md`) or Railway (`docs/deploy/railway.md`). Two DNS names point at it: one for the gate process,
@@ -52,7 +52,7 @@ take their own minutes.
    agent can use without you (`docs/deploy/vm.md`, step 1). An agent that
    needs SSH to the VM logs in as the agent user, with no sudo.
    `docs/deploy/unsupported.md` lists what does not work.
-2. **Start it.** Copy scro to the VM and run the host kit,
+2. **Start it.** Copy the release's deploy bundle to the VM and run the host kit,
    `sudo /opt/scro/gate/deploy/host/scro-host install`, which hardens the VM,
    writes `deploy/.env` and starts scro (`docs/deploy/vm.md`, step 3). Your
    agent can run steps 1 and 2 for you. If it held root on the VM, take that
@@ -72,7 +72,8 @@ take their own minutes.
    with `npm install -g @scro/cli` or `uv tool install scro`, and run
    `scro setup skill`: it writes the agent skill of the CLI's
    version for Claude Code and for the harnesses that read `~/.agents/skills`,
-   Codex among them. Run it again after each upgrade of the CLI. Step 6 of
+   Codex among them. After an upgrade of the CLI past v0.13.3, `scro run`
+   updates the copies nobody edited. Step 6 of
    `docs/deploy/vm.md` shows both. Then clear gh's own login with
    `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, so no GitHub token is left
    there: without `--no-revoke`, gh 2.106.0 and later also revoke the token
@@ -131,8 +132,8 @@ retry through once, within 15 minutes. After a deny that names an approval, the 
 `scro approval wait <id>` and retries once you approve; the skill tells it to, and
 `docs/agent-machine.md`, step 7, says how each harness sets the timeout.
 
-After you approve or deny, scro opens the next request that waits, with
-what you decided in one line on top, or the Now page when nothing
+After you approve or deny, scro opens the next request that waits, or
+the Now page (with what you decided in one line on top) when nothing
 waits. To land on the Now page every time, set **After a decision**,
 on the **Settings** page that the menu opens, to **Show the list**; every
 device you use follows it.
@@ -299,7 +300,7 @@ access, and with the `workflow` scope it can change workflows.
 ### When you need a classic token
 
 GitHub Packages, `ghcr.io` included, take only classic tokens, and scro does
-not serve `ghcr.io` yet (`docs/backlog.md`). Keep a separate classic token
+not serve `ghcr.io` yet. Keep a separate classic token
 (https://github.com/settings/tokens/new) with only `read:packages` outside
 scro, for `docker login`, and keep the
 vaulted token fine-grained. A classic token in the vault costs more: `repo`
@@ -307,7 +308,7 @@ reaches every repository, and one token covers every owner (gate D154).
 
 ## Get credentials into the vault
 
-Three routes, and what each exposes:
+Four routes, and what each exposes:
 
 1. **Make the token on the approver device and paste it there.** The value
    exists only on that device; GitHub's token page on a phone is the slow
@@ -315,8 +316,9 @@ Three routes, and what each exposes:
 2. **Make it on a laptop and paste it on the phone over a shared clipboard.**
    The value also sits in the laptop's clipboard, where any process,
    agents included, can read it.
-3. **`scro key import` on the laptop.** It reads `.env` files and `~/.aws`
-   profiles, and encrypts each value to a one-time key the vault page made;
+3. **`scro key import` on the laptop.** It reads `.env` files, `~/.aws`
+   profiles and the npm, PyPI and crates.io tokens in `~/.npmrc`, `~/.pypirc`
+   and `~/.cargo`, and encrypts each value to a one-time key the vault page made;
    the page shows only names, sources and lengths, and you seal what you
    keep. It needs a machine token: add the laptop as a machine with no
    credentials.
@@ -325,14 +327,23 @@ Three routes, and what each exposes:
    intake: the review opens the GitHub credential form with the value filled
    in (`proxy/docs/intake.md` §4). gh's own login is never uploaded: `scro
    key import` lists it as left behind.
+4. **`scro key add` on the laptop**, for a key you just made. You paste it at
+   a hidden prompt, it goes to the vault sealed, and one tap on the phone
+   stores it. For several keys, `scro key add-batch keys.json` stores them all
+   with one tap; the file describes the credentials and holds no key
+   ([Several new keys at once](../../proxy/docs/how-it-works.md#day-to-day)).
+   A key you copied sits in the laptop's clipboard until `scro` empties it
+   after you paste, and anything running as you there can read what you type:
+   run it where you watch the agents, never on a machine where they run
+   unwatched.
 
 ## Move a machine that already holds tokens
 
 1. Enroll the machine with `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com` (default, one passkey tap on the vault page). Without admin access, add the machine on the vault page and connect it with `scro setup env --connect` (pasting the setup line at the hidden prompt).
 2. Make a new fine-grained token for each owner and store it on the vault
    page. Never store gh's own login token: it reaches every owner the
-   account can reach. `scro key import`, the migration command for `.env` files
-   and `~/.aws`, moves the machine's other keys.
+   account can reach. `scro key import`, the migration command for `.env` files,
+   `~/.aws` and package registries' tokens, moves the machine's other keys.
 3. Run `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, then revoke the old
    token at GitHub. `--no-revoke` clears gh's login on this machine and
    makes no network call. Without it, gh 2.106.0 and later also revoke the
@@ -346,8 +357,9 @@ Three routes, and what each exposes:
    `.env` files, `~/.aws`, `gh`, git's credential and config files,
    `~/.terraform.d` and `~/.terraformrc`, other CLIs' credential files, agent
    harnesses' MCP configs (remote MCP servers and real tokens; the harnesses
-   are in [agent-machine.md](agent-machine.md#10-retire-the-old-tokens))
-   and the current repo's `.gitmodules`, never a value. Run it
+   are in [agent-machine.md](agent-machine.md#10-retire-the-old-tokens)),
+   the MCP logins that some of them store, and the current repo's
+   `.gitmodules`, never a value. Run it
    in each project folder the agents work in: it reads the `.env` files, git
    config and MCP configs of the folder it runs in. It looks for saved proxy
    passwords, including machine tokens and forwarder secrets. Keychain
@@ -355,6 +367,13 @@ Three routes, and what each exposes:
    belongs to scro before removing it. Doctor also notes possible proxy CA
    certificates in a keychain or a Linux trust store. It suggests removal
    for a fingerprint match to the current proxy CA.
+   A stored MCP login for a service scro gates, such as
+   `mcp.cloudflare.com`, is a bypass even after you delete the server from
+   the harness's config. If you deleted the server from Claude Code, Codex or
+   opencode, first add it back with the same name and URL, run the logout
+   command doctor names, then delete it again. On macOS, Claude
+   Code and Codex can keep MCP logins in the Keychain, which doctor cannot
+   inspect: check them with `/mcp` in Claude Code and `codex mcp list`.
    A credential helper's own store, a local gateway with its own
    token, claude.ai connectors and other harnesses' MCP configs it cannot
    read. What it cannot tell is a

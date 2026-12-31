@@ -12,16 +12,21 @@
  *   zero credentials.
  */
 import { Effect, Result, Schema } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { extractDirectLlmPayload, type PayloadVisibility, payloadVisibilityMaxChars } from "../llm-payload"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { truncatedAndUnshownFacts, unshownFact, wholeBody } from "../unshown"
-import { llmActions } from "./actions"
 import { classifyLlmCall, type LlmCallAction, type LlmClassification, type LlmFinding, llmTargetKinds } from "./classify"
 import { LlmProvider } from "./model"
 import { LlmActionNameSchema, LlmCredential, type LlmDecision, llmPayloadVisibilityOf, type LlmPolicy } from "./policy"
@@ -68,13 +73,18 @@ export const llmRetryRequest = (call: Pick<AuthorizeRequest, "headers">): RetryR
   body: undefined,
 })
 
-export const findingText = (finding: LlmFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: LlmFinding,
+  previewLimit: number = bodyPreviewLimitOf("llm"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
-    case "body-not-read":
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
       return {
-        label: "Body not read past 64 KiB",
-        text: "The request body exceeded the 64 KiB preview scro reads, so model identity and tool declarations past the cut are unseen.",
+        label: `Body not read past ${cap}`,
+        text: `The request body exceeded the ${cap} preview scro reads, so model identity and tool declarations past the cut are unseen.`,
       }
+    }
     case "body-not-json":
       return {
         label: "Body not JSON",
@@ -98,25 +108,28 @@ export const findingText = (finding: LlmFinding): { readonly label: string; read
   }
 }
 
+const pathnameOf = (rawUrl: string): string | undefined => {
+  const m = /^https:\/\/[^/?#]+(\/[^?#]*)/.exec(rawUrl)
+  return m?.[1]
+}
+
 export const llmFacts = (
   call: AuthorizeRequest,
   classification: LlmClassification,
   visibility: PayloadVisibility,
 ): ReadonlyArray<IntentFact> => {
+  const isOther = classification.actions.some((a) => a.action === "llm.other")
+  const otherPath = isOther ? pathnameOf(classification.url) : undefined
   const baseFacts: ReadonlyArray<IntentFact> = [
     { key: "llm:provider", label: "Provider", value: classification.provider, code: true },
     { key: "llm:operation", label: "Operation", value: classification.operationId, code: true },
+    ...(otherPath === undefined ? [] : [{ key: "llm:path", label: "Path", value: otherPath, code: true }]),
   ]
-  const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> => [
-    ...findings.map((finding, i): IntentFact => {
-      const { label, text } = findingText(finding)
+  const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> =>
+    findings.map((finding, i): IntentFact => {
+      const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
       return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-    }),
-    ...[...new Set(classification.actions.map((a) => a.action))].flatMap((action): ReadonlyArray<IntentFact> => {
-      const loophole = llmActions[action].loophole
-      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-    }),
-  ]
+    })
 
   if (classification.promptBearing) {
     const bytes = authorizeRequestBody(call)

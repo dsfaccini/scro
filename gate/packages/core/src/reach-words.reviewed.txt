@@ -7,10 +7,13 @@ A test fails when this file and the tables differ. For each action that changed:
 
 aws bedrock.async_invoke
   says: start any asynchronous request to
+  chip: start async request (joins:" to")
+  scopeDetail: Covers starting any asynchronous Bedrock request.
   bedrock-runtime StartAsyncInvoke
 
 aws bedrock.invoke
   says: send any request to
+  chip: send any request (joins:" to")
   bedrock-runtime ApplyGuardrail
   bedrock-runtime Converse
   bedrock-runtime ConverseStream
@@ -23,6 +26,10 @@ aws bedrock.invoke
 aws ec2.data_read
   says: read, secrets included, any password, console, startup script, launch settings or firmware data of
   says: read, secrets included, any instance's password, console, startup script, launch settings or firmware data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration
+  chip: read instance data (joins:" of")
+  scopeDetail: Covers reading, secrets included, any password, console, startup script, launch settings or firmware data.
+  anywhere.chip: read EC2 data
+  anywhere.scopeDetail: Covers reading, secrets included, any instance's password, console, startup script, launch settings or firmware data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration.
   ec2 DescribeBundleTasks
   ec2 DescribeConversionTasks
   ec2 DescribeImportImageTasks
@@ -44,6 +51,10 @@ aws ec2.data_read
 aws ec2.instance_write
   says: start, stop, reboot, terminate, monitor or copy the disk of, or change any setting, startup script, security group or IAM role of,
   says: start, launch with any code, stop, reboot, terminate, monitor, copy the disk of or change any instance, its startup script, security groups or IAM role, change any event window or Instance Connect endpoint, cancel any bundle task, or create, change or delete any fleet, Spot request or launch template
+  chip: manage
+  scopeDetail: Covers starting, stopping, rebooting, terminating, monitoring or copying the disk of, or changing any setting, startup script, security group or IAM role.
+  anywhere.chip: manage instances
+  anywhere.scopeDetail: Covers starting, launching with any code, stopping, rebooting, terminating, monitoring, copying the disk of or changing any instance, its startup script, security groups or IAM role, changing any event window or Instance Connect endpoint, canceling any bundle task, or creating, changing or deleting any fleet, Spot request or launch template.
   ec2 AssociateIamInstanceProfile
   ec2 BundleInstance
   ec2 CancelBundleTask
@@ -86,17 +97,28 @@ aws ec2.instance_write
 aws ec2.key_pair_mint
   says: create and read the private key of
   says: create any SSH key pair and read its private key
+  chip: mint key pair
+  scopeDetail: Covers creating a key pair and reading its private key.
+  anywhere.chip: mint key pairs
+  anywhere.scopeDetail: Covers creating any SSH key pair and reading its private key.
   ec2 CreateKeyPair
 
 aws ec2.key_pair_write
   says: import or delete
   says: import or delete any SSH key pair
+  chip: import or delete
+  anywhere.chip: manage key pairs
+  anywhere.scopeDetail: Covers importing or deleting any SSH key pair.
   ec2 DeleteKeyPair
   ec2 ImportKeyPair
 
 aws ec2.network_write
   says: attach any IP address, public ones included, or any network interface to, or route any traffic through
   says: open any port to the internet, create, change or delete any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, create or change any VPN connection, and read the keys these return
+  chip: manage networking (joins:" of")
+  scopeDetail: Covers attaching any IP address (public included) or network interface, or routing any traffic.
+  anywhere.chip: manage networking
+  anywhere.scopeDetail: Covers opening any port to the internet, creating, changing or deleting any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, creating or changing any VPN connection, and reading the keys these return.
   ec2 AllocateAddress
   ec2 AssignIpv6Addresses
   ec2 AssignPrivateIpAddresses
@@ -141,6 +163,7 @@ aws ec2.network_write
   ec2 DisassociateSecurityGroupVpc
   ec2 ModifyAddressAttribute
   ec2 ModifyNetworkInterfaceAttribute
+  ec2 ModifySecurityGroupAttribute
   ec2 ModifySecurityGroupRules
   ec2 ModifySubnetAttribute
   ec2 ModifyVerifiedAccessTrustProvider
@@ -154,6 +177,7 @@ aws ec2.network_write
   ec2 ReplaceNetworkAclEntry
   ec2 ReplaceRoute
   ec2 ReplaceRouteTableAssociation
+  ec2 ResetSecurityGroupAttribute
   ec2 RevokeSecurityGroupEgress
   ec2 RevokeSecurityGroupIngress
   ec2 UnassignIpv6Addresses
@@ -164,6 +188,10 @@ aws ec2.network_write
 aws ec2.policy_write
   says: share with anyone, or stop sharing,
   says: share with anyone, the public included, or stop sharing any machine image, snapshot, network interface or endpoint service, change any machine image's settings, or turn the block on public images or snapshots on or off
+  chip: change sharing (joins:" of")
+  scopeDetail: Covers sharing with anyone (the public included) or stopping sharing.
+  anywhere.chip: change sharing
+  anywhere.scopeDetail: Covers sharing with anyone (the public included) or stopping sharing any machine image, snapshot, network interface or endpoint service, changing any machine image's settings, or turning the block on public images or snapshots on or off.
   ec2 CancelImageLaunchPermission
   ec2 CreateNetworkInterfacePermission
   ec2 DeleteNetworkInterfacePermission
@@ -178,8 +206,12 @@ aws ec2.policy_write
   ec2 ResetSnapshotAttribute
 
 aws ec2.storage_write
-  says: attach any volume to, detach any volume from, or reboot and create any machine image of
-  says: create, attach, detach, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
+  says: attach any volume to, detach any volume from, fail over volumes on, or reboot and create any machine image of
+  says: create, attach, detach, fail over, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
+  chip: manage storage (joins:" on")
+  scopeDetail: Covers attaching, detaching or failing over volumes, or rebooting and creating any machine image.
+  anywhere.chip: manage storage
+  anywhere.scopeDetail: Covers creating, attaching, detaching, failing over, changing, copying, importing, exporting to S3, archiving, restoring or deleting any volume, snapshot or machine image, or creating any instance from an imported disk.
   ec2 AttachVolume
   ec2 CopyImage
   ec2 CopySnapshot
@@ -196,6 +228,7 @@ aws ec2.storage_write
   ec2 DisableImageDeprecation
   ec2 EnableImageDeprecation
   ec2 ExportImage
+  ec2 FailoverVolumes
   ec2 ImportImage
   ec2 ImportInstance
   ec2 ImportSnapshot
@@ -211,12 +244,20 @@ aws ec2.storage_write
 aws ec2.tag_write
   says: add, change or remove any tag of
   says: add, change or remove any tag of any EC2 resource
+  chip: manage tags (joins:" of")
+  scopeDetail: Covers adding, changing or removing any tag.
+  anywhere.chip: manage tags
+  anywhere.scopeDetail: Covers adding, changing or removing any tag of any EC2 resource.
   ec2 CreateTags
   ec2 DeleteTags
 
 aws object.delete
   says: delete, or set the retention or legal hold of,
   says: delete any object, or set its retention or legal hold,
+  chip: delete or retain (joins:" in")
+  scopeDetail: Covers deleting, or setting the retention or legal hold of any object.
+  anywhere.chip: delete or retain
+  anywhere.scopeDetail: Covers deleting any object, or setting its retention or legal hold.
   s3 CopyObject
   s3 CreateMultipartUpload
   s3 DeleteObject
@@ -229,6 +270,10 @@ aws object.delete
 aws object.put
   says: put, replace, restore or change the tags or annotations of
   says: put, replace, restore or change the tags or annotations of any object
+  chip: put or update (joins:" in")
+  scopeDetail: Covers putting, replacing, restoring, or changing the tags or annotations of any object.
+  anywhere.chip: put or update
+  anywhere.scopeDetail: Covers putting, replacing, restoring, or changing the tags or annotations of any object.
   s3 AbortMultipartUpload
   s3 CompleteMultipartUpload
   s3 CopyObject
@@ -246,6 +291,8 @@ aws object.put
 aws object.read
   says: read
   says: read any object
+  chip: read
+  anywhere.chip: read any object
   bedrock-runtime ApplyGuardrail
   bedrock-runtime Converse
   bedrock-runtime ConverseStream
@@ -266,6 +313,8 @@ aws object.read
 aws parameter.read
   says: read
   says: read any parameter
+  chip: read
+  anywhere.chip: read any parameter
   ssm GetParameter
   ssm GetParameterHistory
   ssm GetParameters
@@ -274,6 +323,9 @@ aws parameter.read
 aws secret.read
   says: read
   says: read any secret value
+  chip: read
+  anywhere.chip: read secrets
+  anywhere.scopeDetail: Covers reading any secret value.
   secretsmanager BatchGetSecretValue
   secretsmanager GetSecretValue
   ssm GetParameter
@@ -282,12 +334,19 @@ aws secret.read
 cloudflare access.app_delete
   says: delete
   says: delete any Access app
+  chip: delete
+  anywhere.chip: delete Access apps
+  anywhere.scopeDetail: Covers deleting any Access app.
   DELETE /accounts/{account_id}/access/apps/{app_id}
   DELETE /zones/{zone_id}/access/apps/{app_id}
 
 cloudflare access.app_write
   says: make any change to the settings and policies of
   says: create or change any Access app, or create, change or delete any Access policy, portal, MCP server, bookmark, tag or custom page
+  chip: manage
+  scopeDetail: Covers making any change to the settings and policies of the Access app.
+  anywhere.chip: manage Access
+  anywhere.scopeDetail: Covers creating or changing any Access app, or creating, changing or deleting any Access policy, portal, MCP server, bookmark, tag or custom page.
   DELETE /accounts/{account_id}/access/ai-controls/mcp/portals/{id}
   DELETE /accounts/{account_id}/access/ai-controls/mcp/servers/{id}
   DELETE /accounts/{account_id}/access/apps/{app_id}/policies/{policy_id}
@@ -326,6 +385,8 @@ cloudflare access.app_write
 
 cloudflare access.revoke
   says: take away any access, or delete any user, MFA device or passkey, of
+  chip: revoke access (joins:" of")
+  scopeDetail: Covers taking away any access, or deleting any user, MFA device or passkey.
   DELETE /accounts/{account_id}/access/idp_federation_grants/{grant_id}
   DELETE /accounts/{account_id}/access/user_populations/{user_population_id}/users/{user_id}
   DELETE /accounts/{account_id}/access/users/{user_id}
@@ -341,6 +402,10 @@ cloudflare access.revoke
 cloudflare account.write
   says: change any setting, or create, change or delete any alert, of
   says: create any account, change any account setting, or create, change or delete any alert,
+  chip: manage
+  scopeDetail: Covers changing any setting, or creating, changing or deleting any alert.
+  anywhere.chip: manage accounts
+  anywhere.scopeDetail: Covers creating any account, changing any account setting, or creating, changing or deleting any alert.
   DELETE /accounts/{account_id}/alerting/v3/destinations/pagerduty
   DELETE /accounts/{account_id}/alerting/v3/destinations/webhooks/{webhook_id}
   DELETE /accounts/{account_id}/alerting/v3/policies/{policy_id}
@@ -362,12 +427,17 @@ cloudflare account.write
 
 cloudflare ai.invoke
   says: send any AI or browser request to
+  chip: run AI (joins:" on")
+  scopeDetail: Covers sending any AI or browser request.
   POST /accounts/{account_id}/ai/run
   POST /accounts/{account_id}/ai/run/{model_name+}
   POST /accounts/{account_id}/ai/v1/chat/completions
   POST /accounts/{account_id}/ai/v1/embeddings
+  POST /accounts/{account_id}/ai/v1/messages
+  POST /accounts/{account_id}/ai/v1/responses
   POST /accounts/{account_id}/ai/websearch
   POST /accounts/{account_id}/browser-rendering/accessibilityTree
+  POST /accounts/{account_id}/browser-rendering/batch
   POST /accounts/{account_id}/browser-rendering/content
   POST /accounts/{account_id}/browser-rendering/crawl
   POST /accounts/{account_id}/browser-rendering/devtools/browser
@@ -381,9 +451,25 @@ cloudflare ai.invoke
   POST /accounts/{account_id}/browser-rendering/script
   POST /accounts/{account_id}/browser-rendering/script/{session_id}
   POST /accounts/{account_id}/browser-rendering/snapshot
+  POST /accounts/{account_id}/browser-run/accessibilityTree
+  POST /accounts/{account_id}/browser-run/batch
+  POST /accounts/{account_id}/browser-run/content
+  POST /accounts/{account_id}/browser-run/crawl
+  POST /accounts/{account_id}/browser-run/devtools/browser
+  POST /accounts/{account_id}/browser-run/devtools/browser/{session_id}/live_view
+  POST /accounts/{account_id}/browser-run/json
+  POST /accounts/{account_id}/browser-run/links
+  POST /accounts/{account_id}/browser-run/markdown
+  POST /accounts/{account_id}/browser-run/pdf
+  POST /accounts/{account_id}/browser-run/scrape
+  POST /accounts/{account_id}/browser-run/screenshot
+  POST /accounts/{account_id}/browser-run/script
+  POST /accounts/{account_id}/browser-run/script/{session_id}
+  POST /accounts/{account_id}/browser-run/snapshot
 
 cloudflare analytics.query
   says: query any analytics of
+  chip: query any analytics (joins:" of")
   GET /accounts/{account_id}/analytics/sql
   GET /accounts/{account_id}/analytics_engine/sql
   POST /accounts/{account_id}/analytics/query/data-security/content-findings/top-n
@@ -400,21 +486,35 @@ cloudflare analytics.query
 cloudflare app.secret_mint
   says: mint or rotate any end-user secret for, or create, change, start or delete any widget, call app, live stream, relay, participant or webhook of,
   says: mint or rotate any end-user secret, or create, change, start or delete any Turnstile widget, call app, live stream, relay, meeting participant or stream webhook,
+  chip: mint app secrets (joins:" for")
+  scopeDetail: Covers minting or rotating any end-user secret, or creating, changing, starting or deleting any widget, call app, live stream, relay, participant or webhook.
+  anywhere.chip: mint app secrets
+  anywhere.scopeDetail: Covers minting or rotating any end-user secret, or creating, changing, starting or deleting any Turnstile widget, call app, live stream, relay, meeting participant or stream webhook.
   DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   DELETE /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
   GET /accounts/{account_id}/moq/relays/{relay_id}/tokens
   GET /accounts/{account_id}/workflows/{workflow_name}/instances/{instance_id}/subscribe/token
   PATCH /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   POST /accounts/{account_id}/calls/apps
+  POST /accounts/{account_id}/calls/apps/{app_id}/secrets/rotate
   POST /accounts/{account_id}/calls/turn_keys
   POST /accounts/{account_id}/challenges/widgets
   POST /accounts/{account_id}/challenges/widgets/{sitekey}/rotate_secret
+  POST /accounts/{account_id}/media/live_inputs
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/disable
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/enable
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/rotate_keys
+  POST /accounts/{account_id}/media/{identifier}/token
   POST /accounts/{account_id}/moq/relays
   POST /accounts/{account_id}/moq/relays/{relay_id}/tokens
   POST /accounts/{account_id}/networkquality/token
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/livestreams
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
+  POST /accounts/{account_id}/realtime/sfu_apps
+  POST /accounts/{account_id}/realtime/sfu_apps/{app_id}/secrets/rotate
+  POST /accounts/{account_id}/realtime/turn_keys
   POST /accounts/{account_id}/stream/live_inputs
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/disable
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/enable
@@ -422,19 +522,26 @@ cloudflare app.secret_mint
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/rotate_keys
   POST /accounts/{account_id}/stream/{identifier}/token
   PUT /accounts/{account_id}/challenges/widgets/{sitekey}
+  PUT /accounts/{account_id}/media/live_inputs/{live_input_identifier}
+  PUT /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs/{output_identifier}
+  PUT /accounts/{account_id}/media/webhook
   PUT /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}
   PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/outputs/{output_identifier}
   PUT /accounts/{account_id}/stream/webhook
 
 cloudflare assets.upload
-  says: start any asset upload, and get its token, for
+  says: start any asset upload and get its token for
+  chip: upload assets (joins:" for")
+  scopeDetail: Covers starting any asset upload and getting its token.
   GET /accounts/{account_id}/pages/projects/{project_name}/upload-token
   POST /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/assets-upload-session
   POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session
 
 cloudflare billing.write
   says: start, change, cancel, delete, pay or top up any billing or subscription of
+  chip: manage billing (joins:" of")
+  scopeDetail: Covers starting, changing, canceling, deleting, paying or topping up any billing or subscription.
   DELETE /accounts/{account_id}/ai-gateway/billing/spending-limit
   DELETE /accounts/{account_id}/ai-gateway/billing/topup/config
   DELETE /accounts/{account_id}/billing/profile
@@ -469,24 +576,34 @@ cloudflare billing.write
   PUT /zones/{zone_id}/subscriptions
 
 cloudflare build.trigger
-  says: trigger any build, which may deploy, of
+  says: trigger any build (which may deploy) of
+  chip: trigger build (joins:" of")
+  scopeDetail: Covers triggering any build (which may deploy).
   POST /accounts/{account_id}/builds/triggers/{trigger_uuid}/builds
   POST /pages/webhooks/deploy_hooks/{deploy_hook_id}
   POST /workers/builds/deploy_hooks/{deploy_hook_uuid}
 
 cloudflare cache.purge
   says: purge any cached file or tag of
+  chip: purge cache (joins:" of")
+  scopeDetail: Covers purging any cached file or tag.
+  DELETE /zones/{zone_id}/environments/{environment_id}/purge_cache
+  DELETE /zones/{zone_id}/purge_cache
   POST /zones/{zone_id}/environments/{environment_id}/purge_cache
   POST /zones/{zone_id}/purge_cache
 
 cloudflare cache.purge_broad
   says: purge any or all of the cache of
+  chip: purge all cache (joins:" of")
+  scopeDetail: Covers purging any or all of the cache.
 
 cloudflare credential.revoke
   says: delete any credential of
+  chip: delete any credential (joins:" of")
   DELETE /accounts/{account_id}/access/service_tokens/{service_token_id}
   DELETE /accounts/{account_id}/artifacts/namespaces/{namespace}/tokens/{id}
   DELETE /accounts/{account_id}/builds/workers/{script_name}/deploy_hooks/{deploy_hook_uuid}
+  DELETE /accounts/{account_id}/media/keys/{identifier}
   DELETE /accounts/{account_id}/moq/relays/{relay_id}/tokens/{jti}
   DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}
   DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}/rotate_secret
@@ -498,17 +615,28 @@ cloudflare credential.revoke
 cloudflare d1.delete
   says: delete
   says: delete any D1 database
+  chip: delete
+  anywhere.chip: delete D1
+  anywhere.scopeDetail: Covers deleting any D1 database.
   DELETE /accounts/{account_id}/d1/database/{database_id}
 
 cloudflare d1.query
-  says: run any SQL, reads and writes, on
-  says: run any SQL, reads and writes, on any D1 database
+  says: run any SQL (reads and writes) on
+  says: run any SQL (reads and writes) on any D1 database
+  chip: query
+  scopeDetail: Covers running any SQL (reads and writes) on the database.
+  anywhere.chip: query D1
+  anywhere.scopeDetail: Covers running any SQL (reads and writes) on any D1 database.
   POST /accounts/{account_id}/d1/database/{database_id}/query
   POST /accounts/{account_id}/d1/database/{database_id}/raw
 
 cloudflare d1.write
-  says: create, change, import into or restore
+  says: change, import into, restore or undelete
   says: create, change, import into or restore any D1 database
+  chip: manage
+  scopeDetail: Covers changing, importing into, restoring or undeleting the D1 database.
+  anywhere.chip: manage D1
+  anywhere.scopeDetail: Covers creating, changing, importing into or restoring any D1 database.
   PATCH /accounts/{account_id}/d1/database/{database_id}
   POST /accounts/{account_id}/d1/database
   POST /accounts/{account_id}/d1/database/{database_id}/import
@@ -518,6 +646,8 @@ cloudflare d1.write
 
 cloudflare data.read
   says: read or pull any stored data, message or log, or ask any AI search, of
+  chip: read data (joins:" of")
+  scopeDetail: Covers reading or pulling any stored data, message or log, or asking any AI search.
   GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/request
   GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/logs/{id}/response
   GET /accounts/{account_id}/email-security/investigate/{investigate_id}/preview
@@ -557,11 +687,19 @@ cloudflare data.read
 cloudflare dns.record_delete
   says: delete any DNS record at
   says: delete any DNS record
+  chip: delete DNS (joins:" at")
+  scopeDetail: Covers deleting any DNS record.
+  anywhere.chip: delete DNS
+  anywhere.scopeDetail: Covers deleting any DNS record.
   DELETE /zones/{zone_id}/dns_records/{dns_record_id}
 
 cloudflare dns.record_write
   says: create or change any DNS record at
   says: create or change any DNS record
+  chip: write DNS (joins:" at")
+  scopeDetail: Covers creating or changing any DNS record.
+  anywhere.chip: write DNS
+  anywhere.scopeDetail: Covers creating or changing any DNS record.
   PATCH /zones/{zone_id}/dns_records/{dns_record_id}
   POST /zones/{zone_id}/dns_records
   POST /zones/{zone_id}/dns_records/batch
@@ -572,7 +710,9 @@ cloudflare dns.record_write
   PUT /zones/{zone_id}/dns_records/{dns_record_id}
 
 cloudflare dns.settings_write
-  says: change or delete any DNS setting, nameservers included, of
+  says: change or delete any DNS setting (nameservers included) of
+  chip: change DNS settings (joins:" of")
+  scopeDetail: Covers changing or deleting any DNS setting (nameservers included).
   DELETE /accounts/{account_id}/custom_ns/{custom_ns_id}
   DELETE /accounts/{account_id}/dns_settings/nameserver_sets/{nameserver_set_id}
   DELETE /accounts/{account_id}/dns_settings/views/{view_id}
@@ -608,6 +748,8 @@ cloudflare dns.settings_write
 
 cloudflare email.routing_write
   says: change or delete any email routing of
+  chip: manage email routing (joins:" of")
+  scopeDetail: Covers changing or deleting any email routing rule.
   DELETE /accounts/{account_id}/email/routing/addresses/{destination_address_identifier}
   DELETE /zones/{zone_id}/email/routing/dns
   DELETE /zones/{zone_id}/email/routing/rules/{rule_identifier}
@@ -628,13 +770,21 @@ cloudflare email.routing_write
 cloudflare kv.delete
   says: delete any value from
   says: delete any KV value
+  chip: delete values (joins:" from")
+  scopeDetail: Covers deleting any value from the KV namespace.
+  anywhere.chip: delete KV values
+  anywhere.scopeDetail: Covers deleting any KV value.
   DELETE /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk
   DELETE /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/values/{key_name}
   POST /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk/delete
 
 cloudflare kv.write
-  says: write any value to, create or rename
+  says: write any value to or rename
   says: write any KV value, or create or rename any namespace,
+  chip: write or rename
+  scopeDetail: Covers writing any value to or renaming the KV namespace.
+  anywhere.chip: manage KV
+  anywhere.scopeDetail: Covers writing any KV value, or creating or renaming any namespace.
   POST /accounts/{account_id}/storage/kv/namespaces
   PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}
   PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk
@@ -642,6 +792,8 @@ cloudflare kv.write
 
 cloudflare logs.export_write
   says: create, change or delete any log export of
+  chip: manage log exports (joins:" of")
+  scopeDetail: Covers creating, changing or deleting any log export.
   DELETE /accounts/{account_id}/logpush/jobs/{job_id}
   DELETE /accounts/{account_id}/logpush/transformers/{transformer_id}
   DELETE /zones/{zone_id}/logpush/jobs/{job_id}
@@ -665,6 +817,8 @@ cloudflare logs.export_write
 
 cloudflare network.write
   says: create, change, delete or restart any route, tunnel, IP prefix, interconnect, connector, site, target, protection, monitoring rule, DNS firewall or capture of
+  chip: manage network (joins:" of")
+  scopeDetail: Covers creating, changing, deleting or restarting any route, tunnel, IP prefix, interconnect, connector, site, target, protection, monitoring rule, DNS firewall or capture.
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/accounts/{member_account_id}
   DELETE /accounts/{account_id}/addressing/address_maps/{address_map_id}/ips
@@ -818,12 +972,20 @@ cloudflare network.write
 cloudflare pages.delete
   says: delete, or delete any deployment of,
   says: delete any Pages project or deployment
+  chip: delete
+  scopeDetail: Covers deleting the Pages project or any of its deployments.
+  anywhere.chip: delete Pages
+  anywhere.scopeDetail: Covers deleting any Pages project or deployment.
   DELETE /accounts/{account_id}/pages/projects/{project_name}
   DELETE /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}
 
 cloudflare pages.deploy
   says: deploy, retry or roll back anything on
   says: deploy, retry or roll back any Pages project
+  chip: deploy
+  scopeDetail: Covers deploying, retrying or rolling back anything on the Pages project.
+  anywhere.chip: deploy Pages
+  anywhere.scopeDetail: Covers deploying, retrying or rolling back any Pages project.
   POST /accounts/{account_id}/pages/projects/{project_name}/deployments
   POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/retry
   POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/rollback
@@ -831,6 +993,10 @@ cloudflare pages.deploy
 cloudflare pages.write
   says: make any change to the settings, variables, domains, build cache and code source of
   says: create or make any change to any Pages project, its variables, domains, build cache or code source
+  chip: manage
+  scopeDetail: Covers changing settings, variables, domains, build cache and code source.
+  anywhere.chip: manage Pages
+  anywhere.scopeDetail: Covers creating or making any change to any Pages project, its variables, domains, build cache or code source.
   DELETE /accounts/{account_id}/pages/projects/{project_name}/domains/{domain_name}
   DELETE /accounts/{account_id}/pages/projects/{project_name}/source
   PATCH /accounts/{account_id}/pages/projects/{project_name}
@@ -843,6 +1009,10 @@ cloudflare pages.write
 cloudflare queue.write
   says: change or delete, change any consumer of, or send, acknowledge or purge any message of,
   says: create, change or delete any queue or consumer, or send, acknowledge or purge any message,
+  chip: manage
+  scopeDetail: Covers changing or deleting, changing any consumer, or sending, acknowledging or purging any message.
+  anywhere.chip: manage queues
+  anywhere.scopeDetail: Covers creating, changing or deleting any queue or consumer, or sending, acknowledging or purging any message.
   DELETE /accounts/{account_id}/queues/{queue_id}
   DELETE /accounts/{account_id}/queues/{queue_id}/consumers/{consumer_id}
   PATCH /accounts/{account_id}/queues/{queue_id}
@@ -861,11 +1031,18 @@ cloudflare queue.write
 cloudflare r2.bucket_delete
   says: delete
   says: delete any empty R2 bucket
+  chip: delete
+  anywhere.chip: delete R2 buckets
+  anywhere.scopeDetail: Covers deleting any empty R2 bucket.
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}
 
 cloudflare r2.bucket_write
   says: create, start any storage job on, or change or remove any setting, lock or migration of,
   says: create any R2 bucket, start any storage job, or change or remove any bucket's settings, locks and migrations,
+  chip: manage
+  scopeDetail: Covers creating, starting any storage job on, or changing or removing any setting, lock or migration.
+  anywhere.chip: manage R2 buckets
+  anywhere.scopeDetail: Covers creating any R2 bucket, starting any storage job, or changing or removing any bucket's settings, locks and migrations.
   DELETE /accounts/{account_id}/event_notifications/r2/{bucket_name}/configuration/queues/{queue_id}
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/cors
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/lock
@@ -881,23 +1058,62 @@ cloudflare r2.bucket_write
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/sippy
 
 cloudflare r2.lifecycle_write
-  says: change any lifecycle rule, which can delete objects, of
-  says: change any R2 lifecycle rule, which can delete objects,
+  says: change any lifecycle rule (which can delete objects) of
+  says: change any R2 lifecycle rule (which can delete objects)
+  chip: change lifecycle (joins:" of")
+  scopeDetail: Covers changing any lifecycle rule (which can delete objects).
+  anywhere.chip: change R2 lifecycle
+  anywhere.scopeDetail: Covers changing any R2 lifecycle rule (which can delete objects).
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/lifecycle
+
+cloudflare r2.object_create
+  says: create any one object in
+  chip: create objects (joins:" in")
+  scopeDetail: Covers creating any object at a key that holds none.
+  POST /{bucket}/{object_key+}?uploadId on the R2 S3 host
+  PUT /{bucket}/{object_key+} on the R2 S3 host
 
 cloudflare r2.object_delete
   says: delete any object from
   says: delete any R2 object
+  chip: delete objects (joins:" from")
+  scopeDetail: Covers deleting any object from the bucket.
+  anywhere.chip: delete R2 objects
+  anywhere.scopeDetail: Covers deleting any R2 object.
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/objects
   DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
 
 cloudflare r2.object_write
   says: put or replace any object in
   says: put or replace any R2 object
+  chip: write objects (joins:" in")
+  scopeDetail: Covers putting or replacing any object in the bucket.
+  anywhere.chip: write R2 objects
+  anywhere.scopeDetail: Covers putting or replacing any R2 object.
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
+
+cloudflare r2.upload_abort
+  says: abort any upload to
+  chip: abort uploads (joins:" to")
+  scopeDetail: Covers aborting any started upload.
+  DELETE /{bucket}/{object_key+}?uploadId on the R2 S3 host
+
+cloudflare r2.upload_part
+  says: upload any part to
+  chip: upload parts (joins:" to")
+  scopeDetail: Covers every part of this one upload, whatever its bytes.
+  PUT /{bucket}/{object_key+}?partNumber&uploadId on the R2 S3 host
+
+cloudflare r2.upload_start
+  says: start any upload to
+  chip: start uploads (joins:" to")
+  scopeDetail: Covers starting any multipart upload.
+  POST /{bucket}/{object_key+}?uploads on the R2 S3 host
 
 cloudflare secret.read
   says: read any configuration that holds a secret of
+  chip: read secrets (joins:" of")
+  scopeDetail: Covers reading any configuration that holds a secret.
   GET /accounts/{account_id}/access/apps
   GET /accounts/{account_id}/access/apps/{app_id}
   GET /accounts/{account_id}/access/identity_providers
@@ -909,6 +1125,9 @@ cloudflare secret.read
   GET /accounts/{account_id}/logpush/datasets/{dataset_id}/jobs
   GET /accounts/{account_id}/logpush/jobs
   GET /accounts/{account_id}/logpush/jobs/{job_id}
+  GET /accounts/{account_id}/media/live_inputs/{live_input_identifier}
+  GET /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs
+  GET /accounts/{account_id}/media/webhook
   GET /accounts/{account_id}/pay-per-crawl/terms/signature
   GET /accounts/{account_id}/pcaps
   GET /accounts/{account_id}/pcaps/ownership
@@ -948,6 +1167,10 @@ cloudflare secret.read
 cloudflare secret.write
   says: put or delete any secret of
   says: put or delete any secret, or delete any secrets store,
+  chip: manage secrets (joins:" of")
+  scopeDetail: Covers putting or deleting any secret.
+  anywhere.chip: manage secrets
+  anywhere.scopeDetail: Covers putting or deleting any secret, or deleting any secrets store.
   DELETE /accounts/{account_id}/ai-search/tokens/{id}
   DELETE /accounts/{account_id}/builds/tokens/{build_token_uuid}
   DELETE /accounts/{account_id}/secrets_store/stores/{store_id}
@@ -973,6 +1196,10 @@ cloudflare secret.write
 cloudflare security.write
   says: create, change or delete
   says: create, change or delete any protection, ruleset, firewall rule or Smart Shield health check, or change or clear any Smart Shield cache
+  chip: manage security (joins:" on")
+  scopeDetail: Covers creating, changing or deleting protections, rulesets, firewall rules or Smart Shield health checks.
+  anywhere.chip: manage security
+  anywhere.scopeDetail: Covers creating, changing or deleting any protection, ruleset, firewall rule or Smart Shield health check, or changing or clearing any Smart Shield cache.
   DELETE /accounts/{account_id}/firewall/access_rules/rules/{rule_id}
   DELETE /accounts/{account_id}/firewall/payload_logging/key
   DELETE /accounts/{account_id}/rulesets/{ruleset_id}
@@ -1003,6 +1230,7 @@ cloudflare security.write
   DELETE /zones/{zone_id}/schema_validation/schemas/{schema_id}
   DELETE /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
   DELETE /zones/{zone_id}/security-center/securitytxt
+  DELETE /zones/{zone_id}/session_identifier
   DELETE /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
   DELETE /zones/{zone_id}/token_validation/config/{config_id}
   DELETE /zones/{zone_id}/token_validation/rules/{rule_id}
@@ -1100,21 +1328,30 @@ cloudflare security.write
   PUT /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
   PUT /zones/{zone_id}/security-center/insights/{issue_id}/dismiss
   PUT /zones/{zone_id}/security-center/securitytxt
+  PUT /zones/{zone_id}/session_identifier
   PUT /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
   PUT /zones/{zone_id}/token_validation/config/{config_id}/credentials
 
 cloudflare spend.commit
   says: buy, transfer or change the registration of, order any certificate for, change the plan of, or turn Argo or Cache Reserve on or off for,
   says: buy, transfer or change any domain registration, order any certificate, change any zone's plan, or turn Argo or Cache Reserve on or off,
+  chip: commit spend (joins:" for")
+  scopeDetail: Covers buying, transferring or changing domain registration, ordering certificates, changing plan, or toggling Argo or Cache Reserve.
+  anywhere.chip: commit spend
+  anywhere.scopeDetail: Covers buying, transferring or changing any domain registration, ordering any certificate, changing any zone's plan, or turning Argo or Cache Reserve on or off.
   PATCH /accounts/{account_id}/registrar/registrations/{domain_name}
+  PATCH /accounts/{account_id}/registrar/registrations/{domain_name}/contacts
   PATCH /zones/{zone_id}/argo/smart_routing
   PATCH /zones/{zone_id}/cache/cache_reserve
   POST /accounts/{account_id}/registrar/registrations
+  POST /accounts/{account_id}/registrar/registrations/{domain_name}/contacts/update-cancel
   POST /accounts/{account_id}/registrar/registrations/{domain_name}/transfer-in
   POST /zones/{zone_id}/ssl/certificate_packs/order
 
 cloudflare ssl.write
   says: create, change or delete any certificate, custom hostname or TLS setting of
+  chip: manage TLS (joins:" of")
+  scopeDetail: Covers creating, changing or deleting any certificate, custom hostname or TLS setting.
   DELETE /accounts/{account_id}/mtls_certificates/{mtls_certificate_id}
   DELETE /certificates/{certificate_id}
   DELETE /zones/{zone_id}/acm/custom_trust_store/{custom_origin_trust_store_id}
@@ -1155,6 +1392,8 @@ cloudflare ssl.write
 
 cloudflare traffic.write
   says: create, change or delete any redirect, load balancer, IP list or other traffic rule of
+  chip: manage traffic (joins:" of")
+  scopeDetail: Covers creating, changing or deleting any redirect, load balancer, IP list or other traffic rule.
   DELETE /accounts/{account_id}/load_balancers/monitor_groups/{monitor_group_id}
   DELETE /accounts/{account_id}/load_balancers/monitors/{monitor_id}
   DELETE /accounts/{account_id}/load_balancers/pools/{pool_id}
@@ -1210,22 +1449,28 @@ cloudflare traffic.write
 cloudflare tunnel.write
   says: make any change to, or delete,
   says: create, change or delete any tunnel, private route, virtual network or subnet
+  chip: manage
+  scopeDetail: Covers making any change to, or deleting, the tunnel.
+  anywhere.chip: manage tunnels
+  anywhere.scopeDetail: Covers creating, changing or deleting any tunnel, private route, virtual network or subnet.
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
   DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/connections
   DELETE /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   DELETE /accounts/{account_id}/teamnet/routes/{route_id}
   DELETE /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
-  DELETE /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  DELETE /accounts/{account_id}/warp/{tunnel_id}/hostnames/{hostname_id}
   DELETE /accounts/{account_id}/warp_connector/{tunnel_id}
+  DELETE /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames/{hostname_id}
   DELETE /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
   DELETE /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
   PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}
   PATCH /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   PATCH /accounts/{account_id}/teamnet/routes/{route_id}
   PATCH /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
-  PATCH /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  PATCH /accounts/{account_id}/warp/{tunnel_id}/hostnames/{hostname_id}
   PATCH /accounts/{account_id}/warp_connector/{tunnel_id}
+  PATCH /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames/{hostname_id}
   PATCH /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
   PATCH /accounts/{account_id}/zerotrust/subnets/cloudflare_source/{address_family}
   PATCH /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
@@ -1233,8 +1478,9 @@ cloudflare tunnel.write
   POST /accounts/{account_id}/teamnet/routes
   POST /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   POST /accounts/{account_id}/teamnet/virtual_networks
-  POST /accounts/{account_id}/tunnels/{tunnel_id}/hostnames
+  POST /accounts/{account_id}/warp/{tunnel_id}/hostnames
   POST /accounts/{account_id}/warp_connector
+  POST /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames
   POST /accounts/{account_id}/zerotrust/routes/hostname
   POST /accounts/{account_id}/zerotrust/subnets/warp
   PUT /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
@@ -1245,6 +1491,9 @@ cloudflare tunnel.write
 cloudflare worker.delete
   says: delete
   says: delete any Worker with no Durable Object
+  chip: delete
+  anywhere.chip: delete Workers
+  anywhere.scopeDetail: Covers deleting any Worker with no Durable Object.
   DELETE /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}
   DELETE /accounts/{account_id}/workers/scripts/{script_name}
   DELETE /accounts/{account_id}/workers/services/{service_name}
@@ -1253,6 +1502,10 @@ cloudflare worker.delete
 cloudflare worker.deploy
   says: deploy any code, change any setting or trigger, or delete any version, deployment or preview of
   says: deploy or delete any code, or change any setting or trigger, of any Worker, Workflow or container, or get container registry credentials,
+  chip: deploy and manage
+  scopeDetail: Covers code, settings, triggers, and deleting versions, deployments and previews.
+  anywhere.chip: deploy and manage
+  anywhere.scopeDetail: Covers deploying or deleting any code, or changing any setting or trigger, of any Worker, Workflow or container, or getting container registry credentials.
   DELETE /accounts/{account_id}/workers/scripts/{script_name}/deployments/{deployment_id}
   DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}
   DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}
@@ -1284,8 +1537,12 @@ cloudflare worker.deploy
   PUT /accounts/{account_id}/workflows/{workflow_name}
 
 cloudflare worker.preview
-  says: upload any preview, which runs with its bindings, of
-  says: upload any preview, which runs with its bindings, of any Worker
+  says: upload any preview (which runs with its bindings) of
+  says: upload any preview (which runs with its bindings) of any Worker
+  chip: upload preview (joins:" of")
+  scopeDetail: Covers uploading any preview (which runs with the Worker's bindings).
+  anywhere.chip: upload previews
+  anywhere.scopeDetail: Covers uploading any preview (which runs with its bindings) of any Worker.
   GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain/edge-preview
   GET /zones/{zone_id}/workers/edge-preview
   POST /accounts/{account_id}/workers/scripts/{script_name}/edge-preview
@@ -1293,6 +1550,10 @@ cloudflare worker.preview
 cloudflare worker.route_write
   says: make any change to the routes and domains of
   says: make any change to the routes and domains of any Worker
+  chip: manage routes (joins:" of")
+  scopeDetail: Covers making any change to routes and domains.
+  anywhere.chip: manage Worker routes
+  anywhere.scopeDetail: Covers making any change to the routes and domains of any Worker.
   DELETE /accounts/{account_id}/workers/domains/records/{record_id}
   DELETE /accounts/{account_id}/workers/domains/{domain_id}
   DELETE /zones/{zone_id}/workers/routes/{route_id}
@@ -1306,6 +1567,10 @@ cloudflare worker.route_write
 cloudflare worker.settings_write
   says: change any setting or binding of
   says: change any setting or binding of any Worker
+  chip: change settings (joins:" of")
+  scopeDetail: Covers changing any setting or binding.
+  anywhere.chip: change Worker settings
+  anywhere.scopeDetail: Covers changing any setting or binding of any Worker.
   DELETE /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/tags/{tag}
   DELETE /accounts/{account_id}/workers/scripts/{script_name}/subdomain
   PATCH /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/settings
@@ -1322,6 +1587,10 @@ cloudflare worker.settings_write
 cloudflare worker.tail
   says: open or close any live log stream of
   says: open or close any live log stream
+  chip: tail logs (joins:" of")
+  scopeDetail: Covers opening or closing any live log stream.
+  anywhere.chip: tail logs
+  anywhere.scopeDetail: Covers opening or closing any live log stream.
   DELETE /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/tails/{tail_id}
   DELETE /accounts/{account_id}/workers/scripts/{script_name}/tails/{id}
   POST /accounts/{account_id}/pages/projects/{project_name}/deployments/{deployment_id}/tails
@@ -1331,6 +1600,10 @@ cloudflare worker.tail
 cloudflare zerotrust.write
   says: change or delete any Zero Trust setting or device, move, release or preview any email, export or fix any finding, or run any device command, of
   says: change or delete any Zero Trust setting or device, move, release or preview any email, export or fix any security finding, or run any device command,
+  chip: manage Zero Trust (joins:" in")
+  scopeDetail: Covers changing or deleting any Zero Trust setting or device, moving, releasing or previewing any email, exporting or fixing any finding, or running any device command.
+  anywhere.chip: manage Zero Trust
+  anywhere.scopeDetail: Covers changing or deleting any Zero Trust setting or device, moving, releasing or previewing any email, exporting or fixing any security finding, or running any device command.
   DELETE /accounts/{account_id}/browser-extension/config
   DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}
   DELETE /accounts/{account_id}/cws/basic-auth-credentials/{credential_id}/secrets/{secret_id}
@@ -1394,6 +1667,7 @@ cloudflare zerotrust.write
   DELETE /accounts/{account_id}/gateway/lists/{list_id}
   DELETE /accounts/{account_id}/gateway/locations/{location_id}
   DELETE /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  DELETE /accounts/{account_id}/gateway/profiles/{profile_id}
   DELETE /accounts/{account_id}/gateway/proxy_endpoints/{proxy_endpoint_id}
   DELETE /accounts/{account_id}/gateway/rules/{rule_id}
   DELETE /accounts/{account_id}/one/integrations/{id}
@@ -1440,6 +1714,7 @@ cloudflare zerotrust.write
   POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes
   POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes/batch
   POST /accounts/{account_id}/cws/workloads
+  POST /accounts/{account_id}/data-security/posture/actions/jobs
   POST /accounts/{account_id}/data-security/posture/content/export
   POST /accounts/{account_id}/data-security/posture/finding_types
   POST /accounts/{account_id}/data-security/posture/finding_types/validate
@@ -1530,6 +1805,7 @@ cloudflare zerotrust.write
   POST /accounts/{account_id}/gateway/lists/upload
   POST /accounts/{account_id}/gateway/locations
   POST /accounts/{account_id}/gateway/pacfiles
+  POST /accounts/{account_id}/gateway/profiles
   POST /accounts/{account_id}/gateway/proxy_endpoints
   POST /accounts/{account_id}/gateway/rules
   POST /accounts/{account_id}/gateway/rules/{rule_id}/reset_expiration
@@ -1593,6 +1869,7 @@ cloudflare zerotrust.write
   PUT /accounts/{account_id}/gateway/locations/{location_id}
   PUT /accounts/{account_id}/gateway/logging
   PUT /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  PUT /accounts/{account_id}/gateway/profiles/{profile_id}
   PUT /accounts/{account_id}/gateway/rules/{rule_id}
   PUT /accounts/{account_id}/zerotrust/region
   PUT /accounts/{account_id}/zt_risk_scoring/behaviors
@@ -1602,6 +1879,8 @@ cloudflare zerotrust.write
 
 cloudflare zone.code_write
   says: change any code or HTML on every page, or mint any preview token, of
+  chip: change zone code (joins:" of")
+  scopeDetail: Covers changing any code or HTML on every page, or minting any preview token.
   DELETE /accounts/{account_id}/custom_pages/assets/{asset_name}
   DELETE /zones/{zone_id}/custom_pages/assets/{asset_name}
   DELETE /zones/{zone_id}/snippets/snippet_rules
@@ -1624,6 +1903,9 @@ cloudflare zone.code_write
 cloudflare zone.settings_write
   says: change
   says: change any zone setting
+  chip: change
+  anywhere.chip: change zone settings
+  anywhere.scopeDetail: Covers changing any zone setting.
   DELETE /zones/{zone_id}/settings/aegis
   DELETE /zones/{zone_id}/settings/ohttp-gateway
   DELETE /zones/{zone_id}/settings/origin_tls_compliance_modes
@@ -1653,6 +1935,8 @@ cloudflare zone.settings_write
 
 cloudflare zone.write
   says: add, pause, hold, release, or change the type or nameservers of
+  chip: manage
+  scopeDetail: Covers adding, pausing, holding, releasing, or changing the type or nameservers.
   DELETE /zones/{zone_id}/hold
   PATCH /zones/{zone_id}
   PATCH /zones/{zone_id}/hold
@@ -1662,10 +1946,14 @@ cloudflare zone.write
 
 cloudflare on a container registry, worker.deploy
   says: get push and pull credentials for
+  chip: get credentials (joins:" for")
+  scopeDetail: Covers getting push and pull credentials for the container registry.
   POST /accounts/{account_id}/containers/registries/{domain}/credentials
 
 cloudflare on a secrets store, secret.write
   says: put or delete any secret of, or delete,
+  chip: manage secrets store
+  scopeDetail: Covers putting or deleting any secret of, or deleting, the secrets store.
   DELETE /accounts/{account_id}/secrets_store/stores/{store_id}
   DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
   DELETE /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}
@@ -1673,9 +1961,22 @@ cloudflare on a secrets store, secret.write
   POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
   POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}/duplicate
 
+fly app.delete
+  says: delete
+  says: delete any app with no volume
+  chip: delete
+  anywhere.chip: delete apps
+  anywhere.scopeDetail: Covers deleting any app with no volume.
+  Apps_delete
+  mutation deleteApp
+
 fly app.write
   says: create, or make any change to any setting, build or deploy source of,
   says: create any app, deploy any template, delete any remote builder, or make any change to any app's settings, builds or deploy source,
+  chip: manage
+  scopeDetail: Covers creating, or making any change to any setting, build or deploy source.
+  anywhere.chip: manage apps
+  anywhere.scopeDetail: Covers creating any app, deploying any template, deleting any remote builder, or making any change to any app's settings, builds or deploy source.
   Apps_create
   mutation cancelBuild
   mutation createApp
@@ -1685,6 +1986,8 @@ fly app.write
 
 fly credential.revoke
   says: delete any credential, membership, invitation, trust or WireGuard peer of
+  chip: revoke credentials (joins:" of")
+  scopeDetail: Covers deleting any credential, membership, invitation, trust or WireGuard peer.
   mutation deleteLimitedAccessToken
   mutation deleteOrganizationInvitation
   mutation deleteOrganizationMembership
@@ -1695,22 +1998,35 @@ fly credential.revoke
 fly image.upload
   says: upload any image layer to
   says: upload any image layer
+  chip: upload images (joins:" to")
+  scopeDetail: Covers uploading any image layer.
+  anywhere.chip: upload images
+  anywhere.scopeDetail: Covers uploading any image layer.
   DELETE registry.fly.io/v2/{app}/blobs/uploads/{upload}
   PATCH|PUT registry.fly.io/v2/{app}/blobs/uploads/{upload}
   POST registry.fly.io/v2/{app}/blobs/uploads
 
 fly logs.read
   says: read any log of
+  chip: read any log (joins:" of")
   GET api.fly.io/api/v1/apps/{app}/logs
 
 fly machine.exec
   says: run any command on
   says: run any command on any Machine
+  chip: run commands (joins:" on")
+  scopeDetail: Covers running any command on the Machine.
+  anywhere.chip: run commands
+  anywhere.scopeDetail: Covers running any command on any Machine.
   Machines_exec
 
 fly machine.lease
   says: take, release or wait on any lease of
   says: take or release any Machine lease, or record any release status,
+  chip: manage leases (joins:" of")
+  scopeDetail: Covers taking, releasing or waiting on any lease.
+  anywhere.chip: manage leases
+  anywhere.scopeDetail: Covers taking or releasing any Machine lease, or recording any release status.
   Machines_create_lease
   Machines_release_lease
   Machines_wait
@@ -1718,7 +2034,12 @@ fly machine.lease
 fly machine.write
   says: create, change, start, stop or destroy
   says: create, change, start, stop or destroy any Machine, release, build or image, or connect a repo whose pushes deploy,
+  chip: manage
+  scopeDetail: Covers creating, changing, starting, stopping or destroying the Machine.
+  anywhere.chip: manage Machines
+  anywhere.scopeDetail: Covers creating, changing, starting, stopping or destroying any Machine, release, build or image, or connecting a repo whose pushes deploy.
   DELETE registry.fly.io/v2/{app}/blobs/{digest}
+  DELETE registry.fly.io/v2/{app}/manifests/{reference}
   Machines_cordon
   Machines_create
   Machines_delete
@@ -1739,7 +2060,7 @@ fly machine.write
   POST api.fly.io/api/v1/builds
   POST api.fly.io/api/v1/builds/finish
   POST api.fly.io/api/v1/releases
-  PUT|DELETE registry.fly.io/v2/{app}/manifests/{reference}
+  PUT registry.fly.io/v2/{app}/manifests/{reference}
   mutation createBuild
   mutation createRelease
   mutation finishBuild
@@ -1749,11 +2070,14 @@ fly machine.write
 
 fly network.write
   says: add, change or remove any IP address or certificate of
+  chip: manage network (joins:" of")
+  scopeDetail: Covers adding, changing or removing any IP address or certificate.
   App_Certificates_acme_create
   App_Certificates_acme_delete
   App_Certificates_custom_create
   App_Certificates_custom_delete
   App_Certificates_delete
+  App_Certificates_update
   App_IPAssignments_create
   App_IPAssignments_delete
   POST api.fly.io/api/v1/apps/{app}/egress_ips/{ip}/promote
@@ -1765,20 +2089,32 @@ fly network.write
   mutation releaseIpAddress
 
 fly postgres.query
-  says: run any SQL, reads and writes, on
-  says: run any SQL, reads and writes, on any Postgres database
+  says: run any SQL (reads and writes) on
+  says: run any SQL (reads and writes) on any Postgres database
+  chip: query
+  scopeDetail: Covers running any SQL (reads and writes).
+  anywhere.chip: query Postgres
+  anywhere.scopeDetail: Covers running any SQL (reads and writes) on any Postgres database.
   Postgres_databases_query
 
 fly postgres.restore
   says: restore any backup over
   says: restore any Postgres cluster from any backup
+  chip: restore backup (joins:" over")
+  scopeDetail: Covers restoring any backup over the cluster.
+  anywhere.chip: restore Postgres
+  anywhere.scopeDetail: Covers restoring any Postgres cluster from any backup.
   POST api.fly.io/api/v1/postgres/{cluster}/restore
   POST api.fly.io/api/v1/postgresv2/{cluster}/restore
   Postgres_restore
 
 fly postgres.write
-  says: fork, or make any change to anything, users and backups included, in
+  says: fork, or make any change to anything (users and backups included) in
   says: create or fork any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,
+  chip: manage
+  scopeDetail: Covers forking, or making any change to anything (users and backups included) in the cluster.
+  anywhere.chip: manage Postgres
+  anywhere.scopeDetail: Covers creating or forking any Postgres cluster, or making any change to any cluster's settings, databases, users, backups, extensions and attachments.
   DELETE api.fly.io/api/v1/postgres/{cluster}/attachments/{app}
   DELETE api.fly.io/api/v1/postgres/{cluster}/databases/{database}/extensions/{extension}
   DELETE api.fly.io/api/v1/postgresv2/{cluster}/attachments/{app}
@@ -1818,12 +2154,20 @@ fly postgres.write
 fly secret.read
   says: read, or decrypt anything with,
   says: read any secret, or decrypt anything with any secret key
+  chip: read or decrypt (joins:" with")
+  scopeDetail: Covers reading any secret, or decrypting anything with any secret key.
+  anywhere.chip: read or decrypt
+  anywhere.scopeDetail: Covers reading any secret, or decrypting anything with any secret key.
   Secretkey_decrypt
 
 fly secret.write
   says: set or remove
   says: set or remove any secret or secret key
+  chip: set or remove
+  anywhere.chip: manage secrets
+  anywhere.scopeDetail: Covers setting or removing any secret or secret key.
   Secret_create
+  Secret_create_only
   Secret_delete
   Secretkey_delete
   Secretkey_generate
@@ -1835,6 +2179,10 @@ fly secret.write
 fly secretkey.use
   says: encrypt, sign or verify anything with
   says: encrypt, sign or verify anything with any secret key
+  chip: use
+  scopeDetail: Covers encrypting, signing or verifying anything with the secret key.
+  anywhere.chip: use secret keys
+  anywhere.scopeDetail: Covers encrypting, signing or verifying anything with any secret key.
   Secretkey_encrypt
   Secretkey_sign
   Secretkey_verify
@@ -1842,11 +2190,18 @@ fly secretkey.use
 fly volume.delete
   says: destroy
   says: destroy any volume with snapshots kept
+  chip: destroy
+  anywhere.chip: destroy volumes
+  anywhere.scopeDetail: Covers destroying any volume with snapshots kept.
   Volume_delete
 
 fly volume.write
   says: create, change, extend, fork or snapshot
   says: create, change, extend, fork or snapshot any volume
+  chip: manage
+  scopeDetail: Covers creating, changing, extending, forking or snapshotting the volume.
+  anywhere.chip: manage volumes
+  anywhere.scopeDetail: Covers creating, changing, extending, forking or snapshotting any volume.
   Volumes_create
   Volumes_extend
   Volumes_update
@@ -1855,6 +2210,9 @@ fly volume.write
 gcp object.read
   says: read
   says: read any object, file or artifact
+  chip: read
+  anywhere.chip: read objects
+  anywhere.scopeDetail: Covers reading any object, file or artifact.
   aiplatform.media.download
   aiplatform.projects.locations.agents.tasks.download
   aiplatform.projects.locations.agents.tasks.downloadArtifact
@@ -1863,6 +2221,10 @@ gcp object.read
 gcp object.write
   says: write, restore or change the metadata, hold or retention of
   says: write, restore or change the metadata, hold or retention of any object
+  chip: write or restore (joins:" in")
+  scopeDetail: Covers writing, restoring or changing the metadata, hold or retention of any object.
+  anywhere.chip: write or restore
+  anywhere.scopeDetail: Covers writing, restoring or changing the metadata, hold or retention of any object.
   storage.objects.bulkRestore
   storage.objects.compose
   storage.objects.copy
@@ -1873,14 +2235,23 @@ gcp object.write
   storage.objects.rewrite
   storage.objects.update
 
+gcp speech.recognize
+  says: run speech recognition on
+  chip: run speech recognition (joins:" on")
+  speech.projects.locations.recognizers.batchRecognize
+  speech.projects.locations.recognizers.recognize
+
 gcp vertex.cache_write
   says: create, change or delete any context cache of
+  chip: manage cache (joins:" of")
+  scopeDetail: Covers creating, changing or deleting any context cache.
   aiplatform.projects.locations.cachedContents.create
   aiplatform.projects.locations.cachedContents.delete
   aiplatform.projects.locations.cachedContents.patch
 
 gcp vertex.data_read
   says: read any data of
+  chip: read any data (joins:" of")
   aiplatform.memoryBanks.memories.retrieve
   aiplatform.memoryBanks.memories.retrieveProfiles
   aiplatform.projects.locations.askContexts
@@ -1905,6 +2276,7 @@ gcp vertex.data_read
 
 gcp vertex.invoke
   says: send any request to
+  chip: send any request (joins:" to")
   aiplatform.endpoints.chat.completions
   aiplatform.endpoints.computeTokens
   aiplatform.endpoints.countTokens
@@ -1949,9 +2321,223 @@ gcp vertex.invoke
   aiplatform.publishers.models.predictLongRunning
   aiplatform.publishers.models.streamGenerateContent
 
+googleworkspace event.delete
+  says: delete any event or series of events on
+  says: delete any event or series of events on any calendar
+  chip: delete events (joins:" on")
+  scopeDetail: Covers deleting any event or series of events.
+  anywhere.chip: delete events
+  anywhere.scopeDetail: Covers deleting any event or series of events on any calendar.
+  calendar.events.delete
+  calendar.events.patch (with status: cancelled)
+  calendar.events.update (with status: cancelled)
+
+googleworkspace event.move
+  says: move any event to any calendar from
+  says: move any event to any calendar
+  chip: move events (joins:" from")
+  scopeDetail: Covers moving any event to any calendar.
+  anywhere.chip: move events
+  anywhere.scopeDetail: Covers moving any event to any calendar.
+  calendar.events.move
+
+googleworkspace event.read
+  says: read any event, calendar or free/busy time of
+  says: read any event, calendar or free/busy time
+  chip: read calendar (joins:" of")
+  scopeDetail: Covers reading any event, calendar or free/busy time.
+  anywhere.chip: read calendar
+  anywhere.scopeDetail: Covers reading any event, calendar or free/busy time.
+  calendar.acl.get
+  calendar.acl.list
+  calendar.calendarList.get
+  calendar.calendarList.list
+  calendar.calendars.get
+  calendar.colors.get
+  calendar.events.get
+  calendar.events.instances
+  calendar.events.list
+  calendar.freebusy.query
+  calendar.settings.get
+  calendar.settings.list
+
+googleworkspace event.write
+  says: create or change any guestless event on
+  says: create or change any guestless event on any calendar
+  chip: edit events (joins:" on")
+  scopeDetail: Covers creating or changing any guestless event.
+  anywhere.chip: edit events
+  anywhere.scopeDetail: Covers creating or changing any guestless event on any calendar.
+  calendar.events.import
+  calendar.events.insert
+  calendar.events.patch
+  calendar.events.update
+
+googleworkspace file.comment
+  says: add, change or delete any comment or reply on
+  says: add, change or delete any comment or reply on any file
+  chip: manage comments (joins:" on")
+  scopeDetail: Covers adding, changing or deleting any comment or reply.
+  anywhere.chip: manage comments
+  anywhere.scopeDetail: Covers adding, changing or deleting any comment or reply on any file.
+  drive.comments.create
+  drive.comments.delete
+  drive.comments.update
+  drive.replies.create
+  drive.replies.delete
+  drive.replies.update
+
+googleworkspace file.create
+  says: create any file outside a named folder
+  chip: create files
+  scopeDetail: Covers creating any file outside a named folder.
+  drive.files.create
+
+googleworkspace file.read
+  says: read metadata, content, comments or sharing of
+  says: read metadata, content, comments or sharing of any file or shared drive
+  chip: read
+  scopeDetail: Covers reading metadata, content, comments or sharing.
+  anywhere.chip: read files
+  anywhere.scopeDetail: Covers reading metadata, content, comments or sharing of any file or shared drive.
+  drive.about.get
+  drive.accessproposals.get
+  drive.accessproposals.list
+  drive.approvals.get
+  drive.approvals.list
+  drive.apps.get
+  drive.apps.list
+  drive.changes.getStartPageToken
+  drive.changes.list
+  drive.comments.get
+  drive.comments.list
+  drive.drives.get
+  drive.drives.list
+  drive.files.download
+  drive.files.export
+  drive.files.generateIds
+  drive.files.get
+  drive.files.list
+  drive.files.listLabels
+  drive.operations.get
+  drive.permissions.get
+  drive.permissions.list
+  drive.replies.get
+  drive.replies.list
+  drive.revisions.get
+  drive.revisions.list
+  drive.teamdrives.get
+  drive.teamdrives.list
+
+googleworkspace file.trash
+  says: trash
+  says: move any file to the trash
+  chip: trash
+  anywhere.chip: trash files
+  anywhere.scopeDetail: Covers moving any file to the trash.
+  drive.files.update (with trashed: true)
+
+googleworkspace file.unshare
+  says: take away anyone's access to
+  says: take away anyone's access to any file
+  chip: revoke access (joins:" to")
+  scopeDetail: Covers taking away anyone's access to the file.
+  anywhere.chip: revoke access
+  anywhere.scopeDetail: Covers taking away anyone's access to any file.
+  drive.permissions.delete
+
+googleworkspace file.write
+  says: edit, rename, copy, relabel or change revisions of
+  says: create, copy, edit, rename, relabel or move any file
+  chip: edit
+  scopeDetail: Covers editing, renaming, copying, relabeling or changing revisions.
+  anywhere.chip: edit files
+  anywhere.scopeDetail: Covers creating, copying, editing, renaming, relabeling or moving any file.
+  drive.files.copy
+  drive.files.create (with parents)
+  drive.files.modifyLabels
+  drive.files.update
+  drive.revisions.update
+
+googleworkspace mail.draft
+  says: create or change any mail draft
+  chip: write drafts
+  scopeDetail: Covers creating or changing any mail draft.
+  gmail.users.drafts.create
+  gmail.users.drafts.update
+
+googleworkspace mail.insert
+  says: put any message in the mailbox without sending it
+  chip: insert mail
+  scopeDetail: Covers putting any message in the mailbox without sending it.
+  gmail.users.messages.import
+  gmail.users.messages.insert
+
+googleworkspace mail.organize
+  says: change labels on, archive, untrash or manage labels for any mail
+  chip: organize mail
+  scopeDetail: Covers changing labels on, archiving, untrashing or managing labels for any mail.
+  gmail.users.labels.create
+  gmail.users.labels.patch
+  gmail.users.labels.update
+  gmail.users.messages.batchModify
+  gmail.users.messages.modify
+  gmail.users.messages.untrash
+  gmail.users.threads.modify
+  gmail.users.threads.untrash
+
+googleworkspace mail.read
+  says: read any mail, labels or mail settings
+  chip: read mail
+  scopeDetail: Covers reading any mail, labels or mail settings.
+  gmail.users.drafts.get
+  gmail.users.drafts.list
+  gmail.users.getProfile
+  gmail.users.history.list
+  gmail.users.labels.get
+  gmail.users.labels.list
+  gmail.users.messages.attachments.get
+  gmail.users.messages.get
+  gmail.users.messages.list
+  gmail.users.settings.cse.identities.get
+  gmail.users.settings.cse.identities.list
+  gmail.users.settings.cse.keypairs.get
+  gmail.users.settings.cse.keypairs.list
+  gmail.users.settings.delegates.get
+  gmail.users.settings.delegates.list
+  gmail.users.settings.filters.get
+  gmail.users.settings.filters.list
+  gmail.users.settings.forwardingAddresses.get
+  gmail.users.settings.forwardingAddresses.list
+  gmail.users.settings.getAutoForwarding
+  gmail.users.settings.getImap
+  gmail.users.settings.getLanguage
+  gmail.users.settings.getPop
+  gmail.users.settings.getVacation
+  gmail.users.settings.sendAs.get
+  gmail.users.settings.sendAs.list
+  gmail.users.settings.sendAs.smimeInfo.get
+  gmail.users.settings.sendAs.smimeInfo.list
+  gmail.users.threads.get
+  gmail.users.threads.list
+
+googleworkspace mail.trash
+  says: move any mail to the trash or spam
+  chip: trash mail
+  scopeDetail: Covers moving any mail to the trash or spam.
+  gmail.users.messages.batchModify (adding TRASH or SPAM)
+  gmail.users.messages.modify (adding TRASH or SPAM)
+  gmail.users.messages.trash
+  gmail.users.threads.modify (adding TRASH or SPAM)
+  gmail.users.threads.trash
+
 railway access.revoke
   says: remove any member, access group, invitation, trusted domain or chat binding of, or leave,
   says: remove any member, access group, invitation, trusted domain or chat binding, or leave any project or workspace,
+  chip: revoke access (joins:" of")
+  scopeDetail: Covers removing any member, access group, invitation, trusted domain or chat binding, or leaving.
+  anywhere.chip: revoke access
+  anywhere.scopeDetail: Covers removing any member, access group, invitation, trusted domain or chat binding, or leaving any project or workspace.
   mutation accessGroupDelete
   mutation accessGroupMemberRemove
   mutation accessGroupProjectDetach
@@ -1965,21 +2551,31 @@ railway access.revoke
 
 railway account.activity
   says: mark anything read or starred on
+  chip: mark activity (joins:" on")
+  scopeDetail: Covers marking anything read or starred.
   mutation notificationDeliveriesMarkAsRead
   mutation projectFavoriteSet
 
 railway backup.delete
   says: delete any volume backup of
+  chip: delete backup (joins:" of")
+  scopeDetail: Covers deleting any volume backup.
   mutation volumeInstanceBackupDelete
 
 railway bucket.write
-  says: create or change any bucket of
+  says: create or change any bucket, or set prefix expiry rules that delete its files, of
+  chip: manage buckets (joins:" of")
+  scopeDetail: Covers creating or changing any bucket, or setting prefix expiry rules that delete its files.
   mutation bucketCreate
   mutation bucketUpdate
 
 railway cloud_agent.dispatch
   says: give any task to, answer, fork, deploy or publish the work of
   says: give any task to, answer, fork, deploy or publish the work of any cloud agent
+  chip: dispatch
+  scopeDetail: Covers giving any task to, answering, forking, deploying or publishing the work.
+  anywhere.chip: dispatch cloud agents
+  anywhere.scopeDetail: Covers giving any task to, answering, forking, deploying or publishing the work of any cloud agent.
   mutation cloudAgentDeploy
   mutation cloudAgentFork
   mutation cloudAgentTaskDispatch
@@ -1989,12 +2585,18 @@ railway cloud_agent.dispatch
 railway cloud_agent.write
   says: change, checkpoint, archive, sleep, wake or delete, or cancel any task of,
   says: create, change, checkpoint, archive, sleep, wake or delete any cloud agent or checkpoint, or cancel any task,
+  chip: manage
+  scopeDetail: Covers changing, checkpointing, archiving, sleeping, waking or deleting, or canceling any task.
+  anywhere.chip: manage cloud agents
+  anywhere.scopeDetail: Covers creating, changing, checkpointing, archiving, sleeping, waking or deleting any cloud agent or checkpoint, or canceling any task.
   mutation cloudAgentArchive
   mutation cloudAgentCheckpointCreate
   mutation cloudAgentCheckpointDelete
   mutation cloudAgentCreate
   mutation cloudAgentDelete
   mutation cloudAgentMarkSeen
+  mutation cloudAgentOutputName
+  mutation cloudAgentScratchpadCreate
   mutation cloudAgentSessionRename
   mutation cloudAgentSleep
   mutation cloudAgentStateReport
@@ -2007,6 +2609,9 @@ railway cloud_agent.write
 railway credential.revoke
   says: delete
   says: delete any token, SSH key or session
+  chip: delete
+  anywhere.chip: revoke credentials
+  anywhere.scopeDetail: Covers deleting any token, SSH key or session.
   mutation apiTokenDelete
   mutation clearanceTokenRevoke
   mutation loginSessionCancel
@@ -2016,11 +2621,15 @@ railway credential.revoke
   mutation workspaceApiTokenDelete
 
 railway data.read
-  says: read any log, trace or output of
+  says: read any log, trace, metric, usage or output of
+  chip: read data (joins:" of")
+  scopeDetail: Covers reading any log, trace, metric, usage or output.
   mutation cloudAgentTaskRecover
 
 railway database.write
   says: change any managed database or cluster of
+  chip: manage database (joins:" of")
+  scopeDetail: Covers changing any managed database or cluster.
   mutation cancelPitrHaWorkflow
   mutation clearPitrHaWorkflowProgress
   mutation disablePitrForHaCluster
@@ -2030,31 +2639,44 @@ railway database.write
   mutation templateRevert
 
 railway deployment.control
-  says: restart, stop, cancel or remove any deployment, or run any cron, of
+  says: restart, stop, sleep, cancel or remove any deployment, or run any cron, of
+  chip: control deployments (joins:" of")
+  scopeDetail: Covers restarting, stopping, sleeping, canceling or removing any deployment, or running any cron.
   mutation deploymentCancel
   mutation deploymentInstanceExecutionCreate
   mutation deploymentRemove
   mutation deploymentRestart
+  mutation deploymentSleep
   mutation deploymentStop
 
 railway dns.record_delete
   says: delete
   says: delete any DNS record
+  chip: delete
+  anywhere.chip: delete DNS
+  anywhere.scopeDetail: Covers deleting any DNS record.
   mutation railwayDomainDnsRecordDelete
 
 railway dns.record_write
   says: create or change
   says: create or change any DNS record
+  chip: create or change
+  anywhere.chip: write DNS
+  anywhere.scopeDetail: Covers creating or changing any DNS record.
   mutation railwayDomainDnsRecordCreate
   mutation railwayDomainDnsRecordUpdate
 
 railway dns.settings_write
   says: change any nameserver or renewal of
+  chip: change DNS settings (joins:" of")
+  scopeDetail: Covers changing any nameserver or renewal.
   mutation railwayDomainNameserversSet
   mutation railwayDomainUpdate
 
 railway domain.write
   says: delete any domain or TCP proxy, or reissue any certificate, of
+  chip: manage domains (joins:" of")
+  scopeDetail: Covers deleting any domain or TCP proxy, or reissuing any certificate.
   mutation customDomainDelete
   mutation customDomainIssueCertificate
   mutation serviceDomainDelete
@@ -2062,6 +2684,8 @@ railway domain.write
 
 railway edge.cache_write
   says: change or purge any CDN cache of
+  chip: manage cache (joins:" of")
+  scopeDetail: Covers changing or purging any CDN cache.
   mutation disableServiceCdn
   mutation enableServiceCdn
   mutation purgeServiceCache
@@ -2069,6 +2693,8 @@ railway edge.cache_write
 
 railway edge.security_write
   says: change any edge rule or authentication of
+  chip: manage edge (joins:" of")
+  scopeDetail: Covers changing any edge rule or authentication.
   mutation environmentClearanceDefaultUpdate
   mutation projectClearanceDefaultUpdate
   mutation serviceInstanceClearanceUpdate
@@ -2077,6 +2703,8 @@ railway edge.security_write
 
 railway email.routing_write
   says: change or remove any email forwarding of
+  chip: manage email (joins:" of")
+  scopeDetail: Covers changing or removing any email forwarding.
   mutation railwayDomainEmailForwardingRemoveAll
   mutation railwayDomainEmailForwardingRuleCreate
   mutation railwayDomainEmailForwardingRuleDelete
@@ -2086,11 +2714,18 @@ railway email.routing_write
 railway environment.delete
   says: delete
   says: delete any environment with no volume and no bucket
+  chip: delete
+  anywhere.chip: delete environments
+  anywhere.scopeDetail: Covers deleting any environment with no volume and no bucket.
   mutation environmentDelete
 
 railway environment.write
   says: create, copy, rename or change
   says: create, copy, rename or change any environment
+  chip: manage
+  scopeDetail: Covers creating, copying, renaming or changing the environment.
+  anywhere.chip: manage environments
+  anywhere.scopeDetail: Covers creating, copying, renaming or changing any environment.
   mutation canvasViewMerge
   mutation environmentApplyChangeSet
   mutation environmentCreate
@@ -2103,16 +2738,23 @@ railway environment.write
   mutation environmentStageChanges
 
 railway network.expose
-  says: open any port to the internet on
-  says: open any port of any service or sandbox to the internet
+  says: open any port or public URL to the internet on
+  says: open any port or public URL of any service or sandbox to the internet
+  chip: expose network (joins:" on")
+  scopeDetail: Covers opening any port or public URL to the internet.
+  anywhere.chip: expose network
+  anywhere.scopeDetail: Covers opening any port or public URL of any service or sandbox to the internet.
   mutation customDomainCreate
   mutation customDomainUpdate
+  mutation databaseReadOnlyPublicUrlAdd
   mutation serviceDomainCreate
   mutation serviceDomainUpdate
   mutation tcpProxyCreate
 
 railway network.write
   says: change any private networking or static outbound IP of
+  chip: manage network (joins:" of")
+  scopeDetail: Covers changing any private networking or static outbound IP.
   mutation egressGatewayAssociationCreate
   mutation egressGatewayAssociationsClear
   mutation egressGatewayRollbackFromHA
@@ -2121,6 +2763,8 @@ railway network.write
 
 railway notification.write
   says: create, change, delete or test any notification rule of
+  chip: manage alerts (joins:" of")
+  scopeDetail: Covers creating, changing, deleting or testing any notification rule.
   mutation notificationRuleCreate
   mutation notificationRuleDelete
   mutation notificationRuleUpdate
@@ -2128,6 +2772,8 @@ railway notification.write
 
 railway observability.write
   says: create, change or remove any dashboard or monitor of
+  chip: manage monitoring (joins:" of")
+  scopeDetail: Covers creating, changing or removing any dashboard or monitor.
   mutation observabilityDashboardCreate
   mutation observabilityDashboardMonitorCreate
   mutation observabilityDashboardMonitorRemove
@@ -2138,6 +2784,11 @@ railway observability.write
 railway project.write
   says: create or change any setting of
   says: create or claim any project, or change any project setting,
+  chip: manage
+  scopeDetail: Covers creating or changing any setting of the project.
+  anywhere.chip: manage projects
+  anywhere.scopeDetail: Covers creating or claiming any project, or changing any project setting.
+  mutation cloudAgentScratchpadPromote
   mutation projectClaim
   mutation projectCreate
   mutation projectFeatureFlagAdd
@@ -2149,26 +2800,39 @@ railway project.write
 railway sandbox.exec
   says: run any command in
   says: run any command in any sandbox
+  chip: run commands (joins:" in")
+  scopeDetail: Covers running any command in the sandbox.
+  anywhere.chip: run commands
+  anywhere.scopeDetail: Covers running any command in any sandbox.
   mutation sandboxExec
 
 railway sandbox.write
   says: copy, change, checkpoint or destroy
-  says: create, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
+  says: create, copy, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
+  chip: manage
+  scopeDetail: Covers copying, changing, checkpointing or destroying the sandbox.
+  anywhere.chip: manage sandboxes
+  anywhere.scopeDetail: Covers creating, copying, changing, checkpointing or destroying any sandbox, checkpoint or sandbox template.
   mutation sandboxCheckpointCreate
   mutation sandboxCheckpointDelete
   mutation sandboxCheckpointRename
   mutation sandboxCreate
   mutation sandboxDestroy
+  mutation sandboxFork
   mutation sandboxHeartbeat
   mutation sandboxTemplateBuild
 
 railway secret.read
   says: read any variable or secret of
+  chip: read secrets (joins:" of")
+  scopeDetail: Covers reading any variable or secret.
   mutation environmentPreviewChangeSet
 
 railway service.create
   says: create any service in
   says: create any service
+  chip: create any service (joins:" in")
+  anywhere.chip: create any service
   mutation dockerComposeImport
   mutation githubRepoDeploy
   mutation serviceCreate
@@ -2179,11 +2843,18 @@ railway service.create
 railway service.delete
   says: delete
   says: delete any service with no volume
+  chip: delete
+  anywhere.chip: delete services
+  anywhere.scopeDetail: Covers deleting any service with no volume.
   mutation serviceDelete
 
 railway service.deploy
   says: deploy, redeploy, roll back or change the kind of anything on
   says: deploy, redeploy, roll back or change the kind of any service
+  chip: deploy
+  scopeDetail: Covers deploying, redeploying, rolling back or changing the kind of anything on the service.
+  anywhere.chip: deploy services
+  anywhere.scopeDetail: Covers deploying, redeploying, rolling back or changing the kind of any service.
   mutation deploymentApprove
   mutation deploymentRedeploy
   mutation deploymentRollback
@@ -2198,6 +2869,10 @@ railway service.deploy
 railway service.settings_write
   says: change any setting of, or disconnect the code source of,
   says: change any service setting, or disconnect any service's code source,
+  chip: change settings (joins:" of")
+  scopeDetail: Covers changing any setting or disconnecting the code source.
+  anywhere.chip: change settings
+  anywhere.scopeDetail: Covers changing any service setting, or disconnecting any service's code source.
   mutation deploymentTriggerDelete
   mutation serviceDisconnect
   mutation serviceFeatureFlagAdd
@@ -2214,6 +2889,10 @@ railway service.settings_write
 railway service.source_write
   says: change any code source or command of
   says: change any service's code source or commands
+  chip: change source (joins:" of")
+  scopeDetail: Covers changing any code source or command.
+  anywhere.chip: change code sources
+  anywhere.scopeDetail: Covers changing any service's code source or commands.
   mutation baseEnvironmentOverride
   mutation deploymentTriggerCreate
   mutation deploymentTriggerUpdate
@@ -2224,10 +2903,16 @@ railway service.source_write
 railway shell.service
   says: open any shell on
   says: open any shell on any service
+  chip: open shell (joins:" on")
+  scopeDetail: Covers opening any shell on the service.
+  anywhere.chip: open shells
+  anywhere.scopeDetail: Covers opening any shell on any service.
   mutation generateShellToken
 
 railway signal.write
   says: create, change or delete any runtime flag of
+  chip: manage flags (joins:" of")
+  scopeDetail: Covers creating, changing or deleting any runtime flag.
   mutation signalCreate
   mutation signalDefaultSet
   mutation signalDelete
@@ -2238,6 +2923,8 @@ railway signal.write
 
 railway telemetry.send
   says: send any CLI usage event for
+  chip: send telemetry (joins:" for")
+  scopeDetail: Covers sending any CLI usage event.
   mutation cliAuthEventTrack
   mutation cliEventTrack
   mutation setupAgentEventTrack
@@ -2245,6 +2932,10 @@ railway telemetry.send
 railway template.write
   says: change, clone, unpublish or delete
   says: generate, change, clone, unpublish or delete any template
+  chip: manage
+  scopeDetail: Covers changing, cloning, unpublishing or deleting the template.
+  anywhere.chip: manage templates
+  anywhere.scopeDetail: Covers generating, changing, cloning, unpublishing or deleting any template.
   mutation templateClone
   mutation templateDelete
   mutation templateGenerate
@@ -2253,6 +2944,8 @@ railway template.write
 
 railway variable.write
   says: set or delete any variable of
+  chip: manage variables (joins:" of")
+  scopeDetail: Covers setting or deleting any variable.
   mutation sharedVariableConfigure
   mutation variableCollectionUpsert
   mutation variableDelete
@@ -2260,11 +2953,17 @@ railway variable.write
 
 railway volume.restore
   says: restore any volume backup or point in time of
+  chip: restore volume (joins:" of")
+  scopeDetail: Covers restoring any volume backup or point in time.
   mutation volumeInstanceBackupRestore
   mutation volumeInstancePITRRestore
 
 railway volume.write
   says: create, attach, detach, resize, change or back up any volume, or change any backup schedule, of
+  chip: manage volumes (joins:" of")
+  scopeDetail: Covers creating, attaching, detaching, resizing, changing or backing up any volume, or changing any backup schedule.
+  mutation cloudAgentTempVolumePromote
+  mutation sandboxTempVolumePromote
   mutation volumeCreate
   mutation volumeInstanceBackupCreate
   mutation volumeInstanceBackupLock
@@ -2275,4 +2974,8 @@ railway volume.write
 railway workspace.write
   says: change any setting of
   says: change any workspace setting
+  chip: change settings (joins:" of")
+  scopeDetail: Covers changing any setting of the workspace.
+  anywhere.chip: change workspace
+  anywhere.scopeDetail: Covers changing any workspace setting.
   mutation workspaceUpdate

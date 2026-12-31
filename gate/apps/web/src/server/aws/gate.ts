@@ -55,7 +55,7 @@ export const awsModule: GateModule<AwsGateTypes> = {
   policyDenied: (decision) => Effect.succeed(awsPolicyDenyMessage(decision)),
   describe: awsActionText,
   denyAnswer,
-  chooseCredential: (call, _classified, policy) => awsCredentialChoice(policy, call.credential_ids),
+  chooseCredential: (call, _classified, policy) => awsCredentialChoice(policy, call.credential_ids, call.credential_stamps),
   coveringGrants: coveringAwsGrants,
   gatherIntent: gatherAwsIntent,
   buildIntent: buildAwsIntent,
@@ -98,6 +98,7 @@ export const awsGate: ServedGate<AwsGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: awsModule.holdMillis,
         summary: awsIntentSummary(record.intent),
         view: awsPresenter.approval(record.intent),
       })

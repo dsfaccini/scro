@@ -37,7 +37,18 @@ func TestValidate(t *testing.T) {
 		{"relative path", Rule{"a.example", []string{"GET"}, "repos"}, false},
 		{"empty path", Rule{"a.example", []string{"GET"}, ""}, false},
 		{"double star middle", Rule{"a.example", []string{"GET"}, "/a/**/b"}, false},
-		{"partial star", Rule{"a.example", []string{"GET"}, "/a/b*"}, false},
+		{"prefix star", Rule{"a.example", []string{"GET"}, "/a/b*"}, true},
+		{"suffix star", Rule{"a.example", []string{"GET"}, "/a/*b/c"}, true},
+		{"inner star", Rule{"a.example", []string{"GET"}, "/a/b*c"}, true},
+		{"several stars", Rule{"a.example", []string{"GET"}, "/a/*b*c*/**"}, true},
+		{"double star after text", Rule{"a.example", []string{"GET"}, "/a**"}, false},
+		{"double star before text", Rule{"a.example", []string{"GET"}, "/**b"}, false},
+		{"double star inside text", Rule{"a.example", []string{"GET"}, "/a**b"}, false},
+		{"star and double star", Rule{"a.example", []string{"GET"}, "/a*b**"}, false},
+		{"glob with encoded slash", Rule{"a.example", []string{"GET"}, "/a*%2fb"}, false},
+		{"glob with backslash", Rule{"a.example", []string{"GET"}, `/a*\b`}, false},
+		{"glob with null", Rule{"a.example", []string{"GET"}, "/a*\x00"}, false},
+		{"glob beside dotdot", Rule{"a.example", []string{"GET"}, "/a*/../b"}, false},
 		{"triple star", Rule{"a.example", []string{"GET"}, "/a/***"}, false},
 		{"duplicate slash", Rule{"a.example", []string{"GET"}, "/a//b"}, false},
 		{"trailing slash", Rule{"a.example", []string{"GET"}, "/a/"}, false},
@@ -285,6 +296,57 @@ func TestEncodedSlash(t *testing.T) {
 	segs, err := pathSegments("/model/"+arn+"/converse", true)
 	if err != nil || len(segs) != 3 || segs[1] != "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123" {
 		t.Fatalf("segments %q, %v", segs, err)
+	}
+}
+
+// TestEncodedURLSegment verifies that EncodedURLSegment (alongside EncodedSlash)
+// permits percent-encoded http:// and https:// URL path segments (such as
+// Google Search Console {siteUrl} and {feedpath}) while continuing to refuse
+// dot segments, double slashes after the scheme, and non-URL empty segments.
+func TestEncodedURLSegment(t *testing.T) {
+	const host = "searchconsole.googleapis.com"
+	allow := []Rule{
+		r(host, "GET", "/webmasters/v3/sites/**"),
+		r(host, "POST", "/webmasters/v3/sites/*/searchAnalytics/query"),
+	}
+	ask := []Rule{
+		r(host, "PUT,DELETE", "/webmasters/v3/sites/*"),
+		r(host, "PUT,DELETE", "/webmasters/v3/sites/*/sitemaps/*"),
+	}
+	site := "https%3A%2F%2Fexample.com%2F"
+	sitemap := "https%3A%2F%2Fexample.com%2Fsitemap.xml"
+	for _, tt := range []struct {
+		method  string
+		path    string
+		allowed bool
+		askRule bool
+	}{
+		{"GET", "/webmasters/v3/sites/" + site + "/sitemaps", true, false},
+		{"POST", "/webmasters/v3/sites/" + site + "/searchAnalytics/query", true, false},
+		{"POST", "/webmasters/v3/sites/http%3A%2F%2Fexample.com%2Fsub%2F/searchAnalytics/query", true, false},
+		{"POST", "/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query", true, false},
+		{"PUT", "/webmasters/v3/sites/" + site, true, true},
+		{"DELETE", "/webmasters/v3/sites/" + site, true, true},
+		{"PUT", "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, true, true},
+		{"DELETE", "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, true, true},
+		// Traversal, double slashes after scheme, double trailing slash, and non-http URLs stay refused.
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F..%2Fadmin/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F.%2Fadmin/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F%2Ffoo/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/ftp%3A%2F%2Fexample.com%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/%2Fexample.com/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/example.com%2F/sitemaps", false, false},
+	} {
+		d := MatchWithAsk(Request{Method: tt.method, Host: host, Path: tt.path, EncodedSlash: true, EncodedURLSegment: true}, allow, ask, nil)
+		if d.Allowed != tt.allowed || d.AskRule != tt.askRule {
+			t.Errorf("%s %s = (allowed=%v, ask=%v, reason=%q), want (allowed=%v, ask=%v)", tt.method, tt.path, d.Allowed, d.AskRule, d.Reason, tt.allowed, tt.askRule)
+		}
+	}
+	// Without EncodedURLSegment, EncodedSlash alone still refuses https%3A%2F%2Fexample.com%2F.
+	if d := Match(Request{Method: "POST", Host: host, Path: "/webmasters/v3/sites/" + site + "/searchAnalytics/query", EncodedSlash: true}, allow, nil); d.Allowed {
+		t.Fatalf("EncodedSlash without EncodedURLSegment should refuse encoded URL segment: %+v", d)
 	}
 }
 

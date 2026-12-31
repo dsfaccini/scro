@@ -79,9 +79,12 @@ scro setup skill
 ```
 
 It writes the skill for Claude Code and for the harnesses that read
-`~/.agents/skills`, such as Codex, and prints each file it wrote. Run it again
-after each upgrade of the CLI. `scro skill` prints the same skill, for an
-agent whose harness loads none. Other harnesses and the MCP server:
+`~/.agents/skills`, such as Codex, and prints each `SKILL.md` it wrote.
+After an upgrade of the CLI past v0.13.3, `scro run` updates the copies nobody
+edited.
+`scro skill` prints the same skill, for an
+agent whose harness loads none, and names the references `scro skill REFERENCE`
+prints. Other harnesses and the MCP server:
 [Install the agent skill](deploy/vm.md#install-the-agent-skill).
 
 ## 4. Enroll the machine (default: token forwarder)
@@ -169,11 +172,27 @@ On a tailnet host reaching only `:8080`, pass `--proxy HOST:PORT --ca-sha256 SHA
 (from **Proxy CA**) instead of `--vault`. Add `--agent ID` to pick a machine
 name or `--replace TOKEN_ID` to replace a token in one tap. Setup checks that
 `NAME` is not root, has no passwordless `sudo`, and is not in a root-equivalent
-group (`docker`, `lxd`, `incus`, `libvirt`, `disk`; warns on passworded `sudo`),
-generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
+group (`docker`, `lxd`, `incus`, `libvirt`, `disk`), generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
 8-digit code (plus `#machine-offer=<id>` URL and QR code with `--vault`), and
 after one passkey tap installs `_scro`/`scro` and writes `NAME`'s env file with
 `http://AGENT:scrofw_…@localhost:PORT`.
+
+Setup warns, and goes on, when the token forwarder protects little for `NAME`:
+`NAME` is the person's own login, or an administrator (`sudo` with a password,
+or group `admin`, `sudo` or `wheel`). For an administrator, one prompt the
+person approves, with a password or Touch ID, lets an agent read the token
+store. In the person's own login, an agent shares the login session and can act
+as the person there. To protect the token, run the agents as an OS user of their own, with no `sudo` and in none of
+these groups, and set up the forwarder for that user:
+
+```sh
+sudo sysadminctl -addUser agents -password -           # macOS
+sudo useradd --create-home --shell /bin/bash agents    # Linux
+sudo scro setup forwarder --enroll --user agents --vault https://vault.example.com
+```
+
+When the env file held a direct machine token before, setup says to revoke it
+only while it is still active. When it cannot check, it says how to tell.
 
 With an existing setup line, run `sudo scro setup forwarder --user NAME` and
 paste it at the hidden prompt (or `--stdin`). Use `--new-secret` to rotate a
@@ -207,8 +226,8 @@ the token of another machine name, so neither replaces the other. With
 file, for `~/.config/scro/env` only. Without a terminal (such as an installer),
 pipe the setup line to stdin (`scro setup env --connect --stdin`).
 
-Without the CLI, the page's **Show the setup line**, **Without the scro CLI**,
-has the setup command: one shell command that writes the same, the CA in it.
+Without the CLI, the page's **Other ways to set it up**, **Without the scro
+CLI**, has the setup command: one shell command that writes the same, the CA in it.
 Check that the CA in it is the one the proxy listener presents. [The proxy
 reference](../../proxy/README.md#run-it) shows the whole command, and [vm.md,
 step 6](deploy/vm.md#6-connect-a-machine) explains each line.
@@ -261,7 +280,7 @@ remote and a remote MCP server that reaches a gated service without a
 placeholder. `scro doctor` lists each bypass it finds in
 the environment, shell rc files, `.env` files, CLI credential files
 (`~/.aws`, `gh`, `~/.terraform.d`, `~/.terraformrc` and others), the MCP
-configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue, Goose, Antigravity and Pax (remote MCP servers and real tokens), MCP OAuth token stores (`.credentials.json`, `mcp-oauth-tokens-v2.json`, encrypted Pax `credentials-mcp-*.enc`, and macOS Keychain attributes),
+configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue, Goose, Antigravity and Pax (remote MCP servers and real tokens), the MCP logins that harnesses store (below),
 git's config files and the current repo's `.gitmodules` — where each is
 and what to do, never a value. It exits 2 when it finds one. It prints what
 it cannot tell is a bypass, such as a remote MCP server for a service scro
@@ -274,6 +293,22 @@ removal when a certificate's fingerprint matches `~/.config/scro/ca.pem`.
 On Linux, doctor checks the trust bundles before suggesting removal from a
 trust store. On macOS, it reads only Keychain item attributes. Verify reported
 password items in Keychain Access and look there for older session labels.
+
+A harness keeps its login to a remote MCP server after you delete the server
+from its config. `scro doctor` reads the stored logins of Claude Code and Codex
+(`.credentials.json`), opencode (`mcp-auth.json` and `opencode.db`), and Gemini
+CLI and Antigravity (`mcp-oauth-tokens-v2.json`), and names each by its server's
+host. It reads no other harness's stored logins. A login for a service scro
+gates, or one whose server host doctor cannot identify, is a bypass, and doctor
+says how to log out. The logout commands of
+Claude Code, Codex and opencode take only a server in the config: if you deleted
+it, first add it back with the same name and URL, then log out and delete it
+again. A login for any other remote server is a doctor note; a loopback server
+is no finding. Doctor
+cannot read Pax's encrypted logins (`credentials-mcp-*.enc`) or the ones Claude
+Code and Codex keep in the macOS Keychain. It notes that they may exist: check
+them with `/mcp` in Claude Code, `codex mcp list` in a shell, and
+`/mcp auth logout` in Pax.
 
 Check the credential helper's own store, local gateways, claude.ai connectors
 and other harnesses' MCP configs separately. Once the agents can reach the
@@ -405,11 +440,12 @@ turns that off, and curl then fails with exit 60: unset it.
 
 ## Managed CLI shims
 
-To run ordinary `gh`, `aws`, `gcloud`, `wrangler`, `hcloud` or `e2b` commands
+To run ordinary `gh`, `aws`, `gcloud`, `wrangler`, `hcloud`, `railway`, `fly`/`flyctl` or `e2b` commands
 through `scro run` without sourcing `~/.config/scro/env`, run `scro setup gh`,
 `scro setup aws`, `scro setup gcloud`, `scro setup cloudflare` (`wrangler`;
 `cf` shim withheld—run verified `cf` via `scro run -- /path/to/cloudflare-cf`),
-`scro setup hcloud` or `scro setup e2b`. Interactive runs ask first;
+`scro setup hcloud`, `scro setup railway`, `scro setup fly` (paired `fly` and
+`flyctl` shims) or `scro setup e2b`. Interactive runs ask first;
 noninteractive runs need `--shim` or `--no-shim` (bare noninteractive
 `aws`/`gcloud` update only provider files, refusing `--dir` without
 `--shim`/`--no-shim`; `--remove` leaves provider files untouched and works
@@ -417,12 +453,36 @@ without a `gcp` credential). Shims install in `~/.local/bin` (or `--dir DIR`),
 resolve the real CLI without re-selecting themselves, and forward args, stdio,
 cwd and exit status. Setup never edits shell rc files: put the shim dir before
 the real CLI on `PATH`. Install and `--remove` preserve wrappers, unrelated
-executables, symlinks and user edits. Shimmed `gh`/`gcloud`/`wrangler` calls
-run through `scro run`: use `scro doctor`'s resolved-path command for saved
-`gh` logins, and its manual guidance for saved `gcloud` accounts (`auth revoke
---all` revokes every CLI user account on Google's servers and locally, keeping
-vaulted ADC intact) and `cf`/`wrangler` OAuth files (copyable commands
-withheld). See [E2B](#e2b) for Bun checks.
+executables, symlinks and user edits.
+
+Provider caveats:
+
+- **Fly.io (`fly` and `flyctl`):** `scro setup fly` installs both `fly` and
+  `flyctl` shims. The `fly` shim prefers a non-shim `flyctl` on `PATH` and
+  falls back to `fly` (so `fly` works even when only `flyctl` is installed and
+  avoids executing a colliding non-Fly.io `fly`, such as Concourse CI `fly`,
+  when `flyctl` is present); `flyctl` resolves only `flyctl`. If another `fly`
+  or `flyctl` already lives in `~/.local/bin` (or `--dir`), setup leaves it
+  untouched and refuses to install—use another `--dir` or run
+  `scro run -- /path/to/flyctl`. `scro doctor` checks
+  `FLY_CONFIG_DIR/config.yml` (default `~/.fly/config.yml`) directly on disk
+  even with the shims installed. Because shimmed `fly`/`flyctl` calls run
+  through `scro run` (setting placeholder `FLY_ACCESS_TOKEN`/`FLY_API_TOKEN`
+  and routing through the gate, which denies `logOut`), run the real `flyctl`
+  binary directly outside scro (with proxy and `FLY_*` token variables unset)
+  to revoke a saved login with `fly auth logout` or to mint a token with
+  `fly tokens create org`.
+- **Railway (`railway`):** the shim does not route `railway ssh` (system `ssh`
+  to `ssh.railway.com`) or remote `railway mcp` (`mcp.railway.com`) through
+  scro. `scro doctor` checks `~/.railway/config.json` (which `railway logout`
+  clears locally without a network call), `~/.ssh/config` Railway hosts and
+  Railway MCP entries directly on disk even with the shim installed.
+- **GitHub, Google Cloud and Cloudflare:** shimmed `gh`/`gcloud`/`wrangler`
+  calls run through `scro run`: use `scro doctor`'s resolved-path command for
+  saved `gh` logins, and its manual guidance for saved `gcloud` accounts
+  (`auth revoke --all` revokes every CLI user account on Google's servers and
+  locally, keeping vaulted ADC intact) and `cf`/`wrangler` OAuth files
+  (copyable commands withheld). See [E2B](#e2b) for Bun checks.
 
 ## E2B
 

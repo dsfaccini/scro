@@ -165,7 +165,7 @@ Service onboarding is done on a machine when all of these hold for each agent OS
 - **During:** the agent on a machine runs `scro doctor`, the logouts,
   `scro import --code` with the person's code, `scro request-key`,
   `scro setup env`, `scro setup aws` and the checks
-  (`gate/skills/scro/SKILL.md`, "Help the person set up scro"). It names
+  (`gate/skills/scro/references/setup.md`). It names
   where each real token is, never its value. It never runs `scro add-key`
   (C283) and never asks for a key in chat (C222).
 - **After:** it uses only placeholders. A real token it finds it reports and
@@ -303,8 +303,8 @@ and secret at hidden prompts: 1 tap (C221).
   several match or the token holds another key under distinct names, the
   access key ID must name the placeholder of a credential that matches the
   request. Ask for a second key with distinct `--env` names and map
-  them to the AWS environment variables inside `scro run` ("Work on AWS"
-  in `gate/skills/scro/SKILL.md").
+  them to the AWS environment variables inside `scro run`
+  (`gate/skills/scro/references/aws.md`).
 - Prefer one region. With several, the setup lines drop `AWS_REGION`
   (`aws-proxy.md` §7).
 
@@ -317,7 +317,10 @@ and secret at hidden prompts: 1 tap (C221).
    Edit the AWS policy. Add `{"credential": "aws-…", "account": "…"}` under
    `credentials`, as JSON, and sign: 1 tap
    (`gate/apps/web/src/components/AwsPolicyPanel.tsx`). `/onboarding` serves
-   GitHub only.
+   GitHub only. An agent on a machine that holds the credential can propose
+   the entry instead, with a `MapCredential` edit
+   (`scro policy propose --gate aws`); the person reviews what it changes and
+   signs (C-aws-initial-map-proposal).
 3. **Map before the first ask.** An unmapped credential's asks are denied
    with nothing to tap: "the policy maps aws-… to no account, so no approval
    can let it through" (`awsUnapprovable`, `gate/packages/core/src/aws/intent.ts`,
@@ -357,7 +360,7 @@ and only its deny rules guard it (C99, C316, C317, C315).
 | Mac | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_EMAIL` in `~/.zshrc`: the global API key | yes, by name | refused (C105) |
 | Mac | `~/.cloudflared/cert.pem` from `cloudflared tunnel login`, which holds an API token | yes (C318) | no |
 | buildbox | a wide `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in `~/app/.env` | only when run in `~/app` | the token; the account id stays a local setting |
-| buildbox | R2 S3 keys in `.env` or an `[r2]` profile in `~/.aws` | yes, with the fix "scro import moves it", which no preset does: G10 | the `[r2]` profile as an `aws` key pair (inference) |
+| buildbox | R2 S3 keys in `.env` or an `[r2]` profile in `~/.aws` | yes, with the fix "scro import moves it", which the import does not map: G10 | the `[r2]` profile as an `aws` key pair (inference) |
 | GitHub Actions | `CLOUDFLARE_API_TOKEN` as a repo secret | no; the workflow scan lists a job that reads it unguarded | no |
 
 Wrangler sends the global key and email before `CLOUDFLARE_API_TOKEN`.
@@ -373,7 +376,7 @@ token prefixes `cfk_`, `cfut_`, `cfat_` and `cfoat_`
 | a `cf` or Wrangler login | Replace: scro stores a token in its place |
 | a real `CLOUDFLARE_API_TOKEN` | Replace with a narrow token from `scro cloudflare token-url --permission …` (C312) |
 | the global key | Remove it, then Change it on Cloudflare, which offers no delete ([keys](https://developers.cloudflare.com/fundamentals/api/get-started/keys/)) |
-| R2 keys | not through scro yet (CF§6) |
+| R2 keys | uploads alone, with the preset `cloudflare-r2` (CF§7.8) |
 
 A new narrow token's IP filter, set to the scro VM's egress addresses, is the
 one bound that holds when a copy leaks (CF§2). `api.cloudflare.com` answers
@@ -426,29 +429,47 @@ Nothing else moves: an OAuth login, the global key, R2 S3 keys,
 
 ### 6.7 Let agents do what this token allows
 
-Built (P9; C365, C369 to C372). Maya stores the token `buildbox` asked
-for with `scro add-key cloudflare --for buildbox`. It serves one Worker,
+Built (P9; C365, C369 to C372, C-cloudflare-store-choice-policy-state). Maya stores the token `buildbox` asked
+for with `scro key add cloudflare --for buildbox`. It serves one Worker,
 and Maya wants no asks for it.
 
 1. **The store screen, on the vault page.** Every route of §6.3 stores a
-   Cloudflare key there: the screen of a credential offer (`scro add-key`)
+   Cloudflare key there: the screen of a credential offer (`scro key add`)
    and of a credential request (a key pasted on it), and the credential
    form, which the `.env` import and the intake send a Cloudflare token to
-   (C357). Each shows "What agents may do": **Ask me before changes**,
-   picked, or **Let agents do what this token allows**
-   (`storeChoiceField`, `proxy/internal/admin/assets/app.js`). Neither
-   enters `credential.add`: the store tap signs the key alone. Maya picks
-   the second and taps once to store.
+   (C357). Before the store tap, the pre-store key check (`POST /v1/check-key`)
+   reads the token's Cloudflare account and asks the gate whether its active
+   Cloudflare policy already allows every store-choice action on that account
+   (`GET /v1/internal/cloudflare/store-choice`) (C-cloudflare-store-choice-policy-state).
+   - When the account asks before changes (or the policy state is unavailable,
+     such as for a multi-account token), "What agents may do" shows the
+     current state when known ("This account asks before changes.") and offers
+     **Ask me before changes**, picked, or **Let agents do what this token
+     allows** (`storeChoiceField`, `proxy/internal/admin/assets/app.js`). The
+     allow choice states its full scope directly on the choice — every
+     Cloudflare action on that account for every machine holding a key there,
+     while locked actions, deleting an Access app, billing, and user profile
+     writes stay denied — and links to the Cloudflare policy editor
+     (`/policy?gate=cloudflare`) for machine-scoped or read-only rules.
+     Neither choice enters `credential.add`: the store tap signs the key alone.
+   - When the active policy already allows every store-choice action on the
+     token's account, "What agents may do" states that directly ("This account
+     already lets agents act without asking (policy vN).", omitting
+     `(policy vN)` when no version number is present) with the same scope
+     and policy editor link, omits the radio choice, and skips the post-store
+     asks warning and sign button.
 2. **The hand-over to the gate app.** The vault page cannot sign a policy
    version: the gate process stores drafts only for a session on the UI
    origin, and every tap of a gate ceremony starts from a hand-off (C3).
-   So once the key is stored, the store screen says default asks stay in force
-   until the policy is signed and links "Next: sign policy to allow" to
-   `/onboarding/cloudflare/<credential id>` on
+   When the person picks **Let agents do what this token allows** on an
+   account that still asks, once the key is stored, the store screen says
+   default asks stay in force until the policy is signed and links "Next:
+   sign policy to allow" to `/onboarding/cloudflare/<credential id>` on
    `SCRO_PROXY_UI_ORIGIN` (`storeChoicePath`, `dotenv.js`), the way a
-   hand-off goes back to its return path. Without a UI origin the choice
-   is not shown. Without a session there, `/login` signs Maya in and comes
-   back (C234).
+   hand-off goes back to its return path. When the active policy already
+   allows actions on that account, no sign button or asks warning is shown.
+   Without a UI origin the choice is not shown. Without a session there,
+   `/login` signs Maya in and comes back (C234).
 3. **The account, from the token itself.** scro never sees Cloudflare's
    token page, where Maya picked the account. The gate app's page reads
    `GET /client/v4/accounts` with the new key through the read-through
@@ -482,10 +503,10 @@ and Maya wants no asks for it.
    - locked actions, as in every policy;
    - the `deny` rows, `access.app_delete`, `billing.write` and
      `user.write`, which the choice leaves out (C371);
-   - a GraphQL analytics query, whose account the gate cannot read, and a
-     call on a user route or another account, which no rule of the account
-     matches (doubt, CF§8.4): these keep their defaults, so the store
-     screen's and the page's hints say "still asks" (C372).
+   - a GraphQL analytics query without a single readable target, and a call
+     on a user route or another account, which no rule of the account matches
+     (doubt, CF§8.4): these keep their defaults, so the store screen's and
+     the page's hints say "still asks" (C372, C-cloudflare-graphql-targets).
 6. **Later.** History, a block of the machine and a tightening work as for any
    version: Maya edits the Cloudflare policy, and the key stays as stored.
    The rules name the account, not the key, so they reach every Cloudflare
@@ -528,8 +549,8 @@ gate shipped. All three are fixed:
   both paths (`proxy/e2e/browser/browser.mjs`).
 - **A gated key beside it works.** On `api.cloudflare.com` the request's
   placeholder picks the one candidate among gated and ungated credentials
-  (C348, `pickPlaceholder`, `proxy/internal/proxy`;
-  `TestCloudflareGatedBesideUngated`).
+  (`byPlaceholder`, `proxy/internal/proxy`;
+  `TestCloudflareGatedBesideUngated`) (C348).
 
 A gate that brings its own custody cannot keep an old key working: AWS's
 `sigv4`, Google's OAuth root. Its hosts take only credentials of its kind
@@ -549,7 +570,7 @@ attaching. Its release notes name such credentials.
 | G7 | `scro request-key github --owner`, not refused while the token uses another owner's credential | `keyrequests.go` |
 | G8 | Doctor misses `AWS_BEARER_TOKEN_BEDROCK` in its environment | `fromEnvironment`, `intake/sources/aws.ts` |
 | G9 | Doctor says `scro import` moves a `.env` `ASIA` pair, which `pairAws` refuses | `fromImportSources` |
-| G10 | Doctor says `scro import` moves R2 keys, which no preset takes | `fromImportSources` |
+| G10 | Doctor says `scro import` moves R2 keys, which the import does not map; `scro key add cloudflare-r2` takes them | `fromImportSources` |
 | G11 | Doctor lacks Cloudflare's token prefixes | `prefixes`, `doctor.ts` |
 | G12 | No screen shows the scro VM's egress addresses for a token's IP filter | the `cloudflare` secret page hint (`how`, `app.js`) |
 | G13 | ~~The import sends only GitHub keys to the single-key flow, so a Cloudflare token fails the seal once the gate ships~~ Fixed (C357): a Cloudflare token goes to the Cloudflare flow | `SINGLE_ONLY` (`dotenv.js`), `PUT_MANY_GATES`, `importRefuses` (`app.js`) |
@@ -591,9 +612,10 @@ Proposals, each designed and not built:
   scope (C365). Cloudflare first, scoped to the token's account. Then
   nothing asks, locked actions stay denied, and History and a block of the machine
   keep working. Other gates get it once their designs name the scope.
-  **Built for Cloudflare** (§6.7, C369 to C372): one rule per action on the
-  account, never `*`; the `deny` rows stay denied; GraphQL analytics and
-  calls outside the account still ask, and the screens say so.
+  **Built for Cloudflare** (§6.7, C369 to C372, C-cloudflare-graphql-targets):
+  one rule per action on the account, never `*`; the `deny` rows stay denied;
+  GraphQL analytics queries without a single readable target and calls outside
+  the account still ask, and the screens say so.
 
 ## 9. Terms
 
@@ -632,8 +654,10 @@ Logged:
   picks one when it lists several.
 - C371: one `allow` rule per action on the account, never `*`; the `deny`
   rows stay denied.
-- C372: GraphQL analytics, user routes and other accounts still ask, the
-  screens say so, and the rules reach every key on the account.
+- C372: GraphQL analytics queries without a single readable target, user
+  routes and other accounts still ask, the screens say so, and the rules
+  reach every key on the account (partly superseded by
+  C-cloudflare-graphql-targets).
 - C452: gh's logout runs with `--no-revoke`; `scro import` uploads no gh
   token and lists gh's login as left behind (G1, G2).
 
@@ -662,7 +686,7 @@ Each deliberate:
 - No screens: §3's lines say what service onboarding says, not how it lays them out.
 - CI credentials are named, not designed: `docs/design/github-actions-setup.md`
   owns them.
-- GitHub Enterprise hosts, R2 S3 keys and AWS services outside the sigv4 host
+- GitHub Enterprise hosts, an import of R2 S3 keys and AWS services outside the sigv4 host
   table are named, not designed.
 - The counters of P6 join the counter list when their source is built:
   `credentials_skipping_gate` with C358, `store_choices` with P9; unmapped

@@ -165,7 +165,13 @@ export {
   WorkspacePolicyEdit,
   WorkspaceProposalChange,
   workspaceRuleText,
+  workspaceShadowedAddedRules,
+  workspaceShadowWarnings,
 } from "./proposal"
+export {
+  workspaceReachChips,
+  workspaceReachWords,
+} from "./reach-words"
 export {
   readWorkspaceLine,
   workspaceApisHost,
@@ -203,3 +209,8 @@ export {
   workspaceStopAskingDrafts,
   type WorkspaceStopAskingReach,
 } from "./stop-asking"
+export {
+  workspaceOtherRulePhrase,
+  workspaceOtherTitle,
+  workspaceTitle,
+} from "./title"

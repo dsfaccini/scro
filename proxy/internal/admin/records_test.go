@@ -367,7 +367,7 @@ func TestRelayNamesMatchTheContract(t *testing.T) {
 			names = append(names, strings.Trim(strings.TrimSpace(part), "`"))
 		}
 	}
-	if len(names) != 21 || !slices.Equal(names, admin.RelayNames) {
+	if len(names) != 23 || !slices.Equal(names, admin.RelayNames) {
 		t.Fatalf("vault-relay.md §1 names %v; admin.RelayNames %v", names, admin.RelayNames)
 	}
 }

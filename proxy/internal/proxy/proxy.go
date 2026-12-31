@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
@@ -37,11 +39,14 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
@@ -134,6 +139,8 @@ type Config struct {
 	Tokens      Tokens
 	Credentials Credentials
 	Vault       Vault
+	// Counters counts for telemetry; nil counts nothing.
+	Counters *counters.Set
 	// Blocks refuses a blocked machine's requests; nil blocks none.
 	Blocks Blocks
 	// Canaries records calibrated CONNECT anomaly alerts and diagnostics.
@@ -156,9 +163,25 @@ type Config struct {
 	GateProcess *config.GateProcess
 	// GateTimeout bounds an authorize call and an agent host call.
 	GateTimeout time.Duration
+	// BodyPreviewLimit is the proxy-wide default request-body preview cap in
+	// bytes; 0 keeps the built-in default.
+	BodyPreviewLimit int
+	// Gates holds per-gate settings such as BodyPreviewLimit overrides.
+	Gates map[string]config.Gate
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
+	// TunnelRatePerMin bounds sustained blind-tunnel CONNECT attempts per
+	// machine token; 0 means DefaultTunnelRatePerMin.
+	TunnelRatePerMin int
+	// TunnelBurst bounds a burst of blind-tunnel CONNECT attempts per machine
+	// token; 0 means DefaultTunnelBurst.
+	TunnelBurst int
+	// CheckTunnelHost, when set, checks a blind-tunnel or unnamed Azure Key
+	// Vault target host before TLS termination or Resolver.LookupNetIP, so
+	// refused hostnames emit zero DNS queries. Returning a non-nil error
+	// refuses the CONNECT with 403.
+	CheckTunnelHost func(name, hostport string) error
 	// MaxBodyBytes bounds a buffered request body; 0 means DefaultMaxBodyBytes.
 	MaxBodyBytes int64
 	// BodyBudgetBytes bounds the request body bytes held at once, at least
@@ -251,7 +274,11 @@ type Proxy struct {
 	// upstream's transport with its transparent decompression off, so the
 	// proxy process relays the bytes S3 sends (C63).
 	s3Upstream *http.Client
-	agentHTTP  *http.Client
+	// publicUpstream carries own-login requests on unlisted *.googleapis.com
+	// hosts through p.dialTunnel, enforcing the same network guard as blind
+	// tunnels and own-login upgrades.
+	publicUpstream *http.Client
+	agentHTTP      *http.Client
 	// google gets and holds Google access tokens; DropGoogleTokens clears
 	// it when the vault's window closes (docs/design/google-cloud.md §2.2).
 	google *gcp.Exchanger
@@ -271,6 +298,9 @@ type Proxy struct {
 	bodies *bodyBudget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
+	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,
+	// including while the vault is locked (C-blind-tunnel-connect-limit).
+	tunnelLimits *tunnelRateLimiter
 	// sessions tracks recently active forwarder sessions per agent for the vault
 	// page's Block modal.
 	sessions *sessionTracker
@@ -314,22 +344,30 @@ type Proxy struct {
 	// are cleared, for tests.
 	socketClosed func(forms [][]byte)
 
-	// bodyIdle and streamRecheck are the constants of those names, shorter
-	// in tests.
-	bodyIdle, streamRecheck time.Duration
+	// bodyIdle, streamRecheck and exchangeReadTimeout are the constants of
+	// those names, shorter in tests.
+	bodyIdle, streamRecheck, exchangeReadTimeout time.Duration
 }
 
 type upstreamRecord struct {
-	stamp      string
-	lastStatus int
-	lastAt     time.Time
-	last401At  *time.Time
+	stamp              string
+	lastStatus         int
+	lastAt             time.Time
+	last401At          *time.Time
+	last401MissingPerm string
 }
 
 // RecordUpstream records the HTTP status upstream returned for a request using
 // credential id with stamp. Called from the proxy
 // listener and from the fetch listener.
 func (p *Proxy) RecordUpstream(credID, stamp string, status int) {
+	p.RecordUpstreamDetail(credID, stamp, status, "")
+}
+
+// RecordUpstreamDetail records the HTTP status upstream returned for a request
+// using credential id with stamp, along with any validated missing-permission
+// detail parsed from a restricted-key 401 response.
+func (p *Proxy) RecordUpstreamDetail(credID, stamp string, status int, missingPerm string) {
 	now := p.cfg.Now().UTC()
 	p.upstreamMu.Lock()
 	defer p.upstreamMu.Unlock()
@@ -342,6 +380,7 @@ func (p *Proxy) RecordUpstream(credID, stamp string, status int) {
 	if status == http.StatusUnauthorized {
 		t := now
 		cur.last401At = &t
+		cur.last401MissingPerm = missingPerm
 	}
 	p.upstreamByCred[credID] = cur
 }
@@ -359,9 +398,10 @@ func (p *Proxy) upstreamFor(credID, stamp string) *tokenUpstream {
 		last401 = &t
 	}
 	return &tokenUpstream{
-		LastStatus: rec.lastStatus,
-		LastAt:     rec.lastAt,
-		Last401At:  last401,
+		LastStatus:               rec.lastStatus,
+		LastAt:                   rec.lastAt,
+		Last401At:                last401,
+		Last401MissingPermission: rec.last401MissingPerm,
 	}
 }
 
@@ -406,21 +446,23 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	p := &Proxy{
-		cfg:            cfg,
-		log:            cfg.Logger,
-		conns:          map[net.Conn]struct{}{},
-		idle:           map[net.Conn]struct{}{},
-		stopping:       make(chan struct{}),
-		closeCtx:       closeCtx,
-		closeCancel:    closeCancel,
-		upstreamByCred: map[string]upstreamRecord{},
-		retries:        &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
-		bodies:         newBodyBudget(cfg.BodyBudgetBytes),
-		exchangeLimits: newExchangeRateLimiter(cfg.Now),
-		sessions:       newSessionTracker(),
-		socketTick:     socketRecheck,
-		bodyIdle:       bodyIdle,
-		streamRecheck:  streamRecheck,
+		cfg:                 cfg,
+		log:                 cfg.Logger,
+		conns:               map[net.Conn]struct{}{},
+		idle:                map[net.Conn]struct{}{},
+		stopping:            make(chan struct{}),
+		closeCtx:            closeCtx,
+		closeCancel:         closeCancel,
+		upstreamByCred:      map[string]upstreamRecord{},
+		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
+		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
+		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
+		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
+		sessions:            newSessionTracker(),
+		socketTick:          socketRecheck,
+		bodyIdle:            bodyIdle,
+		streamRecheck:       streamRecheck,
+		exchangeReadTimeout: exchangeReadTimeout,
 	}
 	p.window.Store(newWindow())
 	p.socketTimer, p.socketCloseWrite = p.clockTimer, socketCloseWrite
@@ -429,6 +471,9 @@ func New(cfg Config) (*Proxy, error) {
 			return nil, errors.New("proxy: the gate process has no URL")
 		}
 		p.gate = gate.New(*gp, cfg.GateTimeout, cfg.GateClient, cfg.Requests)
+		if err := p.gate.SetPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates)); err != nil {
+			return nil, fmt.Errorf("proxy: body preview limits: %w", err)
+		}
 		if gp.AgentHost != "" {
 			h, err := allowlist.CanonicalHost(gp.AgentHost)
 			if err != nil {
@@ -451,6 +496,7 @@ func New(cfg Config) (*Proxy, error) {
 	p.azure = azure.NewExchanger(p.upstream, cfg.Now)
 	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
 	p.oauthCache = oauthcache.NewCache(cfg.OAuthSessionsPath, cfg.OAuthKeySource, p.currentCredStamp, cfg.Now)
+	p.oauthCache.Refreshed = cfg.Counters.MCPOAuthRefresh
 	oauthTransport := transport.Clone()
 	oauthTransport.DialContext = p.dialPublic
 	oauthHTTP := &http.Client{Transport: oauthTransport, CheckRedirect: noRedirect, Timeout: cfg.GateTimeout}
@@ -466,6 +512,19 @@ func New(cfg Config) (*Proxy, error) {
 	s3 := transport.Clone()
 	s3.DisableCompression = true
 	p.s3Upstream = &http.Client{Transport: s3, CheckRedirect: noRedirect}
+	publicTransport := transport.Clone()
+	publicTransport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		name, portStr, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		c, err := p.dialTunnel(ctx, name, net.JoinHostPort(name, portStr))
+		if err != nil {
+			return nil, err
+		}
+		return &checkedConn{Conn: c}, nil
+	}
+	p.publicUpstream = &http.Client{Transport: publicTransport, CheckRedirect: noRedirect}
 	if cfg.GateClient != nil {
 		c := *cfg.GateClient
 		p.agentHTTP = &c
@@ -525,6 +584,22 @@ func (p *Proxy) Serve(l net.Listener) error {
 	}
 	go p.srv.Serve(p.retries)
 	return p.srv.Serve(l)
+}
+
+// ReloadGates updates per-gate body preview limits after a SIGHUP reload of
+// SCRO_PROXY_GATES_FILE, preserving the configured proxy-wide default.
+func (p *Proxy) ReloadGates(gates map[string]config.Gate) error {
+	if p.gate == nil {
+		return nil
+	}
+	return p.gate.SetPreviewLimits(gate.PreviewLimitsFromConfig(p.cfg.BodyPreviewLimit, gates))
+}
+
+func (p *Proxy) previewLimit(gateID string) int {
+	if p.gate != nil {
+		return p.gate.PreviewLimit(gateID)
+	}
+	return gate.PreviewLimit(gateID)
 }
 
 // Close stops the listener and closes every connection, including tunnels.
@@ -689,6 +764,7 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	trustID           string
 	ancestorInstances []string
 	displayHint       string
 	ephemeral         bool
@@ -697,6 +773,23 @@ type caller struct {
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT
+// rate limiting. Ephemeral sessions minted across repeated JWT exchanges for
+// the same workload run share one bucket keyed on verified InstanceID (or
+// TrustID fallback), while persistent tokens and their forwarder subsessions
+// share one bucket keyed on tokenID (C-blind-tunnel-connect-limit).
+func (s *session) tunnelLimitKey() string {
+	if s.ephemeral {
+		if s.instanceID != "" {
+			return "eph:" + s.instanceID
+		}
+		if s.trustID != "" {
+			return "eph-trust:" + s.trustID
+		}
+	}
+	return "tok:" + s.tokenID
 }
 
 // session is one accepted CONNECT.
@@ -722,10 +815,21 @@ type session struct {
 	// on either takes Google's error shape.
 	gcp         *gcp.Row
 	googleToken bool
+	// unlistedGoogle marks a *.googleapis.com host that no credential of the
+	// token names, for a token that may use a gcp credential: a request
+	// carrying a gcp placeholder (in Authorization or query params) gets a
+	// clear refusal naming the host, and any other request goes upstream via
+	// the public network guard (or blind-tunnels if the client offers h2-only
+	// ALPN).
+	unlistedGoogle bool
 	// workspace marks a Google Workspace host on which the token may use a
 	// credential with gate googleworkspace, where every refusal takes
 	// Google's error shape.
 	workspace bool
+	// searchConsole marks searchconsole.googleapis.com when the token may use
+	// a google-search-console credential, where refusals take Google's error
+	// shape and URL-prefix site/sitemap path segments allow encoded URLs.
+	searchConsole bool
 	// azure is the row of the Azure host table for a credentialed urlHost, nil
 	// for any other host; azureToken marks Entra's token host. Every refusal
 	// takes Azure's error shape on the first and OAuth's on the second.
@@ -739,6 +843,12 @@ type session struct {
 	// cloudflare marks a credentialed api.cloudflare.com, where every
 	// refusal takes Cloudflare's error envelope.
 	cloudflare bool
+	// r2 is the signing row of a credentialed R2 S3 host, nil for any other
+	// host. Every refusal on such a connection takes S3's error shape.
+	r2 *sigv4.Row
+	// npm marks a credentialed registry.npmjs.org, where every refusal takes
+	// the registry's error shape (npm.RefusalBody).
+	npm bool
 	// railway marks a credentialed backboard.railway.com, where every
 	// refusal takes the shape the Railway CLI prints on its route.
 	railway bool
@@ -751,6 +861,13 @@ type session struct {
 	// slack marks a credentialed host of the gate slack, where every refusal
 	// takes the Web API's error shape (slack.RefusalBody).
 	slack bool
+	// ssbroker marks a credentialed host carrying a credential of the gate
+	// ssbroker, where every refusal takes the broker's error shape
+	// (ssbroker.RefusalBody).
+	ssbroker bool
+	// polar marks a credentialed api.polar.sh, where every refusal takes
+	// Polar's error shape (polar.RefusalBody).
+	polar bool
 	// mcp marks a credentialed host carrying a Gate: "mcp" credential, where
 	// refusals take JSON-RPC 2.0 error envelopes and upgrades are refused.
 	mcp bool
@@ -776,6 +893,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if rawJWT, isExch, unusable := parseExchangeAuth(r.Header); isExch {
 		if !addr.IsValid() || unusable || p.agentHost == "" || p.cfg.JWTExchanger == nil {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_auth")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			refusal := exchangeOffRefusal
 			if unusable {
@@ -788,12 +906,14 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		canonHost, err := allowlist.CanonicalHost(target)
 		if err != nil || canonHost != p.agentHost {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_host")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: oidc/jwt proxy credentials work only for the agent host exchange route", http.StatusProxyAuthRequired)
 			return
 		}
 		if !p.exchangeLimits.allow(addr) {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "exchange_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeRateLimit)
 			http.Error(w, "scro: too many JWT exchange attempts; try again shortly", http.StatusTooManyRequests)
 			return
 		}
@@ -837,6 +957,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if parseEnrollAuth(r.Header) {
 		if !addr.IsValid() || p.agentHost == "" || p.cfg.EnrollHandler == nil {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_auth")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: machine enrollment over the proxy listener is unavailable", http.StatusProxyAuthRequired)
 			return
@@ -845,12 +966,14 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		canonHost, err := allowlist.CanonicalHost(target)
 		if err != nil || canonHost != p.agentHost {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_host")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: enroll proxy credentials work only for the agent host", http.StatusProxyAuthRequired)
 			return
 		}
 		if !p.exchangeLimits.allow(addr) {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "enroll_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollRateLimit)
 			http.Error(w, "scro: too many machine enrollment attempts; try again shortly", http.StatusTooManyRequests)
 			return
 		}
@@ -914,6 +1037,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if refusal != "" {
 		p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", refusalReason(refusal))
+		// A client's first CONNECT without credentials asks for the challenge.
+		if len(r.Header.Values("Proxy-Authorization")) > 0 {
+			p.cfg.Counters.Refusal(connectRefusalKinds[refusalReason(refusal)])
+		}
 		if p.refuseKeepingOpen(w, r, refusal) {
 			return
 		}
@@ -924,12 +1051,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	effTok := effectiveToken(tok, keyClaims.AllowedCredentialIDs)
 	isSubsession := keyVerified && (keyClaims.InstanceSuffix != "" || keyClaims.AllowedCredentialIDs != nil)
 	isEphemeral := false
-	var ephInstanceID, ephDisplayHint string
+	var ephInstanceID, ephDisplayHint, ephTrustID string
 	if p.cfg.JWTExchanger != nil {
 		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
 			isEphemeral = true
 			ephInstanceID = et.InstanceID
 			ephDisplayHint = et.DisplayHint
+			ephTrustID = et.TrustID
 		}
 	}
 	s, err := p.newSessionWithScope(r.URL.Host, effTok, isEphemeral, isSubsession)
@@ -969,8 +1097,35 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if isEphemeral {
 		s.ephemeral = true
 		s.instanceID = ephInstanceID
+		s.trustID = ephTrustID
 		if ephDisplayHint != "" {
 			s.displayHint = ephDisplayHint
+		}
+	}
+
+	// Ordering invariant (C-blind-tunnel-connect-limit): per-caller
+	// blind-tunnel rate limiting and any pre-dial host check
+	// (Config.CheckTunnelHost) run before TLS termination or DNS resolution
+	// (Resolver.LookupNetIP), so refused CONNECTs emit zero DNS queries.
+	// Wildcard unnamed Azure Key Vaults (s.unnamedVault), unlisted Google API
+	// hosts (s.unlistedGoogle), and pending MCP OAuth enrollment hosts
+	// (routeMCPEnroll) can resolve arbitrary hostnames and share the same
+	// per-caller budget.
+	if s.route == routeTunnel || s.unnamedVault || s.unlistedGoogle || s.route == routeMCPEnroll {
+		if allowed, retryAfter := p.tunnelLimits.allow(s.tunnelLimitKey()); !allowed {
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusTooManyRequests, "reason", "tunnel_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalTunnelRateLimit)
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			http.Error(w, tunnelRateLimitRefusal, http.StatusTooManyRequests)
+			return
+		}
+	}
+	if s.unnamedVault || s.unlistedGoogle {
+		if err := p.checkTunnelHost(s.name, s.host); err != nil {
+			p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", err.Error())
+			http.Error(w, "scro: "+err.Error(), http.StatusForbidden)
+			return
 		}
 	}
 
@@ -981,6 +1136,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			status := http.StatusBadGateway
 			if errors.Is(err, errRefused) {
 				status = http.StatusForbidden
+				p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
 			}
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", status, "reason", err.Error())
 			http.Error(w, "scro: "+err.Error(), status)
@@ -1040,6 +1196,74 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "the TLS server name differs from the CONNECT host")
 	}
+	// On an unlisted *.googleapis.com host, a client offering only h2 (such as
+	// gRPC to Firestore/PubSub/BigQuery/Spanner) cannot negotiate HTTP/1.1 with
+	// serveTerminated; blind-tunnel it once SNI matches the CONNECT host so
+	// non-placeholder gRPC/HTTP/2 traffic is not broken.
+	if s.unlistedGoogle && !s.misnamed {
+		_ = client.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		if !p.setIdle(client.Conn, true) {
+			client.Close()
+			return
+		}
+		sni, alpn, from, err := clientHelloWithALPN(client)
+		p.setIdle(client.Conn, false)
+		_ = client.SetReadDeadline(time.Time{})
+		if err != nil || p.isStopping() {
+			if err != nil {
+				p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "unreadable TLS ClientHello")
+			}
+			client.Close()
+			return
+		}
+		client = from
+		h2Only := slices.Contains(alpn, "h2") && !slices.Contains(alpn, "http/1.1")
+		sniOK := sni == "" || strings.EqualFold(strings.TrimSuffix(sni, "."), s.name)
+		if h2Only && sniOK {
+			dialCtx, dialCancel := p.stopContext(r.Context(), nil)
+			upstream, err := p.dialTunnel(dialCtx, s.name, s.host)
+			dialCancel()
+			if err != nil {
+				p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", err.Error())
+				client.Close()
+				return
+			}
+			if !p.track(upstream, false) {
+				upstream.Close()
+				client.Close()
+				return
+			}
+			defer p.untrack(upstream, false)
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", routeTunnel.String(), "decision", "allow", "status", http.StatusOK, "reason", "unlisted googleapis h2-only blind tunnel")
+			var once sync.Once
+			closeBoth := func() {
+				once.Do(func() {
+					client.Close()
+					upstream.Close()
+				})
+			}
+			done := make(chan struct{})
+			stopDone := make(chan struct{})
+			go func() {
+				defer close(stopDone)
+				select {
+				case <-p.stopping:
+					closeBoth()
+				case <-done:
+				}
+			}()
+			go func() {
+				defer close(done)
+				io.Copy(client, upstream)
+				closeBoth()
+			}()
+			io.Copy(upstream, client)
+			closeBoth()
+			<-done
+			<-stopDone
+			return
+		}
+	}
 	p.serveTerminated(client, s)
 }
 
@@ -1052,8 +1276,9 @@ const (
 	exchangeOffRefusal = "scro: JWT exchange is not configured; tell the person"
 	// The refusals of a token whose secret matched (C159), which only whoever
 	// holds the secret reads, as does expiredMessage's (C179).
-	addressRefusal  = "scro: machine token not valid from this address; the person changes its source CIDRs, or binds it again at its next use, on the vault page"
-	firstUseRefusal = "scro: machine token waits for its first use, which binds it to this address while the vault is unlocked; ask the person to unlock the vault"
+	addressRefusal         = "scro: machine token not valid from this address; the person changes its source CIDRs, or binds it again at its next use, on the vault page"
+	firstUseRefusal        = "scro: machine token waits for its first use, which binds it to this address while the vault is unlocked; ask the person to unlock the vault"
+	tunnelRateLimitRefusal = "scro: too many blind-tunnel CONNECT attempts for this machine token; wait a moment and try again"
 )
 
 // refuseKeepingOpen answers the first CONNECT of a connection that lacks a
@@ -1132,6 +1357,15 @@ type retryAddr struct{}
 
 func (retryAddr) Network() string { return "retry" }
 func (retryAddr) String() string  { return "retry" }
+
+// connectRefusalKinds are the kinds telemetry counts a 407 by, by refusalReason.
+var connectRefusalKinds = map[string]string{
+	"source_cidrs":     counters.RefusalTokenAddress,
+	"first_use_locked": counters.RefusalFirstUseLocked,
+	"key_proof":        counters.RefusalKeyProof,
+	"expired":          counters.RefusalTokenExpired,
+	"token":            counters.RefusalTokenUnknown,
+}
 
 // refusalReason names a 407's refusal in the log.
 func refusalReason(refusal string) string {
@@ -1352,7 +1586,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	}
 	// A credential stored on a Google Workspace host before that gate covered
 	// it keeps the host terminated when it has ask rules.
-	byToken := gcp.IsToken(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
+	byToken := gcp.IsToken(s.urlHost) || gcp.IsSearchConsole(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
 		!slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate != workspace.Gate && gatesRequests(c) })
 	if _, ok := gcp.Lookup(s.urlHost); ok {
 		byToken = true
@@ -1368,6 +1602,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 			s.gcp = &row
 		}
 		s.googleToken = gcp.IsToken(s.urlHost)
+		s.searchConsole = gcp.IsSearchConsole(s.urlHost)
 		s.workspace = workspace.IsHost(s.urlHost) &&
 			slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == workspace.Gate && tok.MayUse(c.ID) })
 		if onAzure {
@@ -1375,11 +1610,17 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		}
 		s.azureToken = azure.IsToken(s.urlHost)
 		s.cloudflare = s.urlHost == cloudflare.Host
+		if row, ok := sigv4.LookupR2(s.urlHost); ok {
+			s.r2 = &row
+		}
+		s.npm = s.urlHost == npm.Host
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)
 		s.slack = slack.IsHost(s.urlHost)
+		s.polar = polar.IsHost(s.urlHost)
 		hostCreds := p.namingHost(canonical)
+		s.ssbroker = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == ssbroker.Gate })
 		s.mcp = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == mcp.Gate })
 		s.mcpOAuth = slices.ContainsFunc(hostCreds, func(c store.Credential) bool {
 			return c.Gate == mcp.Gate && slices.ContainsFunc(c.Inject, func(in store.Injection) bool {
@@ -1391,6 +1632,11 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	if azureRow.Vault != "" && len(p.azureCredentials(tok)) > 0 {
 		s.route = routeCredentialed
 		s.azure, s.unnamedVault = &azureRow, true
+		return s, nil
+	}
+	if gcp.IsGoogleAPIsHost(s.urlHost) && len(p.gcpCredentials(tok)) > 0 {
+		s.route = routeCredentialed
+		s.unlistedGoogle = true
 		return s, nil
 	}
 	if !s.ephemeral && !s.isSubsession && p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {

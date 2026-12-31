@@ -140,5 +140,18 @@
         "ciphertext": "YhrDvPeH5vuzSlTU-OnH9Sj17K-yb50"
       }
     ]
+  },
+  "batch": {
+    "offer_id": "EBESExQVFhcYGRobHB0eHw",
+    "value_infos": [
+      "scro/v1/credential-offer\nEBESExQVFhcYGRobHB0eHw\nbatch.0",
+      "scro/v1/credential-offer\nEBESExQVFhcYGRobHB0eHw\nbatch.1"
+    ],
+    "value_sealed_sha256": [
+      "c2eb71055482497996a84fb7f370b5d66462b5f3200301d52ece9d93da17c65f",
+      "43eadc3cfd9c7d2bf2274ddcbceddb53fda3493af1db056f755bd31b2882d627"
+    ],
+    "sealed_sha256": "c6ebbfc2f516704d1929199be2f32ad65c56621bf07ed791b6c110cf7c787567",
+    "code": "4491 8610"
   }
 }

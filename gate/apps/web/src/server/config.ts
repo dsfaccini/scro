@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
 import { isAbsolute } from "node:path"
+import { deployments, networks } from "@scro/core/telemetry"
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 
 export class InvalidWebConfig extends Schema.TaggedError<InvalidWebConfig>()("InvalidWebConfig", {
@@ -11,6 +12,22 @@ export class InvalidWebConfig extends Schema.TaggedError<InvalidWebConfig>()("In
  * the relay to another host needs no gate release (`native-app.md` §5.4).
  */
 export const defaultPushRelayUrl = "https://push.scro.dev"
+
+/**
+ * What `SCRO_GATE_TELEMETRY` may say (`docs/design/telemetry.md` §4.6): `off`
+ * counts nothing; `local` writes each week's report to the telemetry log and
+ * never sends one; `ask` is off until a person answers the telemetry
+ * question; `on` asks only an install placed in the EU.
+ */
+export const telemetrySettings = ["off", "local", "ask", "on"] as const
+export type TelemetrySetting = (typeof telemetrySettings)[number]
+
+/** The setting `value` names. Unset is `off`, and so is any other value, so a typo never sends. */
+export const telemetrySettingOf = (value: string | undefined): TelemetrySetting =>
+  telemetrySettings.find((setting) => setting === value) ?? "off"
+
+export type Deployment = (typeof deployments)[number]
+export type HostNetwork = (typeof networks)[number]
 
 export interface WebConfigValues {
   /** The UI origin: the exact origin the approver device loads the gate process's pages from. It never calls WebAuthn. */
@@ -70,6 +87,14 @@ export interface WebConfigValues {
    * effects stay fenced.
    */
   readonly noticeFencePath?: string
+  /** `SCRO_GATE_TELEMETRY`; `off` unless set. */
+  readonly telemetry?: TelemetrySetting
+  /** How scro was deployed (`SCRO_GATE_DEPLOYMENT`), for the telemetry report; any value off the list is `other`. */
+  readonly deployment?: Deployment
+  /** The host's network model (`SCRO_HOST_NETWORK`), for the telemetry report; any value off the list is `unknown`. */
+  readonly hostNetwork?: HostNetwork
+  /** Whether `SCRO_GATE_SEAM_SECRET_FILE` gave the seam secret. */
+  readonly seamSecretFromFile?: boolean
 }
 
 /** A session ends this long after the passkey assertion that started it, however busy. */
@@ -257,9 +282,20 @@ export class WebConfig extends Context.Service<
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_SESSION_IDLE is not a duration such as 24h, 90m or 1h30m" })
       }
       const noticeFencePath = Option.filter(yield* Config.option(Config.String("SCRO_GATE_NOTICE_FENCE")), (p) => p !== "")
+      const telemetry = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_GATE_TELEMETRY")))
+      if (telemetry !== undefined && telemetry !== "" && telemetrySettingOf(telemetry) !== telemetry) {
+        yield* Effect.logWarning(`SCRO_GATE_TELEMETRY is none of ${telemetrySettings.join(", ")}, so telemetry is off`)
+      }
+      const deployment = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_GATE_DEPLOYMENT")))
+      const hostNetwork = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_HOST_NETWORK")))
+      const seamSecretFile = yield* Config.option(Config.String("SCRO_GATE_SEAM_SECRET_FILE"))
       return yield* WebConfig.make({
         origin,
         databasePath,
+        telemetry: telemetrySettingOf(telemetry),
+        deployment: deployments.find((d) => d === deployment) ?? "other",
+        hostNetwork: networks.find((n) => n === hostNetwork) ?? "unknown",
+        seamSecretFromFile: Option.isSome(seamSecretFile),
         ...Option.match(seamSecret, { onNone: () => ({}), onSome: (secret) => ({ seamSecret: secret }) }),
         ...Option.match(ntfyUrl, { onNone: () => ({}), onSome: (url) => ({ ntfyUrl: url }) }),
         ...Option.match(ntfyToken, { onNone: () => ({}), onSome: (token) => ({ ntfyToken: token }) }),

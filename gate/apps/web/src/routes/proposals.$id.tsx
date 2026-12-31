@@ -10,7 +10,8 @@ import { RejectProposal } from "../components/RejectProposal"
 import { ReviewAndSign } from "../components/ReviewAndSign"
 import { GateProposalView } from "../components/GateProposalView"
 import { ProposalEdits } from "../components/ProposalEdits"
-import { Banner, Button, Card, ErrorBanner, Loading, OutcomeBanner } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, Card, ErrorBanner, OutcomeBanner } from "../components/ui"
 import { GateProposalDetail, Ok, ProposalDetail, ProposalEditsReview, type ProposalSummary } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -171,7 +172,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
   }
 
   if (detail === null) {
-    return <Page title="Proposal">{shownError ? <ErrorBanner>{shownError}</ErrorBanner> : <Loading />}</Page>
+    return <Page title="Proposal">{shownError ? <ErrorBanner>{shownError}</ErrorBanner> : <Loading page />}</Page>
   }
 
   const { proposal, version, conflicts } = detail
@@ -220,6 +221,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
               {state._tag === "Open" && <> · against {state.base === null ? "the default policy" : `version ${state.base}`}</>}
               {state._tag === "Applied" && <> · applied {formatTime(state.appliedAt)}</>}
               {state._tag === "Rejected" && <> · rejected {formatTime(state.rejectedAt)}</>}
+              {state._tag === "Withdrawn" && <> · withdrawn {formatTime(state.withdrawnAt)}</>}
             </span>
           </div>
           {appliedEdits !== undefined && (
@@ -232,6 +234,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
               <span className="muted">You told the agent:</span> {revealInvisible(state.reason)}
             </p>
           )}
+          {state._tag === "Withdrawn" && <p className="small muted">Withdrawn by the agent.</p>}
         </Card>
         {error && <ErrorBanner>{error}</ErrorBanner>}
 

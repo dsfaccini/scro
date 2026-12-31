@@ -6,6 +6,10 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
+  AgentFrozenBranch,
+  AgentGrants,
+  AgentProposal,
   AgentProposals,
   actions as actionMeta,
   CanAnswer,
@@ -20,11 +24,13 @@ import {
   Whoami,
 } from "@scro/core/github"
 import { AgentBlocks } from "@scro/web/src/server/approvals/agent-blocks"
+import { GrantStore } from "@scro/web/src/server/approvals/grant-store"
 import { denyApprovalRoute } from "@scro/web/src/server/approvals/handlers"
 import { findApprovalOn } from "@scro/web/src/server/approvals/approvals"
 import { restartCheck } from "@scro/web/src/server/approvals/restart-check"
 import { ApprovalSignals } from "@scro/web/src/server/approvals/signals"
 import { FrozenBranches } from "@scro/web/src/server/github/frozen-branches"
+import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
 import { serveAgentApi } from "@scro/web/test/agent"
 import {
   approve,
@@ -34,6 +40,7 @@ import {
   runOutHold,
   settle,
   setUpPhone,
+  signDraft,
   signPolicy,
   type TestBrowser,
   TestVault,
@@ -41,17 +48,19 @@ import {
   testLayer,
   worldLayer,
 } from "@scro/web/test/harness"
-import { GateActionsReply } from "@scro/core"
+import { GateActionsReply, GatePolicyReply } from "@scro/core"
+import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { scro, version } from "./cli"
 import { formatActions, formatCan, formatProposals } from "./format"
 import { fixture } from "./intake/fixtures"
 import { TokenReply } from "./keys/wire"
 import { WhoamiOutput } from "./operations"
-import { type Run, runCli } from "./run-cli"
+import { type Run, runCli, scriptedKeys } from "./run-cli"
 import { escapeTerminal, terminalJson } from "./terminal"
 
 /** Runs `scro ...args` against `url` and returns its exit code and what it printed. */
@@ -138,7 +147,28 @@ describe("scro", () => {
                 placeholder: "scro-elevenlabs-raaniivf",
                 hosts: ["api.elevenlabs.io"],
                 updated_at: "2026-12-05T00:00:00Z",
-                upstream: { last_status: 200, last_at: "2026-12-06T12:05:00Z", last_401_at: "2026-12-06T12:00:00Z" },
+                upstream: {
+                  last_status: 200,
+                  last_at: "2026-12-06T12:05:00Z",
+                  last_401_at: "2026-12-06T12:00:00Z",
+                  last_401_missing_permission: "models_read",
+                },
+              },
+              {
+                id: "elevenlabs-restrict2",
+                status: "stored",
+                preset: "elevenlabs",
+                label: "tts-only",
+                env: ["ELEVENLABS_TTS_API_KEY"],
+                placeholder: "scro-elevenlabs-restrict2",
+                hosts: ["api.elevenlabs.io"],
+                updated_at: "2026-12-05T00:00:00Z",
+                upstream: {
+                  last_status: 401,
+                  last_at: "2026-12-06T12:06:00Z",
+                  last_401_at: "2026-12-06T12:06:00Z",
+                  last_401_missing_permission: "models_read",
+                },
               },
               {
                 id: "openai-w1s2k3t4",
@@ -173,7 +203,10 @@ describe("scro", () => {
         ])
         assert.deepStrictEqual(linesAfter("elevenlabs-raaniivf"), [
           "    last upstream: 200 at 2026-12-06T12:05:00Z",
-          "    last 401 at 2026-12-06T12:00:00Z, later requests succeeded",
+          "    last 401 at 2026-12-06T12:00:00Z (restricted key missing permission models_read), later requests succeeded",
+        ])
+        assert.deepStrictEqual(linesAfter("elevenlabs-restrict2"), [
+          "    last upstream: 401 at 2026-12-06T12:06:00Z: restricted key missing permission models_read (key is valid)",
         ])
         assert.deepStrictEqual(linesAfter("openai-w1s2k3t4"), [
           "    last upstream: 101 at 2026-12-06T12:10:00Z",
@@ -187,8 +220,14 @@ describe("scro", () => {
         assert.include(plain.out, "  your token offers github-a1b2c3d4; lookups read with github-e5f6g7h8, which the vault does not hold")
         const asJson = yield* run(url, "whoami", "--json").pipe(Effect.flatMap(json(WhoamiOutput)))
         assert.strictEqual(asJson.token?.id, "tok-1")
-        assert.strictEqual(asJson.credentials?.length, 5)
+        assert.strictEqual(asJson.credentials?.length, 6)
         assert.deepStrictEqual(asJson.credentials?.[2]?.upstream, {
+          last_status: 401,
+          last_at: "2026-12-06T12:06:00Z",
+          last_401_at: "2026-12-06T12:06:00Z",
+          last_401_missing_permission: "models_read",
+        })
+        assert.deepStrictEqual(asJson.credentials?.[3]?.upstream, {
           last_status: 101,
           last_at: "2026-12-06T12:10:00Z",
           last_401_at: "2026-12-06T12:07:00Z",
@@ -436,6 +475,160 @@ describe("scro", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 
+  it.effect("policy propose --json-file (file and stdin) and policy withdraw round-trip", () =>
+    Effect.gen(function* () {
+      const url = yield* serveAgentApi("laptop-claude")
+
+      // Read GitHub policy JSON envelope, add a rule, and submit via --json-file.
+      const shown = yield* run(url, "policy", "show", "--json")
+      assert.strictEqual(shown.code, 0)
+      const env = yield* json(PolicyReply)(shown)
+      const editedEnvelope = {
+        ...env,
+        policy: {
+          ...env.policy,
+          rules: [...env.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow" }],
+        },
+      }
+      const policyFile = tempFile("desired-policy.json", JSON.stringify(editedEnvelope))
+      const createdRes = yield* run(
+        url,
+        "policy",
+        "propose",
+        "--json-file",
+        policyFile,
+        "--reason",
+        "Allow labels via desired JSON file",
+        "--json",
+      )
+      assert.strictEqual(createdRes.code, 0, createdRes.err.join("\n"))
+      const created = yield* json(ProposalCreated)(createdRes)
+
+      assert.match(created.id, /^prp_[A-Za-z0-9_-]{22}$/)
+
+      // Withdraw via `scro policy withdraw <id>` and confirm `proposals` prints withdrawn.
+      const withdrewRes = yield* run(url, "policy", "withdraw", created.id)
+      assert.strictEqual(withdrewRes.code, 0, withdrewRes.err.join("\n"))
+      assert.strictEqual(withdrewRes.out[0], `withdrawn proposal ${created.id} (github)`)
+
+      const withdrewJson = yield* run(url, "policy", "withdraw", created.id, "--json")
+      assert.strictEqual(withdrewJson.code, 0)
+      assert.strictEqual((yield* json(AgentProposal)(withdrewJson)).state._tag, "Withdrawn")
+
+      const listed = yield* run(url, "policy", "proposals")
+      assert.include(listed.out.join("\n"), `${created.id}  github  withdrawn`)
+
+      // Stdin (`--json-file -`) with `--gate aws` and `--base-version null` for a raw policy body.
+      const awsShown = yield* run(url, "policy", "show", "--gate", "aws", "--json")
+      assert.strictEqual(awsShown.code, 0)
+      const awsEnv = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            gate: Schema.String,
+            version: Schema.NullOr(Schema.Int),
+            policy: Schema.Struct({
+              rules: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+              grantCaps: Schema.Array(Schema.Unknown),
+            }),
+          }),
+        ),
+      )(awsShown.out.join("\n"))
+      const rawAwsPolicy = {
+        ...awsEnv.policy,
+        rules: [
+          ...awsEnv.policy.rules,
+          { action: "object.read", resource: "arn:aws:s3:::stdin-bucket/*", mode: "allow" },
+        ],
+      }
+      const stdinRes = yield* runCli(
+        { url, keys: scriptedKeys({ stdin: JSON.stringify(rawAwsPolicy) }).layer },
+        "policy",
+        "propose",
+        "--gate",
+        "aws",
+        "--json-file",
+        "-",
+        "--base-version",
+        "null",
+        "--reason",
+        "Allow S3 read from stdin",
+        "--json",
+      )
+      assert.strictEqual(stdinRes.code, 0, stdinRes.err.join("\n"))
+      const awsCreated = yield* json(ProposalCreated)(stdinRes)
+      assert.strictEqual(awsCreated.base, null)
+
+      // Refuses supplying both edits file and --json-file, or neither.
+      const dummyEdits = tempFile("e.json", JSON.stringify([{ _tag: "AddOwner", owner: "acme" }]))
+      assert.strictEqual((yield* run(url, "policy", "propose", dummyEdits, "--json-file", policyFile, "--reason", "both")).code, 1)
+      assert.strictEqual((yield* run(url, "policy", "propose", "--reason", "neither")).code, 1)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("#158: policy show and propose print incomparable shadow warnings and round-trip --json-file with shadowWarnings", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      const account = "0123456789abcdef0123456789abcdef"
+      const denyRule: CloudflareRule = { action: "read", mode: "deny", account: "*", resource: "*", when: { agent: "laptop-claude" } }
+      const losingAllow: CloudflareRule = { action: "read", mode: "allow", account, when: { agent: "laptop-claude" } }
+      const v1 = { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, denyRule] }
+      const d1 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: null, policy: v1 })
+      assert.strictEqual(d1.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d1, true)).status, 200)
+
+      const url = yield* serveAgentApi("laptop-claude")
+
+      // Proposing the losing allow prints a shadow warning naming the deny rule and "resource": "*".
+      const editsFile = tempFile("cf-losing.json", JSON.stringify([{ _tag: "AddRule", rule: losingAllow }]))
+      const proposed = yield* run(url, "policy", "propose", "--gate", "cloudflare", editsFile, "--reason", "Read my account")
+      assert.strictEqual(proposed.code, 0, proposed.err.join("\n"))
+      const proposedOut = proposed.out.join("\n")
+      assert.include(proposedOut, "Never takes effect")
+      assert.include(proposedOut, '"resource": "*"')
+
+      // Sign a version holding the losing allow, then confirm `scro policy show --gate cloudflare` prints the warning
+      // and its `--json` output round-trips back into `scro policy propose --json-file` without rejecting `shadowWarnings`.
+      const v2 = { ...v1, rules: [...v1.rules, losingAllow] }
+      const d2 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 1, policy: v2 })
+      assert.strictEqual(d2.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d2, false)).status, 200)
+
+      const shownText = yield* run(url, "policy", "show", "--gate", "cloudflare")
+      assert.strictEqual(shownText.code, 0, shownText.err.join("\n"))
+      assert.include(shownText.out.join("\n"), "shadow warning: Never takes effect")
+      assert.include(shownText.out.join("\n"), '"resource": "*"')
+
+      const shownJson = yield* run(url, "policy", "show", "--gate", "cloudflare", "--json")
+      assert.strictEqual(shownJson.code, 0, shownJson.err.join("\n"))
+      const decoded = yield* json(GatePolicyReply)(shownJson)
+      assert.lengthOf(decoded.shadowWarnings ?? [], 1)
+
+      const fixedEnv = {
+        ...decoded,
+        policy: {
+          ...v1,
+          rules: [...v1.rules, { ...losingAllow, resource: "*" }],
+        },
+      }
+      const fixedFile = tempFile("cf-fixed.json", JSON.stringify(fixedEnv))
+      const fixedRes = yield* run(
+        url,
+        "policy",
+        "propose",
+        "--gate",
+        "cloudflare",
+        "--json-file",
+        fixedFile,
+        "--reason",
+        "Add resource wildcard so allow wins",
+        "--json",
+      )
+      assert.strictEqual(fixedRes.code, 0, fixedRes.err.join("\n"))
+      const fixedCreated = yield* json(ProposalCreated)(fixedRes)
+      assert.isUndefined(fixedCreated.shadowWarnings)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
   it.effect("propose names the edit that does not decode and prints a valid edit of its kind", () =>
     Effect.gen(function* () {
       const url = yield* serveAgentApi("laptop-claude")
@@ -474,7 +667,7 @@ describe("scro", () => {
       const setupHelp = (yield* run("http://127.0.0.1:1", "setup", "env", "--help")).out.join("\n")
       assert.include(setupHelp, "~/.config/scro/env.AGENT")
       const rootHelp = (yield* run("http://127.0.0.1:1", "--help")).out.join("\n")
-      for (const visible of ["whoami", "key", "approval", "vault", "policy", "branch", "token", "setup", "github", "cloudflare", "run", "doctor", "skill", "mcp"]) {
+      for (const visible of ["whoami", "key", "approval", "grant", "block", "vault", "policy", "branch", "token", "setup", "github", "cloudflare", "run", "doctor", "skill", "mcp"]) {
         assert.include(rootHelp, visible)
       }
       for (const hidden of [
@@ -514,9 +707,14 @@ describe("scro", () => {
       const vaultHelp = (yield* run("http://127.0.0.1:1", "vault", "--help")).out.join("\n")
       assert.include(vaultHelp, "wait")
       const policyHelp = (yield* run("http://127.0.0.1:1", "policy", "--help")).out.join("\n")
-      for (const sub of ["show", "actions", "check", "propose", "proposals"]) assert.include(policyHelp, sub)
+      for (const sub of ["show", "actions", "check", "propose", "proposals", "withdraw"]) assert.include(policyHelp, sub)
       const branchHelp = (yield* run("http://127.0.0.1:1", "branch", "--help")).out.join("\n")
+      assert.include(branchHelp, "list")
       assert.include(branchHelp, "unfreeze")
+      const grantHelp = (yield* run("http://127.0.0.1:1", "grant", "--help")).out.join("\n")
+      assert.include(grantHelp, "list")
+      const blockHelp = (yield* run("http://127.0.0.1:1", "block", "--help")).out.join("\n")
+      assert.include(blockHelp, "list")
       const tokenHelp = (yield* run("http://127.0.0.1:1", "token", "--help")).out.join("\n")
       assert.include(tokenHelp, "request")
       const replaceHelp = (yield* run("http://127.0.0.1:1", "key", "replace", "--help")).out.join("\n")
@@ -787,6 +985,66 @@ const opened = (browser: TestBrowser, request: typeof merge) =>
     return id
   })
 
+describe("scro policy withdraw with an id from before the prp_ prefix", () => {
+  // The second id reads as a long flag, the first as a cluster of short ones that holds -v.
+  for (const legacyId of ["-X6HfTvTIVb9nicjZ2NezA", "--6HfTvTIVb9nicjZ2NezA"]) {
+    it.effect(`withdraws ${legacyId}, with and without --, and with flags on either side`, () =>
+      Effect.gen(function* () {
+        const url = yield* serveAgentApi("laptop")
+        const sql = yield* SqlClient.SqlClient
+        const edits = tempFile("edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "octo/hello", mode: "allow" } }]))
+        const created = yield* json(ProposalCreated)(yield* run(url, "policy", "propose", edits, "--reason", "Manage labels", "--json"))
+        yield* sql`UPDATE proposals SET id = ${legacyId} WHERE id = ${created.id}`
+
+        const plain = yield* run(url, "policy", "withdraw", legacyId)
+        assert.strictEqual(plain.code, 0, plain.err.join("\n"))
+        assert.deepStrictEqual(plain.out, [`withdrawn proposal ${legacyId} (github)`])
+        for (const args of [
+          ["policy", "withdraw", "--", legacyId],
+          ["policy", "withdraw", legacyId, "--json"],
+          ["--json", "policy", "withdraw", legacyId],
+          ["--log-level", "error", "policy", "withdraw", "--json", legacyId],
+        ]) {
+          const again = yield* run(url, ...args)
+          assert.strictEqual(again.code, 0, args.join(" "))
+          assert.include(again.out.join("\n"), legacyId)
+        }
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    )
+  }
+
+  it.effect("still prints the version and the help for flags, and rejects duplicate leading-dash ids", () =>
+    Effect.gen(function* () {
+      const versioned = yield* run("http://127.0.0.1:1", "policy", "withdraw", "-v")
+      assert.include(versioned.out.join("\n"), version)
+      const help = yield* run("http://127.0.0.1:1", "policy", "withdraw", "--help")
+      assert.include(help.out.join("\n"), "proposal-id")
+      const dup = yield* run("http://127.0.0.1:1", "policy", "withdraw", "-X6HfTvTIVb9nicjZ2NezA", "-X6HfTvTIVb9nicjZ2NezA")
+      assert.notStrictEqual(dup.code, 0)
+      assert.notInclude(dup.out.join("\n"), version)
+    }),
+  )
+})
+
+describe("scro bundle propose --wait", () => {
+  it.effect("prints the id and the link before it waits, and keeps --json's stdout one document", () =>
+    Effect.gen(function* () {
+      yield* setUpPhone
+      const url = yield* serveAgentApi("laptop")
+      const member = JSON.stringify({
+        gate: "github",
+        scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { base: "main", fork: false, sensitive: false } },
+      })
+      const waited = yield* run(url, "bundle", "propose", "demo", "--minutes", "15", "--uses", "3", "--member", member, "--wait", "--timeout", "0s", "--json")
+      assert.strictEqual(waited.code, 2)
+      assert.match(waited.err[0] ?? "", /^proposal: bdp_/)
+      assert.strictEqual(waited.err[1], "review on scro: http://localhost:3000/approvals")
+      const reply = yield* json(Schema.Struct({ proposal: Schema.Struct({ status: Schema.String }) }))(waited)
+      assert.strictEqual(reply.proposal.status, "pending")
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+})
+
 describe("scro approvals and wait", () => {
 
   it.effect("approvals lists what the person must decide and wait follows the decision", () =>
@@ -954,6 +1212,9 @@ describe("scro --json", () => {
       yield* Fiber.join(held2)
       const id2 = (yield* pendingApprovals(browser)).find((p) => p !== id) ?? ""
       const edits = tempFile("edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "octo/hello", mode: "allow" } }]))
+      const toWithdraw = yield* json(ProposalCreated)(
+        yield* run(url, "policy", "propose", edits, "--reason", "To withdraw in json test", "--json"),
+      )
       const machine = fixture()
       chmodSync(machine.home, 0o700)
       machine.gh(undefined)
@@ -966,13 +1227,17 @@ describe("scro --json", () => {
         ["approval list", ["--pending"], AgentApprovals],
         ["approval wait", [id, "--timeout", "0s"], AgentApproval],
         ["approval withdraw", [id], AgentApproval],
+        ["grant list", [], AgentGrants],
+        ["block list", [], AgentBlocksReply],
         ["vault wait", ["--timeout", "0s"], Whoami],
         ["policy show", [], PolicyReply],
         ["policy actions", [], ActionsReply],
         ["policy check", ["pr.merge", "octo/hello#12"], CanAnswer],
         ["policy propose", [edits, "--reason", "Manage labels on octo/hello"], ProposalCreated],
         ["policy proposals", [], AgentProposals],
+        ["policy withdraw", [toWithdraw.id], AgentProposal],
         ["bundle list", [], Schema.Struct({ templates: Schema.Array(Schema.Unknown), proposals: Schema.Array(Schema.Unknown), activations: Schema.Array(Schema.Unknown) })],
+        ["branch list", [], Schema.Struct({ frozenBranches: Schema.Array(AgentFrozenBranch) })],
         ["branch unfreeze", ["octo/hello#12"], UnfreezeRequested],
         ["token request", ["--agent", "laptop", "--vault-host", "vault.example.com"], Schema.Struct({ url: Schema.String, agentId: Schema.String })],
         ["github token-url", [], Schema.Struct({ url: Schema.String })],
@@ -980,8 +1245,10 @@ describe("scro --json", () => {
         ["doctor", [], Schema.Struct({ findings: Schema.Array(Schema.Unknown), skills: Schema.Array(Schema.Unknown) })],
         ["setup cloudflare", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String, cfShim: Schema.Literal("withheld") })],
         ["setup e2b", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
+        ["setup fly", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String, flyctlPath: Schema.String })],
         ["setup gh", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup hcloud", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
+        ["setup railway", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup gateway", ["--remove"], Schema.Struct({ action: Schema.String, gatewayFile: Schema.String })],
         ["setup skill", [], Schema.Struct({ skills: Schema.Array(Schema.Unknown) })],
         // Hidden top-level aliases kept for one release
@@ -1030,6 +1297,7 @@ describe("scro --json", () => {
         "add-key",
         "audit export wait",
         "audit export withdraw",
+        "bundle delete withdraw",
         "bundle propose withdraw",
         "bundle request",
         "bundle revoke",
@@ -1037,11 +1305,14 @@ describe("scro --json", () => {
         "gateway",
         "import",
         "key add",
+        "key add-batch",
+        "key delete",
         "key import",
         "key names",
         "key release",
         "key replace",
         "key request",
+        "key rules propose",
         "mcp adopt",
         "mcp wrap",
         "pg target put",
@@ -1065,7 +1336,7 @@ describe("scro --json", () => {
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
       assert.deepStrictEqual([...table.map(([name]) => name), "attest", ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
-        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), ...args, "--json")
+        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), "--json", ...args)
         const printed = result.out.join("\n")
         assert.isTrue(Result.isSuccess(Schema.decodeUnknownResult(Schema.fromJsonString(reply))(printed)), `${name}: ${printed}`)
       }
@@ -1100,4 +1371,92 @@ describe("terminal output", () => {
     assert.deepStrictEqual(unsafe, [])
     assert.deepStrictEqual(JSON.parse(text), value)
   })
+})
+
+describe("scro state reads (whoami policyVersions, grant list, block list, branch list, policy proposals --gate)", () => {
+  it.effect("whoami shows per-gate policyVersions in text and JSON when non-GitHub gates are signed", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      yield* signPolicy(browser, phone, { base: null, policy: defaultPolicy(["acme"]), confirmLoosening: true })
+      const url = yield* serveAgentApi("laptop-claude")
+      const hetznerJson = yield* run(url, "policy", "show", "--gate", "hetzner", "--json")
+      const hetznerPolicy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ policy: Schema.Unknown })))(hetznerJson.out.join("\n"))
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "hetzner", base: null, policy: hetznerPolicy.policy })
+      assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+
+      const plain = yield* run(url, "whoami")
+      assert.strictEqual(plain.code, 0)
+      assert.include(plain.out, "Policy versions:")
+      assert.include(plain.out, "  github: v1")
+      assert.include(plain.out, "  hetzner: v1")
+
+      const asJson = yield* run(url, "whoami", "--json").pipe(Effect.flatMap(json(Whoami)))
+      assert.strictEqual(asJson.policyVersion, 1)
+      assert.strictEqual(asJson.policyVersions?.github, 1)
+      assert.strictEqual(asJson.policyVersions?.hetzner, 1)
+      assert.strictEqual(asJson.policyVersions?.aws, null)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("grant list, block list, branch list, and policy proposals --gate print plain, table and JSON", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* setUpPhone
+      const url = yield* serveAgentApi("laptop")
+      const now = yield* Clock.currentTimeMillis
+      // Empty states
+      assert.deepStrictEqual((yield* run(url, "grant", "list")).out, ["no active grants"])
+      assert.deepStrictEqual((yield* run(url, "block", "list")).out, ["no active blocks, standing denies or frozen branches"])
+      assert.deepStrictEqual((yield* run(url, "branch", "list")).out, ["no frozen branches"])
+
+      const approvalId = yield* opened(browser, merge)
+
+      // Seed active grant, block, frozen branch, and two-gate proposals.
+      yield* (yield* GrantStore).create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "git.push",
+          repo: "acme/web",
+          wholeRepo: false,
+          targets: { branch: "feat" },
+          limit: { minutes: 30, uses: 4 },
+        },
+        now,
+      })
+      yield* (yield* AgentBlocks).replace([{ agentId: "laptop", instanceId: null, until: now + 3_600_000 }], now)
+      yield* (yield* FrozenBranches).freeze(
+        [{ prRepo: "acme/web", pr: 7, repo: "acme/web", branch: "feat", headSha: "c".repeat(40) }],
+        "laptop",
+        now,
+      )
+
+      const grantsPlain = yield* run(url, "grant", "list")
+      assert.strictEqual(grantsPlain.code, 0)
+      assert.include(grantsPlain.out.join("\n"), "git.push")
+      assert.include(grantsPlain.out.join("\n"), "0/4 uses")
+      const grantsTable = yield* run(url, "grant", "list", "--table")
+      assert.match(grantsTable.out[0] ?? "", /^ID\s+GATE\s+ACTION\s+USES\s+EXPIRES\s+REACH$/)
+      const grantsAws = yield* run(url, "grant", "list", "--gate", "aws")
+      assert.deepStrictEqual(grantsAws.out, ["no active grants"])
+
+      const blocksPlain = yield* run(url, "block", "list")
+      assert.strictEqual(blocksPlain.code, 0)
+      assert.include(blocksPlain.out.join("\n"), "blocked: the person blocked every request from this agent")
+      assert.include(blocksPlain.out.join("\n"), "Frozen branches:")
+      assert.include(blocksPlain.out.join("\n"), "acme/web#7")
+
+      const branchTable = yield* run(url, "branch", "list", "--table")
+      assert.match(branchTable.out[0] ?? "", /^PR\s+BRANCH\s+HEAD\s+TRIGGER\s+UNFREEZE ASKED$/)
+      assert.include(branchTable.out.join("\n"), "acme/web#7")
+
+      const ghEdits = tempFile("gh-edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "acme/web", mode: "allow" } }]))
+      const hzEdits = tempFile("hz-edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "server.delete", server: "ci-*", mode: "allow" } }]))
+      assert.strictEqual((yield* run(url, "policy", "propose", ghEdits, "--reason", "GH labels")).code, 0)
+      assert.strictEqual((yield* run(url, "policy", "propose", "--gate", "hetzner", hzEdits, "--reason", "HZ servers")).code, 0)
+
+      const hzProposals = yield* run(url, "policy", "proposals", "--gate", "hetzner", "--json").pipe(Effect.flatMap(json(AgentProposals)))
+      assert.strictEqual(hzProposals.gate, "hetzner")
+      assert.deepStrictEqual(hzProposals.proposals.map((p) => p.gate), ["hetzner"])
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
+  )
 })

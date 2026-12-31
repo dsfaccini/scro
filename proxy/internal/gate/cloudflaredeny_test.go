@@ -130,3 +130,28 @@ func TestCloudflareAuthorize(t *testing.T) {
 		t.Fatal("a deny outside Cloudflare's envelope passed")
 	}
 }
+
+// TestNPMAuthorizeRedactsOTP: a route-gate call on registry.npmjs.org sends
+// npm-otp whole to the gate (so it stays in request_hash) while keeping its
+// value redacted in the request record and preserving npm-auth-type.
+func TestNPMAuthorizeRedactsOTP(t *testing.T) {
+	const otp = "123456"
+	srv, calls := fakeGateProcess(t, func(w http.ResponseWriter, _ wireRequest) {
+		io.WriteString(w, `{"decision":"deny","status":403,"content_type":"application/json","body":"{\"message\":\"scro: waiting\"}","pending_approval":true}`)
+	})
+	table := requests.New(nil, 0)
+	c := New(testGateProcess(t, srv.URL), time.Minute, nil, table)
+	r := sampleRequest(nil)
+	r.Gate, r.URL = "route", "https://registry.npmjs.org/@acme%2fweb"
+	r.Headers = map[string]string{"npm-otp": otp, "npm-auth-type": "web", "content-type": "application/json"}
+	if d, err := c.Authorize(context.Background(), r); err != nil || d.Status != 403 {
+		t.Fatalf("npm route deny: %+v %v", d, err)
+	}
+	if (*calls)[0].body.Headers["npm-otp"] != otp {
+		t.Fatal("the authorize call lost npm-otp")
+	}
+	e, ok := table.Lookup(r.RequestID)
+	if !ok || e.Headers["npm-otp"] != "[scro:redacted]" || e.Headers["npm-auth-type"] != "web" || e.Headers["content-type"] != "application/json" || r.Headers["npm-otp"] != otp {
+		t.Fatalf("record headers %v", e.Headers)
+	}
+}

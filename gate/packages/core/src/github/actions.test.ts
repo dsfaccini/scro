@@ -52,10 +52,19 @@ describe("actions", () => {
     }
   })
 
-  it("never lets a deny-default action be granted", () => {
+  it("keeps deny-default actions ungrantable except bounded repo-scaffolding actions", () => {
+    const scaffolding = new Set(["repo.settings", "repo.protection"])
     for (const name of actionNames) {
-      if (actions[name].defaultMode === "deny") assert.strictEqual(actions[name].grantCap, "none", name)
+      if (actions[name].defaultMode !== "deny") continue
+      if (scaffolding.has(name)) {
+        assert.deepStrictEqual(actions[name].grantCap, { minutes: 15, uses: 5 }, name)
+        assert.isString(actions[name].capReason, name)
+      } else {
+        assert.strictEqual(actions[name].grantCap, "none", name)
+      }
     }
+    assert.deepStrictEqual(actions["repo.create"].grantCap, { minutes: 15, uses: 5 })
+    assert.isString(actions["repo.create"].capReason)
   })
 
   it("mirrors the defaults and grant caps in docs/actions.md", () => {
@@ -68,8 +77,13 @@ describe("actions", () => {
     const documented = table.flatMap((line) => {
       const [, names = "", , modeCell = "", grantCell = ""] = line.split("|")
       const mode = /^(locked deny|allow|ask|deny)\b/.exec(modeCell.replaceAll("**", "").trim())?.[1] ?? modeCell.trim()
-      const limit = /^(\d+) h, (\d+) uses\b/.exec(grantCell.trim())
-      const grants = limit === null ? (grantCell.trim() === "—" ? "none" : grantCell.trim()) : `${Number(limit[1]) * 60} min, ${limit[2]} uses`
+      const limit = /^(\d+) (h|min), (\d+) uses\b/.exec(grantCell.trim())
+      const grants =
+        limit === null
+          ? grantCell.trim() === "—"
+            ? "none"
+            : grantCell.trim()
+          : `${limit[2] === "h" ? Number(limit[1]) * 60 : Number(limit[1])} min, ${limit[3]} uses`
       return [...names.matchAll(/`([a-z_.]+)`/g)].map((m) => [m[1] ?? "", `${mode}; ${grants}`])
     })
     assert.strictEqual(documented.length, actionNames.length)
@@ -82,16 +96,17 @@ describe("actions", () => {
     )
   })
 
-  it("caps grants of the daily actions at 24 h, a push at 250 uses and the rest at 100, keeps 1 h for the others, and grants no release publish or unnamed write", () => {
+  it("caps grants of the daily actions at 24 h, a push at 250 uses and the rest at 100, keeps 1 h for the others, and gives commit-pinned or unnamed actions cap none", () => {
     const daily = ["pr.merge", "pr.auto_merge", "label.add", "label.remove", "label.manage", "branch.delete", "pr.retarget", "review.dismiss", "comment.delete"] as const
     for (const name of daily) assert.deepStrictEqual(actions[name].grantCap, { minutes: 1440, uses: 100 }, name)
     assert.deepStrictEqual(actions["git.push"].grantCap, { minutes: 1440, uses: 250 })
-    for (const name of ["review.approve", "workflow.rerun", "tag.push", "tag.delete", "workflow.dispatch", "advisory.publish"] as const) {
+    for (const name of ["review.approve", "workflow.rerun", "tag.delete", "advisory.publish"] as const) {
       assert.deepStrictEqual(actions[name].grantCap, { minutes: 60, uses: 20 }, name)
     }
-    assert.deepStrictEqual(actions["status.set"].grantCap, { minutes: 60, uses: 50 })
-    assert.strictEqual(actions["release.publish"].grantCap, "none")
-    assert.strictEqual(actions["write.other"].grantCap, "none")
+    for (const name of ["tag.push", "workflow.dispatch", "status.set", "release.publish", "write.other"] as const) {
+      assert.strictEqual(actions[name].grantCap, "none", name)
+      assert.isUndefined(actions[name].capReason, name)
+    }
   })
 
   it("lets only the person allow publishing an advisory or changing its collaborators (C223)", () => {

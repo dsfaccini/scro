@@ -11,8 +11,10 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { CredentialId } from "../credential"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank, sampleGlobCells } from "../pattern"
 import {
@@ -60,6 +62,8 @@ export const HetznerGrantCapOverride = Schema.Struct({ action: HetznerActionName
 export const HetznerPolicy = Schema.Struct({
   rules: Schema.Array(HetznerRule),
   grantCaps: Schema.Array(HetznerGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type HetznerPolicy = typeof HetznerPolicy.Type
 
@@ -105,7 +109,7 @@ export const hetznerPolicyRules: PolicyRules<HetznerCallAction, HetznerRule, Het
   meta,
   otherAction: "api.call",
   scopeRank: (rule) => rank(rule.server),
-  conditionRanks: (rule) => [rank(rule.when?.agent)],
+  conditionRanks: () => [],
   matchRule,
 }
 
@@ -137,10 +141,18 @@ export const hetznerRuleText = (rule: HetznerRule): string => `${rule.mode} ${re
 /** What a stop-asking rule lets every agent do, after "may". */
 export const hetznerRuleReach = (rule: HetznerRule): string => {
   if (rule.action === "server.create" && rule.server !== undefined) {
-    return revealInvisible(`create Hetzner server ${rule.server} with any request body`)
+    return revealInvisible(
+      rule.server.endsWith("*")
+        ? `create Hetzner servers named ${rule.server} with any request body`
+        : `create Hetzner server ${rule.server} with any request body`,
+    )
   }
   if (rule.action === "server.delete" && rule.server !== undefined) {
-    return revealInvisible(`delete Hetzner server ${rule.server}`)
+    return revealInvisible(
+      rule.server.endsWith("*")
+        ? `delete Hetzner servers named ${rule.server}`
+        : `delete Hetzner server ${rule.server}`,
+    )
   }
   return revealInvisible(`do ${rule.action} on ${scopeText(rule)}`)
 }
@@ -206,52 +218,80 @@ export const hetznerPolicyDiff = (
 
   let left = work
   const modes: Array<HetznerModeChange> = []
+  const seenModes = new Set<string>()
   let tooLargeToCompare = false
 
   outer: for (const action of hetznerActionNames) {
-    const matches = (r: HetznerRule) => actionPatternMatches("api.call", r.action, action, undefined)
+    const matches = (r: HetznerRule) =>
+      actionPatternMatches("api.call", r.action, action, undefined) ||
+      (action === "api.call" && r.action.startsWith("api.call:"))
     const was = before.rules.filter(matches)
     const now = after.rules.filter(matches)
     if (!rulesDiffer(was, now)) continue
     const relevant = [...was, ...now]
-    const servers = sampleGlobCells(relevant.flatMap((r) => (r.server === undefined ? [] : [r.server])))
+    const sampledServers = sampleGlobCells(relevant.flatMap((r) => (r.server === undefined ? [] : [r.server])))
     const agents = sampleGlobCells(
       relevant.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])),
       { caseFold: true },
     )
-    if (servers === undefined || agents === undefined) {
+    if (sampledServers === undefined || agents === undefined) {
       tooLargeToCompare = true
       break outer
     }
+    const hasUnresolvedServer = action === "server.delete" || action === "server.rename"
+    const servers: ReadonlyArray<{ readonly label: string; readonly value: string; readonly isOther?: true; readonly isUnresolved?: true }> =
+      hasUnresolvedServer && relevant.some((r) => r.server !== undefined && r.server !== "*")
+        ? [...sampledServers, { label: "(unresolved)", value: "", isUnresolved: true }]
+        : action === "api.call" && !relevant.some((r) => r.server !== undefined && r.server !== "*")
+          ? [{ label: "(other)", value: "", isOther: true }]
+          : sampledServers
+    const distinctOps =
+      action === "api.call"
+        ? [...new Set(relevant.flatMap((r) => (r.action.startsWith("api.call:") ? [r.action.slice("api.call:".length)] : [])))]
+        : []
+    const ops: ReadonlyArray<{ readonly label: string; readonly value: string | undefined }> = [
+      { label: distinctOps.length > 0 ? "(other)" : "(any)", value: undefined },
+      ...distinctOps.map((op) => ({ label: op, value: op })),
+    ]
     for (const s of servers) {
       for (const a of agents) {
-        left -= 1
-        if (left < 0) {
-          tooLargeToCompare = true
-          break outer
-        }
-        const call: HetznerCallAction = {
-          action,
-          targets: s.isOther === true ? {} : { server: s.value },
-          unresolved: [],
-          server: s.value,
-        }
-        const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call)
-        const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call)
-        left -= b.work + n.work
-        if (left < 0) {
-          tooLargeToCompare = true
-          break outer
-        }
-        if (b.decision.mode !== n.decision.mode) {
-          modes.push({
+        for (const op of ops) {
+          left -= 1
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
+          const call: HetznerCallAction = {
             action,
-            server: s.label,
-            agent: a.label,
-            before: b.decision.mode,
-            after: n.decision.mode,
-            loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
-          })
+            ...(op.value === undefined ? {} : { operation: op.value }),
+            targets: s.isOther === true || s.isUnresolved === true ? {} : { server: s.value },
+            // Real lookup-failed Hetzner actions carry `unresolved: []` and `server: undefined`,
+            // which hits `serverMatches`'s doubt branch instead of short-circuiting to deny.
+            unresolved: [],
+            ...(s.isUnresolved === true ? {} : { server: s.value }),
+          }
+          const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call)
+          const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call)
+          left -= b.work + n.work
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
+          if (b.decision.mode !== n.decision.mode) {
+            const server = op.value !== undefined ? `${action}:${op.value}` : s.label
+            const key = `${action}\0${server}\0${a.label}\0${b.decision.mode}\0${n.decision.mode}`
+            if (!seenModes.has(key)) {
+              seenModes.add(key)
+              modes.push({
+                action,
+                server,
+                agent: a.label,
+                before: b.decision.mode,
+                after: n.decision.mode,
+                loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+              })
+            }
+          }
         }
       }
     }
@@ -266,13 +306,22 @@ export const hetznerDiffLoosens = (diff: HetznerPolicyDiff): boolean =>
 
 const formatCap = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
 
+const serverLabelText = (server: string): string =>
+  server === "(other)"
+    ? "other servers"
+    : server === "(unresolved)"
+      ? "unresolved servers"
+      : server.startsWith("api.call:")
+        ? server
+        : `server ${server}`
+
 /** The diff as review lines, loosening first; a loosening to `allow` carries its action's loophole warning. */
 export const hetznerChangeLines = (
   diff: HetznerPolicyDiff,
 ): ReadonlyArray<{ readonly text: string; readonly loosens: boolean; readonly loopholes: ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }> }> =>
   [
     ...diff.modes.map((m) => {
-      const where = [m.server === "(other)" ? "other servers" : `server ${m.server}`, ...(m.agent === "(other)" ? [] : [`machine ${m.agent}`])].join(", ")
+      const where = [serverLabelText(m.server), ...(m.agent === "(other)" ? [] : [`machine ${m.agent}`])].join(", ")
       return {
         text: `${m.action} on ${where}: ${m.before} → ${m.after}`,
         loosens: m.loosens,
@@ -304,7 +353,7 @@ export const hetznerAgentProposalIssue = (
       return {
         _tag: "HighImpact",
         kind: "allow",
-        change: `${m.action} on ${m.server === "(other)" ? "other servers" : `server ${m.server}`} would become allow`,
+        change: `${m.action} on ${serverLabelText(m.server)} would become allow`,
       }
     }
   }
@@ -427,7 +476,7 @@ export const applyHetznerEdits = (policy: HetznerPolicy, edits: ReadonlyArray<He
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(HetznerPolicy)({ rules, grantCaps }),
+    Schema.decodeUnknownResult(HetznerPolicy)({ ...policy, rules, grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }
@@ -456,3 +505,12 @@ export const hetznerEditsWithoutEffect = (policy: HetznerPolicy, edits: Readonly
   }
   return out
 }
+
+const hetznerShadows = makeShadowChecker(
+  hetznerPolicyRules,
+  [{ field: "server", read: (r) => r.server, rankIndex: 1 }, agentDimension<HetznerRule>()],
+  hetznerRuleText,
+)
+
+export const hetznerShadowWarnings = hetznerShadows.shadowWarnings
+export const hetznerShadowedAddedRules = hetznerShadows.shadowedAddedRules

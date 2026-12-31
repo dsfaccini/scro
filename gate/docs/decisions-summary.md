@@ -80,11 +80,14 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   never granted (D161).
 - A chatops command matches anywhere in a comment, review, issue or PR body,
   REST or GraphQL, after the fold, or only as a whole word when the policy
-  marks it `word`, as the default does `/gemini`; the request also carries the
-  action the bot performs, except that on a confirmed non-PR a PR-only command
-  emits `bot.invoke` (D68→D136→C187, D88, D101, D189, D191,
-  C-chatops-issue-scope).
-- Making a bot or AI agent act (mention, assignment, review request) is
+  marks it `word`, as the default does `/gemini`, or in exact repos listed in
+  its owner-signed `wordRepos` (which also skips single-line inline backtick
+  code spans); the request also carries the action the bot performs, except
+  that on a confirmed non-PR a PR-only command emits `bot.invoke`
+  (D68→D136→C187, D88, D101, D189, D191, C-chatops-issue-scope,
+  C-chatops-word-repos).
+- Making a bot or AI agent act (mention, assignment, review request, or a
+  route that starts it, C-bot-start-routes) is
   `bot.invoke`: `ask`, no grant, high-impact; the default commands list the
   common bots. It names the bot and a short `command`, both rule conditions
   (D244, D277).
@@ -96,8 +99,12 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   by the last part of its path, `codeql` (C247). Its `tagRun` exclusion tells
   a tag's run, by the run's ref and a tag of a branch run's name; unknown
   asks (C230).
-- `review.dismiss` names the review's author (`author`: a login pattern or
-  `~BOT`); a rule naming an author denies when the lookup fails (C231).
+- `review.dismiss` and `comment.delete` name the review's or comment's author
+  (`author`: a login pattern, `~BOT`, or `~SELF` for the vaulted account);
+  `comment.delete` also distinguishes permanent deletion (`kind: "delete"`)
+  from `minimizeComment` (`kind: "minimize"`). A rule naming an author denies
+  when the author lookup fails, and `~SELF` denies when the vaulted account
+  lookup fails (C231, C-comment-delete-conditions).
 - `variable.write` targets one upper-cased variable and its store, shows old
   and new value, and gets no grant (D178→D205).
 - A default-branch push or tag push of a commit GitHub does not have is
@@ -144,8 +151,9 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   base never applies (D75). The loosening confirm is checked by the server
   (D76).
 - Chatops commands and merge labels are part of the policy; adding one
-  tightens, dropping or remapping one, or making a command `word`, loosens
-  (D68, D266, C187).
+  tightens, dropping or remapping one, making a command `word`, or adding a
+  repo to `wordRepos` loosens (D68, D266, C187, C-chatops-word-repos). Agent
+  proposals cannot add or widen `wordRepos`.
 - One fold for every case-insensitive match (D189).
 - The credential map lives in the policy: each credential's one owner and an
   optional read credential (D181). The `allow` names the owner's credential,
@@ -157,8 +165,11 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   owner the token covers, and says so (D258, D268).
 - Chatops discovery reads a repo's workflow files on the person's request and
   offers chatops commands, gate labels or `ask` rules as draft edits; what it
-  cannot read fails closed as an `ask` rule. An agent cannot run it
-  (D245→D288, D289–D292).
+  cannot read fails closed as an `ask` rule. When `/deploy` is in the policy
+  and no default-branch workflow tests it or fails closed on unreadable or
+  any-text workflows, discovery offers adding the repo to `/deploy`'s
+  `wordRepos` with a default-branch warning. An agent cannot run it
+  (D245→D288, D289–D292, C-chatops-word-repos).
 
 ## Proposals
 
@@ -187,11 +198,11 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   actions), dropping an ask label or a merge label, allowing `label.add` or
   `label.remove` of an ask label, dropping a chatops command (a remap splits
   into a single-edit drop followed by an add once signed), or switching a
-  chatops command other than `/gemini` to `word` — only as a single-edit
+  chatops command other than `/gemini` to `word`, or giving an unmapped AWS
+  credential its first account (`MapCredential`) — only as a single-edit
   proposal, so a red edit never hides inside a larger proposal (revising
-  D177→D235→D249, D266, C187, C211, C284, C491; AWS's `credential-map` check
-  follows the same rule in `proposals.ts`, though `AwsPolicyEdit` exposes no
-  credential-map edit). The proposal review shows it in red under "Only you
+  D177→D235→D249, D266, C187, C211, C284, C491,
+  C-aws-initial-map-proposal). The proposal review shows it in red under "Only you
   can make this change" and keeps the sign button disabled until the person
   ticks "I reviewed the changes in red and want them". Bundling a high-impact
   edit with another edit or exceeding the diff work budget (`TooLarge`) is
@@ -263,6 +274,8 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   issue body or comment, discussion comment, or commit comment), a PR-only
   chatops command emits `bot.invoke` instead of denying for a missing PR base
   (C-chatops-issue-scope).
+- Enabling Copilot's Agent Merge is `pr.auto_merge` and `bot.invoke`, and
+  freezes the head branch until the PR closes (C-bot-start-routes).
 - A freeze matches its repo by name; renaming a repo is `repo.settings`,
   `deny` by default (D295).
 
@@ -278,20 +291,22 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   the scope; the page offers only the widths that cover more (D26, D155,
   D252, C190).
 - Exclusions `forced`, `sensitive`, `fork`, `tagRun` as `false` targets:
-  fixed for force pushes, fork PRs and reruns of a tag's run, sensitive paths
-  of a merge or a default-branch push (C-sentence-approval-form); an unknown fact never
-  covers, and a rule naming one is at most `ask` (C190, C230, C251).
+  fixed for force pushes, fork PRs and reruns of a tag's run, and included on
+  every newly offered merge, auto-merge and `git.push` grant for sensitive
+  paths (C-sentence-approval-form, C-github-grant-scoping); an unknown fact
+  never covers, and a rule naming one is at most `ask` (C190, C230, C251).
 - Caps: 24 h and 100 uses for the actions a person does all day, 250 uses
-  for `git.push`; 1 h and 20 uses for approving reviews, reruns, tags,
-  dispatches and advisory publishing, 50 for statuses; `docs/actions.md`
-  lists each (C190, C223).
+  for `git.push`; 1 h and 20 uses for approving reviews, reruns, tag deletes
+  and advisory publishing; `none` for tag pushes, dispatches and statuses;
+  `docs/actions.md` lists each (C190, C223, C-github-grant-scoping).
 - A gate label change gets only the exact grant, on a PR whose head is in the
   repo (D252→D265).
-- Tag pushes, statuses and dispatches pin their commit, so their approvals
-  offer no grant; release publishes and deletes get none (cap `none`).
-  Merges get any PR into their base, auto-merges and default-branch pushes
-  any commit. None of these ever gets a whole-repo grant (D121→D156, D203,
-  D252, D264, C190).
+- Tag pushes, statuses and dispatches pin their commit and have grant cap
+  `none` (while still offering Stop asking rules); release publishes and
+  deletes get none (cap `none`). Merges get any PR into their base,
+  auto-merges and default-branch pushes any commit, and `release/*` pushes
+  that branch (`exact`). None of these ever gets a whole-repo grant
+  (D121→D156, D203, D252, D264, C190, C-github-grant-scoping).
 - An advisory publish's grant covers every advisory of its repo (C223).
 - An action a chatops command triggers is never granted (D157). Nor is a
   rerun of a run GitHub names no branch for, as a fork PR's (C256).
@@ -392,8 +407,9 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 
 - Notifications go to every Web Push subscription and to ntfy when set; the
   text names the action and target only (D112).
-- An agent notifies at most once a minute; later asks in the window go out
-  together (D238).
+- An agent's first ask in a minute notifies at once; later ones go out
+  together at its end, or before the earliest hold among them ends, at most
+  two notices a minute (D238→C-approval-notice-deadline).
 - A push subscription outlives its session's idle end: it ends at that
   session's logout, that device's own Stop, a day after the passkey's
   removal (lock alerts only until then), or 30 days after the device's last

@@ -1,3 +1,4 @@
+import { EmptyDiffReason, GrantDurationsChange, ShadowedRule, ShadowWarning } from "@scro/core"
 import {
   ActionName,
   ChatopsFinding,
@@ -9,8 +10,10 @@ import {
   Policy,
   ProposalChange,
   ProposalState,
+  RepoName,
 } from "@scro/core/github"
 import { Schema } from "effect"
+import { TelemetryView } from "./telemetry-api"
 
 // Request and response bodies of the web API. The server decodes requests
 // and the browser decodes responses with these schemas. The UI origin never
@@ -48,6 +51,8 @@ export const SessionStatus = Schema.Struct({
   vaultUrl: Schema.NullOr(Schema.String),
   proxyBuild: Schema.optionalKey(Schema.NullOr(Schema.String)),
   proxyStartedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Signed in only, and absent while telemetry needs nothing from a page. */
+  telemetry: Schema.optionalKey(TelemetryView),
 })
 export type SessionStatus = typeof SessionStatus.Type
 
@@ -82,6 +87,10 @@ export const policyInForceOf = <P extends Schema.Top>(policy: P) =>
     needsResign: Schema.Boolean,
     /** Values the page may suggest for this gate's policy, on a gate that has some. */
     suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** The names the person endorsed before, by dimension and partition, on a gate that keeps some (C-observed-values). */
+    observed: Schema.optionalKey(Schema.Array(Schema.Struct({ dimension: Schema.String, partition: Schema.String, value: Schema.String }))),
+    /** By credential id, the STS regions an AWS credential's allowlist permits for account checks. */
+    credentialRegions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   })
 
 export const PolicyInForce = policyInForceOf(Policy)
@@ -99,6 +108,8 @@ export const PolicyDraftRequest = Schema.Struct({
   policy: Schema.Unknown,
   /** By credential id, the region the gate checks a new credential map entry in (AWS, aws-gate.md §8). */
   regions: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** Set by a store choice's page: the person picked to let agents do what the key allows. Telemetry counts it once signed. */
+  storeChoice: Schema.optionalKey(Schema.Literal(true)),
 })
 /** The draft's id, which the UI hands off as `#policy=<draftId>`. */
 export const DraftCreated = Schema.Struct({ draftId: Schema.String, vaultUrl: Schema.String })
@@ -126,6 +137,8 @@ export const PolicyDiff = Schema.Struct({
       after: Schema.NullOr(ActionName),
       beforeMatch: Schema.NullOr(ChatopsMatch),
       afterMatch: Schema.NullOr(ChatopsMatch),
+      beforeWordRepos: Schema.optionalKey(Schema.Array(RepoName)),
+      afterWordRepos: Schema.optionalKey(Schema.Array(RepoName)),
       loosens: Schema.Boolean,
     }),
   ),
@@ -162,6 +175,10 @@ export const PolicyReview = Schema.Struct({
   beyondDefaults: Schema.optionalKey(Schema.Boolean),
   /** The standing denies the version would override: it cannot be signed until each is lifted (C273). */
   standingDenies: Schema.Array(StandingDeny),
+  /** Incomparable stricter-rule shadow warnings in the draft policy. */
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
+  /** The grant durations the policy offers, when they change: no access changes. */
+  grantDurations: Schema.optionalKey(GrantDurationsChange),
 })
 export type PolicyReview = typeof PolicyReview.Type
 
@@ -268,7 +285,15 @@ export const GateReview = Schema.Struct({
   lines: Schema.Array(Schema.Struct({ text: Schema.String, loosens: Schema.Boolean, loopholes: Schema.Array(ReviewLoophole) })),
   /** Each rule the draft adds that widens nothing but carries its own loophole warning: the rule in a few words and the warning. */
   ruleWarnings: Schema.Array(Schema.Struct({ change: Schema.String, loophole: ReviewLoophole.fields.loophole })),
+  /** Incomparable stricter-rule shadow warnings in the draft policy (`#158`). */
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
+  /** Why an empty effective diff (`lines.length === 0 && !tooLarge`) changes nothing (`#159`). */
+  emptyReason: Schema.optionalKey(EmptyDiffReason),
+  /** Added/edited rules shadowed by a stricter covering rule when not already listed in `shadowWarnings`. */
+  shadowedRules: Schema.optionalKey(Schema.Array(ShadowedRule)),
   beyondDefaults: Schema.optionalKey(Schema.Boolean),
+  /** The grant durations the policy offers, when they change: no access changes. */
+  grantDurations: Schema.optionalKey(GrantDurationsChange),
 })
 export type GateReview = typeof GateReview.Type
 

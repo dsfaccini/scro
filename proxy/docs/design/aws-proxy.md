@@ -431,7 +431,7 @@ s3transfer, which switches to multipart at 8 MiB with 8 MiB parts
 | `Name`, `Gate` | `aws`, `aws` |
 | hosts, per region `{r}` the person picks | `bedrock-runtime.{r}`, `bedrock.{r}`, `sts.{r}`, `secretsmanager.{r}`, `ssm.{r}`, `ec2.{r}`, `servicequotas.{r}`, `s3.{r}`, each `.amazonaws.com`; once, `iam.amazonaws.com`; with `us-east-1`, also `s3.amazonaws.com`. Optionally, per bucket `{b}` the person names, `{b}.s3.{r}.amazonaws.com`, plus `{b}.s3.amazonaws.com` in `us-east-1` |
 | allow | `* /**` on the Bedrock and S3 hosts; `POST /` on the IAM, STS, Secrets Manager, SSM, EC2 and Service Quotas hosts |
-| deny | `* /model/*/invoke-with-bidirectional-stream` on the runtime host: its input is an event stream whose events are signed one by one (`sigv4.md` §2), so the proxy cannot sign it |
+| deny | `* /model/*/invoke-with-bidirectional-stream` on the runtime host: its input is an event stream whose events are signed one by one (`sigv4.md` §2), so the proxy cannot sign it. Its deny note names `converse-stream` for text |
 | inject | `sigv4` on every host |
 | `Env`, `Placeholder` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; `scro` (section 11, #2) |
 | `Setup` | section 7 |
@@ -528,7 +528,7 @@ from `Env` (proxy D161).
 A machine token with several AWS credentials can export each under distinct
 placeholder names. Set the SDK's `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` from the chosen credential's exported variables.
-See "Work on AWS" in `gate/skills/scro/SKILL.md` for the command and
+See `gate/skills/scro/references/aws.md` for the command and
 `proxy/docs/ARCHITECTURE.md` step 5 for when the access key ID selects a
 credential.
 
@@ -1087,9 +1087,11 @@ What this means for the proxy's request table:
 ### Also from `aws-gate.md` and spar-11
 
 - **Truncated bodies** (`aws-gate.md` §3 step 4, spar-11 G13): a query,
-  json or rest-json body over 64 KiB is unclassified, but for the runtime
-  calls, which ask. The proxy keeps `BodyPreviewLimit` at 64 KiB for every
-  gate but `github` (C-github-body-preview).
+  json or rest-json body past the gate's preview cap (`64 KiB` by default) is
+  unclassified, but for the runtime calls, which ask. The proxy defaults
+  `BodyPreviewLimit` to `64 KiB` (`1 MiB` on `github` and `azure`), configurable
+  from `4 KiB` to `4 MiB` globally or per gate (C-github-body-preview,
+  C-configurable-body-preview-cap).
 
 ## 11. sigv4.md's open questions under scro
 

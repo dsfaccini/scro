@@ -1,4 +1,4 @@
-- C-github-body-preview [github] The GitHub gate reads a request body of up to 1 MiB whole, and every other gate keeps the 64 KiB preview — GitHub's longest text bodies, such as 125,000 characters of release notes, must get a decision, and a JSON body is classified only whole.
+- C-github-body-preview [github] The GitHub gate reads a request body of up to 1 MiB whole by default, and every other gate defaults to 64 KiB (azure 1 MiB) — GitHub's longest text bodies, such as 125,000 characters of release notes, must get a decision, and a JSON body is classified only whole (partly superseded by C-configurable-body-preview-cap).
 
 The proxy process sends the gate `github` up to 1 MiB of a body
 (`GitHubBodyPreviewLimit`, `PreviewLimit` in `proxy/internal/gate`;

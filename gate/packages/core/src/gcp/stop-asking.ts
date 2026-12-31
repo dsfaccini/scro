@@ -53,7 +53,7 @@ const vertexDraftCandidates = (
     action: action.action,
     project,
     ...(includeLocation && hasLocation ? { location } : {}),
-    ...(includeModel && model !== undefined ? { when: { model } } : {}),
+    when: { model: includeModel && model !== undefined ? model : "*" },
     mode: "allow",
   })
   const exactModel = model !== undefined && !model.includes("*")
@@ -120,7 +120,12 @@ export const gcpStopAskingDrafts = (
 export const gcpRuleReach = (rule: GcpRule): string => {
   if (isVertexComposableAction(rule.action) && rule.resource === undefined && rule.when?.endpoint === undefined) {
     const project = rule.project ?? "*"
-    const modelText = rule.when?.model !== undefined ? rule.when.model : "any model"
+    const modelText =
+      rule.when?.model === undefined
+        ? "any model or endpoint"
+        : rule.when.model === "*"
+          ? "any model"
+          : rule.when.model
     const locationText = rule.location !== undefined ? `in ${rule.location}` : "in any location"
     return revealInvisible(`do ${rule.action} on ${modelText} ${locationText} of project ${project}`)
   }
@@ -139,9 +144,10 @@ export const gcpRuleReach = (rule: GcpRule): string => {
 export const gcpRuleChip = (rule: GcpRule): string => {
   if (isVertexComposableAction(rule.action) && rule.resource === undefined && rule.when?.endpoint === undefined) {
     const locationSuffix = rule.location !== undefined ? ` in ${rule.location}` : ", any location"
-    return rule.when?.model !== undefined
-      ? revealInvisible(`model ${rule.when.model}${locationSuffix}`)
-      : revealInvisible(`any model${locationSuffix}`)
+    if (rule.when?.model === undefined) return revealInvisible(`any model or endpoint${locationSuffix}`)
+    return rule.when.model === "*"
+      ? revealInvisible(`any model${locationSuffix}`)
+      : revealInvisible(`model ${rule.when.model}${locationSuffix}`)
   }
   const bucket = rule.when?.bucket
   if (bucket !== undefined && rule.resource === `gs://${bucket}/*`) return revealInvisible(`bucket ${bucket}`)

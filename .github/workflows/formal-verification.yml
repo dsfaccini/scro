@@ -16,6 +16,7 @@ on:
       - gate/apps/cli/src/run.ts
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/authorize/**
+      - gate/apps/web/src/server/teardown/**
       - gate/apps/web/src/server/vault/**
       - gate/apps/web/src/server/notify/**
       - gate/apps/web/src/server/agent/**
@@ -27,6 +28,8 @@ on:
       - gate/apps/web/src/server/fly/**
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
+      - gate/apps/web/src/server/ssbroker/**
+      - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
       - gate/apps/web/src/server/db/migrations/**
@@ -117,9 +120,11 @@ jobs:
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \
               gate/apps/web/src/server/authorize/authorize.test.ts \
               gate/apps/web/src/server/pg/action-commit.test.ts \
+             gate/apps/web/src/server/teardown/teardown.test.ts \
               proxy/internal/oauthcache/exchange_test.go \
               proxy/internal/pgbroker/commit_replay_test.go \
-              proxy/internal/proxy/keyproof_test.go \
+              proxy/internal/proxy/created_test.go \
+             proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
               proxy/internal/proxy/recheck_test.go
             do

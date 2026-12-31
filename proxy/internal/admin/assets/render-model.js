@@ -4,7 +4,8 @@
 // its checks against what the proxy process holds (docs/seam.md §5). Shared by
 // the vault page and internal/admin/render-model.test.mjs, so it uses only Web
 // Crypto and no DOM.
-import { b64u, canonicalize, fromB64u, RETURN_PATH, sha256 } from "./vault.js";
+import { globMatches } from "./dotenv.js";
+import { b64u, canonicalize, fromB64u, placeText, queryAdded as addedQuery, RETURN_PATH, sha256 } from "./vault.js";
 
 const utf8 = new TextEncoder();
 const utf8Size = (s) => utf8.encode(s).length;
@@ -20,6 +21,7 @@ export const BOUNDS = {
     "audit.export": 8192,
     "bundle.template": 65536,
     "bundle.activate": 65536,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 65536,
@@ -36,18 +38,23 @@ export const BOUNDS = {
   loosening: 200,
   choices: 8,
   choiceItems: 64,
+  durations: 8,
+  durationMinutes: 1440,
 };
 
-export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate"];
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate", "bundle.remove"];
 const AUDIT_EXPORT_ID = /^exp_[A-Za-z0-9_-]{22}$/;
 const AUDIT_EXPORT_KINDS = new Set(["decisions", "approvals", "grants", "blocks", "policy"]);
 const BUNDLE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const BUNDLE_PROPOSAL_ID = /^bdp_[A-Za-z0-9_-]{22}$/;
 const BUNDLE_ACTIVATION_ID = /^bda_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_REMOVAL_ID = /^bdr_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_REMOVAL_REASON = /^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u;
 const BUNDLE_AGENT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MAX_BUNDLE_MEMBERS = 12;
 const MAX_BUNDLE_ALLOWED_AGENTS = 32;
 const MAX_BUNDLE_DESCRIPTION = 200;
+const MAX_BUNDLE_REASON = 200;
 const MAX_BUNDLE_LOOPHOLE = 512;
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
@@ -305,9 +312,10 @@ export function validateModel(raw, { skipSize = false } = {}) {
     "audit.export": [],
     "bundle.template": ["summary", "base"],
     "bundle.activate": ["high_impact"],
+    "bundle.remove": [],
   };
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
-  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate" || ceremony === "bundle.remove") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
   const signed = obj(m.signed, "/signed", ["change", "nonce"]);
@@ -340,7 +348,7 @@ export function validateModel(raw, { skipSize = false } = {}) {
     const actions = resolve(change, "/actions");
     if (!isArray(actions)) fail("binding", "the intent has no actions");
     if (m.grant !== null) {
-      const grantKeys = ["action", "cap", "choices", "chosen", ...(has(m.grant, "group") ? ["group"] : [])];
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(has(m.grant, "group") ? ["group"] : []), ...(has(m.grant, "durations") ? ["durations"] : [])];
       const g = obj(m.grant, "/grant", grantKeys);
       let grantGroup = null;
       if (has(g, "group")) {
@@ -356,16 +364,34 @@ export function validateModel(raw, { skipSize = false } = {}) {
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"]);
       int(cap.minutes, "/grant/cap/minutes", 1);
       int(cap.uses, "/grant/cap/uses", 1);
+      if (has(g, "durations")) {
+        let last = 0;
+        arr(g.durations, "/grant/durations", 1, BOUNDS.durations).forEach((d, i) => {
+          const minutes = int(d, `/grant/durations/${i}`, 1);
+          if (minutes > BOUNDS.durationMinutes) fail("bound", `/grant/durations/${i} is over 24 h`);
+          if (minutes <= last) fail("grant", "/grant/durations is not in ascending order, each once");
+          last = minutes;
+        });
+      }
       const asked = actions.filter((a) => isObject(a) && a.mode === "ask");
       if (asked.length !== 1 || asked[0].action !== action) fail("grant", "/grant/action is not the intent's one ask action");
-      const widths = new Set();
+      const widthCaps = new Map();
       arr(g.choices, "/grant/choices", 1, BOUNDS.choices).forEach((c, i) => {
         const where = `/grant/choices/${i}`;
-        const o = obj(c, where, ["width", "label", "tone", "scope", "view"]);
+        const choiceKeys = ["width", "label", "tone", "scope", "view", ...(isObject(c) && has(c, "cap") ? ["cap"] : [])];
+        const o = obj(c, where, choiceKeys);
         const width = str(o.width, `${where}/width`);
         if (!/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(width)) fail("shape", `${where}/width is not a width key`);
-        if (widths.has(width)) fail("grant", `${where}/width repeats ${width}`);
-        widths.add(width);
+        if (widthCaps.has(width)) fail("grant", `${where}/width repeats ${width}`);
+        let perChoiceCap;
+        if (has(o, "cap")) {
+          const cc = obj(o.cap, `${where}/cap`, ["minutes", "uses"]);
+          const cMin = int(cc.minutes, `${where}/cap/minutes`, 1);
+          const cUses = int(cc.uses, `${where}/cap/uses`, 1);
+          if (cMin > cap.minutes || cUses > cap.uses) fail("grant", `${where}/cap exceeds /grant/cap`);
+          perChoiceCap = { minutes: cMin, uses: cUses };
+        }
+        widthCaps.set(width, perChoiceCap ?? { minutes: cap.minutes, uses: cap.uses });
         const label = text(o.label, `${where}/label`, BOUNDS.label);
         notReserved(label, `${where}/label`);
         const tone = oneOf(o.tone, `${where}/tone`, TONES);
@@ -380,14 +406,22 @@ export function validateModel(raw, { skipSize = false } = {}) {
         }
         const view = items(o.view, `${where}/view`, 1, BOUNDS.choiceItems);
         checkRefs(withLimit(scope, { minutes: 1, uses: 1 }), view, `${where}/view`);
-        choices.push({ width, label, tone, scope, view });
+        choices.push({ width, label, tone, scope, view, ...(perChoiceCap ? { cap: perChoiceCap } : {}) });
       });
       // The person's pick on the approval page, which the page preselects (approval-options §6.9).
       if (g.chosen !== null) {
-        const chosenKeys = ["width", "minutes", ...(has(g.chosen, "audience") ? ["audience"] : [])];
+        const chosenKeys = [
+          "width",
+          "minutes",
+          ...(isObject(g.chosen) && has(g.chosen, "uses") ? ["uses"] : []),
+          ...(isObject(g.chosen) && has(g.chosen, "audience") ? ["audience"] : []),
+        ];
         const o = obj(g.chosen, "/grant/chosen", chosenKeys);
-        if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices");
-        if (int(o.minutes, "/grant/chosen/minutes", 1) > cap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+        const chosenWidth = str(o.width, "/grant/chosen/width");
+        const activeCap = widthCaps.get(chosenWidth);
+        if (!activeCap) fail("grant", "/grant/chosen/width is not one of the choices");
+        if (int(o.minutes, "/grant/chosen/minutes", 1) > activeCap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+        if (has(o, "uses") && int(o.uses, "/grant/chosen/uses", 1) > activeCap.uses) fail("grant", "/grant/chosen/uses is over the cap");
         if (has(o, "audience")) {
           const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"]);
           if (aud === "group" && !grantGroup) fail("grant", "/grant/chosen/audience is group without /grant/group");
@@ -492,6 +526,16 @@ export function validateModel(raw, { skipSize = false } = {}) {
       int(s.removed_count, "/summary/removed_count", 0);
       int(s.changed_count, "/summary/changed_count", 0);
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch");
+    }
+    if (ceremony === "bundle.remove") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.remove version must be 1");
+      if (!BUNDLE_REMOVAL_ID.test(str(resolve(change, "/removalId"), "/removalId"))) fail("binding", "bundle.remove removalId invalid");
+      if (!BUNDLE_NAME.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.remove templateName invalid");
+      if (!Number.isSafeInteger(resolve(change, "/templateVersion")) || resolve(change, "/templateVersion") < 1) fail("binding", "bundle.remove templateVersion invalid");
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.remove templateDigest invalid");
+      if (!BUNDLE_AGENT_ID.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.remove agentId invalid");
+      const reason = str(resolve(change, "/reason"), "/reason");
+      if ([...reason].length > MAX_BUNDLE_REASON || !BUNDLE_REMOVAL_REASON.test(reason)) fail("binding", "bundle.remove reason invalid");
     }
     if (ceremony === "bundle.activate") {
       if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1");
@@ -601,17 +645,23 @@ export function validateModel(raw, { skipSize = false } = {}) {
 
 // ---- the grant and the digest ----
 
+// choiceCap returns the effective cap for a grant choice: its per-width cap
+// when present, else the offer's cap.
+export function choiceCap(model, choice) {
+  return choice?.cap ?? model.grant.cap;
+}
+
 // grantText builds the grant the person picked: the choice's scope with
 // limit {minutes, uses} (and optional groupId when audience is "group") added,
-// as RFC 8785 text. Both are integers from 1 to the offer's cap.
+// as RFC 8785 text. Both are integers from 1 to the choice's effective cap.
 /**
  * @param {unknown} model
- * @param {{ scope: Record<string, unknown> }} choice
+ * @param {{ scope: Record<string, unknown>; cap?: { minutes: number; uses: number } }} choice
  * @param {{ minutes: number; uses: number }} limit
  * @param {"group" | "machine" | undefined} [audience]
  */
 export function grantText(model, choice, limit, audience) {
-  const cap = model.grant.cap;
+  const cap = choiceCap(model, choice);
   for (const k of ["minutes", "uses"]) {
     const n = limit[k];
     if (!Number.isSafeInteger(n) || n < 1 || n > cap[k]) throw new RangeError(`${k} must be a whole number from 1 to ${cap[k]}`);
@@ -685,7 +735,7 @@ const SAFE = (s) => /^[1-9][0-9]{0,15}$/.test(s) && Number.isSafeInteger(Number(
 // The hand-offs whose fragment may end in &return=<return path>, the page
 // that sent the person (ui-states R8); an approval goes back to the page
 // after it, /approvals/<id>/next (C217), which no fragment can change.
-const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activate"]);
+const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activate", "bundle-remove"]);
 
 // parseHandoff reads the URL fragment of a hand-off into the ceremony it
 // starts and its begin body, or null when the fragment is not one. An
@@ -694,7 +744,7 @@ const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activa
 // unfreeze may name its return path in &return=; one that is not a return path
 // makes the whole hand-off invalid.
 export function parseHandoff(hash) {
-  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|bundle-template|bundle-activate|signin|unlock)=(.*)$/s.exec(hash || "");
+  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|bundle-template|bundle-activate|bundle-remove|signin|unlock)=(.*)$/s.exec(hash || "");
   if (!m) return null;
   const [, kind] = m;
   let value = m[2];
@@ -750,6 +800,10 @@ export function parseHandoff(hash) {
       return BUNDLE_ACTIVATION_ID.test(value)
         ? { kind, ceremony: "bundle.activate", begin: "bundle_activate.begin", finish: "bundle_activate.finish", body: { activation_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
         : { kind, invalid: true };
+    case "bundle-remove":
+      return BUNDLE_REMOVAL_ID.test(value)
+        ? { kind, ceremony: "bundle.remove", begin: "bundle_remove.begin", finish: "bundle_remove.finish", body: { removal_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
+        : { kind, invalid: true };
     case "unfreeze": {
       const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
       if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
@@ -780,6 +834,9 @@ export function handoffMismatch(handoff, change, ceremony) {
   }
   if (ceremony === "bundle.activate" && change.activationId !== b.activation_id) {
     return "the signed change names another bundle activation than the hand-off";
+  }
+  if (ceremony === "bundle.remove" && change.removalId !== b.removal_id) {
+    return "the signed change names another bundle removal than the hand-off";
   }
   return null;
 }
@@ -839,7 +896,9 @@ export function finishAnswer(kind, data) {
           ? exactly(data, ["ok", "name", "version", "template_digest"]) && data.ok === true && typeof data.name === "string" && Number.isSafeInteger(data.version) && data.version >= 1 && /^[0-9a-f]{64}$/.test(data.template_digest)
           : kind === "bundle-activate"
             ? exactly(data, ["ok", "activation_id", "grant_ids", "already_allowed_count"]) && data.ok === true && BUNDLE_ACTIVATION_ID.test(data.activation_id) && isArray(data.grant_ids) && Number.isSafeInteger(data.already_allowed_count)
-            : kind === "approval" || kind === "approvals"
+            : kind === "bundle-remove"
+              ? exactly(data, ["ok", "name", "version", "ended"]) && data.ok === true && typeof data.name === "string" && BUNDLE_NAME.test(data.name) && Number.isSafeInteger(data.version) && data.version >= 1 && Number.isSafeInteger(data.ended) && data.ended >= 0
+              : kind === "approval" || kind === "approvals"
           ? (exactly(data, ["ok"]) && data.ok === true)
             || (exactly(data, ["ok", "auto_return"]) && data.ok === true && data.auto_return === true)
           : exactly(data, ["ok"]) && data.ok === true;
@@ -988,4 +1047,183 @@ export function forwarderRefreshCommand(caSha, agentId = null) {
   }
   if (typeof agentId !== "string" || !FORWARDER_AGENT_ID_RE.test(agentId)) return null;
   return `sudo scro setup forwarder --user NAME --refresh-ca ${caSha} --agent ${agentId}`;
+}
+
+// ---- rules proposal diff and warnings (scro key rules propose) ----
+
+const AUTH_PATH_SEGMENTS = new Set([
+  "auth", "oauth", "oauth2", "token", "tokens", "secret", "secrets",
+  "key", "keys", "apikey", "apikeys", "credential", "credentials",
+  "password", "passwd", "session", "sessions", "login", "signin",
+  "sso", "saml", "oidc", "jwt", "cookie", "cookies", "grant", "grants",
+  "permission", "permissions", "role", "roles", "iam", "jwks",
+  "cert", "certs", "certificate", "certificates", "ssh", "gpg", "pgp",
+  "signing", "impersonate", "sudo", "admin", "trust", "trusted",
+]);
+
+// AUTH_PATH_NAMES are common names of auth-bearing routes in several words,
+// which a glob such as "api-*" takes.
+const AUTH_PATH_NAMES = [
+  "api-key", "api-keys", "api-token", "api-tokens", "access-key", "access-keys", "access-token", "access-tokens",
+  "auth-token", "auth-tokens", "client-secret", "client-secrets", "deploy-key", "deploy-keys", "refresh-token",
+  "refresh-tokens", "service-token", "service-tokens", "signing-key", "signing-keys", "ssh-key", "ssh-keys",
+];
+
+// isAuthBearingPath reports whether rule path names an auth-bearing word,
+// holds a glob that takes one, such as "tok*", joins one with "*", such as
+// "oauth*token" or "tokens*create", or takes one of AUTH_PATH_NAMES, such as
+// "api-*". A whole "*" does not count.
+export function isAuthBearingPath(path) {
+  if (typeof path !== "string") return false;
+  const lower = path.toLowerCase();
+  const authWords = [...AUTH_PATH_SEGMENTS];
+  const takes = (glob, words) => glob.includes("*") && /[^*]/.test(glob) && words.some((word) => globMatches(glob, word));
+  return lower.split(/[/._:-]+/).filter(Boolean).some((p) =>
+    AUTH_PATH_SEGMENTS.has(p) || takes(p, authWords) || (p.includes("*") && p.split("*").some((sub) => AUTH_PATH_SEGMENTS.has(sub))))
+    || lower.split("/").some((seg) => takes(seg.replace(/[._:]/g, "-"), AUTH_PATH_NAMES));
+}
+
+function canonicalRuleHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return h.includes(":") ? h : `${h}:443`;
+}
+
+function displayRuleHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return h.endsWith(":443") ? h.slice(0, -4) : h;
+}
+
+function ruleSetKey(r) {
+  const methods = [...(r.methods || [])].map((m) => String(m).toUpperCase()).sort();
+  return canonicalize({ host: canonicalRuleHost(r.host), methods, path: r.path });
+}
+
+function injectSetKey(i) {
+  return canonicalize({ host: canonicalRuleHost(i.host), scheme: String(i.scheme || "").toLowerCase(), name: i.name || "", place: i.place || [] });
+}
+
+function formatRuleBrief(r) {
+  return `${(r.methods || []).join(" ")} ${displayRuleHost(r.host)}${r.path}`;
+}
+
+function formatInjectBrief(i) {
+  if (i.place) return `${displayRuleHost(i.host)} ${i.place.map(placeText).join("; ")}`;
+  return [displayRuleHost(i.host), i.scheme, i.name].filter(Boolean).join(" ");
+}
+
+function sameTimestampInstant(a, b) {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta === tb;
+  return a === b;
+}
+
+// analyzeRulesProposal computes the canonical set diff between a stored
+// credential and a proposed credential.set_rules payload, plus warnings when
+// hosts widen, auth-bearing paths change, broad wildcards are added,
+// injections change, or the credential changed since the proposal opened.
+export function analyzeRulesProposal(stored, proposed, { replace = false, baseUpdatedAt = null } = {}) {
+  const minus = (a, b, keyFn) => {
+    const keep = new Set((b || []).map(keyFn));
+    return (a || []).filter((x) => !keep.has(keyFn(x)));
+  };
+  const storedAllow = stored?.allow || [];
+  const storedAsk = stored?.ask || [];
+  const storedDeny = stored?.deny || [];
+  const storedInject = stored?.inject || [];
+  const nextAllow = proposed?.allow || [];
+  const nextAsk = proposed?.ask || [];
+  const nextDeny = proposed?.deny || [];
+  const nextInject = proposed?.inject || [];
+
+  const hadHosts = new Set([...storedAllow, ...storedAsk].map((r) => canonicalRuleHost(r.host)));
+  const hostsAdded = [];
+  const seenAdded = new Set();
+  for (const r of [...nextAllow, ...nextAsk]) {
+    const canon = canonicalRuleHost(r.host);
+    if (!hadHosts.has(canon) && !seenAdded.has(canon)) {
+      seenAdded.add(canon);
+      hostsAdded.push(displayRuleHost(r.host));
+    }
+  }
+
+  const allowAdded = minus(nextAllow, storedAllow, ruleSetKey);
+  const allowRemoved = minus(storedAllow, nextAllow, ruleSetKey);
+  const askAdded = minus(nextAsk, storedAsk, ruleSetKey);
+  const askRemoved = minus(storedAsk, nextAsk, ruleSetKey);
+  const denyAdded = minus(nextDeny, storedDeny, ruleSetKey);
+  const denyRemoved = minus(storedDeny, nextDeny, ruleSetKey);
+  const injectAdded = minus(nextInject, storedInject, injectSetKey);
+  const injectRemoved = minus(storedInject, nextInject, injectSetKey);
+
+  const warnings = [];
+  if (baseUpdatedAt && stored?.updated_at && !sameTimestampInstant(baseUpdatedAt, stored.updated_at)) {
+    warnings.push({
+      kind: "stale_base",
+      tone: "warn",
+      text: "This credential's rules changed after the request was opened. Review every field before saving.",
+    });
+  }
+  if (hostsAdded.length > 0) {
+    warnings.push({
+      kind: "host_widening",
+      tone: "danger",
+      text: `Widens this credential to new host${hostsAdded.length === 1 ? "" : "s"}: ${hostsAdded.join(", ")}. Requests to ${hostsAdded.length === 1 ? "this host" : "these hosts"} will carry its secret.`,
+    });
+  }
+  const authWidening = [...allowAdded, ...denyRemoved, ...askRemoved].filter((r) => isAuthBearingPath(r.path));
+  if (authWidening.length > 0) {
+    warnings.push({
+      kind: "auth_path",
+      tone: "danger",
+      text: `Touches auth-bearing path${authWidening.length === 1 ? "" : "s"}: ${authWidening.map(formatRuleBrief).join(", ")}. Allowing these routes can mint tokens, read secrets, or change access.`,
+    });
+  }
+  const broadAllow = allowAdded.filter((r) => r.path === "/**" || (r.methods || []).includes("*"));
+  if (broadAllow.length > 0) {
+    warnings.push({
+      kind: "broad_scope",
+      tone: "warn",
+      text: `Broadens scope with wildcard method or root path: ${broadAllow.map(formatRuleBrief).join(", ")}.`,
+    });
+  }
+  if (injectAdded.length > 0 || injectRemoved.length > 0) {
+    const desc = injectAdded.length > 0
+      ? injectAdded.map(formatInjectBrief).join(", ")
+      : `removes ${injectRemoved.map(formatInjectBrief).join(", ")}`;
+    warnings.push({
+      kind: "inject_change",
+      tone: "warn",
+      text: `Changes how the secret is sent: ${desc}.`,
+    });
+  }
+
+  const queryAdded = addedQuery({ inject: storedInject, fields: stored.fields }, nextInject, stored.fields, canonicalRuleHost);
+  if (queryAdded.length > 0) {
+    warnings.push({
+      kind: "query_placement",
+      tone: "danger",
+      text: `Sends a field in the URL: ${queryAdded.map((q) => `${q.name} on ${displayRuleHost(q.host)}`).join(", ")}. The service's logs may keep it.`,
+    });
+  }
+
+  const changed = [allowAdded, allowRemoved, askAdded, askRemoved, denyAdded, denyRemoved, injectAdded, injectRemoved]
+    .some((x) => x.length > 0);
+  const widens = hostsAdded.length > 0 || allowAdded.length > 0 || askRemoved.length > 0 || denyRemoved.length > 0 || queryAdded.length > 0;
+
+  return {
+    replace: Boolean(replace),
+    hostsAdded,
+    allowAdded,
+    allowRemoved,
+    askAdded,
+    askRemoved,
+    denyAdded,
+    denyRemoved,
+    injectAdded,
+    injectRemoved,
+    warnings,
+    changed,
+    widens,
+  };
 }

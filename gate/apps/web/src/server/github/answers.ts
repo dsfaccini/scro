@@ -301,6 +301,17 @@ export const unresolvedLookup = (action: ClassifiedAction, keys: ReadonlyArray<s
     return lookupFailure(failure, yield* Clock.currentTimeMillis)
   })
 
+/**
+ * Why the vaulted GitHub account for `action`'s repo could not be looked up,
+ * and the next step. Reads the call's memo without a second fetch.
+ */
+export const viewerLookup = (action: ClassifiedAction) =>
+  Effect.gen(function* () {
+    const looked = yield* Effect.result((yield* Resolver).viewer(action.targets.repo))
+    if (Result.isSuccess(looked)) return { why: undefined, next: lookupFailedNextStep }
+    return lookupFailure(looked.failure, yield* Clock.currentTimeMillis)
+  })
+
 /** Why the policy denied a request, for the deny message. */
 export const policyDenyMessage = (decision: Decision, request: { readonly method: string; readonly url: string }) =>
   Effect.gen(function* () {
@@ -324,11 +335,18 @@ export const policyDenyMessage = (decision: Decision, request: { readonly method
         return `scro: denied ${what}: it could not look up its ${denied.because.keys.join(", ")} on GitHub\n${lookupFailedNextStep}`
       }
       case "Indeterminate": {
-        if (denied.because.key !== "defaultBranch") {
-          return `scro: denied ${what}: rule ${denied.because.rule + 1} of the policy conditions on its ${denied.because.key}, and the request names none\nSend a request that names its ${denied.because.key}, or ask the person whether that rule should cover requests without one.`
+        if (denied.because.key === "defaultBranch") {
+          const { why, next } = yield* defaultBranchLookup(denied.action)
+          return `scro: denied ${what}: a policy rule needs the repo's default branch, and scro could not look it up${why === undefined ? "" : `: ${why}`}\n${next}`
         }
-        const { why, next } = yield* defaultBranchLookup(denied.action)
-        return `scro: denied ${what}: a policy rule needs the repo's default branch, and scro could not look it up${why === undefined ? "" : `: ${why}`}\n${next}`
+        if (denied.because.key === "viewer") {
+          const { why, next } = yield* viewerLookup(denied.action)
+          return `scro: denied ${what}: a policy rule needs the vaulted GitHub account, and scro could not look it up${why === undefined ? "" : `: ${why}`}\n${next}`
+        }
+        if (denied.because.key === "author") {
+          return `scro: denied ${what}: rule ${denied.because.rule + 1} of the policy conditions on its author, and scro could not look it up on GitHub\n${lookupFailedNextStep}`
+        }
+        return `scro: denied ${what}: rule ${denied.because.rule + 1} of the policy conditions on its ${denied.because.key}, and the request names none\nSend a request that names its ${denied.because.key}, or ask the person whether that rule should cover requests without one.`
       }
       case "NoRule":
       case "Rules":

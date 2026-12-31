@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto"
 import { assert, describe, it } from "@effect/vitest"
-import { bodyHmac, bodyPreviewLimit, githubBodyPreviewLimit, RenderModel } from "@scro/core"
+import {
+  bodyHmac,
+  bodyPreviewLimit,
+  githubBodyPreviewLimit,
+  maxAuthorizeCallBytes,
+  maxBodyPreviewLimit,
+  minBodyPreviewLimit,
+  RenderModel,
+} from "@scro/core"
 import { defaultPolicy, operationFactKey, parseIntent, secretPayloadFactKey } from "@scro/core/github"
 // The proxy process's request_hash vectors, copied into core.
 import vectors from "../../../../../../proxy/docs/testdata/request_hash.json"
@@ -258,12 +266,14 @@ describe("authorize: the proxy process call", () => {
 
   it.effect("denies a chunked call past its cap with 502, and reads it no further (C296)", () =>
     Effect.gen(function* () {
+      const chunkBytes = 64 * 1024
+      const totalChunks = Math.ceil(maxAuthorizeCallBytes(maxBodyPreviewLimit) / chunkBytes) + 20
       let sent = 0
       const body = new ReadableStream<Uint8Array>({
         pull: (controller) => {
-          if (sent === 80) return controller.close()
+          if (sent === totalChunks) return controller.close()
           sent++
-          controller.enqueue(new Uint8Array(64 * 1024).fill(0x20))
+          controller.enqueue(new Uint8Array(chunkBytes).fill(0x20))
         },
       })
       const init: RequestInit & { readonly duplex: "half" } = {
@@ -275,7 +285,7 @@ describe("authorize: the proxy process call", () => {
       const reply = yield* authorize(new Request(`${origin}/v1/authorize`, init))
       const answer = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String, status: Schema.Number }))(yield* Effect.promise((): Promise<unknown> => reply.json()))
       assert.deepStrictEqual(answer, { decision: "deny", status: 502 })
-      assert.isBelow(sent, 80)
+      assert.isBelow(sent, totalChunks)
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 })
@@ -978,6 +988,33 @@ describe("authorize: facts for the approval page", () => {
       )
     }
 
+    it.effect("a retry of gh secret set, whose value is sealed anew, rides its approval; another target or key asks again", () =>
+      Effect.gen(function* () {
+        const { browser, phone } = yield* signedIn
+        const set = (path: string, value: string, keyId = pair.key_id) => ({
+          method: "PUT",
+          url: `https://api.github.com${path}`,
+          body: JSON.stringify({ encrypted_value: Buffer.alloc(64, value).toString("base64"), key_id: keyId }),
+        })
+        yield* approvedLate(browser, phone, set(repoPath, "a"))
+        for (const other of [
+          set("/repos/octo/hello/actions/secrets/OTHER_KEY", "b"),
+          set("/repos/octo/hello/environments/production/secrets/API_KEY", "b"),
+          set(repoPath, "b", "another-key-id"),
+        ]) {
+          const held = yield* Effect.forkChild(brokerCall(other))
+          yield* runOutHold()
+          assert.include(denied(yield* Fiber.join(held)).body, "is waiting for approval")
+        }
+        const retry = set(repoPath, "b")
+        assert.deepStrictEqual(yield* brokerCall(retry), allowed(retry))
+        // The approval let one request through: the next write of the same secret asks again.
+        const again = yield* Effect.forkChild(brokerCall(set(repoPath, "c")))
+        yield* runOutHold()
+        assert.include(denied(yield* Fiber.join(again)).body, "is waiting for approval")
+      }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+    )
+
     it.effect("still refuses malformed and truncated bodies or an approval with too many unseen fields", () =>
       Effect.gen(function* () {
         const { browser } = yield* signedIn
@@ -1108,6 +1145,7 @@ describe("authorize: facts for the approval page", () => {
   it.effect("denies a default-branch push of a commit GitHub does not have, and asks nothing", () => {
     const world = new TestWorld()
     world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return Effect.gen(function* () {
       const { browser } = yield* signedIn
       const answer = denied(yield* brokerCall(gitPush("main", shaB)))
@@ -1635,6 +1673,7 @@ describe("authorize: the deny shapes gh and git show (proxy D111)", () => {
   const withMain = () => {
     const world = new TestWorld()
     world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return worldLayer(world)
   }
 
@@ -1975,7 +2014,7 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
     body: `${pkt(`${from} ${sha} refs/tags/${tag}\0 report-status side-band-64k object-format=sha1\n`)}0000PACK`,
   })
 
-  it.effect("persona-01 §2: a grant for this tag covers it at the approved commit only; moving the tag asks again", () => {
+  it.effect("persona-01 §2: tag.push refuses timed grants (grantCap none); approving once lets only that push through", () => {
     const world = new TestWorld()
     world.github = {
       ...world.github,
@@ -1989,12 +2028,11 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
       const { browser, phone } = yield* signedIn
       const first = yield* Effect.forkChild(brokerCall(tagPush(shaB, "v1.4.0")))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 409)
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       assert.strictEqual((yield* Fiber.join(first)).decision, "allow")
       const rows = yield* SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql`SELECT scope FROM grants`))
-      const [row] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ scope: Schema.String })))(rows)
-      assert.include(row?.scope ?? "", `"sha":"${shaB}"`)
-      assert.strictEqual((yield* brokerCall(tagPush(shaB, "v1.4.0"))).decision, "allow")
+      assert.strictEqual(rows.length, 0)
       const moved = yield* Effect.forkChild(brokerCall(tagPush(shaC, "v1.4.0", shaB)))
       const pending = yield* pendingApprovals(browser)
       assert.strictEqual(pending.length, 1)
@@ -2006,6 +2044,8 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
 
   it.effect("denies a tag push of a commit GitHub does not have, telling the agent to push a branch first", () => {
     const world = new TestWorld()
+    world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return Effect.gen(function* () {
       const { browser } = yield* signedIn
       const answer = denied(yield* brokerCall(tagPush(shaB)))
@@ -2059,4 +2099,128 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
       yield* Fiber.join(held)
     }).pipe(Effect.provide(worldLayer(world)))
   })
+})
+
+describe("authorize: configurable body preview cap (#168)", () => {
+  const rawPost = (payload: unknown) =>
+    Effect.gen(function* () {
+      const reply = yield* brokerPost(JSON.stringify(payload))
+      assert.strictEqual(reply.status, 200)
+      return yield* decode(Answer)(reply)
+    })
+
+  const railwayPayload = (bodyBytes: Buffer, options: { readonly truncated: boolean; readonly previewLimit?: number }) => {
+    const sha = createHash("sha256").update(bodyBytes).digest("hex")
+    return {
+      request_id: "req_preview_cap_railway_01",
+      gate: "railway",
+      agent_id: "laptop",
+      agent_addr: "198.51.100.7",
+      credential_ids: ["railway-main"],
+      credential_stamps: { "railway-main": "0123456789abcdef0123456789abcdef" },
+      method: "POST",
+      url: "https://backboard.railway.com/graphql/v2",
+      headers: { "content-type": "application/json" },
+      body_b64: bodyBytes.toString("base64url"),
+      body_truncated: options.truncated,
+      body_sha256: sha,
+      ...(options.previewLimit === undefined ? {} : { body_preview_limit: options.previewLimit }),
+      signing: null,
+    }
+  }
+
+  it.effect("classifies a >64 KiB and >1 MiB non-GitHub payload whole when body_preview_limit is raised, and still fails closed when truncated", () =>
+    Effect.gen(function* () {
+      const largeQuery = JSON.stringify({
+        query: "query ReadMe { me { id } }",
+        variables: { pad: "x".repeat(120 * 1024) },
+      })
+      const largeBuf = Buffer.from(largeQuery, "utf8")
+      assert.isAbove(largeBuf.length, bodyPreviewLimit)
+
+      // Without body_preview_limit, >64 KiB on railway is rejected as malformed (502).
+      const rejectedDefault = yield* rawPost(railwayPayload(largeBuf, { truncated: false }))
+      assert.strictEqual(rejectedDefault.decision, "deny")
+      if (rejectedDefault.decision === "deny") {
+        assert.strictEqual(rejectedDefault.status, 502)
+      }
+
+      // With body_preview_limit raised to 256 KiB, railway classifies the >64 KiB read query whole and allows it.
+      const allowed256 = yield* rawPost(railwayPayload(largeBuf, { truncated: false, previewLimit: 256 * 1024 }))
+      assert.strictEqual(allowed256.decision, "allow")
+
+      // Above 1 MiB (proving maxCallBytes scales beyond the old 1 MiB GitHub cap): 1.5 MiB body with 2 MiB cap.
+      const hugeQuery = JSON.stringify({
+        query: "query HugeRead { me { id } }",
+        variables: { pad: "y".repeat(1536 * 1024) },
+      })
+      const hugeBuf = Buffer.from(hugeQuery, "utf8")
+      assert.isAbove(hugeBuf.length, githubBodyPreviewLimit)
+      const allowed2MiB = yield* rawPost(railwayPayload(hugeBuf, { truncated: false, previewLimit: 2 * 1024 * 1024 }))
+      assert.strictEqual(allowed2MiB.decision, "allow")
+
+      // Over-cap payload (truncated at the configured 256 KiB cap) still fails closed and names 256 KiB.
+      const cut256 = Buffer.alloc(256 * 1024, 0x20)
+      const cutReply = yield* rawPost(railwayPayload(cut256, { truncated: true, previewLimit: 256 * 1024 }))
+      assert.strictEqual(cutReply.decision, "deny")
+      if (cutReply.decision === "deny") {
+        assert.strictEqual(cutReply.status, 403)
+        assert.include(cutReply.body, "the GraphQL body runs past the 256 KiB scro reads")
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("rejects out-of-bounds body_preview_limit, mismatched truncated length, and calls exceeding maxCallBytes with 502", () =>
+    Effect.gen(function* () {
+      const small = Buffer.from(JSON.stringify({ query: "query { me { id } }" }), "utf8")
+      const invalidCases = [
+        railwayPayload(small, { truncated: false, previewLimit: minBodyPreviewLimit - 1 }),
+        railwayPayload(small, { truncated: false, previewLimit: maxBodyPreviewLimit + 1 }),
+        // Truncated call whose preview length does not match body_preview_limit.
+        railwayPayload(Buffer.alloc(bodyPreviewLimit, 0x20), { truncated: true, previewLimit: 128 * 1024 }),
+        // Untruncated call whose body exceeds body_preview_limit.
+        railwayPayload(Buffer.alloc(8 * 1024 + 1, 0x20), { truncated: false, previewLimit: 8 * 1024 }),
+      ]
+      for (const bad of invalidCases) {
+        const reply = yield* rawPost(bad)
+        assert.strictEqual(reply.decision, "deny")
+        if (reply.decision === "deny") {
+          assert.strictEqual(reply.status, 502)
+        }
+      }
+
+      // Over maxCallBytes fails closed at the HTTP boundary before JSON decoding.
+      const oversized = " ".repeat(maxAuthorizeCallBytes(maxBodyPreviewLimit) + 1)
+      const reply = yield* brokerPost(oversized)
+      assert.strictEqual(reply.status, 200)
+      const ans = yield* decode(Answer)(reply)
+      assert.strictEqual(ans.decision, "deny")
+      if (ans.decision === "deny") {
+        assert.strictEqual(ans.status, 502)
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("preserves fail-closed truncated-body refusal on GitHub with a lowered custom body_preview_limit", () =>
+    Effect.gen(function* () {
+      const customLimit = 64 * 1024
+      const cut = Buffer.alloc(customLimit, 0x61)
+      const good = callFor({
+        method: "PUT",
+        url: "https://api.github.com/repos/octo/hello/actions/secrets/API_KEY",
+        body: "{}",
+      })
+      const reply = yield* rawPost({
+        ...good,
+        body_b64: cut.toString("base64url"),
+        body_truncated: true,
+        body_sha256: createHash("sha256").update(Buffer.concat([cut, Buffer.from("z")])).digest("hex"),
+        body_preview_limit: customLimit,
+      })
+      assert.strictEqual(reply.decision, "deny")
+      if (reply.decision === "deny") {
+        assert.include(denyReason(reply), "the request body runs past the 64 KiB scro reads, and scro reads this body whole; send a smaller body")
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
 })

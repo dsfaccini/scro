@@ -32,10 +32,11 @@ Content-Type: application/json
   "method": "PUT",
   "url": "https://api.github.com/repos/o/r/pulls/12/merge",   // https://{host}{request-target}, exactly as sent upstream
   "headers": { "content-type": "…", "accept": "…" },        // the forwarded set plus the gate's declared headers, lower-case names
-  "body_b64": "…",                  // first 64 KiB of the body, 1 MiB on the gates github (C-github-body-preview) and azure, base64url without padding
+  "body_b64": "…",                  // first 64 KiB of the body by default (1 MiB on github, azure and ssbroker), or up to body_preview_limit when configured, base64url without padding
   "body_truncated": false,
   "body_sha256": "…",               // lower-case hex SHA-256 of the full body; "" when streamed
   "body_streamed": false,           // true only on a stream route: the body is not read yet
+  "body_preview_limit": 262144,     // optional: effective preview cap in bytes (4 KiB to 4 MiB) when configured away from the gate's built-in default
   "signing": null                   // or { "service": "bedrock", "region": "us-east-1", "service_model": "bedrock-runtime" }
 }
 ```
@@ -70,6 +71,19 @@ Content-Type: application/json
   `false`, and recorded in the gate audit
   log as a decision with reason `no-gate` (C13). A gate the gate process runs
   answers for any URL; its classifier denies a host it does not serve.
+- `body_preview_limit` is optional: present when the proxy process configured
+  the gate's request-body preview cap away from its built-in default (`1 MiB`
+  on `github`, `azure` and `ssbroker`, `64 KiB` on every other gate), via
+  `SCRO_PROXY_BODY_PREVIEW_LIMIT` or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT`
+  (C-configurable-body-preview-cap). It is an integer in bytes from `4096`
+  (`4 KiB`) to `4194304` (`4 MiB`). When absent, the gate process uses the
+  gate's built-in default. The gate process refuses any call whose
+  `body_preview_limit` is out of range, whose decoded `body_b64` exceeds the
+  effective cap, or whose `body_truncated` is `true` with a decoded length
+  different from the effective cap (except streamed calls, mail previews, and
+  trimmed `mcp` calls), and bounds the HTTP authorize request body to
+  `1 MiB + ceil(4 MiB * 4 / 3)`. It is not part of `request_hash`. Shared
+  contract vectors: `proxy/docs/testdata/body_preview_limits.json`.
 - `signing` is the row of the sigv4 host table for the URL's host
   (`proxy/docs/design/aws-proxy.md` §3): the signing name as `service`, the
   region, and the service model, botocore's service name. Each of
@@ -127,17 +141,25 @@ Content-Type: application/json
   `null`. The gate `mcp` declares `last-event-id`,
   `mcp-protocol-version` and `mcp-session-id` (`proxy/internal/mcp`
   `DeclaredNames`, `proxy/docs/testdata/mcp_headers.json`); `mcp-session-id`
-  is redacted in request records (§5). On `gate: "mcp"` calls, two optional
+  is redacted in request records (§5). A `gate: "route"` call on
+  `registry.npmjs.org` carries `npm-otp` and `npm-auth-type`
+  (`proxy/internal/npm` `DeclaredNames`); `npm-otp` is redacted in request
+  records (§5). On `gate: "mcp"` calls, two optional
   fields are excluded from `request_hash`: `mcp_schema_sha256` (passively
   observed canonical `inputSchema` SHA-256 from `tools/list` on the same
   `(credential_id, stamp, toolName)`) and `mcp_trimmed_fields`
   (`[{ path, bytes, sha256 }]`, sorted RFC 6901 pointers, at most 256, when
   Go's `mcp.PreparePreview` structurally trimmed oversized string leaves out
-  of a `POST` body over `64 KiB` while keeping `body_sha256` over the exact
+  of a `POST` body over the gate's preview cap (`64 KiB` by default) while keeping `body_sha256` over the exact
   raw upstream bytes). The gate `cloudflare` declares the names of
   `proxy/docs/testdata/cloudflare_headers.json` (`proxy/internal/cloudflare`
   `DeclaredNames`), which a credential with no gate on `api.cloudflare.com`
-  sends too; its `signing` is `null`. One of them,
+  sends too; its `signing` is `null`. On an R2 S3 host it declares the names
+  and the prefix `x-amz-meta-` of `proxy/docs/testdata/r2_headers.json`
+  instead (`proxy/internal/sigv4` `R2DeclaredNames`), where
+  `x-amz-content-sha256` is present only on a streamed call and holds the
+  body's declared SHA-256; `signing` is `null` there too
+  (`docs/design/cloudflare.md` §7.8). One of the former,
   `cf-preview-upload-config-token`, carries a preview session's token: the
   call carries it whole and `request_hash` covers it, and the request record
   keeps it by name only (section 5). The AWS gate declares the names and the
@@ -204,6 +226,24 @@ Content-Type: application/json
   the query as sent: the allowlist ignores case, a trailing slash, a repeated
   slash and percent-encoding, so the gate matches `/api/{method}` exactly and
   denies any other spelling.
+- On `api.polar.sh` the gate `polar` declares the names of
+  `proxy/docs/testdata/polar_headers.json` (`proxy/internal/polar`
+  `DeclaredNames`): `polar-version`, which picks the API version. The gate
+  allows a webhook endpoint read only from the version whose answer leaves
+  the signing secret out.
+- The gate `ssbroker` has no fixed host: each credential of the preset
+  `ss-broker` names its own broker's admin host. The gate declares no header.
+  It gets the ten admin routes of `proxy/internal/ssbroker` `Routes`, sees one
+  candidate, and refuses any other method or path, and a body that arrives cut.
+- On `api.hetzner.cloud`, on `api.polar.sh`, on a broker's admin host (`ssbroker`), on Tier-1 direct LLM hosts (`llm`), on remote MCP
+  hosts (`mcp`), and on any future HTTP gate, the proxy process likewise
+  selects one candidate by placeholder when several credentials match
+  (`docs/design/credential-selection.md`) (C-placeholder-selection-default),
+  including `scro-mcp-<credential_id>` for `mcp_oauth` credentials; one match
+  is the candidate whatever the request carries. Named PostgreSQL operations
+  (`pg`) route on `pg.scro.agent/mcp/<target_id>` by target contract and
+  operation kind and always send one candidate. Only `github` sends multiple
+  credential-group members to the gate process.
 - On a sigv4 host the proxy process also refuses query authentication, an
   `aws-chunked` body, a `content-encoding` on any host but S3, an S3 bucket
   name with a reserved suffix, a query string on a query, ec2 or json protocol
@@ -211,12 +251,15 @@ Content-Type: application/json
   form (`aws-proxy.md` §4). The gate never sees such a request.
 - For the AWS gate, `body_b64` carries the Query protocol's form body
   (`Action=…&Version=…`) and the JSON protocols' body, the bytes the agent
-  sent. The proxy process parses neither. A body over 64 KiB arrives with
-  `body_truncated: true`.
-- `body_streamed` is `true` exactly for a request on a stream route
-  (`proxy/internal/streamroute`): a registry blob upload's `PATCH` or `PUT`
+  sent. The proxy process parses neither. A body over the gate's preview cap
+  (`64 KiB` by default) arrives with `body_truncated: true`.
+- `body_streamed` is `true` exactly for a request on a stream route: on a row
+  of `proxy/internal/streamroute`, a registry blob upload's `PATCH` or `PUT`
   on `registry.fly.io`, `/v2/{app}/blobs/uploads/{upload id}`
-  (`docs/design/fly.md` §7). The proxy process asks before it reads the body
+  (`docs/design/fly.md` §7), or a `PUT` of an object on an R2 S3 host that
+  declares its body's length and SHA-256, whose digest the call carries in
+  `x-amz-content-sha256` and the proxy process checks as the bytes pass
+  (`docs/design/cloudflare.md` §7.8). The proxy process asks before it reads the body
   and on `allow` streams it upstream, with no 64 MiB cap. Such a call carries
   `body_b64` `""`, `body_truncated` `true` and `body_sha256` `""`, and its
   `request_hash` and body HMAC take `-` in place of the body SHA-256. The
@@ -231,6 +274,7 @@ Response, `200 OK` always, at most 1 MiB:
 
 ```
 { "decision": "allow", "credential_id": "github-acme", "request_hash": "…" }
+{ "decision": "allow", "credential_id": "fly-main", "request_hash": "…", "created_id_path": ["id"] }
 { "decision": "deny", "status": 403, "content_type": "application/json", "body": "…", "pending_approval": false }
 ```
 
@@ -246,6 +290,12 @@ Response, `200 OK` always, at most 1 MiB:
   missing or not a candidate, fails closed with 503. Test vectors:
   `proxy/docs/testdata/request_hash.json`, which the gate's tests read in
   place.
+- `created_id_path` is optional, on an `allow` only: one to four member names
+  that lead to the id of what this create makes, in the service's JSON answer.
+  The gate sends it for a create approved with a teardown grant. The proxy
+  process then reports the outcome ("Create outcome" below). A proxy process
+  built before the field ignores it and reports nothing, so no delete goes
+  through on the grant.
 - `deny` needs `status` 400 to 599 and a `content_type` that is a valid header
   value. The proxy process returns `status`, `content_type` and `body` to the agent
   verbatim and never contacts upstream.
@@ -329,7 +379,9 @@ Response, `200 OK` always, at most 1 MiB:
   (`proxy/internal/gate/azuredeny.go`). The vectors are
   `proxy/docs/testdata/azure_denies.json`, which the gate's deny answers must
   match.
-- A deny for a call of the gate `cloudflare` is never status 200. Its
+- A deny for a call of the gate `cloudflare` to an R2 S3 host takes the AWS
+  shape of the rest-xml protocol above, with its rules, though the call's
+  `signing` is `null`. To any other host it is never status 200. Its
   `status` is 400 to 499 but not 429, which Wrangler retries; its
   `content_type` is `application/json`; its `body`, at most 64 KiB of valid
   UTF-8 with no key twice, is Cloudflare's v4 envelope and nothing else:
@@ -393,6 +445,23 @@ Response, `200 OK` always, at most 1 MiB:
   starts `scro: `. Any other deny for such a call fails closed with 503. The
   vectors are `proxy/docs/testdata/slack_denies.json`, each with the URL that
   picks its status, which the gate's deny answers must match.
+- A deny for a call of the gate `ssbroker` takes the broker's error shape
+  (`proxy/internal/gate/ssbrokerdeny.go`, `proxy/docs/formats.md` "Deny
+  shapes"): `status` 400 to 499 except `429`, `content_type`
+  `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
+  `{"error":"scro_denied"|"scro_approval_pending","message":"scro: …"}` with a
+  message that follows the AWS rules above and starts `scro: `. Any other deny
+  for such a call fails closed with 503.
+- A deny for a call of the gate `polar` takes Polar's error shape
+  (`proxy/internal/gate/polardeny.go`, `proxy/docs/formats.md` "Deny
+  shapes"): `status` 400 to 499 except `429`, `content_type`
+  `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
+  `{"error":"ScroDenied","detail":"scro: …"}`, whose `error` is
+  `ScroApprovalPending` for an ask refusal and only for it. `detail` follows
+  the AWS rules above and starts `scro: `. Any other deny for such a call
+  fails closed with 503. The vectors are
+  `proxy/docs/testdata/polar_denies.json`, which the gate's deny answers must
+  match.
 - A deny for a call of the gate `mcp` (`proxy/internal/gate/mcpdeny.go`,
   `proxy/docs/testdata/mcp_denies.json`) takes `content_type`
   `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
@@ -402,9 +471,10 @@ Response, `200 OK` always, at most 1 MiB:
   error object (`{"jsonrpc":"2.0","id":null,"error":{"code":…,"message":"scro: …"}}`)
   on malformed or transport refusals. Every message follows the AWS rules
   above and starts `scro: `. Any other deny fails closed with 503.
-- For the gate `mcp`, `body_b64` stays within the uniform `64 KiB`
-  `BodyPreviewLimit` / `bodyPreviewLimit`. On `POST` bodies larger than
-  `64 KiB` (up to `64 MiB`), the proxy validates the entire body strictly as a
+- For the gate `mcp`, `body_b64` stays within the gate's effective preview cap
+  (`64 KiB` by default, or `SCRO_PROXY_BODY_PREVIEW_LIMIT` /
+  `SCRO_PROXY_GATE_MCP_BODY_PREVIEW_LIMIT` up to `4 MiB`). On `POST` bodies
+  larger than that cap (up to `64 MiB`), the proxy validates the entire body strictly as a
   single JSON-RPC 2.0 object (rejecting batch arrays, duplicate keys at any
   depth, trailing bytes, depth `> 64`, or missing `jsonrpc`/`method` with
   `403`) and structurally trims oversized string leaves outside `/jsonrpc`,
@@ -437,6 +507,37 @@ Response, `200 OK` always, at most 1 MiB:
 - Without `SCRO_PROXY_GATE_URL` the proxy process has no gate process. A
   credential with a gate is still stored, and each request that would use it
   gets `503` without a call (proxy D113).
+
+### Create outcome
+
+After a create whose `allow` carried `created_id_path`, the proxy process
+reports what came back, before the agent reads the service's answer:
+
+```
+POST {SCRO_PROXY_GATE_URL}/v1/create-outcome
+Authorization: Bearer {seam secret}
+Content-Type: application/json
+
+{ "request_id": "req_…", "status": 201, "resource_id": "148e…" }
+{ "request_id": "req_…", "status": 201, "ambiguous": true }
+```
+
+- `status` is the service's, or 0 when no answer arrived.
+- `resource_id` is the string at the path, or the whole number above 0 there,
+  as text. The proxy process reads it only from an answer of status 200 or
+  201, in at most 64 KiB of one JSON object, with no non-empty `errors` and no
+  `success` other than `true`.
+- `ambiguous` is `true` when such an answer holds no such id, when the proxy
+  process cannot read its encoding, and when no answer arrived.
+- The report carries nothing else of the answer, which can hold a secret. It
+  changes nothing in what the agent gets.
+- The gate process answers `200` with `{"state": …}`: `tracked`, `untracked`
+  (also for a `resource_id` that does not match
+  `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`), or `unknown` for a request it waits for no report of, a second report
+  included. It answers `400` to a report it cannot read, `401` to a wrong seam
+  secret and `503` with none set.
+- The proxy process tries once, for at most 5 s, and logs a failure. When
+  the gate process stored no report, the delete asks the person.
 
 ### Mail preview
 
@@ -545,15 +646,17 @@ Authorization: Bearer {seam secret}
   at least one `ask` rule (which uses the generic gate `route`, whose default
   fetch paths are `/api/v2/device/*` and `/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`,
   `GET` only). The
-  `hetzner` gate's default fetch path is `/v1/servers/*` (`GET` only). The
+  `hetzner` gate's default fetch path is `/v1/servers/*` (`GET` only), and
+  the `polar` gate's are the single items in `polar.DefaultFetchPaths`. A
+  Polar fetch carries no `polar-version`. The
   fetch uses that gate's fetch shape and fetch budget:
   `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES`, `_FETCH_PATHS` and
   `_FETCH_GET_PER_MINUTE`, and for the AWS gate `_FETCH_OPERATIONS` and
   `_FETCH_SUBRESOURCES` instead of `_FETCH_QUERIES`, with `{ID}` the gate id
   in uppercase, e.g. `SCRO_PROXY_GATE_GITHUB_FETCH_PATHS` or
   `SCRO_PROXY_GATE_ROUTE_FETCH_PATHS`. The gate `slack` takes the budget
-  alone, since its lookups are fixed (below). `{ID}` must be a gate some preset names
-  or `route`, or the proxy process does not start. When
+  alone, since its lookups are fixed (below). `{ID}` must be a gate some preset names,
+  `route`, or `llm`, or the proxy process does not start. When
   `SCRO_PROXY_GATES_FILE` is set instead of `SCRO_PROXY_GATE_*` environment
   variables, the proxy process reads those lists from that file at start and
   reloads them on `SIGHUP`, keeping the previous lists if the file does not
@@ -586,7 +689,7 @@ Authorization: Bearer {seam secret}
   `query` must be in the gate's `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES` (gate D44).
   The proxy process does not parse GraphQL and does not check variables.
 - A `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
-  (segment globs). An empty list refuses every `GET`. The globs match the path alone,
+  (path globs). An empty list refuses every `GET`. The globs match the path alone,
   so a `GET` URL carries no query string, not even a bare `?`: the proxy
   process answers `403` "a fetch GET URL carries no query string" (proxy
   D116), but for the S3 shape, the lookups of the gates `googleworkspace` and
@@ -909,9 +1012,10 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   `signing`), plus the body HMAC (`formats.md`, "Body HMAC"), when the call
   went out and whether it is still held: held from the moment the
   call goes out until it returns, with an answer or an error. A declared
-  header that carries a session's token, `cf-preview-upload-config-token`
-  (`proxy/internal/cloudflare` `CredentialNames`) or `mcp-session-id`
-  (`proxy/internal/mcp` `CredentialNames`), keeps its name with the
+  header that carries a session's token or a one-time password,
+  `cf-preview-upload-config-token` (`proxy/internal/cloudflare`
+  `CredentialNames`), `mcp-session-id` (`proxy/internal/mcp`
+  `CredentialNames`) or `npm-otp` (`proxy/internal/npm` `CredentialNames`), keeps its name with the
   value `[scro:redacted]`, since the vault page shows the record's headers
   (C344). `url` is kept byte for byte as sent
   upstream, so the page can compare it with intent version 3's
@@ -1100,14 +1204,28 @@ carry a gate from the fetch listener, the credential read:
 ```
 GET {fetch listener}/v1/credentials
 Authorization: Bearer {seam secret}
-→ 200 {"credentials": [{"id": "github-k3n9x2ab", "gate": "github", "group": "github", "label": "acme org"}]}
+→ 200 {"credentials": [{"id": "github-k3n9x2ab", "gate": "github", "group": "github", "label": "acme org"},
+  {"id": "aws-main", "gate": "aws", "group": "", "label": "", "sts_regions": ["eu-west-1"], "stamp": "9f86d081884c7d659a2feaa0c55ad015", "agents": ["ci", "laptop"]}]}
 ```
 
 - `id` is the credential id, `gate` the gate id, `group` the credential
-  group or `""`, and `label` the display label or `""`. The list holds every
-  stored credential that carries a gate, in `state.json` order. A credential
-  without a gate is left out: the gate process never reads with it or picks
-  it. No other member: no secret, placeholder, env name, rule or record MAC.
+  group or `""`, and `label` the display label or `""`. For an `aws`
+  credential whose allowlist permits `POST /` on one or more regional
+  `sts.<region>.amazonaws.com` hosts in the `sigv4` host table (`aws`
+  partition regions matching `sigv4.RegionPattern`), `sts_regions` lists those
+  regions in allowlist order without duplicates; it is omitted when empty and
+  on every other gate. The list holds every stored credential that carries a
+  gate, in `state.json` order. A credential without a gate is left out: the
+  gate process never reads with it or picks it. No other member: no secret,
+  placeholder, env name, raw rule or record MAC.
+- **An `aws` credential also names its key pair and its holders**: `stamp` is
+  the credential stamp, as `credential_stamps` carries it (§1), and `agents`
+  the agent ids that may use the credential, sorted and without duplicates,
+  `[]` when none does. An agent id is the machine name of a stored token
+  that lists the credential, expired or not, or the agent id of a JWT trust
+  that lists it. Both are absent on every other gate. The AWS gate reads them
+  to check a proposed first account and to bind a bundle's AWS grant to one
+  key pair, never to allow a request (C-aws-initial-map-proposal).
 - **Only while unlocked.** The unlock verified every record MAC and the state
   MAC, and every later credential change is the proxy process's own. While
   locked, and before the first unlock, it answers `503`
@@ -1182,6 +1300,8 @@ Authorization: Bearer {seam secret}
   `credential_request`; `id` the offer's or
   request's 16-byte id, base64url, which the vault page's `#machine-offer=`,
   `#offer=` or `#request=` opens; `preset` and `title` the preset's name and title;
+  a batch offer (`scro key add-batch`) has the preset `batch` and a title that
+  counts its credentials, such as `3 credentials`;
   `agent_id` and `token_label` the sender's token's, the label `""` for
   none; `code` an offer's code ("Seal key", `docs/formats.md`), absent for a
   request; `expires_at` when it closes, RFC 3339 UTC whole seconds. The list
@@ -1193,10 +1313,16 @@ Authorization: Bearer {seam secret}
   never surface unconfirmed caller-chosen text (C-offer-code-first). A names request, an
   agent's ask for new placeholder names of a credential its token uses,
   is a `credential_request` with `"names": true`, absent otherwise, whose
-  `preset` and `title` are its credential's preset's. A credential change
+  `preset` and `title` are its credential's preset's. A rules request, an
+  agent's ask to change a credential's route rules (`scro key rules propose`),
+  is a `credential_request` with `"rules": true`, absent otherwise, whose
+  `preset` and `title` are its credential's preset's (or `custom`). A delete
+  request (`scro key delete`) is a `credential_request` with `"delete": true`,
+  absent otherwise, whose `preset` and `title` are its credential's preset's;
+  it never carries the agent's reason. A credential change
   request (`docs/design/credential-prompts.md` §3) is a `credential_request`
   with integer `add` and `remove` counts instead of `preset` and `title` (no
-  credential ids). No other member: no
+  credential ids); a credential release has `add` 0. No other member: no
   sealed bytes, token id, credential id, placeholder name or agent address.
 - A `passkey_offer` comes first: the passkey offer the vault page's
   Passkeys view lists, once possessed and while open, on a proxy process
@@ -1333,13 +1459,33 @@ under `Authorization: Bearer {seam secret}` (`Cache-Control: no-store`):
   pruning as the security-events poll, with no recipient URLs, counts, or
   device identifiers). Both gate routes require only `SCRO_GATE_SEAM_SECRET`
   (`503` when unset, `401` on bearer mismatch).
+- `POST /v1/internal/fence-witness/refresh`, also from the proxy process to
+  the gate process under the same bearer, body and status rules as
+  `security-events/wake`. While the gate process holds a first-setup witness
+  and has no commit of its own, it reads the live `fence_witness_hash`
+  through `commit-reconcile`, verifies the answer as its fence poll does, and
+  stores the witness before it answers. `{"ok":true}` means the refresh ran,
+  not that the witness changed: a failed read changes nothing. An answer that
+  shows a rollback, an unexplained commit, or a fence mismatch puts the gate
+  process in `fenced` mode, and the route answers `503` with the error code.
+  While the vault is enforced at generation 1 with `next_commit_seq` `"1"`,
+  the running proxy process calls the route after each fence change, without
+  waiting. It triggers a refresh once more, and waits for it, when a relayed
+  call finds the witness on `/api/health` more than one fence change behind;
+  each outbound refresh request times out after 3 s. Then it reads
+  `/api/health` again and applies the same check. It never trusts the
+  refresh's answer. Both processes coalesce concurrent refreshes into at most
+  one in flight and one queued follow-up (so a waiting relayed call behind an
+  in-flight refresh waits up to 6 s), ensuring every caller observes a read
+  started after it arrived without amplifying bursts.
 
 Outside the fetch listener, the proxy process serves unauthenticated,
 `Cache-Control: no-store` capability discovery on the **vault listener** at
 `GET /v1/health`, and the gate process serves it at `GET /api/health`. Both
 report `ok`, `r21_device_auth_v1`, `boot_id`, `vault_id`, `mode`,
-`enforcement_generation`, and optional `fence_witness_hash` (plus `version` on
-`/api/health`), and answer `X-Scro-Admission-Nonce` with
+`enforcement_generation`, and optional `fence_witness_hash` (plus `version`,
+`choice_cap_v1`, and `capabilities` on `/api/health`), and answer
+`X-Scro-Admission-Nonce` with
 `X-Scro-Admission-Ack` under the host-only admission key for
 `scro-ingress-fence`. Canonical test vectors live in
 `proxy/docs/testdata/r21-known-device-v1.json`.
@@ -1356,6 +1502,54 @@ it returns `200 {"events":[]}` so the gate poller stays idle with zero errors.
 When `on`, the proxy pokes
 `POST {SCRO_PROXY_GATE_URL}/v1/internal/canary-events/wake` with `{}` at most
 once per second. Shared vectors live in `proxy/docs/testdata/canary_events.json`.
+
+## Counter read
+
+Telemetry's counts of the proxy process (`../../docs/design/telemetry.md` §2,
+C-telemetry-dark-default). The gate process reads them from the fetch listener
+once an hour while telemetry is on, and never while it is off, the default:
+
+```
+GET {fetch listener}/v1/counters?since=2026-11-23T00:00:00Z&until=2026-11-30T00:00:00Z
+Authorization: Bearer {seam secret}
+→ 200 {
+  "inventory": {"credentials": 8, "credentials_by_gate": {"github": 2, "llm": 1, "none": 5}, …},
+  "machines_with_canaries": 2,
+  "settings": {"proxy_mount_wait": true, "proxy_seam_secret_file": false, "proxy_body_preview_overrides": {"default": true}},
+  "vault_changes": {"vault.unlock": 4, "token.mint": 2},
+  "unlock_windows": {"24h": 4},
+  "security_incidents_total": {"canary.placeholder": 1},
+  "refusals": {"vault_locked": 40},
+  …
+  "started_at": "2026-11-20T08:00:00Z"
+}
+```
+
+`testdata/counter_read.json` holds a whole answer, unlocked and locked, and
+every closed list. Tests on both sides check it.
+
+- **Closed keys.** Every member name and every map key comes from a list in
+  `internal/counters`, a built-in preset's name or a gate id. The answer holds
+  no id, label, host, address, path or record member. The gate process refuses
+  an answer with a member or a key its own lists lack, so a change to a list
+  changes both sides in one commit.
+- **Exact counts.** The gate process turns them into buckets; only buckets
+  reach a report.
+- `inventory` counts stored records, and is `null` while the vault is locked
+  and before the first unlock, as the credential read answers only then (§8).
+  Every other member answers while locked.
+- `vault_changes`, `unlock_windows` and `security_incidents_total` count
+  records written in `[since, until)`. Both are required, in RFC 3339 UTC
+  whole seconds, at most 31 days apart; anything else gets `400`.
+- The other counts run from `started_at`, when the proxy process started, in
+  memory only. The gate process takes the difference from its previous read
+  with the same `started_at`.
+- Auth and errors follow the passkey read (§4). Only `GET`; any other method
+  gets `405`. The read spends no fetch budget and writes no vault audit
+  record, and the proxy process logs only a refused or failed one.
+- **Fail closed:** on any status but `200`, or a body it cannot decode, the
+  gate process keeps the counts it has. No request, hold or ceremony waits on
+  the read.
 
 ## Named PostgreSQL operations (`action.v1`)
 
@@ -1375,3 +1569,39 @@ Non-HTTP named PostgreSQL operations use three seam endpoints when
   for policy pinning and drift checks.
 
 Shared canonical test vectors live in `proxy/docs/testdata/action_v1.json`.
+
+## Cloudflare store-choice policy read
+
+During `POST /v1/check-key` for a single-account Cloudflare key, the proxy
+process calls the gate process (`{SCRO_PROXY_GATE_URL}`) under
+`Authorization: Bearer {seam secret}` (`Cache-Control: no-store`,
+`Pragma: no-cache`):
+
+```
+GET {SCRO_PROXY_GATE_URL}/v1/internal/cloudflare/store-choice?account=<32-hex>
+Authorization: Bearer {seam secret}
+→ 200 {"account":"<32-hex>","allows":true,"policy_version":4}
+→ 200 {"account":"<32-hex>","allows":false,"policy_version":null}
+```
+
+- Requires only `SCRO_GATE_SEAM_SECRET` (`503` `seam_unconfigured` when unset,
+  `401` `unauthorized` on bearer mismatch; `500` `internal` if the policy store
+  read fails).
+- `account` must appear exactly once and be a 32-character lowercase hex
+  Cloudflare account id; missing, duplicate, or malformed values get `400`
+  `bad_request`.
+- `allows` is whether the active Cloudflare policy already allows every
+  store-choice action on `account` across all machines, zones, resources, and
+  conditions (`cloudflareStoreChoiceAllowed`, failing closed to `false` on
+  unsampleable globs or diff work-budget exhaustion).
+  `policy_version` is the active signed version (`>= 1`), or `null` while the
+  default policy is in force. No secret, credential id, or rule text is
+  returned.
+- **Proxy client guards and graceful omission:** the proxy process validates
+  the 32-hex `account` before calling, bounds the call to 2 s, reads at most
+  4096 bytes, and requires `200`, `application/json`, an echoed `account`
+  matching the requested id, a boolean `allows`, and an omitted, `null`, or
+  `>= 1` `policy_version`. When valid, `POST /v1/check-key` attaches
+  `cloudflare_policy: {"account_id", "account_name"?, "allows", "policy_version"}`.
+  On any other answer or timeout, `cloudflare_policy` is omitted and the vault
+  page falls back to offering the store choice.

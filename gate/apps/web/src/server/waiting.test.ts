@@ -139,6 +139,20 @@ describe("the waiting list's proxy items", () => {
     ])
   })
 
+  it("lists a release and a delete request, neither with a credential id", () => {
+    const base = { kind: "credential_request", agent_id: "buildbox", token_label: "Mac", expires_at: iso(t0 + 50 * minute) } as const
+    const release: KeyNotice = { ...base, id: "FBESExQVFhcYGRobHB0eHw", add: 0, remove: 2 }
+    const deletion: KeyNotice = { ...base, id: "GBESExQVFhcYGRobHB0eHw", preset: "openai", title: "OpenAI", delete: true }
+    const part = proxyItems(sources({ notices: Option.some([release, deletion]) }), t0)
+    assert.deepStrictEqual(
+      part.items.map((i) => (i.kind === "request" ? [i.id, i.change ?? null, i.delete ?? false] : null)),
+      [
+        [`request:${release.id}`, { add: 0, remove: 2 }, false],
+        [`request:${deletion.id}`, null, true],
+      ],
+    )
+  })
+
   it("lists a passkey offer as the vault's, with its code and since its open, and it comes before every agent's item", () => {
     const part = proxyItems(sources({ notices: Option.some([passkeyOffer, offer]) }), t0)
     const [first] = part.items

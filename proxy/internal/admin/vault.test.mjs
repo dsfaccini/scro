@@ -115,6 +115,10 @@ test("credential.put_many refuses what the proxy process refuses", async () => {
   const gated = await v.putManyAction([{ ...item("a"), gate: "github" }]);
   assert.equal(gated.action.credentials[0].gate, "github");
   assert.equal("authorizer" in gated.action.credentials[0], false);
+  // So are the ask rules, without which a key would run unasked.
+  const rule = { host: "a.example", methods: ["POST"], path: "/x" };
+  const asking = await v.putManyAction([{ ...item("a"), ask: [rule] }, { ...item("b"), ask: [] }]);
+  assert.deepEqual(asking.action.credentials.map((c) => c.ask), [[rule], undefined]);
   // A placeholder and a folder are members only when set (docs/formats.md).
   const placed = await v.putManyAction([{ ...item("a"), placeholder: "scro-a", folder: "folder-1" }, { ...item("b"), placeholder: "", folder: "" }]);
   assert.deepEqual(placed.action.credentials.map((c) => [c.placeholder, c.folder]), [["scro-a", "folder-1"], [undefined, undefined]]);
@@ -141,17 +145,32 @@ test("refused placeholder names: the names and prefixes of refused_env_names.jso
   for (const n of refused.allowed) assert.equal(v.refusedEnvName(n), false, n);
 });
 
-test("NO_PROXY: the served entries the setup lines print, less a prefix that holds a credential's IPv4 host", () => {
-  const served = ["localhost", "::1", "10.0.0.0/8", "100.64.0.0/10", "192.168.0.0/16"];
-  assert.deepEqual(v.noProxyEntries(served, ["api.github.com", "github.com:443", "10.example.com"]), served);
-  assert.deepEqual(v.noProxyEntries(served, ["10.1.2.3", "192.168.1.10:8443", "100.63.255.255"]), ["localhost", "::1", "100.64.0.0/10"]);
-  // Only localhost, ::1 and IPv4 prefixes, so the line stays one assignment.
-  assert.deepEqual(v.noProxyEntries(["localhost", "fc00::/7", "::", ".ts.net", "10.0.0.0/8,x", "$(id)", 7, "10.0.0.256/8", "10.0.0.0/33"], []), ["localhost"]);
+test("NO_PROXY: the served entries the setup lines print, less a prefix that holds a credential's IPv4 host or release-assets overlap", () => {
+  const served = ["localhost", "::1", "10.0.0.0/8", "100.64.0.0/10", "192.168.0.0/16", v.RELEASE_ASSETS_HOST];
+  assert.deepEqual(v.noProxyEntries(served, ["api.github.com", "github.com:443", "objects.githubusercontent.com", "evilrelease-assets.githubusercontent.com", "10.example.com"]), served);
+  assert.deepEqual(v.noProxyEntries(served, ["10.1.2.3", "192.168.1.10:8443", "100.63.255.255"]), ["localhost", "::1", "100.64.0.0/10", v.RELEASE_ASSETS_HOST]);
+  for (const overlapping of [
+    v.RELEASE_ASSETS_HOST,
+    `${v.RELEASE_ASSETS_HOST}:8443`,
+    `${v.RELEASE_ASSETS_HOST}.`,
+    v.RELEASE_ASSETS_HOST.toUpperCase(),
+    `sub.${v.RELEASE_ASSETS_HOST}`,
+    `a.b.${v.RELEASE_ASSETS_HOST}:443`,
+  ]) {
+    assert.equal(v.overlapsReleaseAssetsHost(overlapping), true, overlapping);
+    assert.deepEqual(
+      v.noProxyEntries(["localhost", "::1", "10.0.0.0/8", v.RELEASE_ASSETS_HOST], [overlapping]),
+      ["localhost", "::1", "10.0.0.0/8"],
+      overlapping,
+    );
+  }
+  // Only localhost, ::1, IPv4 prefixes and RELEASE_ASSETS_HOST, so the line stays one assignment.
+  assert.deepEqual(v.noProxyEntries(["localhost", "fc00::/7", "::", ".ts.net", "evil.example", "10.0.0.0/8,x", "$(id)", 7, "10.0.0.256/8", "10.0.0.0/33"], []), ["localhost"]);
   assert.deepEqual(v.noProxyEntries(undefined, ["10.1.2.3"]), []);
   // Node matches no prefix, so 127.0.0.1 follows ::1 while 127.0.0.0/8 stays (C203).
-  const loop = ["localhost", "::1", "10.0.0.0/8", "127.0.0.0/8"];
-  assert.deepEqual(v.noProxyEntries(loop, []), ["localhost", "::1", "127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
-  assert.deepEqual(v.noProxyEntries(loop, ["127.0.0.1:8443"]), ["localhost", "::1", "10.0.0.0/8"]);
+  const loop = ["localhost", "::1", "10.0.0.0/8", "127.0.0.0/8", v.RELEASE_ASSETS_HOST];
+  assert.deepEqual(v.noProxyEntries(loop, []), ["localhost", "::1", "127.0.0.1", "10.0.0.0/8", "127.0.0.0/8", v.RELEASE_ASSETS_HOST]);
+  assert.deepEqual(v.noProxyEntries(loop, ["127.0.0.1:8443"]), ["localhost", "::1", "10.0.0.0/8", v.RELEASE_ASSETS_HOST]);
   assert.deepEqual(v.noProxyEntries(["10.0.0.0/8", "127.0.0.0/8"], []), ["127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
 });
 
@@ -218,7 +237,7 @@ test("link fragments: each link of link_fragments.json reads back, and each refu
   for (const s of links.setup) assert.deepEqual(v.parseLinkFragment(s.fragment), { kind: "setup", code: s.code });
   for (const o of links.offer) assert.deepEqual(v.parseLinkFragment(new URL(o.url).hash), { kind: "offer", offerId: o.offer_id }, o.url);
   for (const r of links.request) assert.deepEqual(v.parseLinkFragment(new URL(r.url).hash), { kind: "request", requestId: r.request_id }, r.url);
-  for (const m of links.machine) assert.deepEqual(v.parseLinkFragment(new URL(m.url).hash), { kind: "machine", agentId: m.agent_id, returnPath: m.return_path }, m.url);
+  for (const m of links.machine) assert.deepEqual(v.parseLinkFragment(new URL(m.url).hash), { kind: "machine", agentId: m.agent_id, instanceId: m.instance_id, returnPath: m.return_path }, m.url);
   for (const r of links.refused) {
     const got = v.parseLinkFragment(r.fragment);
     assert.equal(typeof got?.refused, "string", `${r.fragment}: ${r.why}`);
@@ -243,6 +262,319 @@ test("credential deep-links parse valid ids and refuse invalid ones", () => {
   assert.equal(typeof v.parseLinkFragment("#credential=INVALID!").refused, "string");
   assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&extra=1").refused, "string");
   assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&return=https://evil.example").refused, "string");
+});
+
+test("rejected CLI-sealed offer switches to manual entry instead of looping passkey (#165)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const isRejFn = app.match(/^function isRejectedSealedOffer\([^)]*\) \{[\s\S]*?^\}/m);
+  const failedBranch = app.match(/^  failed: \(k\) => \{[\s\S]*?^  \},/m);
+  assert.ok(isRejFn && failedBranch, "expected isRejectedSealedOffer and ADD_KEY_VIEWS.failed");
+
+  class PageError extends Error {
+    constructor(code, message) {
+      super(message);
+      this.code = code;
+    }
+  }
+  const nodes = [];
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) });
+  let manualCalls = 0;
+  let restartCalls = 0;
+  const ctx = runInNewContext(
+    `${isRejFn[0]}\nconst views = {\n${failedBranch[0]}\n};\n({ isRejectedSealedOffer, failed: views.failed })`,
+    {
+      PageError,
+      h,
+      $: () => ({ hidden: true }),
+      fill: (_el, ...items) => { nodes.length = 0; nodes.push(...items.flat(Infinity).filter(Boolean)); },
+      showKeyBusy: () => {},
+      openManualKeyEntry: () => { manualCalls++; },
+      ak: {},
+      sendKey: () => { restartCalls++; },
+      newKeyRun: (s) => s,
+      readKey: () => {},
+    },
+  );
+  const findButtons = (list) => list.flatMap((n) => (n && typeof n === "object" ? [...(n.tag === "button" ? [n] : []), ...findButtons(n.children || [])] : []));
+
+  // CLI-sealed replace offer rejected with bad_request: offers manual entry, never "Start again".
+  const cliReplace = {
+    source: { offerId: "offer1" },
+    offer: { offer_id: "offer1", preset: "fly" },
+    replaces: { id: "fly-main" },
+    preset: { name: "fly", title: "Fly.io" },
+    error: new PageError("bad_request", "the sealed secret is not a Fly token"),
+  };
+  assert.equal(ctx.isRejectedSealedOffer(cliReplace), true);
+  ctx.failed(cliReplace);
+  const replaceButtons = findButtons(nodes);
+  assert.ok(!replaceButtons.some((b) => b.children.includes("Start again")), "must not render Start again loop");
+  const manualBtn = replaceButtons.find((b) => b.attrs.id === "key-enter-manual");
+  assert.ok(manualBtn, "must render manual secret entry button");
+  manualBtn.attrs.onclick();
+  assert.equal(manualCalls, 1);
+
+  // Transient error (e.g. vault_locked) on CLI offer still offers Start again.
+  const transient = { ...cliReplace, error: new PageError("vault_locked", "locked") };
+  assert.equal(ctx.isRejectedSealedOffer(transient), false);
+  ctx.failed(transient);
+  const transientButtons = findButtons(nodes);
+  assert.ok(transientButtons.some((b) => b.children.includes("Start again")));
+
+  // Pasted secret (offer.sealed set) still offers Start again (returns to paste screen).
+  const pasted = { ...cliReplace, offer: { ...cliReplace.offer, sealed: { enc: "AA", ciphertext: "BB" } } };
+  assert.equal(ctx.isRejectedSealedOffer(pasted), false);
+  ctx.failed(pasted);
+  const pastedButtons = findButtons(nodes);
+  assert.ok(pastedButtons.some((b) => b.children.includes("Start again")));
+  assert.equal(restartCalls, 0);
+
+  // Rejected non-OAuth MCP add offer must NOT offer manual entry (which would strip gate "mcp") or Start again.
+  const cliMcpAdd = {
+    source: { offerId: "offer2" },
+    offer: { offer_id: "offer2", preset: "mcp", gate: "mcp" },
+    replaces: null,
+    preset: { name: "mcp", title: "MCP Server", gate: "mcp" },
+    error: new PageError("bad_request", "invalid MCP secret"),
+  };
+  assert.equal(ctx.isRejectedSealedOffer(cliMcpAdd), true);
+  ctx.failed(cliMcpAdd);
+  const mcpAddButtons = findButtons(nodes);
+  assert.ok(!mcpAddButtons.some((b) => b.children.includes("Start again")), "MCP add must not render Start again loop");
+  assert.ok(!mcpAddButtons.some((b) => b.attrs.id === "key-enter-manual"), "non-OAuth MCP add must not fall back to manual custom form");
+
+  // Replacing an existing MCP credential keeps its stored gate via openCredentialDialog(k.replaces).
+  const cliMcpReplace = { ...cliMcpAdd, replaces: { id: "mcp-1", gate: "mcp" } };
+  ctx.failed(cliMcpReplace);
+  assert.ok(findButtons(nodes).some((b) => b.attrs.id === "key-enter-manual"), "MCP replace keeps manual entry");
+});
+
+test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses new MCP adds (#165)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const openManualFn = app.match(/^function openManualKeyEntry\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(openManualFn, "expected openManualKeyEntry");
+
+  const awsPreset = { name: "aws", allow: [{ host: "s3.{r}.amazonaws.com", methods: ["GET"], path: "/**" }], deny: [], inject: [] };
+  const gcpPreset = { name: "gcp", allow: [{ host: "{l}-aiplatform.googleapis.com", methods: ["POST"], path: "/**" }], deny: [], inject: [] };
+  const azurePreset = { name: "azure", allow: [{ host: "{v}.vault.azure.net", methods: ["GET"], path: "/**" }], deny: [], inject: [] };
+  const paramByName = { aws: "r", gcp: "l", azure: "v" };
+  const fieldByParam = { r: "regions", l: "locations", v: "vaults" };
+
+  for (const [preset, regions] of [[awsPreset, ["us-east-1", "eu-west-1"]], [gcpPreset, ["us-central1"]], [azurePreset, ["prod-kv"]]]) {
+    const form = {
+      credential_id: { value: "" },
+      label: { value: "" },
+      env: { value: "" },
+      regions: { value: "" },
+      locations: { value: "" },
+      vaults: { value: "" },
+    };
+    const rulesDetails = { open: false };
+    let closedKeyView = 0;
+    let shownDialog = 0;
+    let templateCall = null;
+    const ctx = runInNewContext(
+      `${openManualFn[0]}\nopenManualKeyEntry`,
+      {
+        CUSTOM_PRESET: "custom",
+        LLM_GATE: "llm",
+        presetCache: [awsPreset, gcpPreset, azurePreset],
+        credentialChoice: preset.name,
+        closeKeyView: () => { closedKeyView++; },
+        openCredentialDialog: () => { throw new Error("unexpected replace path"); },
+        fillCredentialDialog: () => {},
+        chooseCredential: () => {},
+        $: (id) => (id === "credential-form" ? form : id === "rules-details" ? rulesDetails : {}),
+        assignedIdOf: (id) => id,
+        hasTemplates: () => true,
+        offerParam: (p) => paramByName[p.name],
+        showTemplateFields: (p, values) => {
+          templateCall = { name: p.name, values };
+          for (const [param, field] of Object.entries(fieldByParam)) {
+            if (values[param]) form[field].value = values[param].join(" ");
+          }
+        },
+        writeRules: () => {},
+        keyRules: () => ({ allow: [], deny: [], inject: [] }),
+        keyEnv: () => ["TEST_ENV"],
+        widenings: () => [],
+        showAgents: () => {},
+        updateRulesSummary: () => {},
+        saveCredentialDraft: () => {},
+        showDialog: () => { shownDialog++; },
+        focusCredentialDialog: () => {},
+      },
+    );
+    ctx({
+      id: `${preset.name}-abcd1234`,
+      label: "Team key",
+      preset,
+      replaces: null,
+      picked: new Set(["tok_1"]),
+      offer: { preset: preset.name, regions, allow: [], drop_deny: [], env: ["TEST_ENV"] },
+    });
+    assert.equal(closedKeyView, 1);
+    assert.equal(shownDialog, 1);
+    assert.equal(templateCall.name, preset.name);
+    assert.deepEqual([...templateCall.values[paramByName[preset.name]]], regions);
+    assert.equal(form[fieldByParam[paramByName[preset.name]]].value, regions.join(" "));
+    assert.equal(form.label.value, "Team key");
+  }
+
+  // Direct call with a new non-OAuth MCP offer must be a no-op (never opens custom form).
+  let mcpOpened = 0;
+  const mcpCtx = runInNewContext(`${openManualFn[0]}\nopenManualKeyEntry`, {
+    closeKeyView: () => { mcpOpened++; },
+  });
+  mcpCtx({ preset: { name: "mcp" }, replaces: null, offer: { preset: "mcp", gate: "mcp" } });
+  assert.equal(mcpOpened, 0);
+});
+
+test("queryAdded finds each secret a URL newly carries", () => {
+  const at = (value, host = "api.example.com") => [{ host, scheme: "fields", place: [{ in: "query", name: "key", value }] }];
+  const fields = (kind) => [{ name: "app_id", kind }, { name: "app_key", kind: "secret" }];
+  const added = (stored, inject, next) => v.queryAdded(stored, inject, next, (x) => x.toLowerCase()).map((q) => q.field);
+  const stored = { inject: at("{app_id}"), fields: fields("identifier") };
+  assert.deepEqual(added(null, at("{app_id}"), fields("identifier")), ["app_id"]);
+  assert.deepEqual(added(stored, at("{app_id}", "API.example.com"), fields("identifier")), []);
+  assert.deepEqual(added(stored, at("{app_key}"), fields("identifier")), ["app_key"]);
+  assert.deepEqual(added(stored, at("{app_id}"), fields("secret")), ["app_id"]);
+  assert.deepEqual(added({ ...stored, fields: fields("secret") }, at("{app_id}"), fields("secret")), []);
+  assert.deepEqual(added({ inject: at("{app_id}") }, at("{app_key}"), undefined), ["app_key"]);
+});
+
+test("custom credential offers preserve ask rules in keyRules and show Ask rules in red widenings", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const keyRulesFn = app.match(/function keyRules\(k\)\s*\{[\s\S]*?\n\}/);
+  const wideningsFn = app.match(/function widenings\(o\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(keyRulesFn, "keyRules found in app.js");
+  assert.ok(wideningsFn, "widenings found in app.js");
+  const h = (tag, attrs, children) => ({ tag, attrs, children });
+  const queryRowsFn = app.match(/function queryRows\(stored, inject, fields\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(queryRowsFn, "queryRows found in app.js");
+  const ctx = runInNewContext(`${queryRowsFn[0]}\n${keyRulesFn[0]}\n${wideningsFn[0]}\n({ keyRules, widenings })`, {
+    CUSTOM_PRESET: "custom",
+    h,
+    v,
+    pageHost: (x) => x,
+    mono: (x) => x,
+    ruleText: (r) => `${r.methods.join(",")} ${r.host}${r.path}`,
+    injectText: (i) => `${i.host} ${i.scheme}`,
+  });
+
+  const allow = [{ host: "team.example.com", methods: ["GET"], path: "/api/**" }];
+  const ask = [{ host: "team.example.com", methods: ["DELETE"], path: "/api/devices/*" }];
+  const deny = [{ host: "team.example.com", methods: ["*"], path: "/api/admin/**" }];
+  const inject = [{ host: "team.example.com", scheme: "bearer" }];
+
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const mixedOffer = { preset: "custom", hosts: ["team.example.com"], allow, ask, deny, inject, env: ["TEAM_API_KEY"] };
+  assert.deepEqual(plain(ctx.keyRules({ preset: { name: "custom" }, offer: mixedOffer })), { allow, ask, deny, inject });
+  const mixedRows = plain(ctx.widenings(mixedOffer));
+  assert.deepEqual(mixedRows.map(([label]) => label), [
+    "Hosts",
+    "Allow rules",
+    "Ask rules",
+    "Deny rules",
+    "How the key is sent",
+    "Placeholder names",
+  ]);
+
+  const askOnlyOffer = { preset: "custom", hosts: ["team.example.com"], allow: [], ask, deny: [], inject, env: [] };
+  assert.deepEqual(plain(ctx.keyRules({ preset: { name: "custom" }, offer: askOnlyOffer })), { allow: [], ask, deny: [], inject });
+  const askOnlyRows = plain(ctx.widenings(askOnlyOffer));
+  assert.deepEqual(askOnlyRows.map(([label]) => label), [
+    "Hosts",
+    "Ask rules",
+    "How the key is sent",
+    "Placeholder names",
+  ]);
+
+  const addIntroFn = app.match(/function addIntro\(action\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(addIntroFn, "addIntro found in app.js");
+  const introCtx = runInNewContext(`${addIntroFn[0]}\naddIntro`, {
+    originHostname: (x) => x,
+    agentNames: (ids) => ids,
+  });
+  assert.equal(
+    introCtx({ allow: [], ask, tokens: ["buildbox"] }),
+    "Stores it for team.example.com only and lets buildbox use it. You sign the sealed secret's hash.",
+  );
+  assert.equal(
+    introCtx({
+      allow: [{ host: "read.example.com", methods: ["GET"], path: "/v1/**" }],
+      ask: [{ host: "write.example.com", methods: ["DELETE"], path: "/v1/*" }],
+      tokens: [],
+    }),
+    "Stores it for read.example.com, write.example.com only and no machine uses it yet. You sign the sealed secret's hash.",
+  );
+  assert.match(app, /\bask:\s*"Ask rules"/);
+  assert.match(app, /case "allow":\s*\n\s*case "ask":\s*\n\s*case "deny":/);
+});
+
+test("cloud-job block dialog retains disconnected/linked runs, preselects linked run, and shows run id + hint (#160)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const shortFn = app.match(/^function shortRunId\([^)]*\) \{[\s\S]*?^\}/m);
+  const titleFn = app.match(/^function formatBlockChoiceTitle\([^)]*\) \{[\s\S]*?^\}/m);
+  const jobRunsFn = app.match(/^function jobRuns\([^)]*\) \{[\s\S]*?^\}/m);
+  const openFn = app.match(/^function openBlockDialog\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(shortFn && titleFn && jobRunsFn && openFn);
+
+  const rendered = [];
+  const elems = {
+    "block-submit": { textContent: "", className: "" },
+    "block-dialog-title": { textContent: "" },
+    "block-what": { hidden: false },
+    "block-targets": { hidden: true },
+    "block-choices": {},
+    "block-dialog": {},
+  };
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) });
+  const ctx = runInNewContext(
+    `let blockPick = null;\n${shortFn[0]}\n${titleFn[0]}\n${jobRunsFn[0]}\n${openFn[0]}\n({ jobRuns, openBlockDialog, getPick: () => blockPick })`,
+    {
+      rm: { reveal: (s) => s },
+      runBlocks: () => [],
+      blockLeft: () => "1 h",
+      fmtTime: () => "12:00",
+      $: (id) => elems[id],
+      h,
+      fill: (_el, ...items) => { rendered.length = 0; rendered.push(...items.flat(Infinity).filter(Boolean)); },
+      showDialog: () => {},
+    },
+  );
+  const trust = {
+    id: "web-deploy",
+    agent_id: "ci-web",
+    runs: [
+      { instance_id: "jwt:web-deploy:run:1002", display_hint: "octo/web@refs/heads/main", connected_at: "2026-12-26T12:01:00Z", connected: true },
+      { instance_id: "jwt:web-deploy:run:1001", display_hint: "octo/web@refs/heads/main", connected_at: "2026-12-26T12:00:00Z", connected: false },
+    ],
+  };
+  // Disconnected run from approval link that isn't in trust.runs at all (e.g. after proxy restart).
+  const runs = ctx.jobRuns(trust, "jwt:web-deploy:run:999");
+  assert.deepEqual([...runs.map((r) => r.id)], ["jwt:web-deploy:run:1002", "jwt:web-deploy:run:1001", "jwt:web-deploy:run:999"]);
+  ctx.openBlockDialog("ci-web", null, runs, false, "jwt:web-deploy:run:999");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "ci-web", instance_id: "jwt:web-deploy:run:999" });
+
+  // Disconnected run retained in trust.runs is preselected with BOTH run id and display hint.
+  const runs2 = ctx.jobRuns(trust, "jwt:web-deploy:run:1001");
+  ctx.openBlockDialog("ci-web", null, runs2, false, "jwt:web-deploy:run:1001");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "ci-web", instance_id: "jwt:web-deploy:run:1001" });
+  const titles = rendered.map((label) => label.children[1].children[0].children.join(""));
+  assert.deepEqual(titles, [
+    "Every run",
+    "run:1002 · octo/web@refs/heads/main",
+    "run:1001 · octo/web@refs/heads/main",
+  ]);
+  const hints = rendered.map((label) => label.children[1].children[1].children.join(""));
+  assert.equal(hints[1], "Connected 12:00");
+  assert.equal(hints[2], "Not connected · last seen 12:00");
+
+  // Bare forwarder group link fw:<tok>:g_<group> preselects active fw:<tok>:g_<group>/* choice.
+  const fwRuns = [{ id: "fw:tok12345678:g_work/*", hint: "work-session", at: "2026-12-26T12:01:00Z", connected: true, block: null }];
+  ctx.openBlockDialog("laptop", null, fwRuns, true, "fw:tok12345678:g_work");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "laptop", instance_id: "fw:tok12345678:g_work/*" });
 });
 
 test("setup validates the vault's input format before prompting for a passkey", async () => {
@@ -602,6 +934,13 @@ test("seal key: the page's seal and the offer code reproduce docs/testdata/seal_
   }
 });
 
+test("seal key: a batch's value infos and code reproduce docs/testdata/seal_key.json", async () => {
+  const { batch } = JSON.parse(readFileSync(new URL("../../docs/testdata/seal_key.json", import.meta.url), "utf8"));
+  const sealed = await v.batchSealedSha256(batch.value_sealed_sha256);
+  assert.equal(sealed, batch.sealed_sha256);
+  assert.equal(await v.credentialOfferCode(v.fromB64u(batch.offer_id), sealed), batch.code);
+});
+
 // derivedPair imports a vector's ephemeral key pair, sk_e and pk_e, as
 // WebCrypto ECDH keys.
 async function derivedPair(ikmE) {
@@ -620,3 +959,70 @@ async function pairOf(sk, pk) {
     publicKey: await crypto.subtle.importKey("jwk", jwk, alg, true, []),
   };
 }
+
+test("a custom offer with fields shows them and its query placement in red, and signs them", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const fn = (name) => app.match(new RegExp(`function ${name}\\([^\\n]*\\{[\\s\\S]*?\\n\\}`))[0];
+  const ctx = runInNewContext(`${["queryRows", "keyRules", "widenings", "addAction"].map(fn).join("\n")}\n({ keyRules, widenings, addAction })`, {
+    CUSTOM_PRESET: "custom",
+    h: (tag, attrs, ...children) => ({ tag, attrs, children }),
+    v,
+    pageHost: (x) => x,
+    mono: (x) => x,
+    ruleText: (r) => r.path,
+    injectText: (i) => i.host,
+  });
+  const fields = [{ name: "app_key", kind: "secret", env: "APP_KEY" }];
+  const inject = [{ host: "api.example.com", scheme: "fields", place: [{ in: "query", name: "apikey", value: "{app_key}" }] }];
+  const offer = { preset: "custom", hosts: ["api.example.com"], allow: [], ask: [], deny: [], inject, env: ["APP_KEY"], fields };
+  const rows = JSON.parse(JSON.stringify(ctx.widenings(offer)));
+  assert.deepEqual(rows.map(([label]) => label), ["Hosts", "Sent in the URL", "Fields", "How the key is sent", "Placeholder names"]);
+  assert.match(JSON.stringify(rows[1]), /api\.example\.com \?apikey=/);
+  const rules = ctx.keyRules({ preset: { name: "custom" }, offer });
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.addAction({ id: "custom-x", ...rules }).fields)), fields);
+});
+
+test("field lines round-trip, and a secret typed beside its name is refused without being repeated", () => {
+  const text = "client_id identifier abc.access env=CLIENT_ID\napp_key secret env=APP_KEY\npin secret";
+  const fields = v.parseFieldLines(`\n${text}\n`);
+  assert.deepEqual(fields, [
+    { name: "client_id", kind: "identifier", value: "abc.access", env: "CLIENT_ID" },
+    { name: "app_key", kind: "secret", env: "APP_KEY" },
+    { name: "pin", kind: "secret" },
+  ]);
+  assert.equal(v.fieldLines(fields), text);
+  assert.deepEqual(v.fieldsEnv(fields), ["APP_KEY", "CLIENT_ID"]);
+  assert.deepEqual(v.parseFieldLines(""), []);
+  for (const bad of ["app_key", "App secret", "app_key secret hunter2", "app_key secret hunter2 env=A", "app_key secret env=1A", "id identifier", "id identifier a b", "a secret\na secret", "a public x"]) {
+    assert.throws(() => v.parseFieldLines(bad), (err) => err instanceof v.FieldError && !err.message.includes("hunter2"), bad);
+  }
+});
+
+test("placement lines round-trip and leave the single-secret lines alone", () => {
+  for (const [line, place] of [
+    ["header X-App-Key <- app_key", { in: "header", name: "X-App-Key", value: "{app_key}" }],
+    ["header Authorization <- Key {id}:{app_key}", { in: "header", name: "Authorization", value: "Key {id}:{app_key}" }],
+    ["basic id:app_key", { in: "basic", value: "{id}:{app_key}" }],
+    ["query apikey <- app_key", { in: "query", name: "apikey", value: "{app_key}" }],
+  ]) {
+    assert.deepEqual(v.parsePlace(`api.example.com ${line}`), { host: "api.example.com", place });
+    assert.equal(v.placeText(place), line);
+  }
+  for (const line of ["api.example.com bearer", "api.example.com header x-api-key", "api.example.com basic x-access-token", "api.example.com query apikey"]) assert.equal(v.parsePlace(line), null);
+});
+
+test("checkFields and fieldsSecret refuse what the proxy process would", () => {
+  const fields = [{ name: "id", kind: "identifier", value: "a" }, { name: "key", kind: "secret" }, { name: "pin", kind: "secret" }];
+  const inject = (...values) => [{ host: "a.example.com", scheme: "fields", place: values.map((value, i) => ({ in: "header", name: `X-${i}`, value })) }];
+  assert.equal(v.checkFields(fields, inject("{id}", "{key}", "{pin}")), "");
+  assert.equal(v.checkFields([], [{ host: "a.example.com", scheme: "bearer" }]), "");
+  assert.match(v.checkFields([], inject("{key}")), /name the fields/);
+  assert.match(v.checkFields(fields, [{ host: "a.example.com", scheme: "bearer" }]), /what sends each one/);
+  assert.match(v.checkFields(fields, inject("{key}")), /nothing sends the field pin/);
+  assert.match(v.checkFields(fields, inject("{key}", "{pin}", "{other}")), /no field is named other/);
+  assert.match(v.checkFields(fields.slice(0, 1), inject("{id}")), /at least one secret/);
+  assert.equal(v.fieldsSecret(fields, new Map([["key", "a\"b"], ["pin", "1"]])), '{"key":"a\\"b","pin":"1"}');
+  for (const bad of ["", "secret value ", "secret\nvalue", "s".repeat(4097), "sécret"]) {
+    assert.throws(() => v.fieldsSecret(fields, new Map([["key", bad], ["pin", "1"]])), (err) => err instanceof v.FieldError && (!bad || !err.message.includes(bad)));
+  }
+});

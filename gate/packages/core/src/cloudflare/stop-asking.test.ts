@@ -10,10 +10,10 @@ import { Effect, Result } from "effect"
 import type { AuthorizeRequest } from "../authorize-request"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
 import { type CloudflareGrant, cloudflareGrantScopeFor } from "./grant"
-import { buildCloudflareIntent, gatherCloudflareIntent } from "./intent"
+import { buildCloudflareIntent, cloudflareActionWhere, cloudflareIntentSummary, gatherCloudflareIntent } from "./intent"
 import { CloudflareResolver, classifyCloudflareWithLookups } from "./lookup"
 import { cloudflareDefaultPolicy, type CloudflarePolicy, evaluateCloudflare } from "./policy"
-import { cloudflareAskedAction } from "./present"
+import { cloudflareAskedAction, cloudflareGrantOffer } from "./present"
 import { A, account, api, authorize, envelope, fakeCloudflare, realRequests, zone, zoneAnswer } from "./requests.fixture"
 import { cloudflareLetsThrough, cloudflarePolicyEnds, cloudflareRuleReach, cloudflareStopAskingDrafts } from "./stop-asking"
 
@@ -93,8 +93,61 @@ describe("from now on on Cloudflare", () => {
     Effect.gen(function* () {
       const domain = authorize({ method: "PUT", url: `${A}/workers/scripts/team/domains/records`, body: { origins: [{ hostname: "team.example.com" }] } })
       const intent = yield* intentOf(cloudflareDefaultPolicy, domain)
-      const [draft] = cloudflareStopAskingDrafts(cloudflareDefaultPolicy, intent)
-      assert.deepStrictEqual([draft?.reach, draft?.rule.zone, draft?.rule.resource, draft?.anyOf], ["resource", undefined, "worker/team", ["zone"]])
+      const drafts = cloudflareStopAskingDrafts(cloudflareDefaultPolicy, intent)
+      assert.deepStrictEqual(
+        drafts.map((d) => [d.reach, d.rule.zone, d.rule.resource, d.anyOf]),
+        [
+          ["resource", undefined, "worker/team", ["zone"]],
+          ["account", undefined, undefined, ["zone"]],
+        ],
+      )
+    }),
+  )
+
+  it.effect("#223: suppresses permanent stopAsking drafts when unverified zone_name blocks timed grants and marks unverified zones in cloudflareActionWhere", () =>
+    Effect.gen(function* () {
+      const unverifiedDomain = authorize({
+        method: "PUT",
+        url: `${A}/workers/domains`,
+        body: { zone_name: "example.com", hostname: "api.example.com" },
+      })
+      const intent = yield* intentOf(cloudflareDefaultPolicy, unverifiedDomain)
+      assert.isNull(cloudflareGrantOffer(cloudflareDefaultPolicy, intent))
+      assert.deepStrictEqual(cloudflareStopAskingDrafts(cloudflareDefaultPolicy, intent), [])
+      assert.strictEqual(cloudflareIntentSummary(intent), "worker.route_write on unverified zone example.com")
+
+      // With the Worker it attaches to, it is an account-level Worker route like the ones below (C519).
+      const namedDomain = authorize({ method: "PUT", url: `${A}/workers/domains`, body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" } })
+      const namedIntent = yield* intentOf(cloudflareDefaultPolicy, namedDomain)
+      assert.strictEqual(cloudflareIntentSummary(namedIntent), "worker.route_write on worker/api-worker (example.com, unverified)")
+      assert.deepStrictEqual(cloudflareGrantOffer(cloudflareDefaultPolicy, namedIntent)?.choices.map((c) => c.width), ["exact", "anyOperation"])
+      assert.deepStrictEqual(
+        cloudflareStopAskingDrafts(cloudflareDefaultPolicy, namedIntent).map((d) => [d.reach, d.rule.resource, d.anyOf]),
+        [
+          ["resource", "worker/api-worker", ["zone"]],
+          ["account", undefined, ["zone"]],
+        ],
+      )
+
+      const unverifiedScriptRoute = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/api/routes`,
+        body: [{ pattern: "api.example.com/*", zone_name: "example.com" }],
+      })
+      const scriptIntent = yield* intentOf(cloudflareDefaultPolicy, unverifiedScriptRoute)
+      assert.strictEqual(cloudflareIntentSummary(scriptIntent), "worker.route_write on worker/api (example.com, unverified)")
+      assert.strictEqual(
+        cloudflareActionWhere({ action: "worker.route_write", zone: "example.com", unknown: [] }),
+        "worker.route_write on zone example.com",
+      )
+      const scriptDrafts = cloudflareStopAskingDrafts(cloudflareDefaultPolicy, scriptIntent)
+      assert.deepStrictEqual(
+        scriptDrafts.map((d) => [d.reach, d.anyOf]),
+        [
+          ["resource", ["zone"]],
+          ["account", ["zone"]],
+        ],
+      )
     }),
   )
 

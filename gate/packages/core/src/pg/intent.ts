@@ -7,14 +7,19 @@ import { Effect, Option, Result, Schema } from "effect"
 import type { GatheredIntent } from "../gate-module"
 import { canonicalJson } from "../intent"
 import { AgentText, IntentFact, IntentRequestV3, parseIntentWith } from "../intent-schema"
+import { Mode } from "../mode"
 import { pgActions, type PgActionName } from "./actions"
 import type { PgCallAction } from "./classify"
 import { PgCredential } from "./policy"
 
 export const PgIntentAction = Schema.Struct({
   action: Schema.Literals(["pg.read", "pg.mutation"]),
+  mode: Schema.optionalKey(Mode),
   targetId: Schema.String,
   targetRevision: Schema.Int,
+  environment: Schema.optionalKey(Schema.String),
+  endpointHostPortDb: Schema.optionalKey(Schema.String),
+  tenantLabel: Schema.optionalKey(Schema.String),
   operationId: Schema.String,
   opSha256: Schema.String,
   sqlRevision: Schema.String,
@@ -79,9 +84,20 @@ export const buildPgIntentFromAction = (input: {
   readonly credential: PgCredential
 }): PgIntent => {
   const a = input.action
+  const resourceValue =
+    a.resourceType !== "" && a.resourceId !== ""
+      ? `${a.resourceType}:${a.resourceId}`
+      : a.resourceId !== ""
+        ? a.resourceId
+        : a.resourceType
   const facts: Array<IntentFact> = [
+    ...(a.environment === "" ? [] : [{ key: "pg:environment", label: "Environment", value: a.environment, code: true }]),
     { key: "pg:target", label: "Target", value: `${a.targetId}@rev${a.targetRevision}`, code: true },
+    ...(a.endpointHostPortDb === "" ? [] : [{ key: "pg:endpoint", label: "Database", value: a.endpointHostPortDb, code: true }]),
+    ...(a.tenantLabel === "" ? [] : [{ key: "pg:tenant", label: "Tenant", value: a.tenantLabel, code: false }]),
+    ...(resourceValue === "" ? [] : [{ key: "pg:resource", label: "Resource", value: resourceValue, code: true }]),
     { key: "pg:operation", label: "Operation", value: a.operationId, code: true },
+    { key: "pg:role", label: "Role", value: a.requestedRole, code: true },
     ...(a.expectedRevision === undefined
       ? []
       : [{ key: "pg:expected_revision", label: "Expected revision", value: a.expectedRevision, code: true }]),
@@ -111,8 +127,12 @@ export const buildPgIntentFromAction = (input: {
     actions: [
       {
         action: a.action,
+        mode: "ask",
         targetId: a.targetId,
         targetRevision: a.targetRevision,
+        environment: a.environment,
+        endpointHostPortDb: a.endpointHostPortDb,
+        tenantLabel: a.tenantLabel,
         operationId: a.operationId,
         opSha256: a.opSha256,
         sqlRevision: a.sqlRevision,
@@ -139,6 +159,41 @@ export const buildPgIntentFromAction = (input: {
   }
 }
 
+export const pgIntentCallAction = (intent: PgIntent): PgCallAction | undefined => {
+  const a = intent.actions[0]
+  if (a === undefined) return undefined
+  return {
+    action: a.action,
+    targets: { target: a.targetId, operation: a.operationId },
+    unresolved: [],
+    targetId: a.targetId,
+    targetRevision: a.targetRevision,
+    environment: a.environment ?? "",
+    endpointHostPortDb: a.endpointHostPortDb ?? "",
+    tlsCaSha256: a.tlsCaSha256,
+    tenantId: a.tenantId,
+    tenantLabel: a.tenantLabel ?? "",
+    operationId: a.operationId,
+    mcpToolName: a.operationId,
+    kind: a.action === "pg.mutation" ? "mutation" : "read",
+    requestedRole: a.requestedRole,
+    credentialId: intent.credential.id,
+    credentialStamp: "",
+    contractSha256: a.contractSha256,
+    opSha256: a.opSha256,
+    sqlRevision: a.sqlRevision,
+    expectedObjectSha256: a.expectedObjectSha256,
+    resourceType: a.resourceType,
+    resourceId: a.resourceId,
+    ...(a.expectedRevision === undefined ? {} : { expectedRevision: a.expectedRevision }),
+    ...(a.idempotencyKeySha256 === undefined ? {} : { idempotencyKeySha256: a.idempotencyKeySha256 }),
+    displayEffect: a.displayEffect,
+    displayArgsJson: a.displayArgsJson,
+    actionId: a.actionId,
+    requestCommitment: a.requestCommitment,
+  }
+}
+
 export const pgRecheckDifference = (
   intent: PgIntent,
   actions: ReadonlyArray<PgCallAction>,
@@ -156,6 +211,8 @@ export const pgRecheckDifference = (
     signed.action !== current.action ||
     signed.targetId !== current.targetId ||
     signed.targetRevision !== current.targetRevision ||
+    (signed.environment !== undefined && signed.environment !== current.environment) ||
+    (signed.endpointHostPortDb !== undefined && signed.endpointHostPortDb !== current.endpointHostPortDb) ||
     signed.operationId !== current.operationId ||
     signed.opSha256 !== current.opSha256 ||
     signed.contractSha256 !== current.contractSha256 ||
@@ -183,6 +240,8 @@ export const pgRecheckSigned = (
     s.action !== f.action ||
     s.targetId !== f.targetId ||
     s.targetRevision !== f.targetRevision ||
+    (s.environment !== undefined && s.environment !== f.environment) ||
+    (s.endpointHostPortDb !== undefined && s.endpointHostPortDb !== f.endpointHostPortDb) ||
     s.operationId !== f.operationId ||
     s.opSha256 !== f.opSha256 ||
     s.contractSha256 !== f.contractSha256 ||

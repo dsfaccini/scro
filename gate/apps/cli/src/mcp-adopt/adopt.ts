@@ -186,6 +186,20 @@ const stdioEnvPresets: ReadonlyMap<string, string> = new Map([
   ["E2B_API_KEY", "e2b"],
   ["VULTR_API_KEY", "vultr"],
   ["POLAR_ACCESS_TOKEN", "polar"],
+  ["FAL_KEY", "fal"],
+  ["VERCEL_TOKEN", "vercel"],
+  // PLANETSCALE_SERVICE_TOKEN is omitted here because standard PlanetScale
+  // configs pair PLANETSCALE_SERVICE_TOKEN_ID + PLANETSCALE_SERVICE_TOKEN into
+  // <id>:<token>; adopting a single bare variable would seal an unusable token.
+  ["SCRAPECREATORS_API_KEY", "scrapecreators"],
+  ["AGENT37_API_KEY", "agent37"],
+  ["FISH_API_KEY", "fishaudio"],
+  ["SCW_SECRET_KEY", "scaleway"],
+  ["META_API_KEY", "meta"],
+  ["NPM_TOKEN", "npm"],
+  ["NODE_AUTH_TOKEN", "npm"],
+  ["NPM_CONFIG_TOKEN", "npm"],
+  ["CARGO_REGISTRY_TOKEN", "crates-io"],
   ["HCLOUD_TOKEN", "hetzner-cloud"],
   ["CLOUDFLARE_API_TOKEN", "cloudflare"],
   ["CF_API_TOKEN", "cloudflare"],
@@ -213,7 +227,8 @@ const looksLikeSecretHeader = (name: string): boolean => {
   return lower === "authorization" || lower === "x-api-key" || lower === "api-key" || lower.includes("token") || lower.includes("secret")
 }
 
-const looksLikeSecretEnvKey = (name: string): boolean => /(?:API_KEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|BEARER|CREDENTIAL)/i.test(name)
+const looksLikeSecretEnvKey = (name: string): boolean =>
+  stdioEnvPresets.has(name) || /(?:API_KEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|BEARER|CREDENTIAL)/i.test(name)
 
 /** Discovers all four harnesses' user-scope and repo-scope MCP config targets. */
 export const mcpConfigTargets = (

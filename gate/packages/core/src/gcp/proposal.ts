@@ -7,8 +7,10 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
+import { agentDimension, makeShadowChecker, type RuleDimension } from "../shadow"
+import { gcpConditionKeys } from "./actions"
 import { diffGcpGrantCaps, diffGcpModes, maxGcpDiffWork } from "./policy-diff"
-import { GcpActionNameSchema, GcpGrantCapOverride, GcpPolicy, GcpRule } from "./policy"
+import { GcpActionNameSchema, GcpGrantCapOverride, GcpPolicy, gcpPolicyRules, GcpRule } from "./policy"
 
 export const GcpPolicyEdit = Schema.Union([
   Schema.TaggedStruct("AddRule", { rule: GcpRule }),
@@ -68,16 +70,13 @@ const applyEdit = (draft: Draft, edit: GcpPolicyEdit): string | undefined => {
 
 /** The policy `edits` make of `policy`, or the conflict: an edit that does not apply, or an invalid result. */
 export const applyGcpEdits = (policy: GcpPolicy, edits: ReadonlyArray<GcpPolicyEdit>): Result.Result<GcpPolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(GcpPolicy)({
-      ...draft,
-      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
-    }),
+    Schema.decodeUnknownResult(GcpPolicy)(draft),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }
@@ -127,3 +126,24 @@ export const gcpEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const gcpShadows = makeShadowChecker(
+  gcpPolicyRules,
+  [
+    { field: "project", read: (r) => r.project, rankIndex: 1 },
+    agentDimension<GcpRule>(),
+    { field: "location", read: (r) => r.location, rankIndex: 3 },
+    { field: "resource", read: (r) => r.resource, rankIndex: 4 },
+    ...gcpConditionKeys.map(
+      (key, idx): RuleDimension<GcpRule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 5 + idx,
+      }),
+    ),
+  ],
+  gcpRuleText,
+)
+
+export const gcpShadowWarnings = gcpShadows.shadowWarnings
+export const gcpShadowedAddedRules = gcpShadows.shadowedAddedRules

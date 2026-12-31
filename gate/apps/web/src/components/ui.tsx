@@ -188,14 +188,6 @@ export function OutcomeBanner({
   )
 }
 
-export function Loading({ children = "Loading…" }: { readonly children?: ReactNode }) {
-  return (
-    <p className="muted" role="status">
-      {children}
-    </p>
-  )
-}
-
 /** Label and value pairs: stacked on a phone, two columns on a laptop. */
 export function FactList({ children }: { readonly children: ReactNode }) {
   return <dl className="facts">{children}</dl>
@@ -434,6 +426,11 @@ export function Hint({
  * backdrop closes it too. `open` says whether it shows; `onClose` runs
  * however it closed.
  */
+const SIDE_CLOSE_MS = 220
+
+const prefersReducedMotion = (): boolean =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
 export function Modal({
   open,
   title,
@@ -451,31 +448,75 @@ export function Modal({
   const ref = useRef<HTMLDialogElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const backdropDown = useRef(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [closing, setClosing] = useState(false)
   const headingId = useId()
 
   useEffect(() => {
     const dialog = ref.current
     if (dialog === null) return
-    if (open && !dialog.open) {
-      dialog.showModal()
-      // Focus the heading rather than Close so Enter/Space never dismisses the dialog at once.
-      headingRef.current?.focus({ preventScroll: true })
+    clearTimeout(closeTimer.current)
+    closeTimer.current = undefined
+    if (open) {
+      setClosing(false)
+      if (!dialog.open) {
+        dialog.showModal()
+        // Focus the heading rather than Close so Enter/Space never dismisses the dialog at once.
+        headingRef.current?.focus({ preventScroll: true })
+      }
+      return
     }
-    if (!open && dialog.open) dialog.close()
-  }, [open])
+    if (!dialog.open) {
+      setClosing(false)
+      return
+    }
+    if (!side || prefersReducedMotion()) {
+      setClosing(false)
+      dialog.close()
+      return
+    }
+    setClosing(true)
+    const finish = () => {
+      clearTimeout(closeTimer.current)
+      closeTimer.current = undefined
+      setClosing(false)
+      if (dialog.open) dialog.close()
+    }
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === dialog && event.propertyName === "transform") finish()
+    }
+    dialog.addEventListener("transitionend", onEnd)
+    closeTimer.current = setTimeout(finish, SIDE_CLOSE_MS + 40)
+    return () => {
+      dialog.removeEventListener("transitionend", onEnd)
+      clearTimeout(closeTimer.current)
+      closeTimer.current = undefined
+    }
+  }, [open, side])
+
+  const requestClose = () => {
+    if (side && !prefersReducedMotion()) onClose()
+    else ref.current?.close()
+  }
 
   return (
     <dialog
       ref={ref}
-      className={side ? "modal modal-side" : "modal"}
+      className={cx("modal", side && "modal-side", closing && "is-closing")}
       aria-labelledby={headingId}
+      onCancel={(event) => {
+        if (side && !prefersReducedMotion()) {
+          event.preventDefault()
+          onClose()
+        }
+      }}
       onClose={onClose}
       onPointerDown={(event) => {
         backdropDown.current = event.target === event.currentTarget
       }}
       onClick={(event) => {
         // The dialog has no padding, so a click on the dialog itself is a click on the backdrop.
-        if (backdropDown.current && event.target === event.currentTarget) event.currentTarget.close()
+        if (backdropDown.current && event.target === event.currentTarget) requestClose()
         backdropDown.current = false
       }}
     >
@@ -484,7 +525,7 @@ export function Modal({
           <h2 ref={headingRef} id={headingId} tabIndex={-1}>
             {title}
           </h2>
-          <button type="button" className="modal-close" aria-label="Close" onClick={() => ref.current?.close()}>
+          <button type="button" className="modal-close" aria-label="Close" onClick={requestClose}>
             <Icon name="x" />
           </button>
         </div>

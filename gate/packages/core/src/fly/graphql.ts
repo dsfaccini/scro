@@ -45,7 +45,7 @@ import {
 import { isJsonObject, type JsonObject, type JsonValue } from "../github/classify/json"
 import { unshownArguments, unshownOfMutations } from "../unshown"
 import type { FlyActionName } from "./actions"
-import { checkedName, type FlyAction, flyAction, type FlyFinding, targetsFor } from "./classified"
+import { appDeleteTargets, checkedName, type FlyAction, flyAction, type FlyFinding, targetsFor } from "./classified"
 import { findingFits } from "./findings"
 import { flyModel } from "./models.gen"
 import { mutationRows, secretFields } from "./operation-actions"
@@ -241,6 +241,7 @@ const mutationTargets = (fieldName: string, args: JsonObject) => {
 }
 
 const mutationFinding = (fieldName: string, input: JsonValue | undefined): FlyFinding | undefined => {
+  if (fieldName === "deleteApp") return { kind: "app-snapshots" }
   if (fieldName === "setSecrets") {
     const secrets = member(input, "secrets")
     const names = Array.isArray(secrets) ? secrets.flatMap((s) => (typeof member(s, "key") === "string" ? [String(member(s, "key"))] : [])) : []
@@ -311,7 +312,8 @@ export const readFlyGraphql = (body: JsonValue): FlyGraphqlReading => {
         const finding = mutationFinding(name, args["input"])
         if (finding !== undefined) findings.push(finding)
         const shownFinding = finding !== undefined && findingFits(finding) ? finding : undefined
-        const shown = targetsFor(action, targets)
+        const requested = targetsFor(action, targets)
+        const shown = action === "app.delete" ? appDeleteTargets(requested) : requested
         actions.push(flyAction(action, `graphql:${name}`, shown, { operation: name }))
         mutations.push({
           field: name,

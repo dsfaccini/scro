@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -211,5 +212,116 @@ func TestHasSecurityDestination(t *testing.T) {
 				t.Fatalf("HasSecurityDestination() = (%v, %v), want (%v, %v)", has, ok, tc.wantHas, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestCloudflareStoreChoice(t *testing.T) {
+	const accountID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+	var calls atomic.Int32
+	var status int
+	var contentType string
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/internal/cloudflare/store-choice" || r.URL.Query().Get("account") != accountID {
+			t.Errorf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+			http.Error(w, "bad path", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testSecret {
+			t.Errorf("Authorization = %q, want seam secret", got)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, srv.Client())
+
+	// Invalid account IDs must fail closed before making any HTTP call.
+	for _, bad := range []string{"", "not-hex", "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4", accountID + "0"} {
+		if allows, ver, ok := r.CloudflareStoreChoice(context.Background(), bad); ok || allows || ver != nil {
+			t.Fatalf("CloudflareStoreChoice(%q) = (%v, %v, %v), want (false, nil, false)", bad, allows, ver, ok)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid account IDs triggered %d HTTP calls, want 0", calls.Load())
+	}
+
+	intPtr := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantAllows  bool
+		wantVer     *int
+		wantOK      bool
+	}{
+		{"allows v4", http.StatusOK, "application/json; charset=utf-8", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","allows":true,"policy_version":4}`, true, intPtr(4), true},
+		{"asks default", http.StatusOK, "application/json", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","allows":false,"policy_version":null}`, false, nil, true},
+		{"asks v2", http.StatusOK, "application/json", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","allows":false,"policy_version":2}`, false, intPtr(2), true},
+		{"missing account", http.StatusOK, "application/json", `{"allows":true,"policy_version":4}`, false, nil, false},
+		{"mismatched account", http.StatusOK, "application/json", `{"account":"9a7806061c88ada191ed06f989cc3dac","allows":true,"policy_version":4}`, false, nil, false},
+		{"missing allows", http.StatusOK, "application/json", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","policy_version":4}`, false, nil, false},
+		{"zero version", http.StatusOK, "application/json", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","allows":true,"policy_version":0}`, false, nil, false},
+		{"non-json", http.StatusOK, "text/plain", `{"account":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","allows":true}`, false, nil, false},
+		{"404 older gate", http.StatusNotFound, "application/json", `{"error":"not_found"}`, false, nil, false},
+		{"500 error", http.StatusInternalServerError, "application/json", `{"error":"internal"}`, false, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, contentType, body = tc.status, tc.contentType, tc.body
+			allows, ver, ok := r.CloudflareStoreChoice(context.Background(), accountID)
+			verMatch := (ver == nil && tc.wantVer == nil) || (ver != nil && tc.wantVer != nil && *ver == *tc.wantVer)
+			if allows != tc.wantAllows || !verMatch || ok != tc.wantOK {
+				t.Fatalf("CloudflareStoreChoice() = (%v, %v, %v), want (%v, %v, %v)", allows, ver, ok, tc.wantAllows, tc.wantVer, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestRefreshGenesisWitness(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/internal/fence-witness/refresh" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "bad path", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testSecret {
+			t.Errorf("Authorization = %q, want seam secret", got)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "{}" {
+			t.Errorf("body = %q (err=%v), want {}", string(raw), err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, srv.Client())
+	r.RefreshGenesisWitness(context.Background())
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("RefreshGenesisWitness calls = %d, want 1", got)
 	}
 }

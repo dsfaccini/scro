@@ -65,15 +65,16 @@ An action is a JSON object with a `kind` and the full content of the change.
 | `vault.lock` | — |
 | `vault.read` | —: changes nothing; its tap sets the browser's read cookie (`ARCHITECTURE.md`, "Admin API") |
 | `ca.replace` | —: replaces the proxy CA with a newly generated ECDSA P-384 CA, writes `ca.key` and `ca.pem`, and clears cached leaves without restarting; requires an unlocked vault and a passkey that unlocks (C521) |
-| `credential.put` | `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate` (`""` for none), `group` (`""` for none), `env` (`[]` for none); `ask`, `placeholder`, `folder` and `label`, each absent for none; `replaces`, `true` or absent |
-| `credential.put_many` | `credentials`: 1 to 32 items sorted by `id`, ids unique; each item is `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`, `replaces`, and `ask`, `placeholder`, `folder` and `label` when set; `intake` when the import seals an intake |
+| `credential.put` | `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate` (`""` for none), `group` (`""` for none), `env` (`[]` for none); `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields"), each absent for none; `replaces`, `true` or absent |
+| `credential.put_many` | `credentials`: 1 to 32 items sorted by `id`, ids unique; each item is `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`, `replaces`, and `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields") when set; `intake` when the import seals an intake |
 | `credential.delete` | `id` |
 | `credential.set_folder` | `ids`: 1 or more stored credential ids, sorted, unique; `folder` (`""` for none) |
 | `credential.set_label` | `id`, `label` (`""` for none) |
 | `credential.set_rules` | `id`, `allow`, `deny`, `inject`; `ask` absent when empty; `gate` and `group`, each absent for none, when it adds a gate (C366) |
 | `credential.set_env` | `id`, `env` (`[]` for none) |
 | `credential.set_tokens` | `id`; `add` and `remove`, the tokens that gain the credential and those that lose it, each absent for none and at least one present: items of `id` and `stamp`, the token stamp (hex), sorted by `id`, no token twice |
-| `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder` and `label`, each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
+| `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields"), each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
+| `credential.add_many` | `offer`, a batch offer's id; `credentials`, 2 to 32 items in the batch's order, ids unique: each has the members of `credential.add` but `kind` and `offer` |
 | `credential.replace` | `id`, `sealed_sha256` (hex); `offer`, a credential offer's id, absent when the page sealed the secret |
 | `token.mint` | `agent_id`, `credentials`, `ttl_s`, `source_cidrs`; `label`, absent for none; `bind_first_use`, `true` with `source_cidrs` `[]` for a bearer token its first use binds (C159), else absent; `alerts_s`, the token's expiry alerts, absent for none (C179); for a key-bound token from a machine offer (C-hardware-machine-identity), `offer` (16 bytes, base64url), `public_key` (P-256 SPKI, base64url), `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), and `secret_sha256` (32 bytes, base64url) with `source_cidrs` `[]` and no `bind_first_use` |
 | `token.revoke` | `id` |
@@ -219,6 +220,19 @@ An action is a JSON object with a `kind` and the full content of the change.
   audit record holds the action and `ciphertext_sha256`, the stored
   ciphertext's. Vector `credential.add` pins its canonical action and
   challenge.
+- `credential.add_many` stores every credential of a batch offer, or none,
+  with one assertion (C-batch-key-add). Item *i* is entry *i* of the batch: its
+  `sealed_sha256` is that of the sealed value the entry stores, so entries that
+  share a value name the same one. Each item gets every check of
+  `credential.add` with `offer`, and two items never give one token the same
+  placeholder name twice. The proxy process refuses the batch until
+  `POST /v1/check-key` ran for it (`409 key_unchecked`), and while a check
+  failed: the service refused the key or did not answer (`409
+  key_check_failed`). A service scro has no check for does not hold the batch.
+  The proxy process opens each item's value, seals it for that credential
+  under the vault key, and commits the credentials and the tokens' lists at
+  once. Its one audit record holds the action and `ciphertexts_sha256`, the
+  stored ciphertexts' in the items' order.
 - `credential.replace` rotates a stored credential's secret in place from a
   secret sealed to the seal key ("Seal key"), with one assertion.
   Its request carries `sealed` (`{enc, ciphertext}`)
@@ -227,7 +241,8 @@ An action is a JSON object with a `kind` and the full content of the change.
   equals `id`, while an add offer matches when the stored credential fits it
   (same preset, or for `custom` an ungated credential whose `allow` hosts are
   all in the offer's `hosts`), and the offer names a `google_root` exactly when
-  the stored gate is `gcp` or `googleworkspace`, and an `azure_root` exactly
+  the stored gate is `gcp` or `googleworkspace` or the stored credential uses
+  `google_oauth` (`google-search-console`), and an `azure_root` exactly
   when it is `azure`. The proxy process checks at the challenge that `id` is stored
   (`404 not_found`), opens the sealed secret, checks it as the intake checks a
   value (plus AWS key pair for `sigv4`, Fly token for `flyv1`, or Google root
@@ -274,7 +289,10 @@ An action is a JSON object with a `kind` and the full content of the change.
 - `token.set_credentials` replaces a stored token's `credentials`, in the
   given order (D135). It may carry an optional 16-byte `request` id matching
   an open credential change request; committing marks that request decided
-  (`409 request_decided` on reuse). When the new list is a subset of the
+  (`409 request_decided` on reuse). With `request` it carries `stamp`, the
+  token stamp `GET /v1/tokens` served when the page built the list, and a token
+  that changed since is refused (`409 token_changed`). `stamp` never comes
+  without `request`; a record of an earlier version may have `request` alone. When the new list is a subset of the
   token's stored list (narrowing only), an approves-only passkey may sign it;
   adding any credential requires a passkey that unlocks.
   The proxy process refuses it with `403 action_off`, at the challenge and at the
@@ -284,8 +302,9 @@ An action is a JSON object with a `kind` and the full content of the change.
   `{"agent_id": …, "instance_id": …, "kind": "block.start"}`, with no
   `instance_id` for a whole machine or cloud job, appended when the vault page
   starts a block through `POST /v1/blocks`.
-- `token.release_credentials` is a proxy-written audit record (no passkey
-  assertion, like `token.bind`): `{"kind": "token.release_credentials", "id": …, "credentials": […], "agent_addr": …}` appended when an agent drops credentials from its own token through `POST /v1/credential-releases` while unlocked.
+- `token.release_credentials` is an audit record that earlier versions wrote
+  with no passkey assertion, and no version writes now (C-key-release-approval);
+  `audit verify` still takes it: `{"kind": "token.release_credentials", "id": …, "credentials": […], "agent_addr": …}`.
 - `vault.setup` and `passkey.add` carry `registration` (the new passkey's
   `create()` result) and `possession` (an assertion by the new passkey over the
   action's challenge), except a `passkey.add` that names a passkey offer
@@ -316,7 +335,7 @@ An action is a JSON object with a `kind` and the full content of the change.
   challenge from the action it is about to apply. Re-encoding the typed action
   must reproduce the canonical action byte for byte, so a member that is
   missing, unknown, case-folded, or empty where the Go type omits it (an
-  injection `name` for `bearer`, `token` and `sigv4`) is rejected.
+  injection `name` for `bearer`, `token`, `key`, `sigv4`, `google_oauth`, `azure_oauth`, `flyv1` and `mcp_oauth`) is rejected.
 
 ## Passkey offers
 
@@ -407,16 +426,17 @@ or served.
 | sealed secret | RFC 9180 base mode, HKDF-SHA256, AES-256-GCM, `aad` empty: either DHKEM(P-256, HKDF-SHA256) with `enc` (65 bytes) or MLKEM768-X25519 with `enc` (1120 bytes: 1088-byte ML-KEM-768 ciphertext ‖ 32-byte ephemeral X25519 public key), and `ciphertext` (the secret, 1 byte to 8 KiB, plus a 16-byte tag) |
 | `info`, the page's own seal | `"scro/v1/credential-add" ‖ 0x0A ‖ credential id` |
 | `info`, a credential offer | `"scro/v1/credential-offer" ‖ 0x0A ‖ offer id (base64url) ‖ 0x0A ‖ preset` |
-| `sealed_sha256` | hex `SHA-256(enc ‖ ciphertext)` |
-| offer code | the first 4 bytes of `SHA-256("scro/v1/credential-offer-code" ‖ 0x00 ‖ offer id (16 bytes) ‖ SHA-256(enc ‖ ciphertext))` as a big-endian integer, modulo 10^8, two groups of 4 decimal digits, e.g. `4821 9930` |
+| `info`, value *i* of a batch offer | a credential offer's, with `batch.<i>` (*i* from 0, decimal) in place of the preset |
+| `sealed_sha256` | hex `SHA-256(enc ‖ ciphertext)`; a batch offer's is `SHA-256` over its values' raw 32-byte `sealed_sha256`, concatenated in order |
+| offer code | the first 4 bytes of `SHA-256("scro/v1/credential-offer-code" ‖ 0x00 ‖ offer id (16 bytes) ‖ sealed_sha256 (32 bytes))` as a big-endian integer, modulo 10^8, two groups of 4 decimal digits, e.g. `4821 9930` |
 
 - The proxy process derives both pairs at each unlock and zeroes/drops them at the lock.
   A new vault key makes new seal keys, so a secret sealed in one vault opens
   in no other.
-- `scro key add` and `scro key replace` prefer `seal_key_mlkem768_x25519` when the proxy process serves it, falling back to `seal_key` (P-256) against an older proxy process. The vault page keeps P-256 (`seal_key` in `GET /v1/status`) until approver browsers support ML-KEM.
+- `scro key add`, `scro key add-batch` and `scro key replace` prefer `seal_key_mlkem768_x25519` when the proxy process serves it, falling back to `seal_key` (P-256) against an older proxy process. The vault page keeps P-256 (`seal_key` in `GET /v1/status`) until approver browsers support ML-KEM.
 - `info` names the seal's use: a secret sealed for one credential id opens for
   no other, and an offer's for no other offer or preset.
-- `scro key add` and `scro key replace` print the offer code from the bytes they sealed; the vault page
+- `scro key add`, `scro key add-batch` and `scro key replace` print the offer code from the bytes they sealed; the vault page
   derives it from the offer id and the `sealed_sha256` its tap signs, and the
   person compares the two.
 - `docs/testdata/seal_key.json` pins the derivation from a vault key, seals
@@ -424,7 +444,49 @@ or served.
   (credential offers and `credential.add`) and refusals for another preset,
   credential id or use, a flipped ciphertext byte, and a secret holding U+0000;
   under `mlkem768_x25519`, credential-offer seals and refusals for another
-  preset, wrong use, a flipped ciphertext byte, and a secret holding U+0000.
+  preset, wrong use, a flipped ciphertext byte, and a secret holding U+0000;
+  under `batch`, a batch's value `info` strings, sealed SHA-256 and code.
+
+## Credential fields
+
+A custom credential may hold several named values (C-multifield-custom-credentials).
+Its record then has `fields`, and each of its injections has the scheme
+`fields` and `place`. A credential with a single secret has neither member, so
+its record MAC and its actions keep their bytes.
+
+```json
+{
+  "fields": [
+    { "name": "client_id", "kind": "identifier", "value": "abc.access", "env": "EXAMPLE_CLIENT_ID" },
+    { "name": "client_secret", "kind": "secret", "env": "EXAMPLE_CLIENT_SECRET" }
+  ],
+  "inject": [
+    { "host": "api.example.com", "scheme": "fields", "place": [
+      { "in": "header", "name": "X-Client-Id", "value": "{client_id}" },
+      { "in": "header", "name": "X-Client-Secret", "value": "{client_secret}" }
+    ] }
+  ]
+}
+```
+
+| Member | Value |
+|---|---|
+| `fields` | 1 to 8 fields, at least one of them secret; names unique, 1 to 32 of `a-z`, `0-9` and `_`, starting with a letter |
+| `kind` | `secret`, with no `value`, or `identifier`, with its `value`: 1 to 256 printable ASCII characters and no space, or, with an `env`, 1 to 128 of `A-Z`, `a-z`, `0-9`, `_`, `.` and `-` |
+| a field's `env` | The variable a machine sets, absent for none: the credential's placeholder for a secret field, the value itself for an identifier field. The credential's `env` is exactly these names, sorted |
+| `place` | 1 to 8 placements, no two filling the same header or parameter |
+| a `header` placement | `name`, and `value`: text that names at least one field as `{field}`, such as `Key {api_key}` |
+| a `basic` placement | `value` `{user}:{password}`, no `name`; sent as `Authorization: Basic` with its base64 |
+| a `query` placement | `name`, a parameter, and `value`, exactly one `{field}`; percent-encoded in the URL |
+
+- The secret, sealed under the vault key or to a seal key like any other, is
+  one JSON object: exactly the secret fields' names, each with its value, a
+  string of 1 to 4096 printable ASCII characters with no space at either end.
+  The seals do not change.
+- Each secret field is used by at least one placement, and each host's
+  injection sends a secret field.
+- A credential with fields has no gate and no credential group.
+- `store.ValidateFields` checks the record and `store.FieldValues` the secret.
 
 ## Passkey responses
 
@@ -551,14 +613,17 @@ lowercase hex characters as ASCII, so the gate computes `body_hmac` from the
 authorize call alone, past 64 KiB too. A body can hold a secret, as
 `PutParameter`'s `Value` does, and a plain SHA-256 lets anyone who reads it
 test guesses at that secret offline; the gate and the record keep
-`body_hmac` in its place. A streamed call's `body_hmac` is over `-`, as its
+`body_hmac` in its place, except for the SHA-256 an agent declares for a
+streamed R2 upload, a header the record keeps (C-r2-s3-uploads). A streamed call's `body_hmac` is over `-`, as its
 request hash.
 Vectors: `docs/testdata/body_hmac.json`.
 
 ### Deny shapes
 
 A `deny` carries `status`, `content_type`, `body` and `pending_approval`. The
-proxy returns the first three to the agent verbatim; upstream is never
+proxy returns the first three to the agent verbatim (except on
+`registry.npmjs.org`, where `internal/npm` `GateRefusal` repeats `message` in
+`error`, the member npm prints); upstream is never
 contacted. `pending_approval` is the JSON boolean `true` or `false`, required
 on a deny and absent from an allow (`docs/seam.md` §1). Off the sigv4 host
 table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that
@@ -566,11 +631,14 @@ table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that
 not null, only the AWS shapes below pass; for a call of the gate `gcp`
 or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a call of the gate
 `azure`, only Azure's error object (`docs/seam.md` §1); for a call of the gate
-`cloudflare`, only Cloudflare's envelope below; for a call of the gate
+`cloudflare`, only Cloudflare's envelope below, or on an R2 S3 host the AWS
+rest-xml shape; for a call of the gate
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
 `hetzner`, only the Hetzner Cloud envelope below; for a call of the gate
-`slack`, only the Slack shape below. Any other deny is a
+`slack`, only the Slack shape below; for a call of the gate `polar`, only the
+Polar shape below; for a call of the gate `ssbroker`, only the broker shape
+below. Any other deny is a
 failure → `503`.
 
 GraphQL error:
@@ -648,7 +716,9 @@ the AWS gate's `answers.ts` must produce only bodies it accepts.
 
 Cloudflare, for a call of the gate `cloudflare` (`internal/gate`
 `checkCloudflareDeny`), and for every refusal the proxy process itself writes
-on `api.cloudflare.com` (`internal/cloudflare` `ErrorBody`):
+on `api.cloudflare.com` (`internal/cloudflare` `ErrorBody`). A call to an R2
+S3 host takes the AWS rest-xml shape above instead (`checkAWSDeny`), and so
+does each refusal there. Elsewhere:
 
 - A deny's `status` is 400 to 499 but not 429, never 200; a refusal keeps
   its own status, a `503` among them. `content_type` is `application/json`.
@@ -813,6 +883,48 @@ byte for byte. `internal/proxy` `TestSlackVectors` writes it
 refusals; `internal/gate` `TestSlackDenyVectors` runs the denies. The gate
 `slack`'s deny answers must produce the accepted bodies.
 
+A Session Syncer message broker, for a call of the gate `ssbroker`
+(`internal/gate` `checkSSBrokerDeny`), and for every refusal the proxy process
+itself writes on a host that a credential of that gate names
+(`internal/ssbroker` `ErrorBody`, `RefusalBody`):
+
+- A deny's `status` is 400 to 499 except `429`; a refusal keeps its own
+  status, a `502` or `503` among them. `content_type` is `application/json`.
+- `body` is at most 64 KiB of valid UTF-8 that the canonical-action parser
+  accepts, an object with exactly the strings `error` and `message`.
+- `error` is `"scro_denied"`, or `"scro_approval_pending"` for an ask refusal;
+  a refusal of the proxy process always uses `"scro_denied"`.
+- `message` starts `scro: ` and, decoded, is 1 to 4096 Unicode code points
+  with no control character except LF.
+
+```json
+{"error":"scro_approval_pending","message":"scro: waiting for approval..."}
+```
+
+Polar, for a call of the gate `polar` (`internal/gate` `checkPolarDeny`), and
+for every refusal the proxy process itself writes on `api.polar.sh`
+(`internal/polar` `ErrorBody`, `RefusalBody`):
+
+- A deny's `status` is 400 to 499 except `429`, which Polar's SDKs retry; a
+  refusal keeps its own status, but a write whose answer was lost gets `403`
+  (`polar.LostStatus`). `content_type` is `application/json`.
+- `body` is at most 64 KiB of valid UTF-8 that the canonical-action parser
+  accepts, an object with exactly the strings `error` and `detail`.
+- `error` is `"ScroDenied"`, or `"ScroApprovalPending"` for an ask refusal,
+  and only it; a refusal of the proxy process always uses `"ScroDenied"`.
+- `detail` starts `scro: ` and is, decoded, 1 to 4096 Unicode code points
+  with no control character except LF.
+
+```json
+{"error":"ScroApprovalPending","detail":"scro: refund 12.50 USD on order … is waiting for approval (approval apr_…)"}
+```
+
+`docs/testdata/polar_denies.json` holds the accepted denies, one refused deny
+per rule and the proxy process's own refusals, byte for byte.
+`internal/proxy` `TestPolarVectors` writes it
+(`go test ./internal/proxy -run TestPolarVectors -update`). The gate
+`polar`'s deny answers must produce the accepted bodies.
+
 ## Agent signature
 
 On a request to an agent host the proxy adds:
@@ -882,7 +994,7 @@ before has no `backup_eligible` and keeps its record MAC; vector
 `passkey_mac` pins one without it, `passkey_mac_synced` one with it. The
 record's JSON is its `state.json` encoding: bytes are standard base64 with
 padding, times are RFC 3339, and an empty `gate`, `group`, `env`,
-`placeholder`, `folder`, `hint` (C472), `azure`, injection `name`, `source_cidrs`, a token's `label`,
+`placeholder`, `folder`, `hint` (C472), `azure`, `fields`, injection `name` and `place`, a field's `value` and `env`, `source_cidrs`, a token's `label`,
 a token's `bind_first_use` when false and `bound_at` while unset (C159),
 a token's `alerts_s` (C179), `public_key` and `key_tier` (C-hardware-machine-identity), a cloud job's `label`, `jwks_uri`, `require_typ`,
 `require_jti` (when false), `claims`, `sub_prefix` and `control_sub`,
@@ -903,7 +1015,7 @@ when its role took effect. The field is absent while the role is off.
 | `recovery` | Optional RFC 3339 activation time from the matching verified passkey record. Absent before the first verified unlock after startup and for a passkey without a verified active role. A verified enrollment stays visible across an ordinary lock. |
 
 The proxy process computes the MAC while unlocked, at `credential.put`, `credential.put_many` (one per item),
-`credential.add`, `credential.replace`, `credential.delete` (recomputing affected tokens and cloud jobs), `credential.set_folder` (one per credential it moves), `credential.set_rules`, `credential.set_env`, `credential.set_tokens` (one per token it names), `token.mint`,
+`credential.add`, `credential.add_many`, `credential.replace`, `credential.delete` (recomputing affected tokens and cloud jobs), `credential.set_folder` (one per credential it moves), `credential.set_rules`, `credential.set_env`, `credential.set_tokens` (one per token it names), `token.mint`,
 `token.replace`, `token.renew`, `token.set_credentials`, `token.set_label`, `token.set_cidrs`,
 `token.set_alerts`, a token's first use (C159), `jwt_trust.put` and `passkey.add`. At `vault.setup` the proxy process has no vault key, so the vault
 page computes the first passkey's MAC and sends it as `passkey_mac`; the first
@@ -1040,7 +1152,7 @@ live in `proxy/docs/testdata/r21-known-device-v1.json`.
 
 ## Google root offers
 
-An offer of the preset `gcp` or `google-workspace`
+An offer of the preset `gcp`, `google-workspace`, or `google-search-console`
 (`POST /v1/credential-offers` on the agent host) names the Google root it
 seals in `google_root`, which holds no secret and which the vault page shows
 before the tap. `scro key add google-workspace` sends:
@@ -1068,7 +1180,7 @@ before the tap. `scro key add google-workspace` sends:
   starts `https://www.googleapis.com/auth/cloud-platform` is refused.
 - `scro key replace` sends `{offer_id, preset, replaces, google_root, enc,
   ciphertext}` with the same `google_root`.
-- The `google_root` of the preset `gcp` is `{type, client_id}` or
+- The `google_root` of the preset `gcp` or `google-search-console` is `{type, client_id}` or
   `{type, client_email}`, with neither `account` nor `scopes`.
 
 A credential of the gate `googleworkspace` holds, in `state.json` and under

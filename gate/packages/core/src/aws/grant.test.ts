@@ -4,35 +4,39 @@
  * among them, under the S3 owner rule.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Result } from "effect"
+import { Result, Schema } from "effect"
 import { canonicalJson } from "../intent"
 import { type AwsActionName, awsActionNames, awsActions } from "./actions"
 import { classifyAwsCall } from "./classify"
 import {
   type AwsGrant,
+  awsGrantContains,
   awsGrantCovers,
+  AwsGrantScope,
   awsGrantScopeFor,
+  awsGrantWidthIssue,
   type AwsGrantWidth,
   checkedAwsGrant,
   coveringAwsGrants,
   offeredAwsGrantWidths,
 } from "./grant"
-import { type AwsCallAction, awsCallActions, awsDefaultPolicy, awsGrantCapFor, type AwsPolicy, evaluateAws } from "./policy"
+import { type AwsCallAction, awsCallActions, type AwsCredentialKey, awsDefaultPolicy, awsGrantCapFor, type AwsPolicy, evaluateAws } from "./policy"
 import type { ReadableCall } from "./read"
 import { bodyText, captured, withBody } from "./read/test-call"
 
 const account = "123456789012"
 const other = "210987654321"
 const now = 1_800_000_000_000
+const key: AwsCredentialKey = { id: "aws-main", stamp: "5a".repeat(16) }
 const policy: AwsPolicy = awsDefaultPolicy
 
 /** The capture's actions under a credential the map gives `credentialAccount`, `null` for none. */
-const actionsOf = (c: ReadableCall, credentialAccount: string | null = account): ReadonlyArray<AwsCallAction> =>
+const actionsOf = (c: ReadableCall, credentialAccount: string | null = account, credentialKey: AwsCredentialKey | undefined = key): ReadonlyArray<AwsCallAction> =>
   Result.match(classifyAwsCall(c, credentialAccount === null ? {} : { credentialAccount }), {
     onFailure: (u) => {
       throw new Error(`Unclassified ${u.code}`)
     },
-    onSuccess: (r) => awsCallActions(r, credentialAccount ?? undefined),
+    onSuccess: (r) => awsCallActions(r, credentialAccount ?? undefined, credentialAccount === null ? undefined : credentialKey),
   })
 
 const first = (c: ReadableCall, credentialAccount: string | null = account): AwsCallAction => {
@@ -277,5 +281,57 @@ describe("approval.finish's check and spending", () => {
     assert.deepStrictEqual(coveringAwsGrants(policy, decision, [grant], { agentId: "laptop", now }), [{ id: "g1", count: 1 }])
     const denied = evaluateAws(policy, { agentId: "laptop", actions: actionsOf(captured("ssm SendCommand")) })
     assert.isUndefined(coveringAwsGrants(policy, denied, [grant], { agentId: "laptop", now }))
+  })
+
+  it("uses the right indefinite article in object grant issue messages", () => {
+    const unscopedRead: AwsCallAction = {
+      action: "object.read",
+      targets: {},
+      facts: {},
+      unresolved: [],
+      call: { serviceModel: "bedrock-runtime", operation: "InvokeModel", region: "us-east-1", credentialAccount: account },
+    }
+    assert.strictEqual(
+      awsGrantWidthIssue(unscopedRead, "exact"),
+      "an object.read grant needs the bucket and key, and this request names no object",
+    )
+    const unownedPut = first(captured("s3 PutObject"))
+    assert.include(awsGrantWidthIssue(unownedPut, "exact") ?? "", "an object.put grant needs the bucket's expected owner")
+    const unownedDel = first(captured("s3 DeleteObject"))
+    assert.include(awsGrantWidthIssue(unownedDel, "exact") ?? "", "an object.delete grant needs the bucket's expected owner")
+  })
+})
+
+describe("the key pair a grant keeps", () => {
+  const read = owned(captured("s3 GetObject"))
+  const withKey = (credentialKey: AwsCredentialKey): AwsCallAction => ({ ...first(read), call: { ...first(read).call, credentialKey } })
+
+  it("covers the identical request only with the key pair the person approved", () => {
+    const grant = grantOf(first(read), "exact")
+    assert.deepStrictEqual(grant.scope.credential, key)
+    assert.isTrue(covers(grant, first(read)))
+    // A second key of the same machine and account, mapped after the grant.
+    assert.isFalse(covers(grant, withKey({ id: "aws-second", stamp: "6b".repeat(16) })))
+    // Neither another credential sealed with the same stamp nor the same credential after a rotation.
+    assert.isFalse(covers(grant, withKey({ id: "aws-second", stamp: key.stamp })))
+    assert.isFalse(covers(grant, withKey({ id: key.id, stamp: "6b".repeat(16) })))
+  })
+
+  it("a grant from before grants kept the key pair still decodes, and covers and contains nothing", () => {
+    const grant = grantOf(first(read), "exact")
+    const { credential: _, ...legacyScope } = grant.scope
+    const scope = Schema.decodeUnknownSync(AwsGrantScope)(legacyScope)
+    assert.isFalse(covers({ ...grant, scope }, first(read)))
+    const { credentialKey: __, ...legacyCall } = first(read).call
+    assert.isFalse(covers({ ...grant, scope }, { ...first(read), call: legacyCall }))
+    assert.isFalse(awsGrantContains(scope, grant.scope))
+    assert.isFalse(awsGrantContains(scope, scope))
+    assert.isTrue(awsGrantContains(grant.scope, grant.scope))
+  })
+
+  it("offers no grant on an action whose key pair is unknown", () => {
+    const { credentialKey: _, ...call } = first(read).call
+    const refused = awsGrantScopeFor(policy, { agentId: "laptop", action: { ...first(read), call }, limit: { minutes: 5, uses: 1 }, width: "exact" })
+    assert.isTrue(Result.isFailure(refused))
   })
 })

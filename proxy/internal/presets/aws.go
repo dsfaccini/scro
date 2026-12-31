@@ -58,6 +58,12 @@ func AWS() Preset {
 			// one, which the proxy process cannot sign (sigv4.md §2).
 			rule(awsRuntime, anyMethod, "/model/*/invoke-with-bidirectional-stream"),
 		},
+		DenyNotes: []DenyNote{
+			// "Even if allowed", since the refusal ends by saying the person can
+			// allow the route.
+			{rule(awsRuntime, anyMethod, "/model/*/invoke-with-bidirectional-stream"), "scro cannot sign its events, so it fails even if allowed",
+				"for text use converse-stream"},
+		},
 		Inject: inject,
 		// One placeholder pair serves every service (aws-proxy.md §11, #2);
 		// boto3 and pydantic-ai take the default placeholder.

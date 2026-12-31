@@ -27,7 +27,7 @@ describe("the actions of a gate", () => {
         assert.isAbove(actions.actions.length, 0, gate)
         assert.deepStrictEqual(
           actions.edits.map((e) => e.kind),
-          ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap"],
+          ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap", ...(gate === "aws" ? ["MapCredential"] : [])],
           gate,
         )
         // The summaries name the gate as the CLI's --gate takes it.
@@ -69,7 +69,7 @@ describe("the actions of a gate", () => {
       for (const { gate, said } of refusals) {
         const reply = yield* laptop.get(`${agentPaths.actions}?gate=${gate}`)
         assert.strictEqual(reply.status, 404, gate)
-        assert.include(JSON.stringify(reply.body), `${said}. Name one of the gates with a policy: github, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, llm, mcp`)
+        assert.include(JSON.stringify(reply.body), `${said}. Name one of the gates with a policy: github, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm, mcp`)
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )

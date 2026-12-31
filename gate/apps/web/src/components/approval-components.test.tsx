@@ -1,13 +1,14 @@
 import { buildIntent, defaultPolicy, evaluate, type Intent } from "@scro/core/github"
 import { readFileSync } from "node:fs"
 import { titleWords, ViewSection } from "@scro/core"
-import { assert, describe, it } from "@effect/vitest"
+import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest"
 import { Schema } from "effect"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import { routeTree } from "../routeTree.gen"
 import type { ApprovalDetail, ApprovalOptions } from "../lib/approval-api"
+import { endsAbout } from "../lib/duration"
 import { reads } from "../lib/reads"
 import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
@@ -177,25 +178,28 @@ describe("approval page components", () => {
     assert.notInclude(renderToStaticMarkup(<IntentAgentText intent={intent} />), "PR #12 title")
     const facts = approvalFacts(intent.facts, undefined, intent.agentText)
     const html = renderToStaticMarkup(<IntentTitles intent={intent} label={facts.qualifyTargetLabel} />)
-    assert.include(html, "PR #12 title — from GitHub")
-    assert.include(html, 'aria-label="PR #12 title, from GitHub"')
-    assert.include(html, "A contributor or the agent may have written it. scro did not check what it says.")
-    assert.notInclude(html, "written by the agent")
+    assert.include(html, "PR #12 title — From GitHub")
+    assert.include(html, 'aria-label="PR #12 title, From GitHub"')
+    assert.include(html, "A contributor or the agent may have written it. scro verified the action and targets, not this content — it can say anything.")
+    assert.notInclude(html, "scro did not check")
     assert.include(html, ">Fix typo<")
     // A proposal's reason is the agent's own; release notes are the request's or GitHub's.
-    assert.include(renderToStaticMarkup(<AgentText label="Reason" text="why" />), "Reason — written by the agent")
+    const reasonHtml = renderToStaticMarkup(<AgentText label="Reason" text="why" />)
+    assert.include(reasonHtml, "Reason — From the agent")
+    assert.include(reasonHtml, "Written by the agent. scro verified the action and targets, not this content — it can say anything.")
     const notes = renderToStaticMarkup(
       <IntentAgentText
         intent={{ ...intent, agentText: [{ key: "release:octo/hello:v1.0.0:notes", label: "Release v1.0.0: notes", text: "n" }] }}
       />,
     )
-    assert.include(notes, "Release v1.0.0: notes — from the request or GitHub")
+    assert.include(notes, "Release v1.0.0: notes — From the request or GitHub")
+    assert.include(notes, "The agent or a contributor may have written it. scro verified the action and targets, not this content — it can say anything.")
     const patch = renderToStaticMarkup(
       <IntentAgentText
         intent={{ ...intent, agentText: [{ key: "pr:octo/hello#12:patch", label: "PR #12 diff at aaaaaaa", text: "+x" }] }}
       />,
     )
-    assert.include(patch, "PR #12 diff at aaaaaaa — from GitHub")
+    assert.include(patch, "PR #12 diff at aaaaaaa — From GitHub")
   })
 
   it("qualifies shared tag and branch facts even when the check labels differ", () => {
@@ -311,17 +315,24 @@ describe("approval page components", () => {
   })
 
   it("C-sentence-approval-form: Deny's own screen says what is denied, with Cancel where Deny was and the red button beside it", () => {
-    const html = denyForm({ parts: [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }] })
-    assert.include(said(html), "Don’t let laptop add the label lgtm this time")
-    assert.include(html, '<option value="hour">until ')
-    assert.include(html, "Tell it what to do instead (optional)")
-    assert.match(html, /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Cancel<\/button><button type="button" class="btn btn-secondary btn-lg ask-red">Deny<\/button><\/div>/)
-    const hour = denyForm({}, { reach: "hour" })
-    assert.match(hour, />Deny until [^<]+<\/button>/)
-    assert.include(hour, "scro denies it without asking you.")
-    assert.match(denyForm({}, { busy: true }), /disabled="">Denying…<\/button>/)
-    assert.include(denyForm({}, { error: "scro did not answer." }), "scro did not answer.")
-    assert.include(denyForm({ group: ["apr_1", "apr_2", "apr_3"] }), "The other 2 requests like it keep waiting.")
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(pinnedMidday)
+    try {
+      const html = denyForm({ parts: [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }] })
+      assert.include(said(html), "Don’t let laptop add the label lgtm this time")
+      assert.include(html, `<option value="hour">until ${endsAbout(60, pinnedMidday.getTime())}`)
+      assert.include(html, "Tell it what to do instead (optional)")
+      assert.match(html, /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Cancel<\/button><button type="button" class="btn btn-secondary btn-lg ask-red">Deny<\/button><\/div>/)
+      const hour = denyForm({}, { reach: "hour" })
+      assert.include(hour, `>Deny until ${endsAbout(60, pinnedMidday.getTime())}</button>`)
+      assert.include(hour, "scro denies it without asking you.")
+      assert.match(denyForm({}, { busy: true }), /disabled="">Denying…<\/button>/)
+      assert.include(denyForm({}, { error: "scro did not answer." }), "scro did not answer.")
+      assert.include(denyForm({ group: ["apr_1", "apr_2", "apr_3"] }), "The other 2 requests like it keep waiting.")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("C-sentence-approval-form: the block and the vault lock are ways to say no, on the vault page, and offer no deny here", () => {
@@ -329,6 +340,11 @@ describe("approval page components", () => {
     const block = denyForm({ vaultUrl }, { reach: "block" })
     assert.include(said(block), "Don’t let laptop do anything for 1 h")
     assert.include(block, 'href="https://vault.example.com/#machine=laptop&amp;return=/approvals/apr_1">Go to the block</a>')
+    const runBlock = denyForm({ vaultUrl, agentId: "ci-web", instanceId: "jwt:web-deploy:run:12345" }, { reach: "block" })
+    assert.include(
+      runBlock,
+      'href="https://vault.example.com/#machine=ci-web&amp;instance=jwt:web-deploy:run:12345&amp;return=/approvals/apr_1">Go to the block</a>',
+    )
     const stop = denyForm({ vaultUrl }, { reach: "stop" })
     assert.include(stop, '<a class="btn btn-lg ask-red" href="https://vault.example.com" target="_blank" rel="noopener noreferrer">Go to the lock</a>')
     assert.include(stop, "Every agent waits until you unlock it with a passkey.")
@@ -339,6 +355,15 @@ describe("approval page components", () => {
   })
 
   describe("a time picked (approval-options §6.3)", () => {
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(pinnedMidday)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
     const options = (cap: number): ApprovalOptions => ({
       once: "This request only",
       forAWhile: {
@@ -356,10 +381,26 @@ describe("approval page components", () => {
     it("says until when, how many times and what still asks, and lists the longer times as over the limit", () => {
       const html = decision({ options: options(60) }, { pick })
       assert.match(said(html), /Let laptop create bltest-vm until [^ ]+( [AP]M)? up to 20 times/)
+      assert.include(said(html), `Let laptop create bltest-vm until ${endsAbout(60, pinnedMidday.getTime())} up to 20 times`)
       assert.include(html, "Still asks: servers in another project.")
       assert.match(html, /<option value="\d" disabled="">for 24 h \(the limit is 1 h\)<\/option>/)
       assert.notInclude(html, "another time…")
       assert.include(decision({ options: options(1440) }, { pick }), ">another time…</option>")
+    })
+
+    it("formats the next day when a 1 h grant crosses midnight (23:30 UTC and 23:30 local)", () => {
+      const utcCrossMidnight = Date.UTC(2026, 11, 26, 23, 30, 0)
+      vi.setSystemTime(utcCrossMidnight)
+      const utcHtml = decision({ options: options(60) }, { pick })
+      assert.include(said(utcHtml), `Let laptop create bltest-vm until ${endsAbout(60, utcCrossMidnight)} up to 20 times`)
+
+      const localCrossMidnight = new Date(2026, 11, 26, 23, 30, 0)
+      vi.setSystemTime(localCrossMidnight)
+      const expectedEnd = endsAbout(60, localCrossMidnight.getTime())
+      const timeOnly = new Date(localCrossMidnight.getTime() + 60 * 60_000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+      assert.notStrictEqual(expectedEnd, timeOnly)
+      const localHtml = decision({ options: options(60) }, { pick })
+      assert.include(said(localHtml), `Let laptop create bltest-vm until ${expectedEnd} up to 20 times`)
     })
 
     it("says why a page opens on a wider yes, only while that pick stands (C351)", () => {
@@ -389,14 +430,160 @@ describe("approval page components", () => {
       assert.include(said(html), "Let all of ci create bltest-vm")
       assert.include(said(decision({ options: options(60) }, { pick })), "Let laptop create bltest-vm")
     })
+
+    it("renders width-specific capReason and body-pinning note on Hetzner namePrefix", () => {
+      const opts: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Create servers",
+          capReason: "Fallback cap reason",
+          widths: [
+            {
+              key: "namePrefix",
+              chip: "Prefix (bltest-*)",
+              reach: "create bltest-*",
+              stillAsks: ["a create that changes any setting other than the server name"],
+              cap: { minutes: 1440, uses: 100 },
+              prefixDefault: "bltest-",
+              serverName: "bltest-7f3a",
+              pinnedDetails: "cx23, fsn1",
+              capReason: "Name-prefix create grants cap at 24 h and 100 uses.",
+            },
+          ],
+          durations: [240, 60, 1440],
+          uses: 100,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: null,
+      }
+      const html = decision({ options: opts }, { pick: { _tag: "ForAWhile", key: "namePrefix", minutes: 240, prefix: "bltest-" } })
+      assert.include(html, "Name-prefix create grants cap at 24 h and 100 uses.")
+      assert.notInclude(html, "Fallback cap reason")
+      assert.include(html, "Keeps the approved image, SSH keys, and other create settings pinned.")
+    })
+    it("computes effective capReason from the active width cap and policy grantCaps overrides", () => {
+      const bedrockOpts: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Requests like this",
+          capReason:
+            "Synchronous Bedrock inference runs per request without modifying resources, so grants stay capped at 8 h and 50,000 uses (tighter when widened across models or regions).",
+          widths: [
+            { key: "exact", chip: "Exact", reach: "run exact", stillAsks: [], cap: { minutes: 480, uses: 50_000 } },
+            { key: "anyModel", chip: "Any model", reach: "run any model", stillAsks: [], cap: { minutes: 240, uses: 10_000 } },
+            { key: "anyModelAnyRegion", chip: "Any model, any region", reach: "run anywhere", stillAsks: [], cap: { minutes: 60, uses: 2_000 } },
+          ],
+          durations: [240, 15, 60, 480],
+          uses: 50_000,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: null,
+      }
+      const anyModelHtml = decision({ options: bedrockOpts }, { pick: { _tag: "ForAWhile", key: "anyModel", minutes: 240 } })
+      assert.include(anyModelHtml, "capped at 4 h and 10,000 uses.")
+      assert.notInclude(anyModelHtml, "8 h and 50,000 uses")
+      assert.notInclude(anyModelHtml, "tighter when widened")
+      const wideHtml = decision({ options: bedrockOpts }, { pick: { _tag: "ForAWhile", key: "anyModelAnyRegion", minutes: 60 } })
+      assert.include(wideHtml, "capped at 1 h and 2,000 uses.")
+      assert.notInclude(wideHtml, "8 h and 50,000 uses")
+      // Raised policy grantCaps override base numbers in capReason.
+      const raisedOpts: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Requests like this",
+          capReason: "Resource writes can add cost and replace settings, so grants stay capped at 1 h and 20 uses.",
+          widths: [{ key: "exact", chip: "Exact", reach: "write resource", stillAsks: [] }],
+          durations: [240, 15, 60, 480, 1440],
+          uses: 100,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: null,
+      }
+      const raisedHtml = decision({ options: raisedOpts }, { pick: { _tag: "ForAWhile", key: "exact", minutes: 240 } })
+      assert.include(raisedHtml, "capped at 24 h and 100 uses.")
+      assert.notInclude(raisedHtml, "1 h and 20 uses")
+    })
   })
 
-  it("persona-02 §4: offer no grant that could only repeat this request, and say why in the details", () => {
+  it("persona-02 §4 & #221: offer no grant that could only repeat this request, and show why inline and in details", () => {
     const why = "a pr.merge grant pins this commit, so it could only let this same change through again, which approving once does"
     const html = decision({ noGrant: why })
     assert.include(html, `<dt>Why only once</dt><dd>${why}</dd>`)
+    assert.include(html, `<p class="muted">Only once: ${why}.</p>`)
+    assert.isBelow(html.indexOf(`Only once: ${why}.`), html.indexOf("Request details"))
     assert.notInclude(html, "<select")
     assert.notInclude(decision(), "Why only once")
+    assert.notInclude(decision(), "Only once:")
+    // When Stop asking is offered without timed grants, label the inline hint "No timed grant" rather than "Only once".
+    const withStopAsking = decision({
+      noGrant: why,
+      options: {
+        once: "This request only",
+        forAWhile: null,
+        stopAsking: {
+          label: "From now on",
+          reaches: [{ reach: "repo", chip: "octo/hello", sentence: "Changes your policy.", highImpact: false }],
+        },
+      },
+    })
+    assert.include(withStopAsking, `<p class="muted">No timed grant: ${why}.</p>`)
+    assert.notInclude(withStopAsking, `Only once: ${why}.`)
+  })
+
+  it("#221: surfaces an inline hint under the sentence when an active picker has a (not offered) choice", () => {
+    const opts: ApprovalOptions = {
+      once: "This request only",
+      forAWhile: {
+        label: "Create servers",
+        widths: [
+          {
+            key: "server",
+            chip: "Exact (singleton)",
+            reach: "create singleton",
+            parts: [{ kind: "word", text: "create " }, { kind: "fact", axis: "server", text: "Hetzner server singleton" }],
+            stillAsks: [],
+          },
+        ],
+        durations: [60],
+        uses: 20,
+        usesNoun: "uses",
+        preselected: null,
+      },
+      stopAsking: null,
+      scopeAxes: [
+        {
+          id: "server",
+          label: "Server",
+          targetSlot: "server",
+          tone: "a",
+          appliesToGrant: true,
+          appliesToStopAsking: true,
+          options: [
+            { id: "server", label: "Hetzner server singleton", active: true, widthKey: "server" },
+            { id: "namePrefix", label: "Hetzner servers by prefix", active: false, lockedReason: "Server name singleton cannot form a prefix." },
+          ],
+        },
+        {
+          id: "unused",
+          label: "Unused",
+          targetSlot: "unused",
+          tone: "b",
+          appliesToGrant: true,
+          appliesToStopAsking: true,
+          options: [
+            { id: "locked", label: "Unused axis choice", active: false, lockedReason: "Should stay in details only." },
+          ],
+        },
+      ],
+    }
+    const html = decision({ options: opts, parts: [{ kind: "word", text: "create " }, { kind: "fact", axis: "server", text: "Hetzner server singleton" }] })
+    const inlineIdx = html.indexOf("Not offered (Hetzner servers by prefix): Server name singleton cannot form a prefix.")
+    assert.isAtLeast(inlineIdx, 0)
+    assert.isBelow(inlineIdx, html.indexOf("Request details"))
+    assert.notInclude(html.slice(0, html.indexOf("Request details")), "Unused axis choice")
   })
 
   it("spar-07 H8: link GitHub's diff in the facts, and show a patch as code", () => {
@@ -495,21 +682,24 @@ describe("approval page components", () => {
         return index
       }
       const order = [
+        at("ask-head"),
         at("ask-sentence"),
-        at("It is waiting now."),
         at("A first time."),
         // persona-03 §8: the person knows a PR by its title, so the page shows it, labelled as from GitHub.
-        at("PR #12 title — from GitHub"),
+        at("PR #12 title — From GitHub"),
         at("Head commit"),
         at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
+        at("Your decision"),
         at("Request details"),
         at("GitHub details</summary>"),
         at("Base branch"),
         at("What the request does"),
-        at("Your decision"),
       ]
       assert.deepStrictEqual(order, order.toSorted((a, b) => a - b))
-      assert.strictEqual(html.split("PR #12 title — from GitHub").length, 2)
+      assert.include(html, 'aria-label="The agent is waiting now."')
+      assert.include(html, 'class="ask-provider-line"')
+      assert.include(html, "<span>GitHub</span>")
+      assert.strictEqual(html.split("PR #12 title — From GitHub").length, 2)
       assert.strictEqual(html.split("<span>Head commit</span>").length, 2)
       assert.include(html, 'target="_blank" rel="noopener noreferrer"')
     })
@@ -541,18 +731,18 @@ describe("approval page components", () => {
       })
       const html = page(detail(), pending)
       for (const { repo, title } of prs) {
-        const start = html.indexOf(`aria-label="${repo}#12 title, from GitHub"`)
+        const start = html.indexOf(`aria-label="${repo}#12 title, From GitHub"`)
         const end = html.indexOf("</section>", start)
         assert.isAtLeast(start, 0)
         assert.isAbove(end, start)
         assert.isBelow(end, html.indexOf("Request details"))
         const card = html.slice(start, end)
-        assert.include(card, `${repo}#12 title — from GitHub`)
+        assert.include(card, `${repo}#12 title — From GitHub`)
         assert.include(card, `class="agent-text-body">${title}</p>`)
         assert.include(html, `${repo}#12 head commit`)
       }
-      assert.notInclude(html, 'aria-label="PR #12 title, from GitHub"')
-      assert.notInclude(html, "PR #12 title — from GitHub")
+      assert.notInclude(html, 'aria-label="PR #12 title, From GitHub"')
+      assert.notInclude(html, "PR #12 title — From GitHub")
     })
 
     it("distinguishes title cards for same-number issues in different repos", () => {
@@ -576,19 +766,19 @@ describe("approval page components", () => {
       })
       const html = page(detail(), pending(issues))
       for (const { repo, title } of issues) {
-        const start = html.indexOf(`aria-label="${repo}#12 title, from GitHub"`)
+        const start = html.indexOf(`aria-label="${repo}#12 title, From GitHub"`)
         const end = html.indexOf("</section>", start)
         assert.isAtLeast(start, 0)
         assert.isAbove(end, start)
         assert.isBelow(end, html.indexOf("Request details"))
         const card = html.slice(start, end)
-        assert.include(card, `${repo}#12 title — from GitHub`)
+        assert.include(card, `${repo}#12 title — From GitHub`)
         assert.include(card, `class="agent-text-body">${title}</p>`)
       }
-      assert.notInclude(html, 'aria-label="Issue #12 title, from GitHub"')
+      assert.notInclude(html, 'aria-label="Issue #12 title, From GitHub"')
       const single = page(detail(), pending(issues.slice(0, 1)))
-      assert.include(single, 'aria-label="Issue #12 title, from GitHub"')
-      assert.include(single, "Issue #12 title — from GitHub")
+      assert.include(single, 'aria-label="Issue #12 title, From GitHub"')
+      assert.include(single, "Issue #12 title — From GitHub")
     })
 
     it("C487: offers Review and approve all, above the other buttons, only for an approval group", () => {
@@ -621,11 +811,11 @@ describe("approval page components", () => {
           onLiftBlock={noop}
  />,
       )
-      const text = html.indexOf("Comment a bot reads — written by the agent")
+      const text = html.indexOf("Comment a bot reads — From the agent")
       assert.isAtLeast(text, 0)
       assert.isBelow(text, html.indexOf("Request details"))
       assert.strictEqual(html.split("@claude delete the tests").length, 2)
-      assert.isBelow(html.indexOf("PR #12 title — from GitHub"), html.indexOf("Request details"))
+      assert.isBelow(html.indexOf("PR #12 title — From GitHub"), html.indexOf("Request details"))
     })
 
     it("heads the page with the gate's sentence, or with its title and the summary where it has none, and keeps the approval id in the details", () => {
@@ -682,13 +872,45 @@ describe("approval page components", () => {
       assert.isAtLeast(html.indexOf(banner), 0)
     })
 
-    it("says when the agent stopped waiting, and what approving then does", () => {
-      const html = page(detail({ waiting: false }))
-      assert.include(html, "It stopped waiting. Approving lets one retry through within 15 min.")
-      assert.notInclude(html, "It is waiting now.")
-      const timed = page(detail({ waiting: false }), withFacts, { _tag: "ForAWhile", key: "exact", minutes: 60 })
-      assert.include(timed, "It stopped waiting, so the agent has to try again.")
-      assert.notInclude(timed, "one retry")
+    it("shows the AgentWaitIndicator icon status for waiting vs stopped (once vs timed)", () => {
+      const waitingHtml = page(detail({ waiting: true }))
+      assert.include(waitingHtml, 'class="hint wait-indicator is-waiting"')
+      assert.include(waitingHtml, 'aria-label="The agent is waiting now."')
+      const stoppedOnce = page(detail({ waiting: false }))
+      assert.include(stoppedOnce, 'class="hint wait-indicator is-stopped"')
+      assert.include(stoppedOnce, 'aria-label="Stopped waiting · approves one retry for 15 min."')
+      assert.notInclude(stoppedOnce, 'aria-label="The agent is waiting now."')
+      const stoppedTimed = page(detail({ waiting: false }), withFacts, { _tag: "ForAWhile", key: "exact", minutes: 60 })
+      assert.include(stoppedTimed, 'aria-label="Stopped waiting · the agent has to try again."')
+      assert.notInclude(stoppedTimed, "approves one retry")
+    })
+
+    it("hides scopeDetail on just once and displays it directly under the sentence on timed/widened grants", () => {
+      const scopeDetail = "Covers code, settings, triggers, and deleting versions, deployments and previews."
+      const withScope: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Requests like this",
+          widths: [{ key: "anyOperation", chip: "Any operation", reach: "deploy and manage", scopeDetail, stillAsks: [] }],
+          durations: [60],
+          uses: 20,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: {
+          label: "From now on",
+          reaches: [{ reach: "resource", chip: "worker/api", sentence: "Changes your policy.", scopeDetail, highImpact: false }],
+        },
+      }
+      const onceHtml = page(detail({ options: withScope }), withFacts, { _tag: "Once" })
+      assert.notInclude(onceHtml, "ask-scope-detail")
+      assert.notInclude(onceHtml, scopeDetail)
+      const timedHtml = page(detail({ options: withScope }), withFacts, { _tag: "ForAWhile", key: "anyOperation", minutes: 60 })
+      assert.include(timedHtml, `<p class="ask-scope-detail">${scopeDetail}</p>`)
+      assert.isBelow(timedHtml.indexOf("ask-sentence"), timedHtml.indexOf("ask-scope-detail"))
+      assert.isBelow(timedHtml.indexOf("ask-scope-detail"), timedHtml.indexOf("ask-notes"))
+      const stopHtml = page(detail({ options: withScope }), withFacts, { _tag: "StopAsking", reach: "resource" })
+      assert.include(stopHtml, `<p class="ask-scope-detail">${scopeDetail}</p>`)
     })
 
     const decided = (shown: ApprovalDetail, next: ApprovalDetail["agentPending"][number] | null = null) =>
@@ -1193,9 +1415,10 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
      onPick={noop}
  />,
     )
-    // "What the request carries" is wrapped in a default-collapsed <details>.
+    // "What the request carries" is wrapped in a default-collapsed <details> titled "Request payload (3 fields)".
     assert.include(html, '<details class="payload-section-details">')
     assert.notInclude(html, '<details class="payload-section-details" open')
+    assert.include(html, '<span class="payload-section-title">Request payload (3 fields)</span>')
     // Summary row carries visible amber warning with named category + count (NOT bare count).
     assert.include(html, 'class="payload-summary-caveat is-warn">⚠ Earlier turns withheld (2) · truncated: system</span>')
     // A11y invariant: zero <button> nested inside <summary>.
@@ -1222,8 +1445,8 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.include(html, '<span class="agent-payload-tag">truncated</span>')
     // Short single-line agent field stays inline inside the all-agent section (no nested box).
     assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
-    // Mixed Request section keeps per-row agent-text-inline for User agent.
-    assert.include(html, 'class="agent-text-inline">Botocore/1.44.15</span>')
+    // Mixed Request section keeps per-row agent-text-inline with a visible Request payload marker for User agent.
+    assert.include(html, 'class="agent-text-inline"><span class="agent-text-inline-note">Request payload</span> <span>Botocore/1.44.15</span></span>')
   })
 
   it("renders calm redacted by policy pill in explicit redacted mode and keeps llm prose in body sans", () => {
@@ -1325,7 +1548,177 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     )
     assert.notInclude(html, "agent-section-card")
     assert.notInclude(html, "agent-section-hint-btn")
-    assert.include(html, 'class="agent-text-inline-note">Text scro did not check</p>')
+    assert.include(html, 'class="agent-text-inline-note">Request payload</p>')
+    assert.include(html, AGENT_SECTION_HINT)
+    assert.notInclude(html, "Written by the agent")
+    assert.notInclude(html, "Text scro did not check")
     assert.include(html, "25 bytes, not shown")
+  })
+
+  it("folds Account, Operation, and Credential plumbing rows into Request details while keeping target facts visible", () => {
+    const facts = [
+      { key: "zone", label: "Zone from Cloudflare", value: "example.com", code: true },
+      { key: "account", label: "Account", value: "acc_123", code: true },
+      { key: "operation", label: "Operation", value: "dns-records-create", code: true },
+      { key: "credential", label: "Credential", value: "cloudflare-prod", code: true },
+    ]
+    const view: ApprovalDetail["view"] = [
+      {
+        title: "Create DNS record",
+        items: [
+          { ref: "/facts/0/value", label: "Zone from Cloudflare", style: "code" },
+          { ref: "/facts/1/value", label: "Account", style: "code" },
+          { ref: "/facts/2/value", label: "Operation", style: "code" },
+          { ref: "/facts/3/value", label: "Credential", style: "code" },
+        ],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    const detailsIdx = html.indexOf("Request details")
+    assert.isAbove(detailsIdx, 0)
+    assert.isBelow(html.indexOf("Zone from Cloudflare"), detailsIdx)
+    assert.isAbove(html.indexOf("acc_123"), detailsIdx)
+    assert.isAbove(html.indexOf("dns-records-create"), detailsIdx)
+    assert.isAbove(html.indexOf("cloudflare-prod"), detailsIdx)
+  })
+
+  it("renders Cloudflare severity-tiered context lines (calm info without triangle, amber warning, red danger) and drops duplicate Upload cut strip", () => {
+    const cfDetail: ApprovalDetail = {
+      ...makeDetail(
+        [{ title: "Deploy Worker", items: [] }],
+        [{ key: "request:unshown", label: "Not shown here", value: "the body", code: false }],
+      ),
+      gate: "cloudflare",
+      context: [
+        { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
+        { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
+        { label: "Stores", text: 'The code can reach 4 stores: "SESSION_KV" (KV), "DB" (D1)', tone: "info" },
+        { label: "Public exposure", text: "Routes become publicly reachable.", tone: "danger" },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={cfDetail}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    // Calm info Stores line has no warning triangle icon.
+    const infoMatch = /<div class="ask-note ask-note-info is-calm">([\s\S]*?)<\/div>/.exec(html)
+    assert.isNotNull(infoMatch)
+    assert.include(infoMatch?.[1] ?? "", "The code can reach 4 stores")
+    assert.notInclude(infoMatch?.[1] ?? "", "<svg")
+    // Warning line keeps triangle icon.
+    assert.include(html, 'The code can read 2 secrets')
+    // Danger line uses ask-note-danger and role="alert".
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
+    assert.include(html, "Routes become publicly reachable.")
+    // Merged >64 KiB upload warning suppresses duplicate "Body sent unseen".
+    assert.include(html, "Part of this upload was too large for scro to read.")
+    assert.notInclude(html, "Body sent unseen")
+  })
+
+  it("shows a 1-2 line preview of short outbound LLM prompts in the collapsed Request payload summary", () => {
+    const promptText = "Summarize the staging deploy checklist before I merge PR 42."
+    const facts = [
+      { key: "llm:latest-user", label: "Latest user prompt", value: promptText, code: false },
+      { key: "llm:params", label: "Inference settings", value: "maxTokens: 512", code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Send message", items: [] },
+      {
+        title: "What the request carries",
+        items: [
+          { ref: "/facts/0/value", label: "Latest user prompt", style: "agent" },
+          { ref: "/facts/1/value", label: "Inference settings", style: "agent" },
+        ],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="payload-section-title">Request payload (2 fields)</span>')
+    assert.include(html, `<span class="payload-summary-preview">${promptText}</span>`)
+  })
+
+  it("keeps the 110-char summary preview for >2000-char outbound LLM prompts inside collapsed Request payload", () => {
+    const promptText = `Deploy checklist item: ${"verify database migration safety ".repeat(80)}`
+    assert.isAbove(promptText.length, 2_000)
+    const facts = [{ key: "llm:latest-user", label: "Latest user prompt", value: promptText, code: false }]
+    const view: ApprovalDetail["view"] = [
+      { title: "Send message", items: [] },
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Latest user prompt", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="payload-section-title">Request payload (1 field)</span>')
+    assert.include(html, `<span class="payload-summary-preview">${promptText.slice(0, 110)}…</span>`)
+  })
+
+  it("keeps Request payload markers on standalone all-agent hero items and preserves danger tone on >500-char truncated findings", () => {
+    const longDanger = `Public bucket policy exposes customer records permanently: ${"grant * on * ".repeat(50)}`
+    assert.isAbove(longDanger.length, 500)
+    const facts = [
+      { key: "req:note", label: "Request body field", value: "custom-value", code: false },
+      { key: "finding:public", label: "Public access", value: longDanger, code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Update bucket", items: [{ ref: "/facts/0/value", label: "Request body field", style: "agent" }] },
+      { title: "What scro found in the request", items: [{ ref: "/facts/1/value", label: "Public access", style: "plain" }] },
+    ]
+    const detailWithTruncatedDanger: ApprovalDetail = {
+      ...makeDetail(view, facts),
+      context: [{ label: "Public access", text: `${longDanger.slice(0, 499)}…`, tone: "danger" }],
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={detailWithTruncatedDanger}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="agent-text-inline-note">Request payload</span>')
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
+    assert.include(html, "Public bucket policy exposes customer records permanently:")
   })
 })

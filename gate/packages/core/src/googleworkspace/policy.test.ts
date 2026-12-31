@@ -15,7 +15,7 @@ import { checkedWorkspaceGrant, coveringWorkspaceGrants, type WorkspaceGrant, wo
 import { buildWorkspaceIntent, gatherWorkspaceIntent, parseWorkspaceIntent, type WorkspaceIntent, workspaceAgentSummary, workspaceIntentActions, workspaceIntentSummary, workspaceRetryRequest } from "./intent"
 import { classifyWorkspaceCall, WorkspaceResolver } from "./lookup"
 import { evaluateWorkspace, workspaceDefaultPolicy, WorkspacePolicy, type WorkspaceRule, workspaceSuggestedDomain } from "./policy"
-import { workspaceTitle } from "./title"
+import { workspaceOtherTitle, workspaceTitle } from "./title"
 import { workspaceWhen } from "./when"
 import { workspaceAgentProposalIssue, workspaceChangeLines, workspacePolicyChange, workspacePolicyDiff } from "./policy-diff"
 import { workspaceApprovalContext, workspaceGrantOffer, workspaceNoGrantReason, workspacePresenter } from "./present"
@@ -370,14 +370,14 @@ describe("the approval", () => {
     }
     const trash = first(realRequests["mail.trash"])
     assert.include(trash.labels, "Message ID")
-    assert.deepStrictEqual(trash.findings, ["scro cannot tell which message this is: the request gives only its ID"])
+    assert.deepStrictEqual(trash.findings, ["Only an ID was sent, so scro cannot tell which message this is"])
     assert.include(trash.context, "warning")
     const deleted = first(realRequests["mail.delete"])
     assert.include(deleted.labels, "Message IDs")
-    assert.deepStrictEqual(deleted.findings, ["scro cannot tell which 2 messages these are: the request gives only their IDs"])
+    assert.deepStrictEqual(deleted.findings, ["Only IDs were sent, so scro cannot tell which 2 messages these are"])
     const unshare = first(realRequests["file.unshare"])
     assert.include(unshare.labels, "Permission ID")
-    assert.deepStrictEqual(unshare.findings, ["scro cannot tell whose access this takes away: the request gives only an ID"])
+    assert.deepStrictEqual(unshare.findings, ["Only an ID was sent, so scro cannot tell whose access this takes away"])
     const link = intentOf(base, { method: "DELETE", url: `${D}/files/f1/permissions/anyoneWithLink` })
     assert.include(shown(link), "Removes access of: anyone")
   })
@@ -404,6 +404,11 @@ describe("the approval", () => {
     for (const name of workspaceActionNames) {
       if (!workspaceActions[name].locked) assert.isAtMost(title(realRequests[name]).length, 80, name)
     }
+    // write.other methods get natural verb-first titles instead of awkward "Insert calendars" / "Approve approvals".
+    assert.strictEqual(workspaceOtherTitle("calendar.calendars.insert"), "Create a calendar")
+    assert.strictEqual(workspaceOtherTitle("drive.approvals.approve"), "Approve a file approval request")
+    assert.strictEqual(workspaceOtherTitle("drive.drives.hide"), "Mark a shared drive as hidden")
+    assert.strictEqual(workspaceOtherTitle("calendar.channels.stop"), "Stop a Calendar push channel")
   })
 
   it("names a file and an event to the person, and only their ids to the agent", () => {
@@ -426,21 +431,21 @@ describe("the approval", () => {
     assert.include(shown(intentOf(base, realRequests.watch)), "Notifies: https://hooks.example/x")
   })
 
-  it("warns of an internal group only when a recipient is internal, and of a narrower rule only where one can be picked", () => {
+  it("omits loophole facts from single-request intents even when a recipient is internal", () => {
     const loophole = (sent: Sent) => intentOf(base, sent).facts.find((f) => f.key.startsWith("loophole:"))?.value
     const outside = [{ address: "eve@evil.example" }]
     assert.isUndefined(loophole(send({ to: outside })))
-    assert.include(loophole(send()) ?? "", "Narrower: Scope the rule")
-    assert.notInclude(loophole(send({ bcc: outside })) ?? "Narrower", "Narrower")
+    assert.isUndefined(loophole(send()))
+    assert.isUndefined(loophole(send({ bcc: outside })))
     assert.isUndefined(loophole(realRequests["event.invite"]))
     const colleague = { ...realRequests["event.invite"], body: { summary: "Sync", attendees: [{ email: "ana@example.com" }] } }
-    assert.strictEqual(loophole(colleague), "An internal guest can be a group with members outside the organization. Narrower: Scope the rule to one person's address on one calendar.")
+    assert.isUndefined(loophole(colleague))
   })
 
-  it("shows a finding before the message, and the message before the request", () => {
+  it("shows a finding before the message, and omits empty findings sections", () => {
     const titles = (sent: Sent) => workspacePresenter.approval(intentOf(base, sent)).map((s) => s.title)
     assert.deepStrictEqual(titles(send({ text: "a\u200bb" })), ["Send mail", "What scro found in the request", "Message", "Request"])
-    assert.deepStrictEqual(titles(send()), ["Send mail", "Message", "What scro found in the request", "Request"])
+    assert.deepStrictEqual(titles(send()), ["Send mail", "Message", "Request"])
   })
 
   it("counts recipients, not actions, where a mail needs several yeses", () => {
@@ -520,6 +525,56 @@ describe("from now on", () => {
     assert.strictEqual(workspacePolicyEnds(policyOf([{ action: "mail.send", when: { recipient: "ana@example.com" }, mode: "deny" }]), intent, null, 1), "forbidden")
     assert.strictEqual(workspaceRuleReach(draft.rule), "send any mail to ana@example.com, without attachments")
     assert.strictEqual(workspaceRuleChip(draft.rule), "ana@example.com, no attachments")
+
+    // event.move rules note moving to any destination calendar.
+    const [moveDraft] = workspaceStopAskingDrafts(base, intentOf(base, realRequests["event.move"]))
+    if (moveDraft === undefined) throw new Error("no move draft")
+    assert.strictEqual(workspaceRuleReach(moveDraft.rule), "move any event from calendar primary to any calendar")
+  })
+
+  it("preserves Drive file names, (external) markers, warning tone, and 'in any role but owner' on Vault grant offers", () => {
+    const extShare = intentOf(workspaceDefaultPolicy, realRequests["file.share"])
+    const extOffer = workspaceGrantOffer(workspaceDefaultPolicy, extShare)
+    assert.isNotNull(extOffer)
+    assert.deepStrictEqual(
+      extOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [
+        ["exact", "warning", "Share file “Budget 2027” with ana@example.com (external) as reader"],
+        ["anyRole", "warning", "Share file “Budget 2027” with ana@example.com (external) in any role but owner"],
+      ],
+    )
+    const intShare = intentOf(base, realRequests["file.share"])
+    const intOffer = workspaceGrantOffer(base, intShare)
+    assert.strictEqual(intOffer?.choices.find((c) => c.width === "exact")?.tone, "info")
+    assert.strictEqual(intOffer?.choices.find((c) => c.width === "exact")?.label, "Share file “Budget 2027” with ana@example.com as reader")
+
+    const extInvite = intentOf(workspaceDefaultPolicy, realRequests["event.invite"])
+    const inviteOffer = workspaceGrantOffer(workspaceDefaultPolicy, extInvite)
+    assert.deepStrictEqual(
+      inviteOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [["exact", "warning", "Create or change any event with bo@other.example (external) on calendar primary"]],
+    )
+
+    // Drive folder share renders "folder" across Vault grant offers, workspaceRuleReach, and workspaceRuleChip.
+    const folder = { file: { name: "Plans", mimeType: "application/vnd.google-apps.folder" } }
+    const folderShare = intentOf(workspaceDefaultPolicy, realRequests["file.share"], folder)
+    const folderOffer = workspaceGrantOffer(workspaceDefaultPolicy, folderShare)
+    assert.deepStrictEqual(
+      folderOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [
+        ["exact", "warning", "Share folder Plans with ana@example.com (external) as reader"],
+        ["anyRole", "warning", "Share folder Plans with ana@example.com (external) in any role but owner"],
+      ],
+    )
+    const [folderDraft] = workspaceStopAskingDrafts(workspaceDefaultPolicy, folderShare)
+    if (folderDraft === undefined) throw new Error("no folder share draft")
+    assert.strictEqual(workspaceRuleReach(folderDraft.rule, folderShare), "share folder Plans with ana@example.com (external) in any role but owner")
+    assert.strictEqual(workspaceRuleChip(folderDraft.rule, folderShare), "ana@example.com (external), folder Plans")
+
+    const moveOffer = workspaceGrantOffer(base, intentOf(base, realRequests["event.move"]))
+    assert.strictEqual(moveOffer?.choices[0]?.label, "Move event Standup from calendar primary to calendar team@group.calendar.google.com")
+    const trashOffer = workspaceGrantOffer(base, intentOf(base, realRequests["file.trash"]))
+    assert.strictEqual(trashOffer?.choices[0]?.label, "Move file “Budget 2027” to the trash")
   })
 })
 

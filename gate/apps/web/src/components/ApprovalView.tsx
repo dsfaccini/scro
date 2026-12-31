@@ -6,13 +6,13 @@ import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approva
 import { stillAsksInNotice } from "../lib/approval-form"
 import { approvalStatus } from "../lib/approval-status"
 import { botCommandOf } from "../lib/draft"
-import { gateName } from "../lib/gate-name"
 import { githubLink } from "../lib/github-link"
 import { clockTime, formatTime } from "../lib/time"
 import { AgentBlockNotice, DisplayHint, InstanceBlockNotice } from "./AgentBlock"
 import type { ApprovalPick } from "../ui-flows/approval"
 import { ApprovalDecision, type DenyChoice } from "./ApprovalDecision"
 import { Icon } from "./icons"
+import { ProviderLabel } from "./ProviderIcon"
 import {
   approvalFacts,
   FirstTime,
@@ -251,7 +251,9 @@ export function ApprovalDecided({
       <header ref={outcome} tabIndex={-1} className="card approval-hero stack stack-sm">
         <p className="row" role="status">
           <Badge tone={status.tone}>{status.badge}</Badge>
-          {detail.gate !== "github" && <span className="small">{gateName(detail.gate)}</span>}
+          <span className="small">
+            <ProviderLabel gate={detail.gate} providerHint={detail.targetChips} />
+          </span>
         </p>
         <p className="muted small">
           from <code>{revealInvisible(detail.agentId)}</code>

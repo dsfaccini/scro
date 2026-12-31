@@ -56,10 +56,9 @@ These are the product. A change that weakens one is a bug, whatever else it fixe
   credential read returns (C472).
 - Open a credential only after the allowlist matches and only while unlocked.
 - Every admin mutation needs a fresh assertion over its own action. The proxy
-  process makes five writes without a passkey assertion, all but `block.start`
-  only while unlocked. `token.bind` (first use, C159) and
-  `token.release_credentials` (agent credential release,
-  `docs/design/credential-prompts.md` §2) each strictly narrow one token.
+  process makes four writes without a passkey assertion, all but `block.start`
+  only while unlocked. `token.bind` (first use, C159) strictly narrows one
+  token.
   `jwt_trust.exchange` mints an in-memory ephemeral token whose authority is a
   subset of one passkey-signed `jwt_trust` (`docs/design/jwt-trust.md` §2).
   `block.start` stops a machine for an hour (`docs/ARCHITECTURE.md`, "Blocks").

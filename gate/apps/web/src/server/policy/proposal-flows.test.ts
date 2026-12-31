@@ -1,9 +1,12 @@
 import { defaultPolicy, evaluateAction, type Policy, type ProposalChange } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { AgentProposals, agentPaths, ProposalCreated } from "@scro/core/github"
+import { AgentError, AgentProposal, AgentProposals, agentPaths, PolicyReply, ProposalCreated } from "@scro/core/github"
+import { GatePolicyReply } from "@scro/core"
+import { awsDefaultPolicy, type AwsPolicy } from "@scro/core/aws"
+import { workspaceDefaultPolicy, type WorkspacePolicy } from "@scro/core/googleworkspace"
 import { TestAgent } from "../../../test/agent"
 import {
   type AgentRequest,
@@ -12,9 +15,11 @@ import {
   begin,
   brokerCall,
   brokerPost,
+  brokerSecret,
   callFor,
   decode,
   holding,
+  origin,
   pendingApprovals,
   type Reply,
   runOutHold,
@@ -27,6 +32,7 @@ import {
   TestVault,
   TestWorld,
   vaultCall,
+  vaultOrigin,
   worldLayer,
 } from "../../../test/harness"
 import type { SoftwareAuthenticator } from "../../../test/software-authenticator"
@@ -34,11 +40,14 @@ import { PolicyReview, ProposalDetail, ProposalEditsReview, ProposalList } from 
 import { changeLines, editText } from "../../lib/policy-view"
 import { askAgainRoute, denyApprovalRoute } from "../approvals/handlers"
 import { sha256Base64Url } from "../crypto"
-import type { GateFence } from "../fence"
+import { sha256Hex } from "../device-proof"
+import { DeviceAuthority, DeviceAuthorityError, GateFence } from "../fence"
+import { deriveSeamSubkey, macDomains, signCanonicalMac, subkeyLabels } from "../proxy-devices"
 import type { AppServices } from "../runtime"
 import { reviewPolicy } from "./handlers"
 import {
   createProposal,
+  createProposalFromPolicy,
   getProposal,
   listProposals,
   maxOpenProposalsPerAgent,
@@ -50,6 +59,7 @@ import {
 } from "./proposals"
 import { githubGate } from "../github/gate"
 import { ReadThrough } from "../github/read-through/resolver"
+import { openProposals } from "../waiting"
 import { PolicySource } from "./source"
 
 const acme = defaultPolicy(["acme"])
@@ -102,6 +112,16 @@ const current = Effect.gen(function* () {
 })
 
 describe("proposals", () => {
+  it.effect("gives each proposal an id with a prefix, so none begins with a dash a command line reads as a flag", () =>
+    Effect.gen(function* () {
+      yield* firstVersion
+      const policy: Policy = { ...acme, rules: [...acme.rules, { action: "label.manage", repo: "acme/web", mode: "deny" }] }
+      const fromEdits = yield* createProposal(githubGate, "laptop-claude", labelsWeb, "Manage labels without asking")
+      const fromPolicy = yield* createProposalFromPolicy(githubGate, "laptop-claude", 1, policy, "Deny label changes")
+      for (const { id } of [fromEdits, fromPolicy]) assert.match(id, /^prp_[A-Za-z0-9_-]{22}$/)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
   it.effect("a proposal changes nothing until a passkey signs it", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* firstVersion
@@ -281,6 +301,77 @@ describe("proposals", () => {
       assert.strictEqual((yield* finishSign(phone, begun)).status, 409)
       assert.deepStrictEqual((yield* signProposal(browser, phone, id, true)).body, { version: 2 })
       assert.deepStrictEqual((yield* current).chatops.find((c) => c.command === "/gemini"), { command: "/gemini", action: "bot.invoke", match: "word" })
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("C-chatops-word-repos: agent proposals cannot add wordRepos, while owner-signed wordRepos applies per repo", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const scopedPolicy: Policy = {
+        ...acme,
+        chatops: acme.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/web"] } : c)),
+      }
+
+      // Agent cannot propose adding wordRepos via desired policy JSON (`scro policy propose --json-file`).
+      const desiredErr = yield* Effect.flip(
+        createProposalFromPolicy(githubGate, "laptop-claude", 1, scopedPolicy, "skip /deploy in docs"),
+      )
+      assert.strictEqual(desiredErr._tag, "InvalidProposal")
+      assert.include(desiredErr.message, "wordRepos")
+
+      // Agent cannot propose AddChatopsCommand carrying wordRepos (even on a brand-new command or remap).
+      const addErr = yield* Effect.flip(
+        createProposal(
+          githubGate,
+          "laptop-claude",
+          [{ _tag: "AddChatopsCommand", chatops: { command: "/ship", action: "deployment.create", wordRepos: ["acme/web"] } }],
+          "scoped command",
+        ),
+      )
+      assert.strictEqual(addErr._tag, "InvalidProposal")
+      assert.include(addErr.message, "wordRepos")
+
+      // Owner can review and sign the per-repo scope with loosening confirmation.
+      const reviewed = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { base: 1, policy: scopedPolicy })
+        .pipe(Effect.flatMap(decode(PolicyReview)))
+      assert.isTrue(reviewed.loosens)
+      assert.deepStrictEqual(
+        changeLines(reviewed.diff).map((l) => [l.text, l.loosens]),
+        [
+          [
+            "chatops command “/deploy”: deployment.create → deployment.create (whole word in acme/web): in acme/web, a “/deploy” inside a path, URL or inline code no longer counts as deployment.create",
+            true,
+          ],
+        ],
+      )
+      assert.deepStrictEqual(
+        (yield* signPolicy(browser, phone, { base: 1, policy: scopedPolicy, confirmLoosening: true })).body,
+        { version: 2 },
+      )
+
+      // In acme/web: paths, URLs and inline code are allowed; standalone /deploy still asks.
+      const issue = (targetRepo: string, body: string): AgentRequest => ({
+        method: "POST",
+        url: `https://api.github.com/repos/${targetRepo}/issues`,
+        body: JSON.stringify({ title: "Docs", body }),
+      })
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "See gate/docs/deploy/vm.md"))).decision, "allow")
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "See https://vercel.com/docs/deployments"))).decision, "allow")
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "Run `/deploy` to ship"))).decision, "allow")
+
+      const standalone = yield* Effect.forkChild(brokerCall(issue("acme/web", "/deploy")))
+      yield* holding(1)
+      assert.lengthOf(yield* pendingApprovals(browser), 1)
+      yield* runOutHold()
+      assert.strictEqual((yield* Fiber.join(standalone)).decision, "deny")
+
+      // Non-scoped repo keeps anywhere matching.
+      const otherRepo = yield* Effect.forkChild(brokerCall(issue("acme/other", "See gate/docs/deploy/vm.md")))
+      yield* holding(1)
+      assert.lengthOf(yield* pendingApprovals(browser), 2)
+      yield* runOutHold()
+      assert.strictEqual((yield* Fiber.join(otherRepo)).decision, "deny")
     }).pipe(Effect.provide(testLayer)),
   )
 
@@ -781,6 +872,674 @@ describe("SetReadCredential proposals", () => {
         })
         assert.strictEqual(reply.status, 400)
         assert.include(Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(reply.body).error, "cannot check stored credentials")
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
+})
+
+describe("agent proposal withdrawal (#161)", () => {
+  it.effect("lets an agent withdraw its own open and stale proposals, removes them from pending queue, and renders Withdrawn distinctly", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+
+      const createdReply = yield* laptop.post(agentPaths.proposals, {
+        edits: labelsWeb,
+        reason: "First attempt for labels",
+      })
+      assert.strictEqual(createdReply.status, 201)
+      const first = yield* decode(ProposalCreated)(createdReply)
+
+      // Visible in pending queue while open.
+      assert.include((yield* openProposals).map((p) => p.id), first.id)
+
+      // Withdraw own open proposal.
+      const withdrewReply = yield* laptop.post(`${agentPaths.proposals}/${first.id}/withdraw`, {})
+      assert.strictEqual(withdrewReply.status, 200)
+      const withdrew = yield* decode(AgentProposal)(withdrewReply)
+      assert.strictEqual(withdrew.id, first.id)
+      assert.strictEqual(withdrew.state._tag, "Withdrawn")
+      assert.strictEqual(withdrew.stale, false)
+
+      // Removed from pending queue, shown as Withdrawn in history and review link, distinct from Rejected.
+      assert.notInclude((yield* openProposals).map((p) => p.id), first.id)
+      const detail = yield* view(browser, first.id)
+      assert.strictEqual(detail.proposal.state._tag, "Withdrawn")
+      const listed = yield* browser.get(listProposals, "/api/proposals").pipe(Effect.flatMap(decode(ProposalList)))
+      assert.strictEqual(listed.proposals.find((p) => p.id === first.id)?.state._tag, "Withdrawn")
+
+      // Audit record written once.
+      const sql = yield* SqlClient.SqlClient
+      const auditCount = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ n: Schema.Int })))(
+        yield* sql`SELECT count(*) AS n FROM audit WHERE kind = 'proposal.withdraw'`,
+      )[0]?.n
+      assert.strictEqual(auditCount, 1)
+
+      // Retrying withdrawal on an already withdrawn own proposal is safe and idempotent.
+      yield* TestClock.adjust("5 seconds")
+      const retryReply = yield* laptop.post(`${agentPaths.proposals}/${first.id}/withdraw`, {})
+      assert.strictEqual(retryReply.status, 200)
+      const retried = yield* decode(AgentProposal)(retryReply)
+      assert.deepStrictEqual(retried.state, withdrew.state)
+      const auditCountAfterRetry = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ n: Schema.Int })))(
+        yield* sql`SELECT count(*) AS n FROM audit WHERE kind = 'proposal.withdraw'`,
+      )[0]?.n
+      assert.strictEqual(auditCountAfterRetry, 1)
+
+      // Stale-base proposal can also be withdrawn.
+      const secondReply = yield* laptop.post(agentPaths.proposals, {
+        edits: tightenProd,
+        reason: "Will become stale",
+      })
+      const second = yield* decode(ProposalCreated)(secondReply)
+      yield* signPolicy(browser, phone, {
+        base: 1,
+        policy: { ...acme, owners: [...acme.owners, "acme-labs"] },
+        confirmLoosening: true,
+      })
+      const beforeStaleWithdraw = yield* laptop.get(agentPaths.proposals).pipe(Effect.flatMap(decode(AgentProposals)))
+      assert.isTrue(beforeStaleWithdraw.proposals.find((p) => p.id === second.id)?.stale)
+      const staleWithdrew = yield* laptop.post(`${agentPaths.proposals}/${second.id}/withdraw`, {})
+      assert.strictEqual(staleWithdrew.status, 200)
+      assert.strictEqual((yield* decode(AgentProposal)(staleWithdrew)).state._tag, "Withdrawn")
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("enforces strict verified proposer identity (agentId and instanceId) and leaks no details to non-owners", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* firstVersion
+      const instanceA = new TestAgent("ci-runner", undefined, "jwt:ci:run-a")
+      const instanceB = new TestAgent("ci-runner", undefined, "jwt:ci:run-b")
+      const bareSameName = new TestAgent("ci-runner")
+      const otherAgent = new TestAgent("other-agent")
+
+      const created = yield* instanceA
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "secret internal reason" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+      const missingReply = yield* otherAgent.post(`${agentPaths.proposals}/does_not_exist_123/withdraw`, {})
+      assert.strictEqual(missingReply.status, 404)
+      const missingError = yield* decode(AgentError)(missingReply)
+
+      for (const intruder of [otherAgent, instanceB, bareSameName]) {
+        const refused = yield* intruder.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})
+        assert.strictEqual(refused.status, 404)
+        // Identical error message to nonexistent proposal — leaks no existence, reason, or state.
+        assert.deepStrictEqual(yield* decode(AgentError)(refused), missingError)
+        // Non-owner listing also excludes the foreign instance's proposal.
+        const foreignList = yield* intruder.get(agentPaths.proposals).pipe(Effect.flatMap(decode(AgentProposals)))
+        assert.isUndefined(foreignList.proposals.find((p) => p.id === created.id))
+      }
+
+      // Proposal is still open until the owning instance withdraws it.
+      assert.strictEqual((yield* view(browser, created.id)).proposal.state._tag, "Open")
+      const ok = yield* instanceA.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})
+      assert.strictEqual(ok.status, 200)
+      assert.strictEqual((yield* decode(AgentProposal)(ok)).state._tag, "Withdrawn")
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("frees open slots while preserving hourly rate accounting and refusing withdrawal of finalized proposals", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+
+      // Fill all 5 open slots; 6th hits 429.
+      const openIds: Array<string> = []
+      for (let i = 0; i < maxOpenProposalsPerAgent; i++) {
+        const p = yield* laptop
+          .post(agentPaths.proposals, { edits: labelsWeb, reason: `open ${i}` })
+          .pipe(Effect.flatMap(decode(ProposalCreated)))
+        openIds.push(p.id)
+      }
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, { edits: labelsWeb, reason: "overflow open" })).status,
+        429,
+      )
+
+      // Withdrawing frees an open slot, but hourly rate accounting still counts withdrawn proposals.
+      for (const id of openIds) {
+        assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${id}/withdraw`, {})).status, 200)
+      }
+      const secondBatch: Array<string> = []
+      for (let i = maxOpenProposalsPerAgent; i < maxProposalsPerAgentPerHour; i++) {
+        const reply = yield* laptop.post(agentPaths.proposals, { edits: labelsWeb, reason: `batch2 ${i}` })
+        assert.strictEqual(reply.status, 201)
+        secondBatch.push((yield* decode(ProposalCreated)(reply)).id)
+      }
+      // Withdraw one so open count is 4 (< 5), yet hourly cap (10) still blocks the 11th!
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${secondBatch[0] ?? ""}/withdraw`, {})).status, 200)
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, { edits: labelsWeb, reason: "past hourly cap" })).status,
+        429,
+      )
+
+      // Applied and rejected proposals cannot be withdrawn (409) and keep their finalized state.
+      const appliedId = secondBatch[1] ?? ""
+      const rejectedId = secondBatch[2] ?? ""
+      assert.deepStrictEqual((yield* signProposal(browser, phone, appliedId, true)).body, { version: 2 })
+      assert.strictEqual(
+        (yield* browser.post(rejectProposal, "/api/proposals/reject", { proposalId: rejectedId, reason: "No thanks" })).status,
+        200,
+      )
+
+      const withdrawApplied = yield* laptop.post(`${agentPaths.proposals}/${appliedId}/withdraw`, {})
+      assert.strictEqual(withdrawApplied.status, 409)
+      assert.strictEqual((yield* view(browser, appliedId)).proposal.state._tag, "Applied")
+
+      const withdrawRejected = yield* laptop.post(`${agentPaths.proposals}/${rejectedId}/withdraw`, {})
+      assert.strictEqual(withdrawRejected.status, 409)
+      const rejectedDetail = yield* view(browser, rejectedId)
+      assert.strictEqual(rejectedDetail.proposal.state._tag, "Rejected")
+      if (rejectedDetail.proposal.state._tag === "Rejected") {
+        assert.strictEqual(rejectedDetail.proposal.state.reason, "No thanks")
+      }
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("settles atomically against concurrent signing, rebasing, and rejecting without applying withdrawn edits or reviving proposals", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+
+      // Case 1: draft created, then agent withdraws before policy.begin.
+      const p1 = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Race before begin" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+      const draft1 = yield* browser.post(createProposalDraft, "/api/proposals/draft", { proposalId: p1.id })
+      assert.strictEqual(draft1.status, 200)
+      const { draftId: draftId1 } = yield* decode(Schema.Struct({ draftId: Schema.String }))(draft1)
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${p1.id}/withdraw`, {})).status, 200)
+      const begunAfterWithdraw = yield* begin("policy.begin", { draft_id: draftId1 })
+      assert.isTrue(Result.isFailure(begunAfterWithdraw))
+      if (Result.isFailure(begunAfterWithdraw)) {
+        assert.strictEqual(begunAfterWithdraw.failure.status, 409)
+      }
+
+      // Case 2: policy.begin succeeds while open, then agent withdraws before policy.finish.
+      const p2 = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Race before finish" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+      const begun = yield* begunOrDie(yield* beginSign(browser, p2.id))
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${p2.id}/withdraw`, {})).status, 200)
+      const finished = yield* finishSign(phone, begun, true)
+      assert.strictEqual(finished.status, 409)
+      // Policy version did NOT advance and withdrawn edits were NOT applied!
+      assert.deepStrictEqual(yield* current, acme)
+      assert.strictEqual((yield* view(browser, p2.id)).proposal.state._tag, "Withdrawn")
+
+      // Case 3: rebasing or rejecting a withdrawn proposal fails (409) and never revives it.
+      assert.strictEqual((yield* browser.post(rebaseProposal, "/api/proposals/rebase", { proposalId: p2.id })).status, 409)
+      assert.strictEqual((yield* browser.post(rejectProposal, "/api/proposals/reject", { proposalId: p2.id })).status, 409)
+      assert.strictEqual((yield* view(browser, p2.id)).proposal.state._tag, "Withdrawn")
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("enforced mode: policy.begin -> withdraw -> policy.finish fails in Tx #1 without advancing proxy commit_seq or fencing Gate", () => {
+    const vaultId = "a".repeat(64)
+    const deviceId = Buffer.alloc(32, 1).toString("base64url")
+    const authId = Buffer.alloc(16, 2).toString("base64url")
+    const challengeDigest = Buffer.alloc(32, 3).toString("base64url")
+    let commitAuthorizeCalls = 0
+
+    const unsupported = (name: string) =>
+      Effect.fail(new DeviceAuthorityError({ status: 500, code: "unsupported", message: name, transient: false }))
+    const stubAuthority = Layer.succeed(
+      DeviceAuthority,
+      DeviceAuthority.of({
+        authorizeRequest: () => unsupported("authorizeRequest"),
+        checkLive: () => unsupported("checkLive"),
+        commitAuthorize: () => {
+          commitAuthorizeCalls++
+          return unsupported("commitAuthorize")
+        },
+        commitAuthorizeScopedDeny: () => unsupported("commitAuthorizeScopedDeny"),
+        checkLiveCommit: () => unsupported("checkLiveCommit"),
+        commitAcked: () =>
+          Effect.succeed({ ok: true as const, contiguous_acked_commit_seq: "0", gc_floor_commit_seq: "0" }),
+        commitAbortIfAbsent: () => unsupported("commitAbortIfAbsent"),
+        commitReconcile: () => unsupported("commitReconcile"),
+        sessionEnd: () => Effect.succeed({ ok: true as const }),
+        signoutEverywhere: () => Effect.succeed({ ok: true as const, global_signout_epoch: "2" }),
+        revocations: () =>
+          Effect.succeed({ vault_id: vaultId, enforcement_generation: "1", global_signout_epoch: "1", revocations: [] }),
+      }),
+    )
+    const baseLayer = Layer.mergeAll(testLayer, stubAuthority)
+    const enforcedLayer = GateFence.layer.pipe(Layer.provideMerge(baseLayer))
+
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+      const sql = yield* SqlClient.SqlClient
+      const fence = yield* GateFence
+
+      const created = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Enforced withdraw before finish" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+      const begun = yield* begunOrDie(yield* beginSign(browser, created.id))
+
+      // Enable enforced mode (enforcementGeneration = 1) before withdrawal and policy.finish.
+      yield* fence.setMeta({
+        vaultId,
+        enforcementMode: "enforced",
+        enforcementGeneration: 1,
+        globalSignoutEpoch: 1,
+        lastFenceSeq: 10,
+        lastRevSeq: 0,
+      })
+
+      // Agent withdraws between policy.begin and policy.finish.
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 200)
+
+      // Build real signed X-Scro-Device-Auth header for policy.finish.
+      const assertion = yield* tap(phone, sha256Base64Url(begun.model.signed.change))
+      const finishBody = { ceremony_id: begun.ceremony_id, confirm_loosening: true, assertion }
+      const rawBodyBytes = new TextEncoder().encode(JSON.stringify(finishBody))
+      const nowS = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+      const unsignedAuth = {
+        auth_id: authId,
+        body_sha256: sha256Hex(rawBodyBytes),
+        ceremony_id: begun.ceremony_id,
+        challenge_digest: challengeDigest,
+        device_id: deviceId,
+        device_revocation_version: "1",
+        enforcement_generation: "1",
+        expires_at_s: String(nowS + 10),
+        global_signout_epoch: "1",
+        issued_at_s: String(nowS),
+        passkey_id: assertion.id,
+        purpose: "relay.finish:policy.finish",
+        relay_name: "policy.finish",
+        ui_origin: origin,
+        v: 1 as const,
+        vault_binding_id: null,
+        vault_id: vaultId,
+        vault_origin: vaultOrigin,
+      }
+      const mac = signCanonicalMac(
+        deriveSeamSubkey(brokerSecret, subkeyLabels.relayDeviceAuth),
+        macDomains.relayDeviceAuth,
+        unsignedAuth,
+      )
+      const headerValue = Buffer.from(JSON.stringify({ ...unsignedAuth, mac }), "utf8").toString("base64url")
+
+      const finished = yield* vaultCall("policy.finish", finishBody, { "x-scro-device-auth": headerValue })
+      assert.strictEqual(finished.status, 409)
+      assert.strictEqual(Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(finished.body).error, "closed_proposal")
+
+      // Proxy witness commitAuthorize was NEVER called; pending_commits is empty; Gate stays enforced (not fenced).
+      assert.strictEqual(commitAuthorizeCalls, 0)
+      assert.lengthOf(yield* sql`SELECT commit_id FROM pending_commits`, 0)
+      const meta = yield* fence.meta
+      assert.strictEqual(meta.enforcementMode, "enforced")
+      assert.deepStrictEqual(yield* current, acme)
+    }).pipe(Effect.provide(enforcedLayer))
+  })
+
+  it.effect("enforced mode: refuses proposal withdraw, rebase, and reject with 409 during active policy.finish reservation or reset_pending/fenced mode", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+      const sql = yield* SqlClient.SqlClient
+      const created = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Guard during in-flight commit" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+      // Seed a `prepared` policy.finish reservation for `policy:github:1`.
+      yield* sql`
+        INSERT INTO pending_commits (
+          commit_id, target_scope, commit_class, op_kind, auth_id, payload_json, payload_sha256,
+          passkey_id, enforcement_generation, state, created_at, expires_at
+        ) VALUES (
+          'Y210LXBvbGljeS1wcmVwMQ', 'policy:github:1', 'historic_decision', 'policy.finish',
+          'YXV0aC1wb2xpY3kx', '{}', ${sha256Hex("{}")}, 'pk_1', 1, 'prepared', 1, 9999999999999
+        )
+      `
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+      assert.strictEqual((yield* browser.post(rebaseProposal, "/api/proposals/rebase", { proposalId: created.id })).status, 409)
+      assert.strictEqual((yield* browser.post(rejectProposal, "/api/proposals/reject", { proposalId: created.id })).status, 409)
+      assert.strictEqual((yield* view(browser, created.id)).proposal.state._tag, "Open")
+
+      // Same for `staged_unpublished`.
+      yield* sql`UPDATE pending_commits SET state = 'staged_unpublished' WHERE commit_id = 'Y210LXBvbGljeS1wcmVwMQ'`
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+      assert.strictEqual((yield* view(browser, created.id)).proposal.state._tag, "Open")
+
+      // Clear reservation; now test `reset_pending` and `fenced` enforcement modes.
+      yield* sql`DELETE FROM pending_commits WHERE commit_id = 'Y210LXBvbGljeS1wcmVwMQ'`
+      const storedStatus = Effect.map(
+        sql`SELECT status FROM proposals WHERE id = ${created.id}`,
+        (rows) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ status: Schema.String })))(rows)[0]?.status,
+      )
+      for (const mode of ["reset_pending", "fenced"] as const) {
+        yield* sql`UPDATE gate_meta SET enforcement_mode = ${mode} WHERE id = 1`
+        assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+        assert.strictEqual(yield* storedStatus, "open")
+      }
+
+      // Returning to normal mode lets withdrawal succeed cleanly.
+      yield* sql`UPDATE gate_meta SET enforcement_mode = 'enforced' WHERE id = 1`
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 200)
+      assert.strictEqual(yield* storedStatus, "withdrawn")
+    }).pipe(Effect.provide(testLayer)),
+  )
+})
+
+describe("desired policy JSON proposals (#162)", () => {
+  it.effect("round-trips GitHub and AWS policies from GET /v1/agent/policy through reviewed diff and passkey signing", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+
+      // GitHub round-trip: read policy JSON, edit desired body, submit with exact baseVersion.
+      const shown = yield* laptop.get(agentPaths.policy).pipe(Effect.flatMap(decode(PolicyReply)))
+      assert.strictEqual(shown.version, 1)
+      const desiredGitHub: Policy = {
+        ...shown.policy,
+        rules: [...shown.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow" }],
+        owners: [...shown.policy.owners, "acme-labs"],
+      }
+      const createdReply = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: shown.version,
+        policy: desiredGitHub,
+        reason: "Allow label.manage on acme/web and list acme-labs",
+      })
+      assert.strictEqual(createdReply.status, 201)
+      const created = yield* decode(ProposalCreated)(createdReply)
+      assert.strictEqual(created.base, 1)
+
+      const detail = yield* view(browser, created.id)
+      assert.deepStrictEqual(detail.proposal.edits, [
+        { _tag: "AddRule", rule: { action: "label.manage", repo: "acme/web", mode: "allow" } },
+        { _tag: "AddOwner", owner: "acme-labs" },
+      ])
+      assert.isTrue(detail.review?.loosens)
+      assert.deepStrictEqual((yield* signProposal(browser, phone, created.id, true)).body, { version: 2 })
+      assert.deepStrictEqual(yield* current, desiredGitHub)
+
+      // AWS gate round-trip: read AWS policy JSON, add read rule, submit, review, sign.
+      const awsShown = yield* laptop.get(`${agentPaths.policy}?gate=aws`).pipe(Effect.flatMap(decode(GatePolicyReply)))
+      assert.strictEqual(awsShown.version, null)
+      const desiredAws: AwsPolicy = {
+        ...awsDefaultPolicy,
+        rules: [
+          ...awsDefaultPolicy.rules,
+          { action: "object.read", resource: "arn:aws:s3:::web-assets/*", mode: "allow" },
+        ],
+      }
+      const awsReply = yield* laptop.post(agentPaths.proposals, {
+        gate: "aws",
+        baseVersion: awsShown.version,
+        policy: desiredAws,
+        reason: "Allow S3 object reads on web-assets",
+      })
+      assert.strictEqual(awsReply.status, 201)
+      const awsCreated = yield* decode(ProposalCreated)(awsReply)
+      assert.strictEqual(awsCreated.base, null)
+      assert.deepStrictEqual((yield* signProposal(browser, phone, awsCreated.id, true)).body, { version: 1 })
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("refuses stale bases, unknown fields, unsupported changes, AWS credential-map edits, edit cap, and high-impact bundling", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+      const shown = yield* laptop.get(agentPaths.policy).pipe(Effect.flatMap(decode(PolicyReply)))
+      const validDesired: Policy = {
+        ...shown.policy,
+        rules: [...shown.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow" }],
+      }
+
+      // Stale baseVersion (null when v1 is in force, and 2 when v1 is in force) -> 409.
+      const staleNull = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: null,
+        policy: validDesired,
+        reason: "stale null base",
+      })
+      assert.strictEqual(staleNull.status, 409)
+      assert.include((yield* decode(AgentError)(staleNull)).error, "Stale baseVersion")
+
+      const staleFuture = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 2,
+        policy: validDesired,
+        reason: "wrong base",
+      })
+      assert.strictEqual(staleFuture.status, 409)
+
+      // Unknown top-level field, unknown policy field, unknown nested rule field, missing baseVersion, both edits & policy -> 400.
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, {
+          baseVersion: 1,
+          policy: validDesired,
+          reason: "extra top field",
+          extra: true,
+        })).status,
+        400,
+      )
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, {
+          baseVersion: 1,
+          policy: { ...validDesired, bogusField: 123 },
+          reason: "unknown policy field",
+        })).status,
+        400,
+      )
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, {
+          baseVersion: 1,
+          policy: {
+            ...shown.policy,
+            rules: [...shown.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow", bogus: "nope" }],
+          },
+          reason: "unknown rule field",
+        })).status,
+        400,
+      )
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, {
+          policy: validDesired,
+          reason: "missing baseVersion",
+        })).status,
+        400,
+      )
+      assert.strictEqual(
+        (yield* laptop.post(agentPaths.proposals, {
+          edits: labelsWeb,
+          baseVersion: 1,
+          policy: validDesired,
+          reason: "both edits and policy",
+        })).status,
+        400,
+      )
+
+      // Unsupported changes: AWS credential map, GitHub credentials map, Google Workspace internalDomains, no-op -> 400.
+      const awsCredChange = yield* laptop.post(agentPaths.proposals, {
+        gate: "aws",
+        baseVersion: null,
+        policy: {
+          ...awsDefaultPolicy,
+          credentials: [{ credential: "aws-prod", account: "123456789012" }],
+        } satisfies AwsPolicy,
+        reason: "Try editing AWS credential map",
+      })
+      assert.strictEqual(awsCredChange.status, 400)
+      assert.include((yield* decode(AgentError)(awsCredChange)).error, "credential map")
+
+      const ghCredChange = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          credentials: [{ credential: "github-main", owner: "acme" }],
+        } satisfies Policy,
+        reason: "Try editing GitHub credential map",
+      })
+      assert.strictEqual(ghCredChange.status, 400)
+
+      const gwsDomainChange = yield* laptop.post(agentPaths.proposals, {
+        gate: "googleworkspace",
+        baseVersion: null,
+        policy: {
+          ...workspaceDefaultPolicy,
+          internalDomains: ["acme.example"],
+        } satisfies WorkspacePolicy,
+        reason: "Try editing internalDomains",
+      })
+      assert.strictEqual(gwsDomainChange.status, 400)
+      assert.include((yield* decode(AgentError)(gwsDomainChange)).error, "internalDomains")
+
+      const noop = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: shown.policy,
+        reason: "no changes",
+      })
+      assert.strictEqual(noop.status, 400)
+
+      // Edit count cap (> 50 edits) -> 400.
+      const tooManyRules = Array.from({ length: 51 }, (_, i) => ({
+        action: "label.manage" as const,
+        repo: `acme/repo-${i}`,
+        mode: "allow" as const,
+      }))
+      const overCap = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: { ...shown.policy, rules: [...shown.policy.rules, ...tooManyRules] },
+        reason: "51 rules",
+      })
+      assert.strictEqual(overCap.status, 400)
+      assert.include((yield* decode(AgentError)(overCap)).error, "50-edit limit")
+
+      // Bundling a high-impact edit with another edit -> 400, while single high-impact edit -> 201 (shown in red).
+      const bundledHighImpact = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          rules: [
+            ...shown.policy.rules,
+            { action: "label.manage", repo: "acme/web", mode: "allow" },
+            { action: "pr.merge", repo: "acme/web", mode: "allow" },
+          ],
+        },
+        reason: "Bundle labels and merge allow",
+      })
+      assert.strictEqual(bundledHighImpact.status, 400)
+      assert.include((yield* decode(AgentError)(bundledHighImpact)).error, "may carry only that one edit")
+
+      const singleHighImpact = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          rules: [...shown.policy.rules, { action: "pr.merge", repo: "acme/web", mode: "allow" }],
+        },
+        reason: "Single high-impact merge rule",
+      })
+      assert.strictEqual(singleHighImpact.status, 201)
+      const hiCreated = yield* decode(ProposalCreated)(singleHighImpact)
+      const hiDetail = yield* view(browser, hiCreated.id)
+      assert.isAbove(hiDetail.inRed.length, 0)
+
+      // Loosening a locked action or raising a grant cap above built-in limit via desired JSON -> 400.
+      const lockedAction = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          rules: [...shown.policy.rules, { action: "credential.write", repo: "*", mode: "allow" }],
+        },
+        reason: "Try loosening locked action",
+      })
+      assert.strictEqual(lockedAction.status, 400)
+
+      const raisedCap = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          grantCaps: [{ action: "pr.merge", cap: { minutes: 1500, uses: 20 } }],
+        },
+        reason: "Try raising grant cap above built-in",
+      })
+      assert.strictEqual(raisedCap.status, 400)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("lowers removing an existing deny rule via desired policy JSON through review and signing", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const denyRule = { action: "label.manage", repo: "acme/web", mode: "deny" as const }
+      const withDeny: Policy = { ...acme, rules: [...acme.rules, denyRule] }
+      yield* signPolicy(browser, phone, { base: 1, policy: withDeny })
+
+      const laptop = new TestAgent("laptop-claude")
+      const shown = yield* laptop.get(agentPaths.policy).pipe(Effect.flatMap(decode(PolicyReply)))
+      assert.strictEqual(shown.version, 2)
+
+      const created = yield* laptop
+        .post(agentPaths.proposals, {
+          baseVersion: 2,
+          policy: {
+            ...shown.policy,
+            rules: shown.policy.rules.filter((r) => !(r.action === "label.manage" && r.repo === "acme/web" && r.mode === "deny")),
+          },
+          reason: "Remove deny rule on acme/web label.manage",
+        })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+      const detail = yield* view(browser, created.id)
+      assert.deepStrictEqual(detail.proposal.edits, [{ _tag: "RemoveRule", rule: denyRule }])
+      assert.isTrue(detail.review?.loosens)
+      assert.deepStrictEqual((yield* signProposal(browser, phone, created.id, true)).body, { version: 3 })
+      assert.deepStrictEqual(yield* current, acme)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("preserves standing denies when drafting or signing a desired-policy proposal", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld()
+      world.setPullRequest({ repo: "acme/web", number: 12, base: "main", headSha: "a".repeat(40), title: "PR", labels: [] })
+      yield* Effect.gen(function* () {
+        const { browser, phone } = yield* firstVersion
+        const laptop = new TestAgent("laptop-claude")
+
+        // Open and standing-deny a label.manage request on acme/web.
+        const held = yield* Effect.forkChild(
+          brokerCall({
+            method: "POST",
+            url: "https://api.github.com/repos/acme/web/labels",
+            body: JSON.stringify({ name: "triage" }),
+            agentId: "laptop-claude",
+          }),
+        )
+        yield* holding(1)
+        const [approvalId = ""] = yield* pendingApprovals(browser)
+        yield* runOutHold()
+        yield* Fiber.join(held)
+        assert.strictEqual(
+          (yield* browser.post(denyApprovalRoute, "/api/approvals/deny", { approvalId, standing: true })).status,
+          200,
+        )
+
+        // Propose allowing label.manage on acme/web via desired policy JSON.
+        const shown = yield* laptop.get(agentPaths.policy).pipe(Effect.flatMap(decode(PolicyReply)))
+        const created = yield* laptop
+          .post(agentPaths.proposals, {
+            baseVersion: shown.version,
+            policy: {
+              ...shown.policy,
+              rules: [...shown.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow" }],
+            },
+            reason: "Allow labels via desired JSON",
+          })
+          .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+        // Review lists the standing deny, and creating a signing draft is refused (409).
+        const detail = yield* view(browser, created.id)
+        assert.strictEqual(detail.review?.standingDenies?.length, 1)
+        const draftReply = yield* browser.post(createProposalDraft, "/api/proposals/draft", { proposalId: created.id })
+        assert.strictEqual(draftReply.status, 409)
+
+        // Lifting the standing deny lets signing succeed.
+        assert.strictEqual((yield* browser.post(askAgainRoute, "/api/approvals/ask-again", { approvalId })).status, 200)
+        assert.deepStrictEqual((yield* signProposal(browser, phone, created.id, true)).body, { version: 2 })
       }).pipe(Effect.provide(worldLayer(world)))
     }),
   )

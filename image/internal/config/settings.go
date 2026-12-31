@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +22,7 @@ const MaxUserDataBytes = 64 * 1024
 // DefaultClaimRelayPort is the default private VPC port for claim-relay.
 const DefaultClaimRelayPort = 8443
 
-// DefaultACMECA is Let's Encrypt staging for G3 rehearsal; callers override via user_data.
+// DefaultACMECA is Let's Encrypt staging by default; callers override via user_data (ref: X1).
 const DefaultACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
 var (
@@ -34,7 +36,7 @@ var (
 	emailRe       = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$`)
 )
 
-// Names matches tenantSettings.names in hosted/control-plane/src/substrate-provisioner.ts.
+// Names holds the tenant hostnames (ref: X2).
 type Names struct {
 	UI    string `json:"ui"`
 	Vault string `json:"vault"`
@@ -71,17 +73,17 @@ type Settings struct {
 	ACME              *ACME       `json:"acme,omitempty"`
 }
 
-// IsValidClaimHash matches claim-protocol.ts isValidClaimHash.
+// IsValidClaimHash validates a 64-character lowercase hex non-zero claim hash (ref: X3).
 func IsValidClaimHash(h string) bool {
 	return claimHashRe.MatchString(h) && !zeroHashRe.MatchString(h)
 }
 
-// IsValidOperationID matches claim-protocol.ts isValidOperationId.
+// IsValidOperationID validates a claim operation identifier (ref: X3).
 func IsValidOperationID(id string) bool {
 	return operationIDRe.MatchString(id)
 }
 
-// IsValidRFC3339 matches claim-protocol.ts isValidRfc3339.
+// IsValidRFC3339 validates an RFC 3339 timestamp with explicit timezone offset (ref: X3).
 func IsValidRFC3339(ts string) bool {
 	if !rfc3339Re.MatchString(ts) {
 		return false
@@ -90,7 +92,7 @@ func IsValidRFC3339(ts string) bool {
 	return err == nil
 }
 
-// IsValidRouterID matches tenant-router-protocol.ts isValidRouterId.
+// IsValidRouterID validates a router identifier (ref: X4).
 func IsValidRouterID(id string) bool {
 	return routerIDRe.MatchString(id)
 }
@@ -266,6 +268,93 @@ func shellQuote(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
+type canonicalACME struct {
+	CAURL    string `json:"ca_url"`
+	DNS01URL string `json:"dns01_url"`
+	Email    string `json:"email"`
+}
+
+type canonicalHostedClaim struct {
+	ClaimHash   string `json:"claim_hash"`
+	ExpiresAt   string `json:"expires_at"`
+	OperationID string `json:"operation_id"`
+}
+
+type canonicalNames struct {
+	Proxy string `json:"proxy"`
+	UI    string `json:"ui"`
+	Vault string `json:"vault"`
+}
+
+type canonicalSettings struct {
+	ACME              canonicalACME        `json:"acme"`
+	ClaimRelayPort    int                  `json:"claim_relay_port"`
+	ControlPlaneCAPEM string               `json:"control_plane_ca_pem"`
+	Custody           string               `json:"custody"`
+	HostedClaim       canonicalHostedClaim `json:"hosted_claim"`
+	Names             canonicalNames       `json:"names"`
+	Port              int                  `json:"port"`
+	RouterVPCAddrs    []string             `json:"router_vpc_addrs"`
+	TenantID          string               `json:"tenant_id"`
+	TenantIncarnation string               `json:"tenant_incarnation"`
+	VPCBindAddr       string               `json:"vpc_bind_addr"`
+}
+
+// SettingsSHA256 returns the lowercase 64-hex SHA-256 digest of the canonical
+// JSON representation of every validated hosted setting except the schema
+// version, which Validate pins to 1. An unset tenant_incarnation is "".
+// Keys are sorted alphabetically at every level with HTML escaping disabled so
+// the digest matches standard JSON.stringify output.
+func (s *Settings) SettingsSHA256() (string, error) {
+	if err := s.Validate(); err != nil {
+		return "", err
+	}
+	relayPort := s.ClaimRelayPort
+	if relayPort == 0 {
+		relayPort = DefaultClaimRelayPort
+	}
+	routers := make([]string, len(s.RouterVPCAddrs))
+	copy(routers, s.RouterVPCAddrs)
+	var acme canonicalACME
+	if s.ACME != nil {
+		acme = canonicalACME{
+			CAURL:    s.ACME.CAURL,
+			DNS01URL: s.ACME.DNS01URL,
+			Email:    s.ACME.Email,
+		}
+	}
+	cs := canonicalSettings{
+		ACME:              acme,
+		ClaimRelayPort:    relayPort,
+		ControlPlaneCAPEM: s.ControlPlaneCAPEM,
+		Custody:           s.Custody,
+		HostedClaim: canonicalHostedClaim{
+			ClaimHash:   s.HostedClaim.ClaimHash,
+			ExpiresAt:   s.HostedClaim.ExpiresAt,
+			OperationID: s.HostedClaim.OperationID,
+		},
+		Names: canonicalNames{
+			Proxy: s.Names.Proxy,
+			UI:    s.Names.UI,
+			Vault: s.Names.Vault,
+		},
+		Port:              s.Port,
+		RouterVPCAddrs:    routers,
+		TenantID:          s.TenantID,
+		TenantIncarnation: s.TenantIncarnation,
+		VPCBindAddr:       s.VPCBindAddr,
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cs); err != nil {
+		return "", err
+	}
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // FormatEnv emits safe, validated POSIX shell assignments for scro-init.
 func (s *Settings) FormatEnv() string {
 	var b strings.Builder
@@ -306,6 +395,9 @@ func (s *Settings) FormatEnv() string {
 	}
 	if s.ACME != nil && s.ACME.DNS01URL != "" {
 		write("SCRO_ACME_DNS01_URL", s.ACME.DNS01URL)
+	}
+	if digest, err := s.SettingsSHA256(); err == nil {
+		write("SCRO_SETTINGS_SHA256", digest)
 	}
 	return b.String()
 }

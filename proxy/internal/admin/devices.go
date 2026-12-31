@@ -91,7 +91,7 @@ func validateAbortCommitClassOp(commitClass, opKind string) bool {
 	switch commitClass {
 	case devices.CommitClassHistoricDecision:
 		switch opKind {
-		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish", "approval.deny_scoped":
+		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish", "bundle_template.finish", "bundle_activate.finish", "bundle_remove.finish", "approval.deny_scoped":
 			return true
 		}
 	case devices.CommitClassLivePublication:
@@ -109,7 +109,7 @@ func validateOrdinaryCommitOpPurpose(commitClass, opKind, purpose string, relayN
 	switch commitClass {
 	case devices.CommitClassHistoricDecision:
 		switch opKind {
-		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish":
+		case "approval.finish", "approvals.finish", "policy.finish", "unfreeze.finish", "audit_export.finish", "bundle_template.finish", "bundle_activate.finish", "bundle_remove.finish":
 			if relayName != nil && *relayName == opKind && purpose == "relay.finish:"+opKind {
 				return "relay", true
 			}
@@ -926,7 +926,20 @@ func (h *Handler) commitDevicesWithVerifiedFenceLocked(
 	if len(nextProj.SecurityEvents) > prevEventCount {
 		h.wakeGateSecurityEvents()
 	}
+	h.wakeGateGenesisWitness(&nextFence)
 	return &nextFence, nil
+}
+
+// wakeGateGenesisWitness tells Gate to refresh its pinned first-setup witness
+// after a commit advanced it. It does not wait: Gate's refresh reads the fence
+// back through h.mu, which the caller holds.
+func (h *Handler) wakeGateGenesisWitness(committed *devices.FenceRecord) {
+	if !fenceAtGenesisLedgerHead(committed) {
+		return
+	}
+	if r, ok := h.o.Relay.(GenesisWitnessRefresher); ok {
+		h.refreshGateGenesisWitness(context.Background(), r, 0, false)
+	}
 }
 
 func (h *Handler) wakeGateSecurityEvents() {
@@ -7385,6 +7398,7 @@ func (h *Handler) finishLegacyStateFenceCommitLocked(preFence *devices.FenceReco
 	if len(staged.nextFile.Projection.SecurityEvents) > prevEventCount {
 		h.wakeGateSecurityEvents()
 	}
+	h.wakeGateGenesisWitness(&staged.nextFence)
 	return nil
 }
 

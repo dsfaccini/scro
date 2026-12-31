@@ -187,8 +187,9 @@ EOF
 printf '%s\n' 'scro: wrote ~/.config/scro/env. Load it in one shell:' '  . ~/.config/scro/env' 'or start one agent with it, with the scro CLI:' '  scro run -- claude' '  scro run -- codex' '  scro run -- opencode' 'and an MCP server, as the command its harness starts:' '  scro run -- scro mcp' 'or, without the scro CLI:' '  (. ~/.config/scro/env && exec claude)'
 ```
 
-The page offers the command in two variants, under "Where scro applies"
-(C137):
+The page offers the command in two variants (C137). After a mint, both fold
+under "Other ways to set it up" (C-one-setup-line); for a stored token, the
+person picks one under "Where scro applies":
 
 - **Env file only**, the default, as above: it writes the env file and
   changes no shell. Only a shell that loads it uses scro, and every other
@@ -208,15 +209,19 @@ The page offers the command in two variants, under "Where scro applies"
 - The env file holds the machine token at mode 0600, as the profile did.
 - The roots line replaces the "On macOS, use /etc/ssl/cert.pem" note.
 - `NO_PROXY` and `no_proxy` hold `GET /v1/status`'s `no_proxy`: `localhost`,
-  `::1` and every IPv4 address the network guard refuses for blind tunnels,
-  as prefixes (`NoProxy` in `internal/proxy/guard.go`). A request to such an
-  address, such as a LAN or tailnet service by IP, goes direct instead of
-  getting the guard's refusal. A prefix matches no name, so a service reached
-  by name still goes through the proxy process, and so does the agent host.
+  `::1`, every IPv4 address the network guard refuses for blind tunnels as
+  prefixes (`NoProxy` in `internal/proxy/guard.go`), and
+  `release-assets.githubusercontent.com` for direct public GitHub release asset
+  downloads (C-public-github-release-assets). A request to a non-public IP,
+  such as a LAN or tailnet service by IP, goes direct instead of getting the
+  guard's refusal. An IPv4 prefix matches no name, so other services reached by
+  name still go through the proxy process, and so does the agent host.
   The IPv6 ranges are left out: httpx, the HTTP client of the OpenAI and
   Anthropic Python SDKs, refuses an IPv6 prefix in `NO_PROXY` when it makes a
   client. A prefix that holds an IPv4 host of one of the token's credentials
-  is left out too: the proxy process attaches that credential there.
+  is left out too, and `release-assets.githubusercontent.com` is left out when
+  any stored credential overlaps it under curl's `NO_PROXY` suffix rules, so
+  requests to credentialed hosts stay on the proxy.
 - An agent already running must be restarted, or started again from a shell
   that loads the env file.
 - One env file per machine token (C426): `~/.config/scro/env` for the
@@ -315,7 +320,8 @@ The page offers the command in two variants, under "Where scro applies"
   - The S3-compatible services each sit on a per-account or per-region host,
     such as `{account}.r2.cloudflarestorage.com`.
   - The allowlist has no wildcard hosts (D166), and the SigV4 signer signs
-    only the sigv4 host table (C33).
+    only the sigv4 host table (C33) and
+    R2's S3 hosts (C-r2-s3-uploads).
 
 ## Steps
 

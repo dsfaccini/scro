@@ -76,6 +76,18 @@ const github: InMemoryResolverData = {
   ],
 }
 
+/** `github` with the default branch in place; without it the repo is empty to scro. */
+const withMain: InMemoryResolverData = {
+  ...github,
+  defaultBranches: [{ repo: "octo/hello", branch: "main" }],
+  refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }],
+}
+
+/** What a deny says first about a repo whose default branch does not exist yet. */
+const createMain =
+  "The repo has no main branch yet, and the first branch pushed to an empty repo becomes its default branch, so push no other branch first.\n" +
+  'Create main with one commit through the contents API (gh api -X PUT repos/octo/hello/contents/.gitkeep -f message="Initial commit" -f content="Cg==").'
+
 const policy = defaultPolicy(["octo"])
 
 const gather = (actions: ReadonlyArray<ClassifiedAction>, mode: Mode = "ask", data = github) =>
@@ -318,10 +330,36 @@ describe("default-branch push facts (spar 2.4)", () => {
 
   it.effect("make an ask about a commit GitHub does not have unreviewable", () =>
     Effect.gen(function* () {
-      const gathered = yield* gather([push("main", shaA)])
+      const gathered = yield* gather([push("main", shaA)], "ask", withMain)
       assert.deepStrictEqual(gathered.facts, [])
       assert.deepStrictEqual(gathered.unreviewable, [
         `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\nPush the commits to another branch first (git push origin ${shaA}:refs/heads/<branch>), then push main again.`,
+      ])
+    }),
+  )
+
+  it.effect("tell an agent pushing to a repo with no default branch yet to create it first, never to push another branch first", () =>
+    Effect.gen(function* () {
+      const gathered = yield* gather([push("main", shaA)])
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\n${createMain}\nThen run git fetch origin and git rebase origin/main, push the rebased commits to another branch (git push origin HEAD:refs/heads/<branch>), and push main again.`,
+      ])
+    }),
+  )
+
+  it.effect("say so when scro cannot tell whether the default branch exists", () =>
+    Effect.gen(function* () {
+      const failing = Layer.succeed(
+        Resolver,
+        Resolver.of({
+          ...inMemoryResolver(github),
+          refCommit: (repo, ref) =>
+            Effect.fail(new ResolverError({ lookup: "refCommit", key: `${repo}:${ref}`, reason: "unavailable", detail: "GitHub answered 502" })),
+        }),
+      )
+      const gathered = yield* gatherIntentFacts([{ action: push("main", shaA), mode: "ask" }], policy).pipe(Effect.provide(failing))
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\nscro could not check whether the repo has its default branch yet: GitHub answered 502. ${retryNextStep}`,
       ])
     }),
   )
@@ -598,9 +636,18 @@ describe("tag push facts (spar-01 §2.4)", () => {
     }),
   )
 
-  it.effect("make an ask to tag a commit GitHub does not have unreviewable, telling the agent to push a branch first", () =>
+  it.effect("tell an agent tagging in a repo with no default branch yet to create it first", () =>
     Effect.gen(function* () {
       const gathered = yield* gather([tag("v1", shaA)], "ask", withDefaultBranch)
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied tag.push on octo/hello tag v1: GitHub does not have the commit the tag points to (${shaA}), so the approval page cannot show what it tags\n${createMain}\nThen push the commit to another branch (git push origin <commit>:refs/heads/<branch>), and push the tag again.`,
+      ])
+    }),
+  )
+
+  it.effect("make an ask to tag a commit GitHub does not have unreviewable, telling the agent to push a branch first", () =>
+    Effect.gen(function* () {
+      const gathered = yield* gather([tag("v1", shaA)], "ask", withMain)
       assert.deepStrictEqual(gathered.facts, [])
       assert.deepStrictEqual(gathered.unreviewable, [
         `scro: denied tag.push on octo/hello tag v1: GitHub does not have the commit the tag points to (${shaA}), so the approval page cannot show what it tags\nPush the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again.`,
@@ -720,6 +767,134 @@ describe("release publish facts (spar-05 §3)", () => {
         ["Release v1: commit", shaB],
         ["Release v1: assets", "none: a new release"],
       ])
+    }),
+  )
+})
+
+describe("bots a route of their own starts", () => {
+  const withPr: InMemoryResolverData = {
+    ...github,
+    autoMerges: [{ repo: "octo/hello", number: 12, state: "open", autoMerge: false, headRepo: "octo/hello", headBranch: "sizes" }],
+    issueTexts: [{ repo: "octo/hello", number: 12, title: "Add sizes", body: "" }],
+  }
+  const facts = (operationId: string, params: Readonly<Record<string, string>>, body: JsonValue | undefined, action: ClassifiedAction) =>
+    gatherIntentFacts([{ action, mode: "ask" }], policy, body, {
+      rest: { operationId, params: new Map(Object.entries(params)) },
+      ...(body === undefined ? {} : { body }),
+    }).pipe(Effect.provide(Resolver.layerInMemory(withPr)))
+  const invoke = (bot: string, command: string | undefined, context?: string): ClassifiedAction => ({
+    action: "bot.invoke",
+    targets: { repo: "octo/hello", bot, ...(command === undefined ? {} : { command }) },
+    unresolved: [],
+    ...(context === undefined ? {} : { botTexts: [{ where: "automation context", text: context }] }),
+  })
+  const does = (reads: string) =>
+    `the bot acts with its own token and the repo's secrets on ${reads}: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does`
+
+  it.effect("say what the bot works from, and account for every field, with no text to show", () =>
+    Effect.gen(function* () {
+      const automation = ["Bot @copilot, told run automation 7", does("the instructions GitHub stores for the automation, which scro does not show")]
+      const run = yield* facts("agent-automations/create-repo-automation-task", { automation_id: "7" }, { event: "manual" }, invoke("@copilot", "run automation 7"))
+      assert.deepStrictEqual(run.unreviewable, [])
+      assert.deepStrictEqual(factsOf(run), [automation, ["Automation", "7"]])
+
+      const told = yield* facts(
+        "agent-automations/create-repo-automation-task",
+        { automation_id: "7" },
+        { event: "manual", context: "Look at CI" },
+        invoke("@copilot", undefined, "Look at CI"),
+      )
+      assert.deepStrictEqual(factsOf(told), [
+        [
+          "Bot @copilot, told what the text below says",
+          does("the instructions GitHub stores for the automation, which scro does not show, and on the text below"),
+        ],
+        ["Automation", "7"],
+      ])
+      assert.deepStrictEqual(told.agentText.map((t) => [t.label, t.text]), [["Automation context a bot reads", "Look at CI"]])
+
+      assert.deepStrictEqual(
+        factsOf(yield* facts("code-scanning/create-agentic-autofix", {}, { alert_numbers: [4, 5] }, invoke("@copilot", "agentic autofix"))),
+        [
+          ["Bot @copilot, told agentic autofix", does("the code scanning alerts named here, as GitHub has them when it runs")],
+          ["Code scanning alerts", "#4, #5"],
+        ],
+      )
+      const dependabot = ["Bot @dependabot, told version update", does("the repo's dependabot.yml, as GitHub has it when it runs")]
+      assert.deepStrictEqual(
+        factsOf(
+          yield* facts(
+            "dependabot/trigger-version-update",
+            {},
+            { package_ecosystem: "npm", directory: "/web", target_branch: "dev" },
+            invoke("@dependabot", "version update"),
+          ),
+        ),
+        [dependabot, ["Package ecosystem", "npm"], ["Directory", "/web"], ["Target branch", "dev"]],
+      )
+      assert.deepStrictEqual(
+        factsOf(yield* facts("dependabot/trigger-multi-ecosystem-group-update", { group_name: "infra" }, undefined, invoke("@dependabot", "version update"))),
+        [dependabot, ["Update group", "infra"]],
+      )
+    }),
+  )
+
+  it.effect("show an event they do not know as not shown", () =>
+    Effect.gen(function* () {
+      const run = yield* facts("agent-automations/create-repo-automation-task", { automation_id: "7" }, { event: "schedule" }, invoke("@copilot", "run automation 7"))
+      assert.isTrue(factsOf(run).some((fact) => fact.join(" ").includes("event")))
+    }),
+  )
+
+  it.effect("show a task's branches and an assigned alert", () =>
+    Effect.gen(function* () {
+      const task = yield* facts(
+        "agent-tasks/create-task-in-repo",
+        {},
+        { prompt: "Fix CI", base_ref: "main", head_ref: "sizes", create_pull_request: false },
+        invoke("@copilot", undefined, "Fix CI"),
+      )
+      assert.deepStrictEqual(task.unreviewable, [])
+      assert.deepStrictEqual(factsOf(task).slice(1), [["Base branch", "main"], ["Branch Copilot commits to", "sizes"], ["Opens a pull request", "no"]])
+
+      const alert = yield* facts(
+        "dependabot/update-alert",
+        { alert_number: "4" },
+        { assignees: ["copilot-swe-agent[bot]"], agent_assignment: { custom_instructions: "Pin it" } },
+        invoke("@copilot", undefined, "Pin it"),
+      )
+      assert.deepStrictEqual(alert.unreviewable, [])
+      assert.deepStrictEqual(factsOf(alert).slice(1), [["Alert", "#4"], ["Assignees", "copilot-swe-agent[bot]"]])
+
+      const assigned = yield* facts("code-scanning/update-alert", { alert_number: "4" }, { assignees: ["copilot-swe-agent[bot]"] }, invoke("@copilot", "assign"))
+      assert.deepStrictEqual(assigned.unreviewable, [])
+    }),
+  )
+
+  it.effect("say what Agent Merge lets Copilot do, and that the head can still change", () =>
+    Effect.gen(function* () {
+      const gathered = yield* facts(
+        "agent-merge/put-agent-merge-enrollment",
+        { pull_number: "12" },
+        { allowed_actions: ["fix_ci", "resolve_merge_conflicts"] },
+        { action: "pr.auto_merge", targets: { repo: "octo/hello", pr: 12, base: "main", headSha: shaA, command: "agent merge" }, unresolved: [] },
+      )
+      assert.deepStrictEqual(gathered.unreviewable, [])
+      assert.deepInclude(factsOf(gathered), ["Copilot may", "fix_ci, resolve_merge_conflicts"])
+      assert.strictEqual(
+        gathered.facts.find((f) => f.key === "pr:octo/hello#12:freeze")?.value,
+        "scro freezes branch sizes: every push to it is denied until PR #12 merges or closes, or you unfreeze it on the Now page, since GitHub does not show the bot's queue, but Copilot can push to it, so another head than the one shown here can merge",
+      )
+      assert.isFalse(gathered.facts.some((f) => f.value.includes("allowed_actions")))
+      assert.isTrue(gathered.facts.some((f) => f.value.startsWith("the bot may merge whatever head PR #12 has")))
+
+      const bot = yield* facts("agent-merge/put-agent-merge-enrollment", { pull_number: "12" }, { allowed_actions: ["fix_ci"] }, {
+        action: "bot.invoke",
+        targets: { repo: "octo/hello", pr: 12, bot: "@copilot", command: "agent merge" },
+        unresolved: [],
+      })
+      assert.deepStrictEqual(bot.unreviewable, [])
+      assert.deepInclude(factsOf(bot), ["Bot @copilot, told agent merge", does("PR #12, as GitHub has it when it runs, to do what Agent Merge lets it do")])
     }),
   )
 })

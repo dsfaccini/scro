@@ -44,6 +44,7 @@ import {
   authorizeCall,
   awsAsk,
   mapAwsCredential,
+  awsAccount,
   awsAuthorizeCall,
   workspaceDeleteCall,
   workspaceInviteCall,
@@ -59,6 +60,7 @@ import {
   vaultOrigin,
   type VaultPlayer,
 } from "./app"
+import { clearRoute, setRoute, withRoute } from "./route"
 
 const phone = { width: 390, height: 844 }
 
@@ -256,7 +258,7 @@ describe("phone layout", () => {
       "https://api.github.com/repos/acme/widgets/issues/9/comments",
       JSON.stringify({ body: "@claude please review the flaky test fix, focus on the retry loop" }),
     )
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
 
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']").first().click()
@@ -269,7 +271,7 @@ describe("phone layout", () => {
 
   it("approval-options §6.2: with a grant picked, its choices open in place and Approve stays on the first screen", async () => {
     const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "triage", color: "ff0000" }))
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     await pickWord(page, "How long", /^for 4 h/)
@@ -309,7 +311,7 @@ describe("phone layout", () => {
       const id = sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge"
       // The sensitive one waits in an approval group, whose button joins the two at the screen's end.
       const detail = { ...githubApproval(id, intentFor(sensitive)), group: sensitive ? [id, "apr_phone_merge_grouped"] : [] }
-      await page.route(read, (route) => route.fulfill({ json: detail }))
+      await setRoute(page, read, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/${detail.id}`)
         const approve = page.getByRole("button", { name: "Review and approve", exact: true })
@@ -334,7 +336,7 @@ describe("phone layout", () => {
         assert.isFalse(await full.isVisible())
         assert.deepStrictEqual(errors, [])
       } finally {
-        await page.unroute(read)
+        await clearRoute(page, read)
       }
     }
   })
@@ -365,7 +367,7 @@ describe("phone layout", () => {
       credential: { id: "github-main", owner: "acme" },
     }))
     const read = /\/api\/approval\?id=apr_phone_push$/
-    await page.route(read, (route) => route.fulfill({ json: detail }))
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
     try {
       await page.goto(`${origin}/approvals/${detail.id}`)
       const approve = page.getByRole("button", { name: "Review and approve", exact: true })
@@ -380,7 +382,7 @@ describe("phone layout", () => {
       await fitsWidth("a push with a sensitive workflow path")
       assert.deepStrictEqual(errors, [])
     } finally {
-      await page.unroute(read)
+      await clearRoute(page, read)
     }
   })
 
@@ -455,7 +457,7 @@ describe("phone layout", () => {
       request.method() === "GET" && read.test(request.url()) ? "approval detail" : undefined,
     )
     try {
-      await page.route(read, async (route) => {
+      await setRoute(page, read, async (route) => {
         const response = await route.fetch()
         const source = await response.text()
         const body = JSON.stringify(JSON.parse(source, (key, value: unknown) => {
@@ -489,7 +491,7 @@ describe("phone layout", () => {
       throw error
     } finally {
       diagnostics.stop()
-      await page.unroute(read)
+      await clearRoute(page, read)
     }
   })
 
@@ -505,7 +507,7 @@ describe("phone layout", () => {
     const prepared = Promise.withResolvers<void>()
     const refreshed = Promise.withResolvers<void>()
     let reads = 0
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       const first = ++reads === 1
       const durations = first ? [60, 15, 120] : [60, 15]
       const response = await route.fetch()
@@ -536,7 +538,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 1)
       initial.resolve()
       await refreshed.promise
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.locator('[data-flow="approval"][data-read-seq="2"]').waitFor()
       await pickWord(page, "How long", /^for 1 h/)
       const offered = await choices(page, "How long")
       assert.isFalse(offered.some((text) => text.startsWith("for 2 h")))
@@ -544,7 +546,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 2)
     } finally {
       initial.resolve()
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -556,7 +558,7 @@ describe("phone layout", () => {
       let hold = false
       let durations = [60, 15, 120]
       let reads = 0
-      await page.route(approvalRead, async (route) => {
+      await setRoute(page, approvalRead, async (route) => {
         reads += 1
         const held = hold
         const offered = durations
@@ -615,7 +617,7 @@ describe("phone layout", () => {
       } finally {
         older.resolve()
         await page.evaluate(() => { Reflect.deleteProperty(document, "visibilityState") })
-        await page.unroute(approvalRead)
+        await clearRoute(page, approvalRead)
       }
     })
   }
@@ -623,7 +625,7 @@ describe("phone layout", () => {
   it("C-approval-page-return: shows a failed refresh until the approval is read again", async () => {
     const approvalRead = /\/api\/approval\?id=/
     let failRefresh = false
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       if (failRefresh) await route.fulfill({ status: 503, json: { error: "fixture_unavailable" } })
       else await route.continue()
     })
@@ -642,7 +644,7 @@ describe("phone layout", () => {
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
       await error.waitFor({ state: "hidden" })
     } finally {
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -662,7 +664,8 @@ describe("phone layout", () => {
     assert.deepStrictEqual(await page.evaluate(decision), atLeave)
     await vault.play(`#approval=${approved}`)
     await closeSheet(page)
-    await page.locator(".decided-line", { hasText: /^Last approved: label\.manage / }).waitFor({ timeout: 10_000 })
+    await page.locator(".ask-head").waitFor({ timeout: 10_000 })
+    assert.strictEqual(await page.locator(".decided-line").count(), 0, "approval screen header omits Last approved:")
     await page.locator(".ask-summary", { hasText: "bot.invoke" }).waitFor()
     assert.strictEqual(new URL(page.url()).searchParams.get("after"), approved)
     // C292: the next request shows once its own read answers, so nothing above Approve moves after it shows.
@@ -707,7 +710,7 @@ describe("phone layout", () => {
       const hold = new AbortController()
       const tab = await page.context().newPage()
       try {
-        holdAuthorize(origin, labelCall, hold.signal)
+        await holdAuthorize(origin, labelCall, hold.signal)
         await tab.goto(`${origin}/approvals`)
         const link = tab.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first()
         await link.waitFor()
@@ -720,7 +723,7 @@ describe("phone layout", () => {
         await own.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
         await vault.play(`#approval=${id}`)
         await own.goto(`${origin}/approvals/${id}/next`)
-        await own.getByText("Nothing is waiting for you.").or(own.locator(".decided-line")).first().waitFor()
+        await own.getByText("Nothing is waiting for you.").or(own.locator(".decided-line")).or(own.locator(".ask-head")).first().waitFor()
         await own.goBack()
         await own.waitForURL(`${origin}/approvals`)
         await own.getByRole("heading", { name: "Now" }).waitFor()
@@ -734,7 +737,7 @@ describe("phone layout", () => {
 
   it("reads the decided outcome after a deny commits with a pending reply held", async () => {
     const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "concurrent-deny", color: "ff0000" }))
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
@@ -745,7 +748,7 @@ describe("phone layout", () => {
     const older = Promise.withResolvers<void>()
     const prepared = Promise.withResolvers<string>()
     let reads = 0
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       if (new URL(route.request().frame().url()).pathname !== approvalPath) {
         await route.continue()
         return
@@ -792,11 +795,11 @@ describe("phone layout", () => {
       await page.locator('[data-flow="approval"][data-state="Denying"]').waitFor()
       assert.strictEqual(reads, 1)
       older.resolve()
-      await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
+      await page.waitForURL((url) => url.pathname !== approvalPath)
       assert.strictEqual(reads, 2)
     } finally {
       older.resolve()
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -826,7 +829,7 @@ describe("phone layout", () => {
     const heldRead = Promise.withResolvers<void>()
     const requested = Promise.withResolvers<void>()
     let reads = 0
-    await page.route(settingsRead, async (route) => {
+    await setRoute(page, settingsRead, async (route) => {
       const first = ++reads === 1
       if (first) {
         requested.resolve()
@@ -860,7 +863,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 2, "a return while idle still refreshes")
     } finally {
       heldRead.resolve()
-      await page.unroute(settingsRead)
+      await clearRoute(page, settingsRead)
     }
   })
 
@@ -948,15 +951,206 @@ describe("phone layout", () => {
     await pick.waitFor()
     // C506: a pick opens that gate's policy.
     assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    // Header stability: scrollbar-gutter: stable keeps nav width constant between short and tall views.
+    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter), "stable")
+    // #173: Copy policy button copies the in-force policy JSON and shows immediate feedback.
+    await page.evaluate(() => {
+      let copied = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied = text
+            Reflect.set(window, "__scroCopiedPolicy", text)
+          },
+          readText: async () => copied,
+        },
+      })
+    })
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedGithub = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedGithub = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("github"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedGithub)
+    assert.strictEqual(parsedGithub.gate, "github")
     await fitsWidth("the gate select")
-    await pick.selectOption("aws")
-    await page.waitForURL(/\/policy\?gate=aws$/)
-    assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+    // Hovering/focusing the gate selector must NOT eagerly fan out all 12 inactive provider chunks (C-policy-panel-code-splitting).
+    const fetchedPanels: Array<string> = []
+    const onReq = (request: { url: () => string }) => {
+      const m = /\/assets\/([A-Za-z]+PolicyPanel)-[^/]+\.js/.exec(request.url())
+      if (m?.[1] !== undefined) fetchedPanels.push(m[1])
+    }
+    page.on("request", onReq)
+    try {
+      await pick.focus()
+      await pick.hover()
+      await page.waitForTimeout(100)
+      assert.deepStrictEqual(fetchedPanels, [], "focusing/hovering Gate select must not preload all inactive panels")
+      // Delay the AwsPolicyPanel chunk to prove switching from GitHub keeps GitHub visible with zero <Loading /> flash.
+      const releaseAwsChunk = Promise.withResolvers<void>()
+      const sawAwsChunk = Promise.withResolvers<void>()
+      const awsChunkRoute = /\/assets\/AwsPolicyPanel-[^/]+\.js/
+      await setRoute(page, awsChunkRoute, async (route) => {
+        sawAwsChunk.resolve()
+        await releaseAwsChunk.promise
+        await route.continue()
+      })
+      try {
+        await pick.selectOption("aws")
+        await page.waitForURL(/\/policy\?gate=aws$/)
+        await sawAwsChunk.promise
+        // Previous GitHub view must remain visible (no blank/pending fallback) while the lazy chunk is in flight.
+        assert.strictEqual(await page.locator(".policy-panel-pending").count(), 0, "switching from GitHub must not flash pending fallback")
+        assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible(), "previous GitHub panel stays visible while AWS chunk loads")
+        releaseAwsChunk.resolve()
+        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+        assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
+      } finally {
+        releaseAwsChunk.resolve()
+        await clearRoute(page, awsChunkRoute)
+      }
+      // Persistent chunk failure shows ErrorBoundary with preserved gatePick, clears cleanly when switching away
+      // without clicking Retry, resets so returning later loads fresh, and also recovers directly via Retry.
+      const flyChunkRoute = /\/assets\/FlyPolicyPanel-[^/]+\.js/
+      let failFly = true
+      await setRoute(page, flyChunkRoute, async (route) => {
+        if (failFly) {
+          await route.abort("failed")
+        } else {
+          await route.continue()
+        }
+      })
+      try {
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
+        await page.getByText("Could not load this policy panel.").waitFor()
+        assert.isTrue(await page.getByRole("combobox", { name: "Gate" }).isVisible(), "gate selector stays usable in error boundary")
+        // Switch away without clicking Retry: error boundary must clear immediately and render GitHub cleanly.
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("github")
+        await page.getByRole("button", { name: "Edit the policy" }).waitFor()
+        assert.strictEqual(await page.getByText("Could not load this policy panel.").count(), 0, "switching away clears error boundary")
+        // Re-enable Fly and switch back without clicking Retry: onReset must have evicted the failed entry.
+        failFly = false
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
+        await page.getByRole("button", { name: "Edit the Fly.io policy" }).waitFor()
+        // Also verify direct in-place Retry recovery on a failed chunk.
+        const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
+        let failGcp = true
+        await setRoute(page, gcpChunkRoute, async (route) => {
+          if (failGcp) {
+            await route.abort("failed")
+          } else {
+            await route.continue()
+          }
+        })
+        try {
+          await page.getByRole("combobox", { name: "Gate" }).selectOption("gcp")
+          await page.getByText("Could not load this policy panel.").waitFor()
+          failGcp = false
+          await page.getByRole("button", { name: "Retry" }).click()
+          await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
+        } finally {
+          await clearRoute(page, gcpChunkRoute)
+        }
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
+        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+      } finally {
+        await clearRoute(page, flyChunkRoute)
+      }
+    } finally {
+      page.off("request", onReq)
+    }
+    // #173: clipboard failure surfaces accessible error state without throwing.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async () => Promise.reject(new Error("denied")) },
+      })
+    })
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copy policy failed" }).waitFor()
+    await page.evaluate(() => {
+      let copied = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied = text
+            Reflect.set(window, "__scroCopiedPolicy", text)
+          },
+          readText: async () => copied,
+        },
+      })
+    })
+    // #173 on non-GitHub gate policy panel too.
+    await page.getByRole("button", { name: /Copy policy/ }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedAws = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedAws = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("aws"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedAws)
+    assert.strictEqual(parsedAws.gate, "aws")
     await page.getByRole("button", { name: "Edit the AWS policy" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the AWS policy editor")
+
+    // #188: AWS STS check region prefills from credentialRegions and restricts multi-region credentials to a <select>.
+    const awsPolicyRoute = /\/api\/policy\?gate=aws$/
+    const JsonRecord = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+    await setRoute(page, awsPolicyRoute, async (route) => {
+      const response = await route.fetch()
+      const data = Schema.decodeUnknownSync(JsonRecord)(await response.text())
+      await route.fulfill({
+        response,
+        body: JSON.stringify({ ...data, credentialRegions: { "aws-eu": ["us-east-2", "eu-west-1"] } }),
+      })
+    })
+    try {
+      await page.goto(`${origin}/policy?gate=aws`)
+      await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+      const editor = page.locator("textarea.policy-json")
+      const current = Schema.decodeUnknownSync(JsonRecord)(await editor.inputValue())
+      await editor.fill(
+        JSON.stringify(
+          {
+            ...current,
+            credentials: [
+              { credential: "aws-eu", account: "222222222222" },
+              { credential: "aws-manual", account: "333333333333" },
+            ],
+          },
+          null,
+          2,
+        ),
+      )
+      await page.getByRole("button", { name: "Review changes" }).click()
+      const euRegion = page.getByLabel("Region to check aws-eu in")
+      assert.strictEqual(await euRegion.evaluate((el) => el.tagName), "SELECT")
+      assert.strictEqual(await euRegion.inputValue(), "us-east-2")
+      assert.deepStrictEqual(await euRegion.locator("option").allTextContents(), ["us-east-2", "eu-west-1"])
+      const manualRegion = page.getByLabel("Region to check aws-manual in")
+      assert.strictEqual(await manualRegion.evaluate((el) => el.tagName), "INPUT")
+      assert.notStrictEqual(await manualRegion.getAttribute("placeholder"), "us-east-1")
+    } finally {
+      await clearRoute(page, awsPolicyRoute)
+    }
 
     await mapAwsCredential(page, origin, vault)
     const id = await awsAsk(origin, awsAuthorizeCall("laptop-claude", "secretsmanager GetSecretValue"))
@@ -979,6 +1173,25 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
+  it("a proposal of an AWS credential's first account shows what it changes in red, and signs only after the confirmation", async () => {
+    const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+      await agentCall(origin, "laptop-claude", "POST", "/v1/agent/proposals", {
+        gate: "aws",
+        edits: [{ _tag: "MapCredential", credential: "aws-ops", account: awsAccount }],
+        reason: "Map the ops key, so its requests can ask you.",
+      }),
+    )
+    await page.goto(`${origin}/proposals/${created.id}`)
+    const inRed = page.locator(".diff", { hasText: "Only you can make this change" })
+    await inRed.getByText(/ci, laptop-claude may ask you to approve/).first().waitFor()
+    const sign = page.getByRole("button", { name: "Sign on the vault page to apply" })
+    assert.isTrue(await sign.isDisabled())
+    await fitsWidth("the reach of a proposed first account")
+    await inRed.getByLabel("I reviewed the changes in red and want them").check()
+    assert.isFalse(await sign.isDisabled())
+    assert.deepStrictEqual(errors, [])
+  })
+
   it("the Google Cloud policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=gcp`)
     await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
@@ -990,7 +1203,7 @@ describe("phone layout", () => {
   })
 
   it("a Gmail send names its hidden external recipient above Approve, and the internal domains are edited from the phone", async () => {
-    holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
+    await holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
     await page.locator(".ask-sentence").waitFor()
@@ -1019,10 +1232,10 @@ describe("phone layout", () => {
     await domains.getByText("Anyone can get an address at outlook.com, so it cannot be internal.").waitFor()
     await field.fill("Example.com")
     // A review that does not open says so in the card, beside the button that asked for it.
-    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
-    await domains.getByRole("button", { name: "Add", exact: true }).click()
-    await domains.getByText("scro did not answer. Check your connection, then try again.").waitFor()
-    await page.unroute("**/api/policy/review")
+    await withRoute(page, "**/api/policy/review", (route) => route.abort("internetdisconnected"), async () => {
+      await domains.getByRole("button", { name: "Add", exact: true }).click()
+      await domains.getByText("scro did not answer. Check your connection, then try again.").waitFor()
+    })
     // Cancel leads back to the policy page, not to a JSON draft, with the domain still typed.
     await domains.getByRole("button", { name: "Add", exact: true }).click()
     await page.getByRole("button", { name: "Cancel", exact: true }).click()
@@ -1044,8 +1257,8 @@ describe("phone layout", () => {
   })
 
   it("an invitation shows its title, time and text, a file delete names the file, and a send to one address offers a grant", async () => {
-    const open = async (call: object, action: string, sentence: RegExp) => {
-      holdAuthorize(origin, call, held.signal)
+    const open = async (call: Parameters<typeof holdAuthorize>[1], action: string, sentence: RegExp) => {
+      await holdAuthorize(origin, call, held.signal)
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: action, hasNotText: "eve@evil.example" }).first().click()
       await page.locator(".ask-sentence").waitFor()
@@ -1159,16 +1372,22 @@ describe("phone layout", () => {
       await checkTargets(`the draft bar with "${message}"`)
     }
 
-    await page.route("**/api/policy/review", (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }))
-    await failsInBar("The policy changed since you opened it.")
-    await page.unroute("**/api/policy/review")
+    await withRoute(
+      page,
+      "**/api/policy/review",
+      (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }),
+      () => failsInBar("The policy changed since you opened it."),
+    )
     await barFailure.getByRole("button", { name: "Reload" }).click()
     await barFailure.waitFor({ state: "detached" })
     assert.strictEqual(await json.inputValue(), text)
 
-    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
-    await failsInBar("scro did not answer. Check your connection, then try again.")
-    await page.unroute("**/api/policy/review")
+    await withRoute(
+      page,
+      "**/api/policy/review",
+      (route) => route.abort("internetdisconnected"),
+      () => failsInBar("scro did not answer. Check your connection, then try again."),
+    )
     await json.press("End")
     await json.press("Space")
     await barFailure.waitFor({ state: "detached" })
@@ -1293,6 +1512,12 @@ describe("phone layout", () => {
     await burger.click()
     const menu = page.getByRole("dialog", { name: "Menu" })
     await menu.getByRole("link", { name: "Passkeys" }).waitFor()
+    await page.waitForFunction(() => {
+      const el = document.querySelector("dialog.modal.modal-side[open]")
+      if (!el) return false
+      const t = getComputedStyle(el).transform
+      return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
+    })
     // The vault page opens from the menu too (C228), at the address the session read names.
     assert.strictEqual(await menu.getByRole("link", { name: "Vault page" }).getAttribute("href"), vaultOrigin)
     const panel = await menu.boundingBox()
@@ -1346,33 +1571,182 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
+  it("touch swipe opens Menu from the left edge on Now, ignores vertical scroll, and closes on swipe left", async () => {
+    const errors: Array<string> = []
+    page.on("pageerror", (error) => errors.push(String(error)))
+    await page.setViewportSize(phone)
+    await page.goto(`${origin}/approvals`)
+    await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
+    await page.waitForFunction(() => document.documentElement.dataset["menuSwipeReady"] === "true")
+    const overscroll = await page.evaluate(() => ({
+      html: getComputedStyle(document.documentElement).overscrollBehaviorX,
+      body: getComputedStyle(document.body).overscrollBehaviorX,
+    }))
+    assert.strictEqual(overscroll.html, "none")
+    assert.strictEqual(overscroll.body, "none")
+
+    // Verify left-edge touchstart suppresses native WebKit back-swipe on non-interactive surface only.
+    const guard = await page.evaluate(() => {
+      const dispatch = (target: Element, clientX: number): boolean => {
+        const touch = new Touch({ identifier: 1, target, clientX, clientY: 320, screenX: clientX, screenY: 320, pageX: clientX, pageY: 320 })
+        const ev = new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] })
+        target.dispatchEvent(ev)
+        return ev.defaultPrevented
+      }
+      const burger = document.querySelector("button.burger")
+      const main = document.getElementById("main")
+      return {
+        edgeOnMain: main !== null ? dispatch(main, 12) : false,
+        midOnMain: main !== null ? dispatch(main, 60) : true,
+        edgeOnButton: burger !== null ? dispatch(burger, 12) : true,
+      }
+    })
+    assert.isTrue(guard.edgeOnMain, "left-edge touchstart on /approvals main must call preventDefault")
+    assert.isFalse(guard.midOnMain, "touchstart outside left edge must not call preventDefault")
+    assert.isFalse(guard.edgeOnButton, "left-edge touchstart on interactive button must not call preventDefault")
+
+    const cdp = await page.context().newCDPSession(page)
+    const swipe = async (x0: number, y0: number, x1: number, y1: number, steps = 6) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x0, y: y0 }] })
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: Math.round(x0 + (x1 - x0) * t), y: Math.round(y0 + (y1 - y0) * t) }],
+        })
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    }
+
+    const menu = page.getByRole("dialog", { name: "Menu" })
+    // Vertical scroll gesture near left edge must NOT open Menu.
+    await swipe(16, 300, 20, 440)
+    assert.isFalse(await menu.isVisible(), "vertical swipe must not open Menu")
+    // Horizontal right swipe from left edge opens Menu cleanly.
+    await swipe(14, 320, 120, 324)
+    await menu.waitFor({ state: "visible" })
+    await page.waitForFunction(() => {
+      const el = document.querySelector("dialog.modal.modal-side[open]")
+      if (!el) return false
+      const t = getComputedStyle(el).transform
+      return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
+    })
+    const box = await menu.boundingBox()
+    assert.strictEqual(box?.x, 0)
+    // Symmetrical left swipe closes Menu cleanly.
+    await swipe(220, 320, 60, 322)
+    await menu.waitFor({ state: "hidden" })
+
+    // Swiping right from 17–28px across a pending QueueItem card (<a class="list-row">) still opens Menu
+    // while keeping touchstart preventDefault() off the card link itself.
+    const cardId = await holdAuthorize(
+      origin,
+      authorizeCall("laptop-swipe-card", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "swipe-card" })),
+      held.signal,
+    )
+    await page.goto(`${origin}/approvals`)
+    const cardLink = page.locator(`a.list-row[href="/approvals/${cardId}"]`)
+    await cardLink.waitFor({ state: "visible" })
+    const cardBox = await cardLink.boundingBox()
+    if (cardBox === null) return assert.fail("pending QueueItem card has no box")
+    const cardMidY = Math.round(cardBox.y + cardBox.height / 2)
+    const cardEdgeX = Math.max(17, Math.min(28, Math.round(cardBox.x + 8)))
+    const cardDefaultPrevented = await page.evaluate(
+      ({ id, x, y }) => {
+        const el = document.querySelector(`a.list-row[href="/approvals/${id}"]`)
+        if (el === null) return true
+        const touch = new Touch({ identifier: 2, target: el, clientX: x, clientY: y, screenX: x, screenY: y, pageX: x, pageY: y })
+        const ev = new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] })
+        el.dispatchEvent(ev)
+        return ev.defaultPrevented
+      },
+      { id: cardId, x: cardEdgeX, y: cardMidY },
+    )
+    assert.isFalse(cardDefaultPrevented, "left-edge touchstart on QueueItem card link must not call preventDefault")
+    await swipe(cardEdgeX, cardMidY, cardEdgeX + 100, cardMidY + 4)
+    await menu.waitFor({ state: "visible" })
+    await swipe(220, cardMidY, 60, cardMidY + 2)
+    await menu.waitFor({ state: "hidden" })
+
+    await cdp.detach()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("Back navigation onto a finished approval skips straight to /approvals with zero flash", async () => {
+    const approvalId = await holdAuthorize(
+      origin,
+      authorizeCall("laptop-back-test", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "skip-me" })),
+      held.signal,
+    )
+    await page.setViewportSize(phone)
+    await page.goto(`${origin}/approvals/${approvalId}`)
+    await page.locator('[data-flow="approval"][data-read-seq="1"]').waitFor()
+    // Mark approval finished as the vault hand-off return flow does.
+    await page.evaluate((id) => sessionStorage.setItem(`scro.approval-finished.${id}`, "1"), approvalId)
+    // Navigate forward via Menu -> History (push) so the finished approval sits one step behind in SPA history.
+    await page.getByRole("button", { name: "Menu" }).click()
+    await page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "History" }).click()
+    await page.waitForURL(/\/history/)
+    // SPA Back (popstate) must skip the finished approval and replace straight to /approvals.
+    await page.goBack()
+    await page.waitForURL(/\/approvals\/?$/)
+    assert.strictEqual(await page.getByRole("button", { name: "Review and approve", exact: true }).count(), 0)
+  })
+
   it("C273: a policy change that would let a denied request through lists the deny with Ask me again, and signs only once it is lifted", async () => {
     // Stop asking is for every agent, so another agent's same request drafts a version that lets the denied one through.
-    const openLabelAsk = async (agentId: string) => {
-      holdAuthorize(origin, authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })), held.signal)
+    const openLabelAsk = async (agentId: string): Promise<string> => {
+      const approvalId = await holdAuthorize(
+        origin,
+        authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })),
+        held.signal,
+      )
       await page.goto(`${origin}/approvals`)
-      await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+      await page.locator(`a[href='/approvals/${approvalId}']`).click()
+      await page.locator('[data-flow="approval"][data-read-seq="1"]').waitFor()
       await word(page, "How long").waitFor()
+      return approvalId
     }
-    await openLabelAsk("laptop-claude")
-    await denyOpen(page, "hour")
-    await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
+    let deniedApprovalId: string | undefined
+    let lifted = false
+    try {
+      deniedApprovalId = await openLabelAsk("laptop-claude")
+      const denyReply = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/approvals/deny",
+      )
+      await denyOpen(page, "hour")
+      assert.isTrue((await denyReply).ok())
+      await page.waitForURL((url) => url.pathname !== `/approvals/${deniedApprovalId}`)
 
-    await openLabelAsk("buildbox")
-    await pickWord(page, "How long", /^from now on/)
-    await pickWord(page, "Who", /^every machine/)
-    await page.getByRole("button", { name: "Review the policy change" }).click()
-    const denies = page.locator(".diff-held")
-    await denies.getByText("Held by your denies").waitFor()
-    const sign = page.getByRole("button", { name: /^Sign version \d+ on the vault page$/ })
-    assert.isTrue(await sign.isDisabled())
-    await fitsWidth("a policy review a deny holds")
-    await denies.getByRole("button", { name: /^Ask me again: laptop-claude: / }).click()
-    await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
-    assert.isFalse(await sign.isDisabled())
-    await page.getByRole("button", { name: "Back", exact: true }).click()
-    await word(page, "How long").waitFor()
-    assert.deepStrictEqual(errors, [])
+      await openLabelAsk("buildbox")
+      await pickWord(page, "How long", /^from now on/)
+      await pickWord(page, "Who", /^every machine/)
+      await page.getByRole("button", { name: "Review the policy change" }).click()
+      const denies = page.locator(".diff-held")
+      await denies.getByText("Held by your denies").waitFor()
+      const sign = page.getByRole("button", { name: /^Sign version \d+ on the vault page$/ })
+      assert.isTrue(await sign.isDisabled())
+      await fitsWidth("a policy review a deny holds")
+      await denies.getByRole("button", { name: /^Ask me again: laptop-claude: / }).click()
+      await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
+      lifted = true
+      assert.isFalse(await sign.isDisabled())
+      await page.getByRole("button", { name: "Back", exact: true }).click()
+      await word(page, "How long").waitFor()
+      assert.deepStrictEqual(errors, [])
+    } finally {
+      if (deniedApprovalId !== undefined && !lifted) {
+        await page
+          .evaluate(async (approvalId) => {
+            await fetch("/api/approvals/ask-again", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ approvalId }),
+            })
+          }, deniedApprovalId)
+          .catch(() => undefined)
+      }
+    }
   })
 
   it("a proposal that allows a high-impact action shows that rule in red, and signs only after the confirmation", async () => {
@@ -1486,7 +1860,7 @@ describe("phone layout", () => {
         },
       }
       const routePattern = /\/api\/approval\?id=apr_rerun_words$/
-      await page.route(routePattern, (route) => route.fulfill({ json: detail }))
+      await setRoute(page, routePattern, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/apr_rerun_words`)
         // Always opens on just once, even with a last pick.
@@ -1517,7 +1891,7 @@ describe("phone layout", () => {
         await fitsWidth("a rerun from now on at 320px")
         await page.setViewportSize(phone)
       } finally {
-        await page.unroute(routePattern)
+        await clearRoute(page, routePattern)
       }
     }
 
@@ -1553,7 +1927,7 @@ describe("phone layout", () => {
       const makeModelIntent = (model: string): AwsIntent => ({
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "POST",
           url: `https://bedrock-runtime.us-east-1.amazonaws.com/model/${encodeURIComponent(model)}/converse`,
@@ -1578,7 +1952,7 @@ describe("phone layout", () => {
       const makeGuardrailIntent = (guardrail: string): AwsIntent => ({
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "POST",
           url: `https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/${guardrail}/version/DRAFT/apply`,
@@ -1608,7 +1982,7 @@ describe("phone layout", () => {
       const s3Intent: AwsIntent = {
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "PUT",
           url: "https://my-bucket.s3.us-east-1.amazonaws.com/reports/out.json",
@@ -1812,21 +2186,21 @@ describe("phone layout", () => {
       const llmToolDetail: ApprovalDetail = { ...gateApproval("apr_llm_tool", "llm", llmApprovalPages, llmAskPolicy, llmToolIntent, { summary: llmIntentSummary(llmToolIntent), view: llmPresenter.approval(llmToolIntent) }), options: null }
       const llmInvokeRoute = /\/api\/approval\?id=apr_llm_invoke$/
       const llmToolRoute = /\/api\/approval\?id=apr_llm_tool$/
-      await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
-      await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
-      await page.route(s3Route, (route) => route.fulfill({ json: s3Detail }))
-      await page.route(vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
-      await page.route(cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
-      await page.route(cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
-      await page.route(llmInvokeRoute, (route) => route.fulfill({ json: llmOrDetail }))
-      await page.route(llmToolRoute, (route) => route.fulfill({ json: llmToolDetail }))
+      await setRoute(page, modelRoute, (route) => route.fulfill({ json: modelDetail }))
+      await setRoute(page, guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
+      await setRoute(page, s3Route, (route) => route.fulfill({ json: s3Detail }))
+      await setRoute(page, vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
+      await setRoute(page, cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
+      await setRoute(page, cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
+      await setRoute(page, llmInvokeRoute, (route) => route.fulfill({ json: llmOrDetail }))
+      await setRoute(page, llmToolRoute, (route) => route.fulfill({ json: llmToolDetail }))
       try {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
         await page.goto(`${origin}/approvals/apr_bedrock_model`)
         await word(page, "Which models").waitFor()
         await pickWord(page, "How long", /^for 1 h/)
-        assert.match(await says(page), /^Let laptop-claude run Converse on global\.amazon\.ergo-1\.0 in us-east-1/)
+        assert.match(await says(page), /^Let laptop-claude converse on global\.amazon\.ergo-1\.0 in us-east-1/)
         await fitsWidth("Bedrock narrow exact at 390px")
         await checkTargets("Bedrock narrow exact at 390px")
         await runAxe("Bedrock narrow exact light")
@@ -1868,7 +2242,7 @@ describe("phone layout", () => {
 
         // Verify entity-colored target chips on Now -> Waiting rows fit cleanly at 390px without overflow.
         const waitingRoute = /\/api\/waiting$/
-        await page.route(waitingRoute, async (route) => {
+        await setRoute(page, waitingRoute, async (route) => {
           const response = await route.fetch()
           const body = Schema.decodeUnknownSync(
             Schema.Struct({
@@ -1907,7 +2281,7 @@ describe("phone layout", () => {
           assert.isAtMost(chipRowHeight, 44, `compact chips must stay within 2 lines (got ${chipRowHeight}px)`)
           await saveShot("05-now-waiting-chips-light-390x844.png")
         } finally {
-          await page.unroute(waitingRoute)
+          await clearRoute(page, waitingRoute)
         }
 
         // GCP vertex.invoke composable scopes (#69 Part 2b) at 390x844
@@ -1958,14 +2332,16 @@ describe("phone layout", () => {
         await saveShot("10-cloudflare-ai-exact-light-390x844.png")
 
         await pickWord(page, "Which models", /^@cf\/meta\/\*/)
-        assert.include(await says(page), "send any AI or browser request to @cf/meta/*")
+        assert.include(await says(page), "run AI on @cf/meta/*")
+        assert.include((await page.locator(".ask-scope-detail").textContent()) ?? "", "any AI or browser request")
         await fitsWidth("Cloudflare ai.invoke modelFamily at 390px")
         await checkTargets("Cloudflare ai.invoke modelFamily at 390px")
         await runAxe("Cloudflare ai.invoke modelFamily light")
         await saveShot("11-cloudflare-ai-family-light-390x844.png")
 
         await pickWord(page, "Which models", /^any model/)
-        assert.include(await says(page), "send any AI or browser request to any model")
+        assert.include(await says(page), "run AI on any model")
+        assert.include((await page.locator(".ask-scope-detail").textContent()) ?? "", "any AI or browser request")
         await fitsWidth("Cloudflare ai.invoke anyModel at 390px")
         await checkTargets("Cloudflare ai.invoke anyModel at 390px")
         await runAxe("Cloudflare ai.invoke anyModel light")
@@ -2021,14 +2397,14 @@ describe("phone layout", () => {
         await runAxe("Direct LLM tool_invoke finding light")
         await saveShot("18-llm-tool-invoke-light-390x844.png")
       } finally {
-        await page.unroute(modelRoute)
-        await page.unroute(guardrailRoute)
-        await page.unroute(s3Route)
-        await page.unroute(vertexRoute)
-        await page.unroute(cfAiRoute)
-        await page.unroute(cfBrowserRoute)
-        await page.unroute(llmInvokeRoute)
-        await page.unroute(llmToolRoute)
+        await clearRoute(page, modelRoute)
+        await clearRoute(page, guardrailRoute)
+        await clearRoute(page, s3Route)
+        await clearRoute(page, vertexRoute)
+        await clearRoute(page, cfAiRoute)
+        await clearRoute(page, cfBrowserRoute)
+        await clearRoute(page, llmInvokeRoute)
+        await clearRoute(page, llmToolRoute)
       }
     }
 
@@ -2125,8 +2501,8 @@ describe("phone layout", () => {
       }
       const pgApprovalRoute = "**/api/approval?id=apr_pg_demo"
       const pgExecRoute = "**/api/history/executions*"
-      await page.route(pgApprovalRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pgDetail) }))
-      await page.route(pgExecRoute, (route) =>
+      await setRoute(page, pgApprovalRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pgDetail) }))
+      await setRoute(page, pgExecRoute, (route) =>
         route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -2190,8 +2566,8 @@ describe("phone layout", () => {
         await page.emulateMedia({ colorScheme: "light" })
         await page.setViewportSize(phone)
       } finally {
-        await page.unroute(pgApprovalRoute)
-        await page.unroute(pgExecRoute)
+        await clearRoute(page, pgApprovalRoute)
+        await clearRoute(page, pgExecRoute)
       }
     }
 

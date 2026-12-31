@@ -1,11 +1,11 @@
 /**
- * The docs site demo's build of the gate app (`site/demo/`): the real routes,
+ * The website demo's build of the gate app: the real routes,
  * client-only in TanStack Start's SPA mode under `/docs/demo/app/`, with the
  * demo's client entry, which installs the shim before the app starts.
  * Production builds with `../vite.config.ts` and never imports `demo/`.
  *
  * The header shows the release the demo is built from, `SCRO_DEMO_VERSION`
- * (site/scripts/build-demo.ts), which this build writes where `git archive`
+ * (set by the website demo build), which this build writes where `git archive`
  * writes a deployment's (src/lib/version.ts). A build from a checkout would
  * show `dev`.
  */

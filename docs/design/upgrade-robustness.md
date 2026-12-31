@@ -85,7 +85,7 @@ the request it approves, and the agents' hold on their place.
 | R9 | `scro wait` ends at the first failed call, and a failed connection's hint blames the setup. | `waitForApproval` in `gate/apps/cli/src/operations.ts`; `proxyHint` in `gate/apps/cli/src/client.ts` |
 | R10 | While the vault is locked the proxy process refuses every request on a terminated connection before it asks the gate, the agent host's calls included, so a request opens no approval and `scro wait` cannot read one. | `serveRequest` and `verifiedToken` in `proxy/internal/proxy/terminated.go` and `proxy.go` (D48) |
 | R11 | The skill's `vault locked` row says "Otherwise stop GitHub work", and nothing tells an agent the vault opened again. | `gate/skills/scro/SKILL.md`, "Act on every proxy message"; C55 |
-| R12 | Two risks this upgrade did not hit. An approved request's 15 min to retry run through the outage (B had 4.5 min left). The gate's batched approval notices live in memory, so a gate restart drops a notice still waiting for its agent's 60 s window. | `approvedTtlMs` in `approval.ts` (D27); `ApprovalNotices` in `gate/apps/web/src/server/notify/approval-notices.ts` |
+| R12 | Two risks this upgrade did not hit. An approved request's 15 min to retry run through the outage (B had 4.5 min left). The gate's batched approval notices live in memory, so a gate restart drops a notice still waiting to go out, up to 60 s. | `approvedTtlMs` in `approval.ts` (D27); `ApprovalNotices` in `gate/apps/web/src/server/notify/approval-notices.ts` |
 
 ### 1.4 What I could not check
 
@@ -112,9 +112,9 @@ result to its task output, read at 22:39.
 | The proxy's build inputs: Go code, `go.mod`, the vault page | proxy, which locks the vault | Yes: a new binary needs a new process. The vault page is embedded in the binary. | `proxy/Dockerfile`; `//go:embed assets` in `proxy/internal/admin/page.go` |
 | Only docs or tests under `proxy/` | `upgrade` says the proxy restarts. `--apply` rebuilds the image, and when the compose that built the running image builds it, it comes out with the same id, so compose keeps the container | No. The message is wrong: it diffs the whole folder. A rebuild after a docs-only change kept the image id (real Docker, 2026-12-02). | `diff -rq "$SCRO/proxy" …` in `cmd_upgrade`; `build_changed` in `scro-host`; C124, C441 |
 | Nothing in an image's build inputs, such as a second `install` | nothing: the kit builds only an image whose build inputs changed since it built it | No. compose writes its own version into every image it builds, so a rebuild by another compose gets a new image id, and compose recreates the container. `install` upgrades compose. | `build_changed` in `scro-host`; C441 |
-| The fetch lists in `gate/deploy/proxy-gate.env.example`, generated from gate code | proxy, through its compose config hash | No: the lists can be reloaded (§3.3). This upgrade changed them (C182's `/repos/*/*`). | `env_file:` in `compose.yml`; `parseGates` in `proxy/internal/config/config.go` |
+| The fetch lists in `gate/deploy/proxy-gate.env.example`, generated from gate code | proxy, through its compose config hash | No: the lists can be reloaded (§3.3), except from one release's deploy bundle to another's, whose proxy image differs. This upgrade changed them (C182's `/repos/*/*`). | `env_file:` in `compose.yml`; `parseGates` in `proxy/internal/config/config.go` |
 | Other proxy compose settings | proxy | Yes: the proxy reads its environment at start. | `proxy_settings_changed` in `scro-host` |
-| Anything in `gate/` | gate, on every upgrade, since `version.ts` changes with every commit | Yes, and it is cheap. | `gate/apps/web/src/lib/version.ts` (`export-subst`); `gate/docs/deploy/vm.md`, "Operate" |
+| Anything in `gate/` | gate, on every upgrade, since `version.ts` changes with every commit, and a release's image with its tag | Yes, and it is cheap. | `gate/apps/web/src/lib/version.ts` (`export-subst`); `gate/docs/deploy/vm.md`, "Operate" |
 | Caddy's Caddyfile, image or compose settings | Caddy, so both person-facing hosts drop briefly | Yes: Caddy reads its Caddyfile only at start. | `start_caddy` in `scro-host`; C441 |
 | `rotate`, `reset`, a reboot, a crash, a Docker minor or major upgrade | all | Yes. | `scro-host`; `gate/docs/deploy/tailnet.md`, "Operate" |
 
@@ -192,16 +192,19 @@ restart still needs the restart check.
 `scro-host upgrade` and `upgrade --apply` change as follows. Each step is
 the host kit's.
 
-1. **Stage builds and plans.** `upgrade` builds the new tree's images as
-   `scro-proxy:staged` and `scro-gate:staged`: each `image:` in `compose.yml`
-   takes the tag `${SCRO_IMAGE_TAG:-local}`, so the running config hash stays
-   the same. It then compares each staged image id and each service's
+1. **Stage images and plan.** `upgrade` pulls the images a deploy bundle's
+   `compose.yml` pins by digest (C-deploy-bundle). It builds a source tree's as
+   `scro-proxy:staged` and `scro-gate:staged`: each `image:` in
+   `compose.build.yml` takes the tag `${SCRO_IMAGE_TAG:-local}`, so the running
+   config hash stays the same. It then compares each target image (the `:staged`
+   image id for a built service, or the pinned image reference for a deploy
+   bundle's service) and each service's
    config hash with its running container and prints one line per process:
    restarts and why, reloads its fetch lists, or unchanged. A proxy restart
    says "the vault locks; you unlock it with one tap". It also prints the
    pending approvals and the held calls, from the gate status read (§3.4).
-2. **Apply swaps.** `--apply` tags `:local` as `:previous` and `:staged` as
-   `:local`, then swaps the trees, as today.
+2. **Apply swaps.** For a source tree, `--apply` tags `:local` as `:previous`
+   and `:staged` as `:local`. Then it swaps the trees, as today.
 3. **Agent update notice, then gate and proxy.** Before it replaces either
    process, the kit starts a refusal-only listener and checks that the
    installed agent address serves the notice. Requests already held by the
@@ -271,9 +274,11 @@ which §3.5 turns into a wait.
   keeps the routine tap from teaching the person to unlock every lock.
 - **Build id and start time.** The Dockerfile hashes the build inputs (Go
   files but tests, `go.mod`, the vault page) into
-  `-X main.build=…`. The id changes exactly when the binary does, so it never
-  forces a restart, unlike a per-commit version. Authenticated status and
-  vault state reads report `build` and `started_at`.
+  `-X main.build=…`. The id changes only when those build inputs change, so
+  two releases with unchanged inputs share it, although each release image also
+  bakes its tag into `-X main.version=…` (C-deploy-bundle). Source-tree builds
+  still avoid forcing a restart when those inputs are unchanged. Authenticated
+  status and vault state reads report `build` and `started_at`.
 - **Health.** A `scro-proxy health` subcommand reads `/v1/status` on its own
   vault listener, for a compose `healthcheck`: the image is distroless, with
   no curl.
@@ -344,7 +349,9 @@ which §3.5 turns into a wait.
   from v0.3.1, up since …" and "gate: v0.3.2".
 - **`scro-host upgrade --rollback`** swaps `/opt/scro.old` back in with this
   tree's `deploy/.env` and `deploy/compose.local.yml`, tags `:previous` as
-  `:local`, and restarts in the order of §3.2, with no build. It refuses when
+  `:local` when both trees build their images, and restarts in the order of
+  §3.2, with no build. A bundle lists its migrations and state version in
+  `deploy/release.json`. It refuses when
   the newer tree adds a gate migration
   (`gate/apps/web/src/server/db/migrations/`) or a proxy state version
   (`stateVersion` in `proxy/internal/store/store.go`), and says to fix
@@ -409,8 +416,7 @@ Each step is its own commit and runs the checks of the folders it changes.
 Each step updates the docs and CE it touches: `GLOSSARY.md` (§6),
 `DECISIONS.md`, `proxy/docs/seam.md`, `proxy/docs/ARCHITECTURE.md`
 ("Refusals"), `gate/docs/ARCHITECTURE.md`, `gate/docs/deploy/vm.md` and
-`tailnet.md` ("Operate"), the agent skill `gate/skills/scro/SKILL.md`, and
-`site/pages.ts` if a published page moves.
+`tailnet.md` ("Operate"), and the agent skill `gate/skills/scro/SKILL.md`.
 
 ## 6. Glossary terms
 
@@ -422,7 +428,7 @@ Added to `GLOSSARY.md` (C442, C484):
 | request record read | `GET /v1/request-records/{request_id}` on the fetch listener, with the seam secret: whether the proxy process holds that request record. |
 | planned restart | A proxy process restart the host kit announced with `planned-restart.json`; its lock reads `locked_by: upgrade`. A label, not a control. |
 | restart plan | What `scro-host upgrade` prints per process before `--apply`: restarts and why, reloads its fetch lists, or unchanged. |
-| build id | The hash of a proxy process's build inputs, in its binary; it changes exactly when the binary does. |
+| build id | The hash of a proxy process's build inputs, in its binary; it changes when those inputs do, although each release binary also carries its tag (C-deploy-bundle). |
 | gate status read | The gate process's `GET /v1/status`, with the seam secret: its version, pending approvals and held calls. |
 
 ## 7. Decisions for the owner
@@ -452,8 +458,9 @@ Each a yes or no, with the recommendation.
    ids and the waiting CLI make it unnecessary. The owner said yes on
    2026-12-06 (C484).
 6. **Q6.** `upgrade` builds the images while staging, so its restart plan is
-   exact, at the price of the build running beside the agents (`vm.md` gives
-   about two minutes for a whole install on a 2 vCPU VM, builds included)?
+   exact, at the price of the build running beside the agents (about two
+   minutes for a whole install on a 2 vCPU VM, builds included)? A deploy
+   bundle's images are pulled instead (C-deploy-bundle).
    **Yes.** The owner said yes on 2026-12-06 (C484).
 7. **Q7.** The proxy reads its fetch lists from a file and reloads it on
    SIGHUP, so a gate change that adds a lookup never restarts the proxy?

@@ -8,13 +8,16 @@ import { Effect, Result } from "effect"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { quoteSuppliedText } from "../intent-schema"
-import { type FlyGrant, flyGrantContains, flyGrantCovers, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
+import { type FlyGrant, flyGrantContains, flyGrantCovers, flyGrantIssue, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
 import { buildFlyIntent, flyRetryRequest, gatherFlyIntent } from "./intent"
 import { classifyFlyWithLookups, type FlyCallAction, FlyLookupFailed, type FlyLookupAnswer, FlyResolver, makeFlyAppCache } from "./lookup"
 import { evaluateFly, flyDefaultPolicy, type FlyPolicy, type FlyRule } from "./policy"
-import { flyApprovalContext, flyPreselectedWidth, flyPresenter } from "./present"
-import { app, call, gql, M, machine, realRequests, type Sent } from "./requests.fixture"
+import { flyApprovalContext, flyGrantOffer, flyNoGrantReason, flyOperationWords, flyPreselectedWidth, flyPresenter } from "./present"
+import { flyTargetNames } from "./reach-words"
+import { flyRecheckDifference, flySignedAction } from "./recheck"
+import { app, call, F, gql, M, machine, R, realRequests, type Sent } from "./requests.fixture"
 import { flyStopAskingDrafts } from "./stop-asking"
+import { namedTarget } from "../sentence"
 
 const credential = "fly"
 const stamp = "f1".repeat(16)
@@ -73,6 +76,10 @@ const one = (actions: ReadonlyArray<FlyCallAction>): FlyCallAction => {
 const onMachine = (id: string): Sent => ({ method: "POST", url: `${M}/apps/${app}/machines/${id}`, body: { config: { image: `registry.fly.io/${app}:deployment-01` } } })
 const stopMachine = (id: string): Sent => ({ method: "POST", url: `${M}/apps/${app}/machines/${id}/stop`, body: {} })
 const deleteVolume: Sent = { method: "DELETE", url: `${M}/apps/${app}/volumes/${volume}` }
+
+const appDeletes: ReadonlyArray<Sent> = [realRequests["app.delete"], gql("mutation($a: ID!) { deleteApp(appId: $a) { organization { id } } }", { a: app })]
+
+const withVolumes = (volumes: FlyLookupAnswer) => fakeFly({ [`${M}/apps/${app}`]: appAnswer(app), [`${M}/apps/${app}/volumes`]: volumes })
 
 const modeOf = (policy: FlyPolicy, action: FlyCallAction) => evaluateFly(policy, { agentId: "laptop", actions: [action] }).mode
 
@@ -143,6 +150,73 @@ describe("the lookups", () => {
       assert.strictEqual(modeOf(flyDefaultPolicy, unread), "deny")
     }),
   )
+
+  it.effect("ask for an app delete when the app holds no volume, read afresh each time, with an exact grant only", () =>
+    Effect.gen(function* () {
+      for (const sent of appDeletes) {
+        for (const none of [[], [{ id: volume, state: "destroyed" }]]) {
+          const fake = withVolumes(json(none))
+          const action = one(yield* actionsOf(sent, fake))
+          assert.deepInclude(action, { action: "app.delete", org, app, unresolved: [], unknown: [] })
+          assert.isUndefined(action.lookupFailed)
+          assert.strictEqual(modeOf(flyDefaultPolicy, action), "ask")
+          assert.deepStrictEqual(flyGrantWidthsFor(action), ["exact"])
+          yield* actionsOf(sent, fake)
+          assert.strictEqual(fake.seen.filter((url) => url.endsWith("/volumes")).length, 2)
+        }
+      }
+    }),
+  )
+
+  it.effect("make an app delete store.destroy when the app holds a volume, one still in pending_destroy included", () =>
+    Effect.gen(function* () {
+      const allowDeletes = withRules({ action: "app.delete", mode: "allow" })
+      for (const sent of appDeletes) {
+        for (const state of ["created", "pending_destroy", "a_state_scro_does_not_know"]) {
+          const action = one(yield* actionsOf(sent, withVolumes(json([{ id: "vol_gone", state: "destroyed" }, { id: volume, state }]))))
+          assert.strictEqual(action.action, "store.destroy", state)
+          assert.isUndefined(action.lookupFailed)
+          assert.isTrue(action.holdsVolume)
+          assert.strictEqual(modeOf(allowDeletes, action), "deny")
+        }
+      }
+    }),
+  )
+
+  it.effect("make an app delete store.destroy when a lookup fails or its answer cannot be read", () =>
+    Effect.gen(function* () {
+      const volumesUrl = `${M}/apps/${app}/volumes`
+      const allowDeletes = withRules({ action: "app.delete", mode: "allow" })
+      const fakes = [
+        () => fakeFly({}),
+        () => fakeFly(),
+        () => fakeFly({ [volumesUrl]: json([]) }),
+        () => withVolumes(json([], 500)),
+        () => withVolumes(json({ volumes: [] })),
+        () => withVolumes(json([{ id: volume }])),
+        () => withVolumes(json([null])),
+        () => withVolumes(json([], 200, "e2".repeat(16))),
+      ]
+      for (const sent of appDeletes) {
+        for (const [i, fake] of fakes.entries()) {
+          const action = one(yield* actionsOf(sent, fake()))
+          assert.strictEqual(action.action, "store.destroy", String(i))
+          assert.isDefined(action.lookupFailed, String(i))
+          assert.strictEqual(modeOf(allowDeletes, action), "deny", String(i))
+        }
+      }
+    }),
+  )
+
+  it.effect("fail the re-check of an approved app delete once the app holds a volume", () =>
+    Effect.gen(function* () {
+      const [sent] = appDeletes
+      if (sent === undefined) return assert.fail("no app delete")
+      const signed = (yield* actionsOf(sent, withVolumes(json([])))).map(flySignedAction)
+      assert.isUndefined(flyRecheckDifference(signed, yield* actionsOf(sent, withVolumes(json([])))))
+      assert.isDefined(flyRecheckDifference(signed, yield* actionsOf(sent, withVolumes(json([{ id: volume, state: "created" }])))))
+    }),
+  )
 })
 
 describe("the policy", () => {
@@ -207,13 +281,152 @@ describe("the grants", () => {
     }),
   )
 
-  it.effect("preselect wholeApp for a deploy's Machine change and anyOperation for an exec", () =>
+  it.effect("preselect wholeApp only for deploy-sequence machine.write operations and anyOperation for exec", () =>
     Effect.gen(function* () {
       assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf(onMachine(machine)))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${M}/apps/${app}/machines`, body: { config: { image: "img:1" } } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${F}/api/v1/builds`, body: { app_name: app } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${F}/api/v1/releases`, body: { app_name: app, image: "img:1" } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "PUT", url: `${R}/v2/${app}/manifests/deployment-01`, body: {} }))), "wholeApp")
       assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf(realRequests["machine.exec"]))), "anyOperation")
       assert.isUndefined(flyPreselectedWidth(one(yield* actionsOf(realRequests["machine.write"], fakeFly({})))))
+      for (const nonDeploy of [
+        { method: "DELETE", url: `${M}/apps/${app}/machines/${machine}` },
+        stopMachine(machine),
+        { method: "POST", url: `${M}/apps/${app}/machines/${machine}/cordon`, body: {} },
+        { method: "POST", url: `${M}/apps/${app}/machines/${machine}/signal`, body: { signal: 15 } },
+        { method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` },
+        { method: "DELETE", url: `${R}/v2/${app}/blobs/sha256:abc` },
+        gql(`mutation { saveDeploymentSource(input: { appId: "${app}", provider: "github", repositoryId: "repo-1" }) { app { id } } }`),
+      ] satisfies ReadonlyArray<Sent>) {
+        assert.isUndefined(flyPreselectedWidth(one(yield* actionsOf(nonDeploy))), nonDeploy.url)
+      }
+      const manifestDelete = one(yield* actionsOf({ method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` }))
+      assert.strictEqual(manifestDelete.operationId, "scro:registry-manifest-delete")
     }),
   )
+
+  it.effect("resolves org_slug personal via /v1/tokens/current when unambiguous, and explains the alias when unresolved", () =>
+    Effect.gen(function* () {
+      const tokenUrl = `${M}/tokens/current`
+      const resolvedFake = fakeFly({ [tokenUrl]: json({ tokens: [{ org_slug: "acme-personal", token_id: "t1" }] }) })
+      const resolved = one(yield* actionsOf(realRequests["app.write"], resolvedFake))
+      assert.strictEqual(resolved.org, "acme-personal")
+      assert.isUndefined(resolved.orgAlias)
+      assert.deepStrictEqual(resolved.unknown, [])
+      assert.isUndefined(resolved.lookupFailed)
+      // Apps_create drops vacuous wholeApp width even when org and app are known.
+      assert.deepStrictEqual(flyGrantWidthsFor(resolved), ["exact"])
+      const resolvedCall = authorize(realRequests["app.write"])
+      const resolvedDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [resolved] })
+      const resolvedIntent = buildFlyIntent({
+        call: resolvedCall,
+        url: resolvedCall.url,
+        decision: resolvedDecision,
+        gathered: yield* gatherFlyIntent(resolvedCall, resolvedDecision),
+        credential: { id: credential },
+        bodyHmac: "0".repeat(64),
+      })
+      assert.deepStrictEqual(
+        flyGrantOffer(flyDefaultPolicy, resolvedIntent)?.choices.map((c) => c.width),
+        ["exact"],
+      )
+      assert.deepStrictEqual(
+        flyStopAskingDrafts(flyDefaultPolicy, resolvedIntent).map((d) => [d.reach, d.rule.org]),
+        [
+          ["app", "acme-personal"],
+          ["org", "acme-personal"],
+        ],
+      )
+
+      // Unresolved personal alias (missing lookup, multi-org token, mixed/malformed entries, or literal "personal" answer) stays askable with a clear noGrantReason.
+      for (const answers of [
+        {},
+        { [tokenUrl]: json({ tokens: [] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "org-a" }, { org_slug: "org-b" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "personal" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { user: "u1" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "personal" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "bad/slug" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, null] }) },
+      ]) {
+        const unresolved = one(yield* actionsOf(realRequests["app.write"], fakeFly(answers)))
+        assert.isUndefined(unresolved.org)
+        assert.strictEqual(unresolved.orgAlias, "personal")
+        assert.deepStrictEqual(unresolved.unknown, ["org"])
+        assert.isUndefined(unresolved.lookupFailed)
+        assert.include(flyGrantIssue(unresolved) ?? "", '"personal" org alias')
+        assert.notInclude(flyGrantIssue(unresolved) ?? "", "names a target scro cannot read")
+        const unresolvedCall = authorize(realRequests["app.write"])
+        const unresolvedDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [unresolved] })
+        const unresolvedIntent = buildFlyIntent({
+          call: unresolvedCall,
+          url: unresolvedCall.url,
+          decision: unresolvedDecision,
+          gathered: yield* gatherFlyIntent(unresolvedCall, unresolvedDecision),
+          credential: { id: credential },
+          bodyHmac: "0".repeat(64),
+        })
+        assert.isNull(flyGrantOffer(flyDefaultPolicy, unresolvedIntent))
+        assert.deepStrictEqual(flyStopAskingDrafts(flyDefaultPolicy, unresolvedIntent), [])
+        assert.include(flyNoGrantReason(flyDefaultPolicy, unresolvedIntent) ?? "", '"personal" org alias')
+      }
+
+      // A cached personal-org lookup must never satisfy lookUpApp for an app named "personal-org:" or "personal-org".
+      const sharedFake = fakeFly({ [tokenUrl]: json({ tokens: [{ org_slug: "acme-personal" }] }) })
+      assert.strictEqual(one(yield* actionsOf(realRequests["app.write"], sharedFake)).org, "acme-personal")
+      const colonApp = one(yield* actionsOf({ method: "POST", url: `${M}/apps/personal-org:/machines/${machine}`, body: {} }, sharedFake))
+      assert.isUndefined(colonApp.org)
+      assert.include(colonApp.lookupFailed ?? "", "a name scro cannot send as it is")
+      const plainApp = one(yield* actionsOf({ method: "POST", url: `${M}/apps/personal-org/machines/${machine}`, body: {} }, sharedFake))
+      assert.isUndefined(plainApp.org)
+      assert.include(plainApp.lookupFailed ?? "", "scro could not read the app's org")
+    }),
+  )
+
+  it.effect("drops vacuous wholeApp width on graphql:createApp and omits (none) from Managed Postgres Vault widthLabel", () =>
+    Effect.gen(function* () {
+      const createGql = gql(`mutation { createApp(input: { organizationId: "org-1", name: "${app}" }) { app { id } } }`)
+      const createAction: FlyCallAction = {
+        ...one(yield* actionsOf(createGql)),
+        org: "acme",
+        unknown: [],
+      }
+      assert.deepStrictEqual(flyGrantWidthsFor(createAction), ["exact"])
+
+      const pgSent: Sent = { method: "POST", url: `${M}/postgres/pg_1/databases/app/query`, body: { sql: "SELECT 1" } }
+      const pgAction = one(yield* actionsOf(pgSent, fakeFly({})))
+      const pgCall = authorize(pgSent)
+      const pgDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [pgAction] })
+      const pgIntent = buildFlyIntent({
+        call: pgCall,
+        url: pgCall.url,
+        decision: pgDecision,
+        gathered: { facts: [], agentText: [], unreviewable: [] },
+        credential: { id: credential },
+        bodyHmac: "0".repeat(64),
+      })
+      const offer = flyGrantOffer(flyDefaultPolicy, pgIntent)
+      const anyOp = offer?.choices.find((c) => c.width === "anyOperation")
+      assert.isDefined(anyOp)
+      assert.strictEqual(anyOp?.label, "Run any SQL (reads and writes) on the Postgres cluster pg_1")
+      assert.notInclude(anyOp?.label ?? "", "(none)")
+      assert.notInclude(anyOp?.label ?? "", "(unknown)")
+    }),
+  )
+
+  it("humanizes scro:release-* and graphql:createAddOn operation words and names certificate, release, and image targets", () => {
+    assert.strictEqual(flyOperationWords("scro:release-create"), "Create release")
+    assert.strictEqual(flyOperationWords("scro:release-update"), "Update release")
+    assert.strictEqual(flyOperationWords("scro:build-create"), "Create build")
+    assert.strictEqual(flyOperationWords("scro:registry-manifest-delete"), "Delete image manifest")
+    assert.strictEqual(flyOperationWords("graphql:createAddOn"), "Create add-on")
+    assert.strictEqual(flyOperationWords("graphql:updateAddOn"), "Update add-on")
+    assert.strictEqual(namedTarget(flyTargetNames, "certificate/app.example.com"), "the certificate app.example.com")
+    assert.strictEqual(namedTarget(flyTargetNames, "release/rel_1"), "the release rel_1")
+    assert.strictEqual(namedTarget(flyTargetNames, "image/deployment-01"), "the image deployment-01")
+  })
 })
 
 describe("the approval", () => {
@@ -259,7 +472,7 @@ describe("the approval", () => {
       assert.strictEqual(shown?.value, quoteSuppliedText(exactKey))
       assert.match(keys?.value ?? "", /…$/u)
       assert.match(image?.value ?? "", /⟨U\+202E⟩.*…$/u)
-      assert.strictEqual(short?.value, `the Machines run ${quoteSuppliedText(shortImage)}`)
+      assert.strictEqual(short?.value, `The Machines run ${quoteSuppliedText(shortImage)}`)
       const unshown = intent.facts.find((fact) => fact.key === "request:unshown")?.value.split(", ") ?? []
       assert.include(unshown, "2. unsetSecrets.input.keys")
       assert.include(unshown, "3. createRelease.input.image")

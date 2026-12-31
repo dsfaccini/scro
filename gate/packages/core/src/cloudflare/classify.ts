@@ -10,7 +10,9 @@
  *   resource `{kind}/{name}` of §8.4 from the first collection in the path
  *   that names one (`resourceCollections`), an R2 bucket as
  *   `bucket/{jurisdiction}/{name}` with `cf-r2-jurisdiction`, `default` when
- *   absent; a DNS record's name and type from the body.
+ *   absent; a DNS record's name and type from the body. A create or attach
+ *   whose path names nothing takes the body's name: `access/{name}` of a new
+ *   Access app, `worker/{service}` of a custom domain (`namedInBody`).
  * - **Unresolved** names what a lookup fills before a rule can match:
  *   `zone` on every zone route; `record` on every DNS record write, whose
  *   name takes the zone's suffix and, by id, the record's state before;
@@ -40,8 +42,18 @@
  * - A DNS batch or scan review that names more than 50 records by id is
  *   `Unclassified`: send several smaller requests.
  */
-import { type DocumentNode, Kind, parse } from "graphql"
+import {
+  type DocumentNode,
+  type FragmentDefinitionNode,
+  Kind,
+  type OperationDefinitionNode,
+  OperationTypeNode,
+  parse,
+  type SelectionSetNode,
+  type ValueNode,
+} from "graphql"
 import { Result } from "effect"
+import { bodyPreviewLimitOf, formatBodyPreviewLimit } from "../authorize-request"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
@@ -64,6 +76,8 @@ import {
   refuse,
   stringMember,
 } from "./read"
+import { classifyR2S3, isR2S3Url, type R2S3Upload } from "./r2-s3"
+import { isCloudflareWorker } from "./workers"
 
 export type { CloudflareCall } from "./read"
 
@@ -143,11 +157,16 @@ export interface CloudflareAction {
   readonly resource: string | undefined
   /** An R2 object's key. */
   readonly object?: string
+  /** The multipart upload id of an R2 upload request that names one (§7.8). */
+  readonly upload?: string
   /** A KV value's key. */
   readonly key?: string
   readonly keys?: CloudflareKeys
   readonly record?: CloudflareRecord
   readonly worker?: CloudflareWorkerCode
+  /** Claimed zone names and route hostnames from an account-level route body, cross-checked against the zone lookup. */
+  readonly routeZoneNames?: ReadonlyArray<string>
+  readonly routeHosts?: ReadonlyArray<string>
   /** What the request may name but no one can read: doubt (§8.4). */
   readonly unknown: ReadonlyArray<CloudflareTargetKind>
   /** What `lookups` fill. The evaluator denies an action with any left. */
@@ -199,6 +218,8 @@ export interface CloudflareClassification extends ClassifiedCall<CloudflareActio
   readonly findings: ReadonlyArray<CloudflareFinding>
   /** Every action's lookups, each once. */
   readonly lookups: ReadonlyArray<CloudflareLookup>
+  /** What a call on an R2 S3 host uploads. */
+  readonly upload?: R2S3Upload
 }
 
 // ---------------------------------------------------------------- tables
@@ -372,13 +393,21 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   [/\/workers\/dispatch\/namespaces\/\{dispatch_namespace\}\/scripts\/\{script_name\}/, (p) => `worker/${param(p, "dispatch_namespace")}/${param(p, "script_name")}`],
   [/\/(workers\/scripts|triggers|builds\/workers)\/\{script_name\}/, (p) => `worker/${param(p, "script_name")}`],
   [/\/workers\/services\/\{service_name\}/, (p) => `worker/${param(p, "service_name")}`],
+  [/\/workers\/routes\/\{route_id\}/, (p) => `route/${param(p, "route_id")}`],
+  [/\/workers\/domains\/records\/\{record_id\}/, (p) => `domain/${param(p, "record_id")}`],
+  [/\/workers\/domains\/\{domain_id\}/, (p) => `domain/${param(p, "domain_id")}`],
   [/\/(r2\/buckets|event_notifications\/r2|r2-catalog|basin-catalog)\/\{bucket_name\}/, (p, j) => `bucket/${j}/${param(p, "bucket_name")}`],
   [/\/storage\/kv\/namespaces\/\{namespace_id\}/, (p) => `kv/${param(p, "namespace_id")}`],
   [/\/d1\/database\/\{database_id\}/, (p) => `d1/${param(p, "database_id")}`],
   [/\/pages\/projects\/\{project_name\}/, (p) => `project/${param(p, "project_name")}`],
   [/\/queues\/\{queue_id\}/, (p) => `queue/${param(p, "queue_id")}`],
-  [/\/(cfd_tunnel|warp_connector|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
+  [/\/(cfd_tunnel|warp_connector|warp|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
   [/\/access\/apps\/\{app_id\}/, (p) => `app/${param(p, "app_id")}`],
+  [/\/access\/policies\/\{policy_id\}/, (p) => `access-policy/${param(p, "policy_id")}`],
+  [/\/access\/service_tokens\/\{service_token_id\}/, (p) => `service-token/${param(p, "service_token_id")}`],
+  [/\/access\/bookmarks\/\{bookmark_id\}/, (p) => `access-bookmark/${param(p, "bookmark_id")}`],
+  [/\/access\/tags\/\{tag_name\}/, (p) => `access-tag/${param(p, "tag_name")}`],
+  [/\/access\/custom_pages\/\{custom_page_id\}/, (p) => `access-page/${param(p, "custom_page_id")}`],
   [/\/secrets_store\/stores\/\{store_id\}/, (p) => `store/${param(p, "store_id")}`],
   [
     /\/ai\/run\/\{model_name\+\}/,
@@ -389,7 +418,121 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   ],
   [/\/containers\/applications\/\{application_id\}/, (p) => `container/${param(p, "application_id")}`],
   [/\/containers\/registries\/\{domain\}/, (p) => `registry/${param(p, "domain")}`],
+  [/\/rulesets\/phases\/\{ruleset_phase\}/, (p) => `ruleset-phase/${param(p, "ruleset_phase")}`],
+  [/\/rulesets\/\{ruleset_id\}\/rules\/\{rule_id\}/, (p) => `ruleset-rule/${param(p, "ruleset_id")}/${param(p, "rule_id")}`],
+  [/\/rulesets\/\{ruleset_id\}\/versions\/\{ruleset_version\}/, (p) => `ruleset-version/${param(p, "ruleset_id")}/${param(p, "ruleset_version")}`],
+  [/\/rulesets\/\{ruleset_id\}/, (p) => `ruleset/${param(p, "ruleset_id")}`],
+  [/\/snippets\/\{snippet_name\}/, (p) => `snippet/${param(p, "snippet_name")}`],
+  [/\/logpush\/jobs\/\{job_id\}/, (p) => `logpush/${param(p, "job_id")}`],
+  [/\/logpush\/transformers\/\{transformer_id\}/, (p) => `logpush-transformer/${param(p, "transformer_id")}`],
+  [/\/logpush\/datasets\/\{dataset_id\}/, (p) => `logpush-dataset/${param(p, "dataset_id")}`],
+  [
+    /\/custom_hostnames\/\{custom_hostname_id\}\/certificate_pack\/\{certificate_pack_id\}\/certificates\/\{certificate_id\}/,
+    (p) => `custom-hostname/${param(p, "custom_hostname_id")}/${param(p, "certificate_pack_id")}/${param(p, "certificate_id")}`,
+  ],
+  [/\/custom_hostnames\/\{custom_hostname_id\}/, (p) => `custom-hostname/${param(p, "custom_hostname_id")}`],
+  [/\/gateway\/rules\/\{rule_id\}/, (p) => `gateway-rule/${param(p, "rule_id")}`],
+  [/\/gateway\/lists\/\{list_id\}/, (p) => `gateway-list/${param(p, "list_id")}`],
+  [/\/gateway\/locations\/\{location_id\}/, (p) => `gateway-location/${param(p, "location_id")}`],
+  [/\/firewall\/(?:access_rules\/rules|rules)\/\{rule_id\}/, (p) => `firewall-rule/${param(p, "rule_id")}`],
+  [/\/firewall\/lockdowns\/\{lock_downs_id\}/, (p) => `firewall-rule/${param(p, "lock_downs_id")}`],
+  [/\/firewall\/ua_rules\/\{ua_rule_id\}/, (p) => `firewall-rule/${param(p, "ua_rule_id")}`],
+  [/\/firewall\/waf\/overrides\/\{overrides_id\}/, (p) => `waf-override/${param(p, "overrides_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}\/groups\/\{group_id\}/, (p) => `waf-group/${param(p, "package_id")}/${param(p, "group_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}\/rules\/\{rule_id\}/, (p) => `waf-rule/${param(p, "package_id")}/${param(p, "rule_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}/, (p) => `waf-package/${param(p, "package_id")}`],
+  [/\/rate_limits\/\{rate_limit_id\}/, (p) => `rate-limit/${param(p, "rate_limit_id")}`],
+  [/\/pagerules\/\{pagerule_id\}/, (p) => `pagerule/${param(p, "pagerule_id")}`],
+  [/\/load_balancers\/pools\/\{pool_id\}/, (p) => `lb-pool/${param(p, "pool_id")}`],
+  [/\/load_balancers\/monitors\/\{monitor_id\}/, (p) => `lb-monitor/${param(p, "monitor_id")}`],
+  [/\/load_balancers\/monitor_groups\/\{monitor_group_id\}/, (p) => `lb-monitor-group/${param(p, "monitor_group_id")}`],
+  [/\/load_balancers\/\{load_balancer_id\}/, (p) => `load-balancer/${param(p, "load_balancer_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}\/events\/\{event_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}/events/${param(p, "event_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}\/rules\/\{rule_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}/rules/${param(p, "rule_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}`],
+  [/\/rules\/lists\/\{list_id\}/, (p) => `list/${param(p, "list_id")}`],
+  [/\/spectrum\/apps\/\{app_id\}/, (p) => `spectrum-app/${param(p, "app_id")}`],
+  [/\/email\/routing\/rules\/\{rule_identifier\}/, (p) => `email-rule/${param(p, "rule_identifier")}`],
+  [/\/email\/routing\/addresses\/\{destination_address_identifier\}/, (p) => `email-address/${param(p, "destination_address_identifier")}`],
+  [/\/custom_pages\/assets\/\{asset_name\}/, (p) => `custom-page-asset/${param(p, "asset_name")}`],
+  [/\/custom_pages\/\{identifier\}/, (p) => `custom-page/${param(p, "identifier")}`],
+  [/\/custom_certificates\/\{custom_certificate_id\}/, (p) => `certificate/${param(p, "custom_certificate_id")}`],
+  [/\/client_certificates\/\{client_certificate_id\}/, (p) => `certificate/${param(p, "client_certificate_id")}`],
+  [/\/keyless_certificates\/\{keyless_certificate_id\}/, (p) => `certificate/${param(p, "keyless_certificate_id")}`],
+  [/\/mtls_certificates\/\{mtls_certificate_id\}/, (p) => `certificate/${param(p, "mtls_certificate_id")}`],
+  [/\/ssl\/(?:certificate_packs|verification)\/\{certificate_pack_id\}/, (p) => `certificate/${param(p, "certificate_pack_id")}`],
+  [/\/origin_tls_client_auth(?:\/hostnames\/certificates)?\/\{certificate_id\}/, (p) => `certificate/${param(p, "certificate_id")}`],
+  [/\/acm\/custom_trust_store\/\{custom_origin_trust_store_id\}/, (p) => `certificate/${param(p, "custom_origin_trust_store_id")}`],
+  [/^\/certificates\/\{certificate_id\}/, (p) => `certificate/${param(p, "certificate_id")}`],
+  [/\/tokens\/\{token_id\}/, (p) => `token/${param(p, "token_id")}`],
+  [/\/challenges\/widgets\/\{sitekey\}/, (p) => `widget/${param(p, "sitekey")}`],
+  [
+    /\/builds\/triggers\/\{trigger_uuid\}\/environment_variables\/\{environment_variable_key\}/,
+    (p) => `build-trigger/${param(p, "trigger_uuid")}/${param(p, "environment_variable_key")}`,
+  ],
+  [/\/builds\/triggers\/\{trigger_uuid\}/, (p) => `build-trigger/${param(p, "trigger_uuid")}`],
+  [
+    /\/workflows\/\{workflow_name\}\/instances\/\{instance_id\}\/events\/\{event_type\}/,
+    (p) => `workflow/${param(p, "workflow_name")}/${param(p, "instance_id")}/${param(p, "event_type")}`,
+  ],
+  [/\/workflows\/\{workflow_name\}\/instances\/\{instance_id\}/, (p) => `workflow/${param(p, "workflow_name")}/${param(p, "instance_id")}`],
+  [/\/workflows\/\{workflow_name\}/, (p) => `workflow/${param(p, "workflow_name")}`],
+  [/\/vectorize\/(?:v2\/)?indexes\/\{index_name\}/, (p) => `vectorize/${param(p, "index_name")}`],
 ]
+
+/**
+ * Fallback resource for any path template that carries path parameters beyond
+ * `{account_id}` and `{zone_id}` and matched no explicit `resourceCollections`
+ * entry: pins every extra path parameter in template order under a normalized
+ * kind derived from its preceding literal segments (never `"model"`, which is
+ * reserved for Workers AI models).
+ */
+const fallbackPathResource = (template: string, params: Params): string | undefined => {
+  const segments = template.slice(1).split("/")
+  const parts: Array<string> = []
+  let kind: string | undefined
+  const literals: Array<string> = []
+  let between: Array<string> = []
+  const kindFromLiterals = (): string =>
+    literals
+      .slice(-2)
+      .join("-")
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9-]+/g, "-")
+      .replaceAll(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+  const pushParam = (name: string): void => {
+    if (kind === undefined) {
+      kind = kindFromLiterals()
+    } else if (between.length > 0) {
+      parts.push(...between)
+    }
+    between = []
+    parts.push(param(params, name))
+  }
+  for (const seg of segments) {
+    const whole = /^\{([A-Za-z0-9_-]+)\+?\}$/.exec(seg)
+    if (whole !== null) {
+      const name = whole[1] ?? ""
+      if (name === "account_id" || name === "zone_id") continue
+      pushParam(name)
+      continue
+    }
+    if (seg.includes("{")) {
+      const mixed = [...seg.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].map((m) => m[1] ?? "")
+      for (const name of mixed) pushParam(name)
+      continue
+    }
+    if (kind === undefined) {
+      if (seg !== "accounts" && seg !== "zones") literals.push(seg)
+    } else {
+      between.push(seg)
+    }
+  }
+  if (parts.length === 0) return undefined
+  const safeKind = kind === undefined || kind === "" || kind === "model" ? "path" : kind
+  return `${safeKind}/${parts.join("/")}`
+}
 
 const workersV2 = /^\/accounts\/\{account_id\}\/workers\/workers\/\{worker_id\}(\/|$)/
 
@@ -426,7 +569,8 @@ const pathTargets = (match: CloudflareMatch, jurisdiction: string): PathTargets 
   if (first !== undefined && first.resource === undefined) {
     return { account, zoneId, resource: undefined, unknown: ["resource"], unresolved, lookups }
   }
-  return { account, zoneId, resource: first?.resource ?? "", unknown: [], unresolved, lookups }
+  const resource = first?.resource ?? fallbackPathResource(template, p) ?? ""
+  return { account, zoneId, resource, unknown: [], unresolved, lookups }
 }
 
 /** `cf-r2-jurisdiction`, read into the bucket target (§7.6); `default` when absent. */
@@ -444,6 +588,7 @@ interface Builder {
   readonly base: CloudflareActionName
   readonly match: CloudflareMatch
   readonly request: CloudflareRequest
+  readonly previewLimit: number
   readonly path: PathTargets
   readonly actions: Array<CloudflareAction>
   readonly findings: Array<CloudflareFinding>
@@ -461,6 +606,8 @@ interface Extra {
   readonly keys?: CloudflareKeys
   readonly record?: CloudflareRecord
   readonly worker?: CloudflareWorkerCode
+  readonly routeZoneNames?: ReadonlyArray<string>
+  readonly routeHosts?: ReadonlyArray<string>
   readonly unknown?: ReadonlyArray<CloudflareTargetKind>
   readonly unresolved?: ReadonlyArray<CloudflareTargetKind>
   readonly lookups?: ReadonlyArray<CloudflareLookup>
@@ -490,6 +637,8 @@ const add = (b: Builder, action: CloudflareActionName, extra: Extra = {}): void 
     ...(extra.keys === undefined ? {} : { keys: extra.keys }),
     ...(extra.record === undefined ? {} : { record: extra.record }),
     ...(extra.worker === undefined ? {} : { worker: extra.worker }),
+    ...(extra.routeZoneNames === undefined ? {} : { routeZoneNames: extra.routeZoneNames }),
+    ...(extra.routeHosts === undefined ? {} : { routeHosts: extra.routeHosts }),
     unknown: distinct([...b.path.unknown, ...(extra.unknown ?? [])]),
     unresolved: distinct([...b.path.unresolved, ...(extra.unresolved ?? [])]),
     lookups: distinct([...b.path.lookups, ...(extra.lookups ?? [])]),
@@ -509,7 +658,9 @@ const note = (b: Builder, finding: CloudflareFinding): void => {
  */
 const cutBody = (b: Builder, decides: boolean): boolean => {
   if (b.request.body._tag !== "Cut") return false
-  if (decides || cloudflareActions[b.base].defaultMode === "allow") refuse("body-truncated", "the body runs past the 64 KiB scro reads, and what decides the call may lie there")
+  if (decides || cloudflareActions[b.base].defaultMode === "allow") {
+    refuse("body-truncated", `the body runs past the ${formatBodyPreviewLimit(b.previewLimit)} scro reads, and what decides the call may lie there`)
+  }
   note(b, { kind: "body-not-read" })
   return true
 }
@@ -687,8 +838,9 @@ const zoneSettings = (b: Builder): void => {
   }
   if (cutBody(b, false)) return add(b, "security.write", { resource: undefined, unknown: ["resource"] })
   const body = json(b)
-  if (body === undefined) refuse("missing-member", "a bulk settings edit without a body")
-  const list = items(body, "a bulk settings edit")
+  if (body === undefined) return refuse("missing-member", "a bulk settings edit without a body")
+  onlyMembers(body, ["items"], "a bulk settings edit")
+  const list = items(member(body, "items"), "items")
   if (list.length === 0) refuse("missing-member", "a bulk settings edit names no setting")
   for (const item of list) {
     onlyMembers(item, settingItemMembers, "a setting item")
@@ -828,12 +980,30 @@ const tunnelSecret = (b: Builder, base: CloudflareActionName): void => {
   add(b, member(json(b), "tunnel_secret") === undefined ? base : "credential.mint")
 }
 
+/**
+ * The resource the body names where the path names none. An absent or empty
+ * name leaves the path's (none); a name `resource` refuses is unknown, so no
+ * grant covers it and a rule reads it as doubt.
+ */
+const namedInBody = (name: string | undefined, resource: (value: string) => string | undefined): Extra => {
+  if (name === undefined || name === "") return {}
+  const named = resource(name)
+  return named === undefined ? { resource: undefined, unknown: ["resource"] } : { resource: named }
+}
+
+const accountAccessApps = "/accounts/{account_id}/access/apps"
+
+/** An Access app's name as a resource names it: what a policy glob can hold (`../pattern.ts`), with no path separator. */
+const accessAppName = /^(?!\s)[^*/\\\p{C}\p{Zl}\p{Zp}]{1,255}(?<!\s)$/u
+
 const accessSaas = (b: Builder, base: CloudflareActionName): void => {
   if (!(b.op.requestMembers ?? []).includes("saas_app")) return add(b, base)
   cutBody(b, true)
   const body = json(b)
   const saas = stringMember(body, "type") === "saas" || (member(body, "saas_app") ?? null) !== null
-  add(b, saas ? "credential.mint" : base)
+  if (saas) return add(b, "credential.mint")
+  if (b.op.method !== "POST" || b.op.template !== accountAccessApps) return add(b, base)
+  add(b, base, namedInBody(stringMember(body, "name"), (name) => (accessAppName.test(name) ? `access/${name}` : undefined)))
 }
 
 const purge = (b: Builder, base: CloudflareActionName): void => {
@@ -847,10 +1017,271 @@ const purge = (b: Builder, base: CloudflareActionName): void => {
 
 const parseDocument = (query: string): DocumentNode => {
   try {
-    return parse(query)
+    return parse(query, { noLocation: true, maxTokens: 15_000 })
   } catch {
     return refuse("graphql", "the GraphQL document does not parse")
   }
+}
+
+/** Canonical lowercase 32-hex Cloudflare account/zone tag (matching `cloudflareAccountId` in `store-choice.ts`). */
+const graphqlTagPattern = /^[0-9a-f]{32}$/
+const maxGraphqlDepth = 64
+
+type GraphqlValue =
+  | string
+  | number
+  | boolean
+  | null
+  | ReadonlyArray<GraphqlValue>
+  | ReadonlyMap<string, GraphqlValue>
+
+type GraphqlLevel = "root" | "viewer" | "account" | "zone"
+
+/** Strictly non-zone account-level GraphQL fields allowed to omit `"zone"` from `unknown` (enabling timed grants). */
+const pureAccountAnalyticsFields: ReadonlySet<string> = new Set([
+  "accountTag",
+  "__typename",
+  "d1QueriesAdaptiveGroups",
+  "d1AnalyticsAdaptiveGroups",
+  "d1StorageAdaptiveGroups",
+])
+
+interface GraphqlTargets {
+  readonly account?: string
+  readonly zoneId?: string
+  /** True when any direct selection under `accounts` is outside `pureAccountAnalyticsFields`. */
+  readonly zoneUnknown?: true
+}
+
+const jsonToGraphqlValue = (value: JsonValue, depth = 0): GraphqlValue | undefined => {
+  if (depth > maxGraphqlDepth) return undefined
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value
+  if (Array.isArray(value)) {
+    const out: Array<GraphqlValue> = []
+    for (const item of value) {
+      const converted = jsonToGraphqlValue(item, depth + 1)
+      if (converted === undefined) return undefined
+      out.push(converted)
+    }
+    return out
+  }
+  const out = new Map<string, GraphqlValue>()
+  for (const [k, v] of Object.entries(value)) {
+    const converted = jsonToGraphqlValue(v, depth + 1)
+    if (converted === undefined) return undefined
+    out.set(k, converted)
+  }
+  return out
+}
+
+/** Resolves an AST value using `variables`. Returns `undefined` on unresolved variable, enum literal, duplicate object field, or excessive nesting. */
+const resolveGraphqlValue = (node: ValueNode, variables: ReadonlyMap<string, GraphqlValue>, depth = 0): GraphqlValue | undefined => {
+  if (depth > maxGraphqlDepth) return undefined
+  switch (node.kind) {
+    case Kind.VARIABLE:
+      return variables.get(node.name.value)
+    case Kind.STRING:
+      return node.value
+    case Kind.ENUM:
+      return undefined
+    case Kind.INT:
+    case Kind.FLOAT:
+      return Number(node.value)
+    case Kind.BOOLEAN:
+      return node.value
+    case Kind.NULL:
+      return null
+    case Kind.LIST: {
+      const out: Array<GraphqlValue> = []
+      for (const item of node.values) {
+        const resolved = resolveGraphqlValue(item, variables, depth + 1)
+        if (resolved === undefined) return undefined
+        out.push(resolved)
+      }
+      return out
+    }
+    case Kind.OBJECT: {
+      const out = new Map<string, GraphqlValue>()
+      for (const field of node.fields) {
+        if (out.has(field.name.value)) return undefined
+        const resolved = resolveGraphqlValue(field.value, variables, depth + 1)
+        if (resolved === undefined) return undefined
+        out.set(field.name.value, resolved)
+      }
+      return out
+    }
+  }
+}
+
+/** Reads the single statically known tag from a `filter` value for `accounts` or `zones`, or `undefined` if ambiguous/dynamic/unsupported. */
+const readGraphqlTagFilter = (filter: GraphqlValue | undefined, field: "accounts" | "zones"): string | undefined => {
+  if (!(filter instanceof Map)) return undefined
+  const exactKey = field === "accounts" ? "accountTag" : "zoneTag"
+  const inKey = field === "accounts" ? "accountTag_in" : "zoneTag_in"
+  const tags = new Set<string>()
+  for (const [k, v] of filter.entries()) {
+    if (k === exactKey) {
+      if (typeof v !== "string" || !graphqlTagPattern.test(v)) return undefined
+      tags.add(v)
+    } else if (k === inKey) {
+      if (!Array.isArray(v) || v.length === 0) return undefined
+      for (const item of v) {
+        if (typeof item !== "string" || !graphqlTagPattern.test(item)) return undefined
+        tags.add(item)
+      }
+    } else {
+      return undefined
+    }
+  }
+  if (tags.size !== 1) return undefined
+  const [only] = tags
+  return only
+}
+
+const operationVariablesOf = (
+  operation: OperationDefinitionNode,
+  provided: Readonly<Record<string, JsonValue>>,
+): ReadonlyMap<string, GraphqlValue> | undefined => {
+  const seen = new Set<string>()
+  const out = new Map<string, GraphqlValue>()
+  const empty = new Map<string, GraphqlValue>()
+  for (const def of operation.variableDefinitions ?? []) {
+    const name = def.variable.name.value
+    if (seen.has(name)) return undefined
+    seen.add(name)
+    if (Object.hasOwn(provided, name)) {
+      const v = provided[name]
+      if (v !== undefined) {
+        const converted = jsonToGraphqlValue(v)
+        if (converted !== undefined) out.set(name, converted)
+      }
+    } else if (def.defaultValue !== undefined) {
+      const resolved = resolveGraphqlValue(def.defaultValue, empty)
+      if (resolved !== undefined) out.set(name, resolved)
+    }
+  }
+  return out
+}
+
+/**
+ * Extracts a single statically resolvable canonical `accountTag` or `zoneTag`
+ * from the executed GraphQL query operation. Returns `undefined` (fail closed,
+ * leaving `account` and `zone` unknown) on any ambiguous operation, mixed
+ * anonymous and named operations, fragment cycle/unknown/duplicate, unknown
+ * root or viewer field, nested `zones`/`accounts` inside `accounts` or `zones`,
+ * missing/dynamic/negated/OR/AND filter, non-canonical tag, multiple distinct
+ * tags, or mixed `accounts` + `zones` scopes. For `accounts`, any direct field
+ * outside `pureAccountAnalyticsFields` sets `zoneUnknown: true` so
+ * `zone`-scoped `deny`/`ask` rules still match and timed grants stay disabled.
+ */
+const extractGraphqlTargets = (
+  doc: DocumentNode,
+  operationName: string | undefined,
+  provided: Readonly<Record<string, JsonValue>>,
+): GraphqlTargets | undefined => {
+  const operations: Array<OperationDefinitionNode> = []
+  const fragments = new Map<string, FragmentDefinitionNode>()
+  for (const def of doc.definitions) {
+    if (def.kind === Kind.OPERATION_DEFINITION) {
+      operations.push(def)
+    } else if (def.kind === Kind.FRAGMENT_DEFINITION) {
+      if (fragments.has(def.name.value)) return undefined
+      fragments.set(def.name.value, def)
+    } else {
+      return undefined
+    }
+  }
+  if (operations.length > 1 && operations.some((o) => o.name === undefined)) return undefined
+  const executed =
+    operationName === undefined
+      ? operations.length === 1
+        ? operations[0]
+        : undefined
+      : (() => {
+          if (operationName === "") return undefined
+          const matches = operations.filter((o) => o.name?.value === operationName)
+          return matches.length === 1 ? matches[0] : undefined
+        })()
+  if (executed === undefined) return undefined
+  const variables = operationVariablesOf(executed, provided)
+  if (variables === undefined) return undefined
+
+  const accountTags = new Set<string>()
+  const zoneTags = new Set<string>()
+  const visiting = new Set<string>()
+  const memo = new Set<string>()
+  let zoneUnknown = false
+
+  const walk = (selectionSet: SelectionSetNode, level: GraphqlLevel, depth = 0): boolean => {
+    if (depth > maxGraphqlDepth) return false
+    for (const sel of selectionSet.selections) {
+      if (sel.kind === Kind.INLINE_FRAGMENT) {
+        if (!walk(sel.selectionSet, level, depth + 1)) return false
+        continue
+      }
+      if (sel.kind === Kind.FRAGMENT_SPREAD) {
+        const name = sel.name.value
+        const key = `${level}:${name}`
+        if (visiting.has(key)) return false
+        if (memo.has(key)) continue
+        const frag = fragments.get(name)
+        if (frag === undefined) return false
+        visiting.add(key)
+        const ok = walk(frag.selectionSet, level, depth + 1)
+        visiting.delete(key)
+        if (!ok) return false
+        memo.add(key)
+        continue
+      }
+      const fieldName = sel.name.value
+      if (level === "account") {
+        if (fieldName === "zones" || fieldName === "accounts") return false
+        if (!pureAccountAnalyticsFields.has(fieldName)) zoneUnknown = true
+        continue
+      }
+      if (level === "zone") {
+        if (fieldName === "accounts" || fieldName === "zones") return false
+        continue
+      }
+      if (fieldName === "__typename") continue
+      if (level === "root" && fieldName === "viewer") {
+        if ((sel.arguments?.length ?? 0) > 0 || sel.selectionSet === undefined) return false
+        if (!walk(sel.selectionSet, "viewer", depth + 1)) return false
+        continue
+      }
+      if (fieldName === "accounts" || fieldName === "zones") {
+        if (sel.selectionSet === undefined) return false
+        const args = sel.arguments ?? []
+        if (args.length !== 1) return false
+        const [arg] = args
+        if (arg === undefined || arg.name.value !== "filter") return false
+        const filter = resolveGraphqlValue(arg.value, variables)
+        const tag = readGraphqlTagFilter(filter, fieldName)
+        if (tag === undefined) return false
+        if (fieldName === "accounts") {
+          accountTags.add(tag)
+          if (!walk(sel.selectionSet, "account", depth + 1)) return false
+        } else {
+          zoneTags.add(tag)
+          if (!walk(sel.selectionSet, "zone", depth + 1)) return false
+        }
+        continue
+      }
+      return false
+    }
+    return true
+  }
+
+  if (!walk(executed.selectionSet, "root")) return undefined
+  if (accountTags.size === 1 && zoneTags.size === 0) {
+    const [account] = accountTags
+    return account === undefined ? undefined : zoneUnknown ? { account, zoneUnknown: true } : { account }
+  }
+  if (zoneTags.size === 1 && accountTags.size === 0) {
+    const [zoneId] = zoneTags
+    return zoneId === undefined ? undefined : { zoneId }
+  }
+  return undefined
 }
 
 const graphql = (b: Builder, base: CloudflareActionName): void => {
@@ -859,11 +1290,32 @@ const graphql = (b: Builder, base: CloudflareActionName): void => {
   if (body === undefined) refuse("missing-member", "a GraphQL request without a body")
   else onlyMembers(body, graphqlMembers, "a GraphQL request")
   const query = stringMember(body, "query") ?? refuse("missing-member", "a GraphQL request without a query")
-  const operations = parseDocument(query).definitions.flatMap((d) => (d.kind === Kind.OPERATION_DEFINITION ? [d] : []))
+  const rawOperationName = member(body, "operationName")
+  const operationName =
+    rawOperationName === undefined || rawOperationName === null
+      ? undefined
+      : typeof rawOperationName === "string"
+        ? rawOperationName
+        : refuse("bad-value", "a GraphQL operationName must be a string")
+  const rawVariables = member(body, "variables")
+  const variables =
+    rawVariables === undefined || rawVariables === null
+      ? {}
+      : isJsonObject(rawVariables)
+        ? rawVariables
+        : refuse("bad-value", "a GraphQL variables member must be an object")
+  const doc = parseDocument(query)
+  const operations = doc.definitions.flatMap((d) => (d.kind === Kind.OPERATION_DEFINITION ? [d] : []))
   if (operations.length === 0) refuse("graphql", "the GraphQL document has no operation")
-  for (const o of operations) if (o.operation !== "query") refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
-  // The document names its zones and accounts in filters the gate does not read.
-  add(b, base, { unknown: ["account", "zone"] })
+  for (const o of operations) if (o.operation !== OperationTypeNode.QUERY) refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
+  const targets = extractGraphqlTargets(doc, operationName, variables)
+  if (targets?.account !== undefined) {
+    add(b, base, { account: targets.account, ...(targets.zoneUnknown === true ? { unknown: ["zone"] } : {}) })
+  } else if (targets?.zoneId !== undefined) {
+    add(b, base, { zoneId: targets.zoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: targets.zoneId }] })
+  } else {
+    add(b, base, { unknown: ["account", "zone"] })
+  }
 }
 
 // ---------------------------------------------------------------- targets from the body
@@ -883,7 +1335,7 @@ const zoneCreate = (b: Builder): void => {
 const bodyResource = (b: Builder, base: CloudflareActionName, name: string, resource: (value: string) => string): void => {
   if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
   const value = stringMember(json(b), name)
-  add(b, base, value === undefined ? { resource: undefined, unknown: ["resource"] } : { resource: resource(value) })
+  add(b, base, value === undefined || value === "" ? { resource: undefined, unknown: ["resource"] } : { resource: resource(value) })
 }
 
 const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
@@ -922,19 +1374,22 @@ const safeRouteHost = (raw: string, allowWildcard: boolean): string | undefined 
 
 const readRouteEntry = (item: JsonValue, kind: "domain" | "route"): AccountRouteEntry => {
   if (typeof item === "string") {
-    if (kind !== "route") return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+    if (kind !== "route") refuse("bad-value", "a domain entry is not a JSON object")
     const host = safeRouteHost(item, true)
-    return { zoneId: undefined, zoneName: undefined, host, valid: host !== undefined }
+    if (host === undefined) refuse("bad-value", "a route pattern is empty or invalid")
+    return { zoneId: undefined, zoneName: undefined, host, valid: true }
   }
-  if (!isJsonObject(item)) return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+  if (!isJsonObject(item)) refuse("bad-value", "a route entry is not a JSON object")
   const rawZoneId = stringMember(item, "zone_id")
   const rawZoneName = stringMember(item, "zone_name")
   const rawHost = kind === "route" ? stringMember(item, "pattern") : stringMember(item, "hostname")
   const zoneId = rawZoneId === undefined ? undefined : zoneIdPattern.test(rawZoneId) ? rawZoneId : undefined
   const zoneName = rawZoneName === undefined ? undefined : safeDnsName(rawZoneName)
   const host = rawHost === undefined ? undefined : safeRouteHost(rawHost, kind === "route")
-  const valid = (rawZoneId === undefined || zoneId !== undefined) && (rawZoneName === undefined || zoneName !== undefined) && (rawHost === undefined || host !== undefined)
-  return { zoneId, zoneName, host, valid }
+  if (rawZoneId !== undefined && zoneId === undefined) refuse("bad-value", "a route zone_id is empty or invalid")
+  if (rawZoneName !== undefined && zoneName === undefined) refuse("bad-value", "a route zone_name is empty or invalid")
+  if (rawHost !== undefined && host === undefined) refuse("bad-value", `a route ${kind === "route" ? "pattern" : "hostname"} is empty or invalid`)
+  return { zoneId, zoneName, host, valid: true }
 }
 
 const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<AccountRouteEntry> | undefined => {
@@ -951,33 +1406,63 @@ const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<Account
   return undefined
 }
 
-const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
+/** The Worker a custom domain attaches to: the body's `service`. */
+const attachedWorker = (body: JsonValue): Extra =>
+  namedInBody(stringMember(body, "service"), (service) => (isCloudflareWorker(`worker/${service}`) ? `worker/${service}` : undefined))
+
+export const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
 
 /**
  * Worker routes and custom domains on an account route may carry `zone_id`,
- * `zone_name`, `hostname` or `pattern` in the body. When every entry agrees on
- * one valid `zone_id`, look the zone up authoritatively on Cloudflare. An
- * unverified `zone_name` is kept only as request-supplied display text while
- * leaving `zone` in `unknown` so policy, re-checks and stop-asking fail closed.
+ * `zone_name`, `hostname` or `pattern` in the body. Empty or malformed route
+ * fields, conflicting `zone_id`s, conflicting `zone_name`s, and out-of-zone
+ * hosts fail closed with `bad-value` instead of downgrading to an unknown zone
+ * that could match a `zone: "(unknown)"` grant. When every entry agrees on one
+ * valid `zone_id`, look the zone up authoritatively on Cloudflare and verify
+ * any claimed `zone_name` or host against the lookup result. An unverified
+ * `zone_name` without `zone_id` is kept only as display text while leaving
+ * `zone` in `unknown` so policy, re-checks and stop-asking fail closed.
  */
 const accountRoute = (b: Builder, base: CloudflareActionName): void => {
   if (b.path.zoneId !== undefined) return add(b, base, {})
-  if (cutBody(b, false)) return add(b, base, { unknown: ["zone"] })
+  const attach = accountDomainUpdate.test(b.op.template)
+  if (cutBody(b, false)) return add(b, base, attach ? { resource: undefined, unknown: ["zone", "resource"] } : { unknown: ["zone"] })
   const body = json(b)
   if (body === undefined) return add(b, base, { unknown: ["zone"] })
+  const worker = attach ? attachedWorker(body) : {}
+  const zoneUnknown: Extra = { ...worker, unknown: ["zone", ...(worker.unknown ?? [])] }
   const entries = accountRouteEntries(b, body)
-  if (entries === undefined || entries.length === 0 || entries.some((e) => !e.valid)) return add(b, base, { unknown: ["zone"] })
+  if (entries === undefined || entries.length === 0) return add(b, base, zoneUnknown)
+  if (entries.some((e) => !e.valid)) refuse("bad-value", "a route entry has an empty or invalid zone or host field")
+  for (const e of entries) {
+    if (e.zoneName !== undefined && e.host !== undefined && !hostInZone(e.host, e.zoneName)) {
+      refuse("bad-value", "a route hostname or pattern does not belong to its zone_name")
+    }
+  }
   const zoneIds = new Set(entries.map((e) => e.zoneId))
   const [singleZoneId] = zoneIds
   if (zoneIds.size === 1 && singleZoneId !== undefined) {
-    return add(b, base, { zoneId: singleZoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: singleZoneId }] })
+    const routeZoneNames = distinct(entries.flatMap((e) => (e.zoneName === undefined ? [] : [e.zoneName])))
+    if (routeZoneNames.length > 1) refuse("bad-value", "route entries disagree on zone_name")
+    const routeHosts = distinct(entries.flatMap((e) => (e.host === undefined ? [] : [e.host])))
+    return add(b, base, {
+      ...worker,
+      zoneId: singleZoneId,
+      unresolved: ["zone"],
+      lookups: [{ kind: "zone", zoneId: singleZoneId }],
+      ...(routeZoneNames.length === 0 ? {} : { routeZoneNames }),
+      ...(routeHosts.length === 0 ? {} : { routeHosts }),
+    })
+  }
+  if (entries.some((e) => e.zoneId !== undefined)) {
+    refuse("bad-value", "route entries must all name the same zone_id")
   }
   const zoneNames = new Set(entries.map((e) => e.zoneName))
   const [singleZoneName] = zoneNames
   if (zoneNames.size === 1 && singleZoneName !== undefined && entries.every((e) => e.host !== undefined && hostInZone(e.host, singleZoneName))) {
-    return add(b, base, { zone: singleZoneName, unknown: ["zone"] })
+    return add(b, base, { ...zoneUnknown, zone: singleZoneName })
   }
-  add(b, base, { unknown: ["zone"] })
+  add(b, base, zoneUnknown)
 }
 
 // ---------------------------------------------------------------- findings from the body
@@ -1122,13 +1607,16 @@ const dnsRoute = /^\/zones\/\{zone_id\}\/dns_records(\/|$)/
 
 const aiBodyModelOperations: ReadonlySet<string> = new Set([
   "workers-ai-post-run-generic",
-  "scro:ai-chat-completions",
-  "scro:ai-embeddings",
+  "workers-ai-post-openai-chat",
+  "workers-ai-post-openai-embeddings",
+  "workers-ai-post-anthropic-messages",
+  "workers-ai-post-openai-response",
 ])
 
 /**
  * Extracts and validates `body.model` for Workers AI routes whose model lives
- * in the JSON body (`/ai/run`, `/ai/v1/chat/completions`, `/ai/v1/embeddings`).
+ * in the JSON body (`/ai/run`, `/ai/v1/chat/completions`, `/ai/v1/embeddings`,
+ * `/ai/v1/messages`, `/ai/v1/responses`).
  * Fails closed with `resource = undefined` and `unknown: ["resource"]` on cut
  * bodies, empty/non-object bodies, missing/non-string `model`, or invalid syntax.
  */
@@ -1186,7 +1674,7 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
   if ((op.method === "POST" || op.method === "PUT") && zoneRoutes.test(op.template)) {
     if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
     const script = stringMember(json(b), "script")
-    return add(b, base, { resource: script === undefined ? "" : `worker/${script}` })
+    return add(b, base, { resource: script === undefined || script === "" ? b.path.resource : `worker/${script}` })
   }
   if (base === "worker.route_write") return accountRoute(b, base)
   if (aiBodyModelOperations.has(op.id)) return aiBodyModel(b, base)
@@ -1205,7 +1693,16 @@ const classify = (call: CloudflareCall): CloudflareClassification => {
   const op = match.operation
   if (isPassRoute(op)) refuse("pass-route", "an upload-token route, which the proxy forwards with the client's own Authorization")
   const { action: base, split } = operationAction(op)
-  const b: Builder = { op, base, match, request, path: pathTargets(match, jurisdictionOf(request.headers)), actions: [], findings: [] }
+  const b: Builder = {
+    op,
+    base,
+    match,
+    request,
+    previewLimit: call.body_preview_limit ?? bodyPreviewLimitOf("cloudflare"),
+    path: pathTargets(match, jurisdictionOf(request.headers)),
+    actions: [],
+    findings: [],
+  }
   primary(b, base, split)
   bodyFindings(b)
   return {
@@ -1218,4 +1715,5 @@ const classify = (call: CloudflareCall): CloudflareClassification => {
 }
 
 /** Classifies one call: its operation, its actions with their targets, the findings and the lookups it needs, or why the gate cannot. */
-export const classifyCloudflareCall = (call: CloudflareCall): Result.Result<CloudflareClassification, Unclassified> => caught(() => classify(call))
+export const classifyCloudflareCall = (call: CloudflareCall): Result.Result<CloudflareClassification, Unclassified> => 
+  caught(() => (isR2S3Url(call.url) ? classifyR2S3(call) : classify(call)))

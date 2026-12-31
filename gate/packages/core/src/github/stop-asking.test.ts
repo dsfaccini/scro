@@ -104,6 +104,28 @@ describe("approval-options §6.4: Stop asking", () => {
     ]) {
       assert.deepStrictEqual(drafts(base, action), [], action.action)
     }
+    // #221: deny-default actions with grantCap: "none" moved to ask by policy still offer no permanent "from now on" rule.
+    const askDenyDefaults: Policy = {
+      ...base,
+      rules: [
+        ...base.rules,
+        { action: "repo.settings", repo: "acme/web", mode: "ask" },
+        { action: "repo.protection", repo: "acme/web", mode: "ask" },
+        { action: "repo.admin", repo: "acme/web", mode: "ask" },
+      ],
+    }
+    for (const action of [
+      act("repo.settings", { repo: "acme/web" }),
+      act("repo.protection", { repo: "acme/web" }),
+      act("repo.admin", { repo: "acme/web" }),
+    ]) {
+      assert.strictEqual(mode(askDenyDefaults, action), "ask", action.action)
+      assert.deepStrictEqual(drafts(askDenyDefaults, action), [], action.action)
+    }
+    // Policy grantCaps override with cap: "none" also blocks permanent stop-asking rules.
+    const cappedNone: Policy = { ...base, grantCaps: [...base.grantCaps, { action: "pr.merge", cap: "none" }] }
+    assert.isAbove(drafts(base, merge("acme/web", 12)).length, 0)
+    assert.deepStrictEqual(drafts(cappedNone, merge("acme/web", 12)), [])
   })
 
   it("#6: tag.push and tag.delete cover the next non-release tag while keeping moving an existing tag and v* release tags asking", () => {
@@ -170,5 +192,32 @@ describe("approval-options §6.4: Stop asking", () => {
     if (botDraft === undefined) return
     assert.strictEqual(mode(botDraft.policy, act("review.dismiss", { repo: "acme/web", pr: 13, author: "dependabot[bot]" })), "allow")
     assert.strictEqual(mode(botDraft.policy, act("review.dismiss", { repo: "acme/web", pr: 14, author: "alice" })), "ask")
+  })
+
+  it("offers no Stop asking rule for repo.create, repo.settings, or repo.protection", () => {
+    const askScaffolding: Policy = {
+      ...base,
+      rules: [
+        ...base.rules,
+        { action: "repo.settings", repo: "acme/*", mode: "ask" },
+        { action: "repo.protection", repo: "acme/*", mode: "ask" },
+      ],
+    }
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.create", { owner: "acme", repo: "acme/proj" })), [])
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.settings", { repo: "acme/proj" })), [])
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.protection", { repo: "acme/proj", branch: "main" })), [])
+  })
+
+  it("offers Stop asking for tag.push, workflow.dispatch, and status.set under grantCaps: [], and withholds it when policy.grantCaps explicitly sets cap: none", () => {
+    const cases: ReadonlyArray<ClassifiedAction> = [
+      act("tag.push", { repo: "acme/web", tag: "box-123", forced: false }),
+      act("workflow.dispatch", { repo: "acme/web", workflow: "deploy.yml", ref: "main", defaultBranch: "main", sha }),
+      act("status.set", { repo: "acme/web", context: "ci/lint", state: "success", sha }),
+    ]
+    for (const action of cases) {
+      assert.isAtLeast(drafts(base, action).length, 1, `${action.action} with grantCaps: []`)
+      const capped: Policy = { ...base, grantCaps: [{ action: action.action, cap: "none" }] }
+      assert.deepStrictEqual(drafts(capped, action), [], `${action.action} with explicit cap: none`)
+    }
   })
 })

@@ -67,7 +67,31 @@ func TestLLMInjections(t *testing.T) {
 		"e2b":           {{Host: "api.e2b.app", Scheme: store.SchemeHeader, Name: "X-API-Key"}},
 		"polar":         {bearer("api.polar.sh")},
 		"polar-sandbox": {bearer("sandbox-api.polar.sh")},
-		"mcp":           {},
+		"fal": {
+			{Host: "fal.run", Scheme: store.SchemeKey},
+			{Host: "queue.fal.run", Scheme: store.SchemeKey},
+			{Host: "rest.alpha.fal.ai", Scheme: store.SchemeKey},
+			{Host: "api.fal.ai", Scheme: store.SchemeKey},
+		},
+		"vercel":         {bearer("api.vercel.com")},
+		"planetscale":    {{Host: "api.planetscale.com", Scheme: store.SchemeHeader, Name: "Authorization"}},
+		"scrapecreators": {{Host: "api.scrapecreators.com", Scheme: store.SchemeHeader, Name: "x-api-key"}},
+		"agent37": {
+			bearer("api.agent37.com"),
+			{Host: "sandbox.agent37.app", Scheme: store.SchemeHeader, Name: "X-Agent37-Key"},
+		},
+		"fishaudio": {bearer("api.fish.audio")},
+		"scaleway":  {{Host: "api.scaleway.com", Scheme: store.SchemeHeader, Name: "X-Auth-Token"}},
+		"meta":      {bearer("api.meta.ai")},
+		"google-search-console": {
+			{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+			{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+		},
+		"npm":       {bearer("registry.npmjs.org")},
+		"pypi":      {{Host: "upload.pypi.org", Scheme: store.SchemeBasic, Name: "__token__"}},
+		"testpypi":  {{Host: "test.pypi.org", Scheme: store.SchemeBasic, Name: "__token__"}},
+		"crates-io": {{Host: "crates.io", Scheme: store.SchemeHeader, Name: "Authorization"}},
+		"mcp":       {},
 	}
 	for _, p := range All() {
 		if p.Gate != "" {
@@ -79,13 +103,13 @@ func TestLLMInjections(t *testing.T) {
 			continue
 		}
 		for i := range w {
-			if p.Inject[i] != w[i] {
+			if p.Inject[i].Host != w[i].Host || !store.SameInjection(p.Inject[i], w[i]) {
 				t.Errorf("%s injections %+v, want %+v", p.Name, p.Inject, w)
 			}
 		}
 	}
-	if len(All()) != len(want)+5 {
-		t.Errorf("%d presets, want GitHub, AWS, Google Cloud, Google Workspace, Azure and %d others", len(All()), len(want))
+	if len(All()) != len(want)+7 {
+		t.Errorf("%d presets, want GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare R2, ss-broker and %d others", len(All()), len(want))
 	}
 }
 
@@ -676,4 +700,34 @@ func TestLLMDeniesPhase3CredentialRoutes(t *testing.T) {
 		{"GET", orcarouterAPI, "/.well-known/openid-configuration"},
 		{"POST", "www.orcarouter.ai", "/v1/chat/completions"},
 	})
+}
+
+func TestMetaPreset(t *testing.T) {
+	p := Meta()
+	checkCalls(t, p, true, []call{
+		{"POST", metaAPI, "/v1/responses"},
+		{"POST", metaAPI, "/v1/chat/completions"},
+		{"GET", metaAPI, "/v1/models"},
+		{"GET", metaAPI, "/muse-code/models"},
+	})
+	for _, tc := range []struct {
+		method, path string
+		wantDeny     bool
+	}{
+		{"POST", "/muse-code/key", true},
+		{"GET", "/muse-code/key", true},
+		{"POST", "/muse-code/key/rotate", true},
+		{"POST", "/muse-code/key.json", true},
+		{"GET", "/v1/responses", false},
+		{"DELETE", "/v1/models", false},
+		{"POST", "/v1/other", false},
+	} {
+		d := match(p, tc.method, metaAPI, tc.path)
+		if d.Allowed || d.DenyRule != tc.wantDeny {
+			t.Errorf("meta %s %s = (allowed=%v, deny=%v), want (false, %v): %s", tc.method, tc.path, d.Allowed, d.DenyRule, tc.wantDeny, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("meta: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
 }

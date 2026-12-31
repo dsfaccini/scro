@@ -46,7 +46,7 @@ func localHint(inject []store.Injection, secret []byte) store.KeyHint {
 	}
 	switch {
 	case has(store.SchemeSigV4):
-		if kp, err := sigv4.ParseSecret(secret); err == nil {
+		if kp, err := sigv4.ParseSecretOn(inject[0].Host, secret); err == nil {
 			return store.KeyHint{ProviderID: string(kp.AccessKeyID())}
 		}
 		return store.KeyHint{}
@@ -171,6 +171,10 @@ func (r *hintReader) get(ctx context.Context, c store.Credential, host, path str
 // keyHint is the key hint of c's secret: localHint, and the provider id a
 // read finds when the secret holds none, before readBy on the wall clock.
 func (h *Handler) keyHint(c store.Credential, secret []byte, readBy time.Time) store.KeyHint {
+	if len(c.Fields) > 0 {
+		// The secret is one JSON object: its last characters say nothing.
+		return store.KeyHint{}
+	}
 	hint := localHint(c.Inject, secret)
 	if hint.ProviderID != "" || time.Now().After(readBy) {
 		return hint

@@ -14,7 +14,7 @@
 # nothing; with registry_version it also runs `registry` against that published
 # version. A push to main that changes the packaging or the agent skill builds
 # and installs on linux-x64 only. Each install runs `scro setup skill` and
-# checks that it writes gate/skills/scro/SKILL.md of the commit built, which
+# checks that it writes gate/skills/scro/ of the commit built, which
 # bun build embeds. The tag's Linux x64 registry install also runs the first
 # approval and late retry smoke.
 #
@@ -40,7 +40,7 @@ on:
       - gate/apps/cli/native/**
       - gate/apps/cli/package.json
       - gate/bun.lock
-      - gate/skills/scro/SKILL.md
+      - gate/skills/scro/**
   workflow_dispatch:
     inputs:
       registry_version:
@@ -102,6 +102,7 @@ jobs:
           REQUIRED_IMAGE_JOBS = (
               "publish (proxy)",
               "publish (gate)",
+              "deploy-bundle",
           )
           LEGACY_JOB_ALIASES: dict[str, tuple[str, ...]] = {
               "registry (linux-x64)": ("registry (linux-x64, ubuntu-latest)",),
@@ -506,9 +507,10 @@ jobs:
         run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
       - id: names
         run: jq -r '"command=\(.command)", "npm=\(.npm)", "pypi=\(.pypi)"' apps/cli/packaging/names.json >> "$GITHUB_OUTPUT"
-      # The skill each package must write with `scro setup skill`.
+      # The skill each package must write with `scro setup skill`: one hash over
+      # SKILL.md and every reference, by path and content.
       - id: skill
-        run: echo "sha256=$(shasum -a 256 skills/scro/SKILL.md | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: echo "sha256=$(cd skills/scro && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       # A push to main installs on linux-x64 only; a tag and a dispatch on all four.
       - id: platforms
         env:
@@ -592,9 +594,9 @@ jobs:
             home="$(mktemp -d)"
             mkdir "$home/.claude"
             HOME="$home" "$@" setup skill
-            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
-              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
-              echo "$file: $sum"
+            for dir in "$home/.claude/skills/scro" "$home/.agents/skills/scro"; do
+              sum="$(cd "$dir" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)"
+              echo "$dir: $sum"
               [[ "$sum" == "$SKILL_SHA256" ]]
             done
           }
@@ -700,6 +702,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # images-release.yml's deploy-bundle job adds to the same release.
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.build.outputs.version }}
       IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
@@ -711,7 +717,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             CHANGELOG.md
-            site/public/releases/latest.json
+            releases/latest.json
             gate/apps/cli/packaging/release_manifest.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
@@ -735,41 +741,45 @@ jobs:
             echo "CHANGELOG.md is missing a non-empty ## v$VERSION section" >&2
             exit 1
           fi
-      - name: Create the release, or replace its assets on a rerun
+      - name: Create the release, publish its draft, or replace its assets on a rerun
         run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          flags=(--latest)
+          if [ "$IS_RC" = 'true' ]; then
+            flags=(--prerelease --latest=false)
+          fi
+          if is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2> /dev/null)"; then
             gh release upload "$GITHUB_REF_NAME" release/github/* --clobber
-          else
-            flags=(--latest)
-            if [ "$IS_RC" = 'true' ]; then
-              flags=(--prerelease --latest=false)
+            # images-release.yml drafted it to hold the deploy bundle.
+            if [ "$is_draft" = 'true' ]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
             fi
+          else
             gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
           fi
       - name: Verify latest.json stays stable on prerelease tags
         if: needs.verify-rc-gate.outputs.is_rc == 'true'
         run: |
-          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate releases/latest.json
           echo "Skipping latest.json update for prerelease tag $GITHUB_REF_NAME"
       - name: Generate and validate latest.json for stable release
         if: needs.verify-rc-gate.outputs.is_rc != 'true'
         id: latest-manifest
         run: |
-          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate releases/latest.json
           published_at="$(gh release view "$GITHUB_REF_NAME" --json publishedAt --jq .publishedAt)"
           out_dir="release-latest"
           python3 -B gate/apps/cli/packaging/release_manifest.py generate \
             --version "$VERSION" \
             --published-at "$published_at" \
             --changelog-md CHANGELOG.md \
-            --existing site/public/releases/latest.json \
+            --existing releases/latest.json \
             --skip-if-older \
             --out "$out_dir/latest.json"
           if [ -f "$out_dir/latest.json" ]; then
             python3 -B gate/apps/cli/packaging/release_manifest.py validate "$out_dir/latest.json" --changelog-md CHANGELOG.md
             gh release upload "$GITHUB_REF_NAME" "$out_dir/latest.json" --clobber
             echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "Review release-latest-json (summary, security, estimatedDuration, noRollback), copy to site/public/releases/latest.json on main, and deploy site/."
+            echo "Review release-latest-json (summary, security, estimatedDuration, noRollback), copy to releases/latest.json on main, and publish the website."
           else
             echo "generated=false" >> "$GITHUB_OUTPUT"
           fi
@@ -915,9 +925,9 @@ jobs:
             trap 'rm -rf "$home"' EXIT
             mkdir "$home/.claude"
             HOME="$home" "$@" setup skill
-            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
-              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
-              echo "$file: $sum"
+            for dir in "$home/.claude/skills/scro" "$home/.agents/skills/scro"; do
+              sum="$(cd "$dir" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)"
+              echo "$dir: $sum"
               [[ "$sum" == "$SKILL_SHA256" ]]
             done
           )

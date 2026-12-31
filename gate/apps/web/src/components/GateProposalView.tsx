@@ -1,7 +1,7 @@
 import { revealInvisible } from "@scro/core"
 import type { GateProposalDetail } from "../lib/api"
 import { gateName } from "../lib/gate-name"
-import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { formatTime } from "../lib/time"
 import { AgentText } from "./AgentText"
 import { ProposalStatus } from "./ProposalStatus"
@@ -56,6 +56,7 @@ export function GateProposalView({
             {state._tag === "Open" && <> · against {state.base === null ? "the default policy" : `version ${state.base}`}</>}
             {state._tag === "Applied" && <> · applied {formatTime(state.appliedAt)}</>}
             {state._tag === "Rejected" && <> · rejected {formatTime(state.rejectedAt)}</>}
+            {state._tag === "Withdrawn" && <> · withdrawn {formatTime(state.withdrawnAt)}</>}
           </span>
         </div>
         {state._tag === "Rejected" && state.reason !== undefined && (
@@ -63,6 +64,7 @@ export function GateProposalView({
             <span className="muted">You told the agent:</span> {revealInvisible(state.reason)}
           </p>
         )}
+        {state._tag === "Withdrawn" && <p className="small muted">Withdrawn by the agent.</p>}
       </Card>
       {error && <ErrorBanner>{error}</ErrorBanner>}
 
@@ -102,6 +104,9 @@ export function GateProposalView({
             lines={gateChangeLines(review)}
             loosens={review.loosens}
             ruleWarnings={gateRuleWarnings(review)}
+            shadowWarnings={review.shadowWarnings ?? []}
+            shadowedRules={review.shadowedRules ?? []}
+            empty={gateEmptyMessage(gateName(proposal.gate), version, review)}
             inRed={detail.inRed}
             busy={busy}
             signLabel="Sign on the vault page to apply"

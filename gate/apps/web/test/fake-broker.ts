@@ -68,7 +68,7 @@ const GraphqlBody = Schema.fromJsonString(
 const isBase64UrlUnpadded = (value: string) =>
   /^[A-Za-z0-9_-]*$/.test(value) && Buffer.from(value, "base64url").toString("base64url") === value
 
-/** The proxy process's segment globs: `*` is one segment, a final `**` any number. */
+/** The proxy process's path globs, without a `*` inside a segment: `*` is one segment, a final `**` any number. */
 const pathMatches = (glob: string, path: string) => {
   const pattern = glob === "/" ? [] : glob.slice(1).split("/")
   const segments = path.split("/").filter((s) => s !== "")

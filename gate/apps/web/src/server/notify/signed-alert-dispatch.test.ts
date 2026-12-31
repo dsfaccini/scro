@@ -754,7 +754,7 @@ describe("signed iOS alert dispatch via Notifier", () => {
         WHERE registration_id = ${regId2}
       `
 
-      // Seed a third v1 row inside the lapse-notice window to confirm lapseNotices skips v1.
+      // Seed a third v1 row inside the lapse-notice window to confirm lapseNotices uses signed v1 (never unsigned v0).
       const session3 = yield* seedSession(b32(0x6a), "pk-lc-3", tExpired)
       const recipient3 = makeP384Recipient()
       const regRes3 = yield* store.register(
@@ -848,16 +848,43 @@ describe("signed iOS alert dispatch via Notifier", () => {
       // Verify ordinaryEligible() excludes v1 rows.
       assert.strictEqual((yield* subs.listOrdinaryEligibleFor("approval", tExpired)).length, 0)
 
-      // Verify lapseNotices ignores the v1 row (no send, lapse_noticed_at stays NULL).
+      // Verify lapseNotices sends a signed P-384 HPKE v1 alert (never unsigned v0) for regId3 and marks lapse_noticed_at without bumping seen_at.
       const sendsBeforeLapse = captured.length
       yield* lapseNotices
-      assert.strictEqual(captured.length, sendsBeforeLapse)
+      assert.strictEqual(captured.length, sendsBeforeLapse + 1)
+      const lapseBody = Schema.decodeUnknownSync(SendBodySchema, { onExcessProperty: "error" })(
+        JSON.parse(captured[sendsBeforeLapse]?.body ?? "{}"),
+      )
+      assert.strictEqual(lapseBody.relay_token, relayTok("lc3"))
+      assert.strictEqual(lapseBody.level, "active")
+      const lapseFrame = decodeSignedNoticeFrame(lapseBody.notice)
+      assert.isDefined(lapseFrame)
+      if (lapseFrame === undefined) return
+      assert.isTrue(verifyNoticeFrameSignature(activeKey.publicKeyB97, lapseFrame))
+      const lapsePt = yield* Effect.promise(() =>
+        openBaseP384({
+          recipientPrivateScalar: recipient3.privateScalar,
+          recipientPublicKey: recipient3.publicRaw,
+          info: noticeHpkeInfo,
+          aad: new Uint8Array(0),
+          hpkeBytes: lapseFrame.hpkeBytes,
+        }),
+      )
+      const parsedLapse = parseSignedAlertPlaintext(Buffer.from(lapsePt).toString("utf8"))
+      assert.isDefined(parsedLapse)
+      assert.strictEqual(parsedLapse?.purpose, "alert")
+      assert.strictEqual(parsedLapse?.title, "Notifications will stop soon")
+      assert.strictEqual(parsedLapse?.body, "Open scro to keep getting approval requests on this iPhone.")
+      assert.strictEqual(parsedLapse?.url, "https://gate.example.test/passkeys")
+      assert.deepStrictEqual(parsedLapse?.waits, [])
+      assert.isUndefined(parsedLapse?.waiting)
       const lapseRows = yield* SqlSchema.findAll({
         Request: Schema.Void,
-        Result: Schema.Struct({ lapse_noticed_at: Schema.NullOr(Schema.Number) }),
-        execute: () => sql`SELECT lapse_noticed_at FROM push_subscriptions WHERE registration_id = ${regId3}`,
+        Result: Schema.Struct({ lapse_noticed_at: Schema.NullOr(Schema.Number), seen_at: Schema.Number }),
+        execute: () => sql`SELECT lapse_noticed_at, seen_at FROM push_subscriptions WHERE registration_id = ${regId3}`,
       })()
-      assert.strictEqual(lapseRows[0]?.lapse_noticed_at, null)
+      assert.strictEqual(lapseRows[0]?.lapse_noticed_at, tExpired)
+      assert.strictEqual(lapseRows[0]?.seen_at, lapseSeenAt)
 
       // Verify all three expired legacy rows were deleted.
       const remainingLegacy = yield* SqlSchema.findAll({
@@ -940,9 +967,9 @@ describe("signed iOS alert dispatch via Notifier", () => {
       ])
       const flushSummary = yield* settlement.flushNow({ ignoreCoalesceWindow: true })
       assert.strictEqual(flushSummary.sent, 1)
-      assert.strictEqual(captured.length, 2)
+      assert.strictEqual(captured.length, 3)
 
-      const bgReq = captured[1]
+      const bgReq = captured[2]
       assert.strictEqual(bgReq?.url, "https://relay.example.test/v1/send-background")
       const bgBody = Schema.decodeUnknownSync(SendBackgroundBodySchema, { onExcessProperty: "error" })(
         JSON.parse(bgReq?.body ?? "{}"),

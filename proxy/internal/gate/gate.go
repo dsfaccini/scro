@@ -24,6 +24,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/azure"
@@ -32,38 +33,159 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
-// BodyPreviewLimit is how many leading body bytes the authorize call carries,
-// on every gate but github and azure.
+// BodyPreviewLimit is how many leading body bytes the authorize call carries
+// by default, on every gate but github, azure and ssbroker.
 const BodyPreviewLimit = 64 << 10
 
-// GitHubBodyPreviewLimit is the github gate's preview. It holds GitHub's
-// longest text bodies whole, such as a release's 125,000 characters of notes
-// even with every character JSON-escaped to 6 bytes, since the gate refuses a
-// cut body but on git and release asset uploads.
+// GitHubBodyPreviewLimit is the github gate's default preview. It holds
+// GitHub's longest text bodies whole, such as a release's 125,000 characters
+// of notes even with every character JSON-escaped to 6 bytes, since the gate
+// refuses a cut body but on git and release asset uploads.
 const GitHubBodyPreviewLimit = 1 << 20
 
-// AzureBodyPreviewLimit is the azure gate's preview. It holds the ARM template
-// of most deployments whole; the gate refuses a cut one, which could hide a
-// resource.
+// AzureBodyPreviewLimit is the azure gate's default preview. It holds the ARM
+// template of most deployments whole; the gate refuses a cut one, which could
+// hide a resource.
 const AzureBodyPreviewLimit = 1 << 20
 
-// PreviewLimit is how many leading body bytes the authorize call of gate
-// carries: bodyPreviewLimitOf in gate/packages/core.
-func PreviewLimit(gate string) int {
+// SSBrokerBodyPreviewLimit is the ssbroker gate's default preview. A peer
+// directory holds about 5 KiB of post-quantum public keys per machine; the
+// gate refuses a cut one, which could hide a machine.
+const SSBrokerBodyPreviewLimit = 1 << 20
+
+// MinBodyPreviewLimit is the smallest configurable request-body preview cap
+// (4 KiB): minBodyPreviewLimit in gate/packages/core.
+const MinBodyPreviewLimit = config.MinBodyPreviewLimit
+
+// MaxBodyPreviewLimit is the largest configurable request-body preview cap
+// (4 MiB): maxBodyPreviewLimit in gate/packages/core.
+const MaxBodyPreviewLimit = config.MaxBodyPreviewLimit
+
+// PreviewLimits configures the request-body preview cap for authorize calls.
+// Default overrides the 64 KiB base default (github and azure keep at least
+// 1 MiB unless overridden in PerGate); PerGate overrides one gate explicitly.
+type PreviewLimits struct {
+	Default int
+	PerGate map[string]int
+}
+
+// ValidatePreviewLimit reports whether n is within [MinBodyPreviewLimit, MaxBodyPreviewLimit].
+func ValidatePreviewLimit(n int) error {
+	if n < MinBodyPreviewLimit || n > MaxBodyPreviewLimit {
+		return fmt.Errorf("body preview limit %d must be between %d and %d bytes", n, MinBodyPreviewLimit, MaxBodyPreviewLimit)
+	}
+	return nil
+}
+
+// Validate checks every configured limit in p. Zero values mean unset.
+func (p PreviewLimits) Validate() error {
+	if p.Default != 0 {
+		if err := ValidatePreviewLimit(p.Default); err != nil {
+			return err
+		}
+	}
+	for id, n := range p.PerGate {
+		if n == 0 {
+			continue
+		}
+		if err := ValidatePreviewLimit(n); err != nil {
+			return fmt.Errorf("gate %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// Clone returns a copy of p with its PerGate map cloned.
+func (p PreviewLimits) Clone() PreviewLimits {
+	return PreviewLimits{Default: p.Default, PerGate: maps.Clone(p.PerGate)}
+}
+
+// Overrides are the keys, "default" or a gate id on gates, whose own setting
+// moves the preview cap away from its built-in value.
+func (p PreviewLimits) Overrides(gates []string) map[string]bool {
+	out := map[string]bool{}
+	if p.Default != 0 && p.Default != BodyPreviewLimit {
+		out["default"] = true
+	}
+	for _, id := range gates {
+		if n := p.PerGate[id]; n != 0 && n != (PreviewLimits{}).Limit(id) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// Limit returns the effective preview cap in bytes for gate under p:
+// resolveBodyPreviewLimit in gate/packages/core.
+func (p PreviewLimits) Limit(gate string) int {
+	if n := p.PerGate[gate]; n > 0 {
+		return n
+	}
+	base := BodyPreviewLimit
+	if p.Default > 0 {
+		base = p.Default
+	}
 	switch gate {
 	case "github":
-		return GitHubBodyPreviewLimit
+		if base < GitHubBodyPreviewLimit {
+			return GitHubBodyPreviewLimit
+		}
+		return base
 	case azure.Gate:
-		return AzureBodyPreviewLimit
+		if base < AzureBodyPreviewLimit {
+			return AzureBodyPreviewLimit
+		}
+		return base
+	case ssbroker.Gate:
+		if base < SSBrokerBodyPreviewLimit {
+			return SSBrokerBodyPreviewLimit
+		}
+		return base
 	}
-	return BodyPreviewLimit
+	return base
+}
+
+// FormatPreviewLimit formats a byte limit for refusal messages ("64 KiB",
+// "1 MiB", or "<N> bytes"), matching formatBodyPreviewLimit in gate/packages/core.
+func FormatPreviewLimit(bytes int) string {
+	switch {
+	case bytes%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", bytes/(1<<20))
+	case bytes%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", bytes/(1<<10))
+	default:
+		return fmt.Sprintf("%d bytes", bytes)
+	}
+}
+
+// PreviewLimitsFromConfig builds PreviewLimits from proxy config settings.
+func PreviewLimitsFromConfig(defaultLimit int, gates map[string]config.Gate) PreviewLimits {
+	var perGate map[string]int
+	for id, g := range gates {
+		if g.BodyPreviewLimit > 0 {
+			if perGate == nil {
+				perGate = map[string]int{}
+			}
+			perGate[id] = g.BodyPreviewLimit
+		}
+	}
+	return PreviewLimits{Default: defaultLimit, PerGate: perGate}
+}
+
+// PreviewLimit is the built-in default preview cap for gate:
+// bodyPreviewLimitOf in gate/packages/core.
+func PreviewLimit(gate string) int {
+	return PreviewLimits{}.Limit(gate)
 }
 
 // maxResponseBytes bounds the authorize response; a deny body is relayed to the agent.
@@ -101,8 +223,13 @@ type Request struct {
 	// Body is the full buffered request body; nil on a stream route.
 	Body []byte
 	// BodyPreview replaces the leading-byte preview when non-nil (used by
-	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= BodyPreviewLimit).
+	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= limit).
 	BodyPreview []byte
+	// BodyPreviewLimit pins the preview cap in bytes snapshotted by the caller
+	// (e.g. MCP preview preparation and stdio framing) so a concurrent SIGHUP
+	// reload cannot change the limit between preparation and Authorize. Zero
+	// uses Client.PreviewLimit(Gate).
+	BodyPreviewLimit int
 	// BodyStreamed marks a call on a stream route (internal/streamroute): the
 	// proxy process asks before it reads the body and streams it upstream on
 	// allow, so the call carries no body and no body SHA-256, and the
@@ -143,6 +270,10 @@ type Decision struct {
 	// PendingApproval is a deny's pending_approval: a pending approval names
 	// this call. The proxy process reads it only to order its request table.
 	PendingApproval bool
+	// CreatedIDPath is an allow's created_id_path: where the service's answer
+	// holds the id of what this create makes. The proxy process then reports
+	// that id (ReportCreateOutcome). Empty on any other call.
+	CreatedIDPath []string
 }
 
 // Recorder keeps the request record of each authorize call, for the vault
@@ -162,6 +293,29 @@ type Client struct {
 	records  Recorder
 	// bodyKey keys each record's body HMAC.
 	bodyKey []byte
+	// limits holds the effective configurable preview limits; nil means defaults.
+	limits atomic.Pointer[PreviewLimits]
+}
+
+// SetPreviewLimits replaces the client's configurable body preview limits
+// atomically after validating them.
+func (c *Client) SetPreviewLimits(limits PreviewLimits) error {
+	if err := limits.Validate(); err != nil {
+		return err
+	}
+	copied := limits.Clone()
+	c.limits.Store(&copied)
+	return nil
+}
+
+// PreviewLimit returns the client's effective body preview cap for gate.
+func (c *Client) PreviewLimit(gate string) int {
+	if c != nil {
+		if p := c.limits.Load(); p != nil {
+			return p.Limit(gate)
+		}
+	}
+	return PreviewLimit(gate)
 }
 
 // GateIdleTimeout is how long a connection to the gate process may sit idle
@@ -211,6 +365,10 @@ type wireRequest struct {
 	BodyTruncated    bool              `json:"body_truncated"`
 	BodySHA256       string            `json:"body_sha256"`
 	BodyStreamed     bool              `json:"body_streamed"`
+	// BodyPreviewLimit is the effective preview cap in bytes when configured
+	// away from the gate's built-in default; omitted at the default. Not part
+	// of request_hash.
+	BodyPreviewLimit int `json:"body_preview_limit,omitempty"`
 	// Signing is null off the sigv4 host table.
 	Signing *sigv4.Signing `json:"signing"`
 	// AskRule is omitted unless set by a credential's ask rule.
@@ -231,6 +389,8 @@ type wireResponse struct {
 	Status       int     `json:"status"`
 	ContentType  string  `json:"content_type"`
 	Body         *string `json:"body"`
+	// CreatedIDPath is optional: a gate built before it sends none.
+	CreatedIDPath []string `json:"created_id_path"`
 }
 
 // Authorize makes one authorize call. It returns an error for a call without a
@@ -250,8 +410,9 @@ type wireResponse struct {
 // the gate fly, a deny outside the shape flyctl prints on its route
 // (checkFlyDeny), for a call of the gate hetzner, a deny outside Hetzner
 // Cloud's v1 error envelope (checkHetznerDeny), for a call of the gate slack,
-// a deny outside the Web API's error shape (checkSlackDeny), and for a call of
-// the gate mcp, a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
+// a deny outside the Web API's error shape (checkSlackDeny), for a call of the
+// gate polar, a deny outside Polar's error shape (checkPolarDeny), and for a
+// call of the gate mcp, a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
 func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err error) {
 	if r.Gate == "" {
 		return Decision{}, errors.New("authorize call: no gate")
@@ -269,7 +430,19 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		r.Headers = map[string]string{}
 	}
 	bodySHA := BodySHA256(r.Body)
-	limit := PreviewLimit(r.Gate)
+	var limit int
+	if r.BodyPreviewLimit != 0 {
+		if err := ValidatePreviewLimit(r.BodyPreviewLimit); err != nil {
+			return Decision{}, fmt.Errorf("authorize call: %w", err)
+		}
+		limit = r.BodyPreviewLimit
+	} else {
+		limit = c.PreviewLimit(r.Gate)
+	}
+	var wireLimit int
+	if limit != PreviewLimit(r.Gate) {
+		wireLimit = limit
+	}
 	var preview []byte
 	var truncated bool
 	if r.Mail != nil {
@@ -313,6 +486,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		BodyTruncated:    truncated,
 		BodySHA256:       wireSHA,
 		BodyStreamed:     r.BodyStreamed,
+		BodyPreviewLimit: wireLimit,
 		Signing:          signing,
 		AskRule:          r.AskRule,
 		MCPSchemaSHA256:  r.MCPSchemaSHA256,
@@ -381,7 +555,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		if subtle.ConstantTimeCompare([]byte(w.RequestHash), []byte(want)) != 1 {
 			return Decision{}, errors.New("authorize call: request_hash does not match the request")
 		}
-		return Decision{Allow: true, CredentialID: w.CredentialID}, nil
+		return Decision{Allow: true, CredentialID: w.CredentialID, CreatedIDPath: w.CreatedIDPath}, nil
 	case "deny":
 		deny := Decision{Status: w.Status, ContentType: w.ContentType}
 		switch string(pending) {
@@ -416,7 +590,13 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			return deny, nil
 		}
 		if r.Gate == cloudflare.Gate {
-			if err := checkCloudflareDeny(deny); err != nil {
+			check := checkCloudflareDeny
+			if u, err := url.Parse(r.URL); err == nil {
+				if row, ok := sigv4.LookupR2(u.Host); ok {
+					check = func(d Decision) error { return checkAWSDeny(row, r.RequestID, d) }
+				}
+			}
+			if err := check(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}
 			return deny, nil
@@ -445,6 +625,18 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			}
 			return deny, nil
 		}
+		if r.Gate == ssbroker.Gate {
+			if err := checkSSBrokerDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == polar.Gate {
+			if err := checkPolarDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
 		if r.Gate == mcp.Gate {
 			if err := checkMCPDeny(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
@@ -461,6 +653,22 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		return deny, nil
 	}
 	return Decision{}, errors.New("authorize call: decision is neither allow nor deny")
+}
+
+// CreateOutcome is what the proxy process saw of a create whose allow named
+// created_id_path (docs/seam.md §1): the service's status, 0 with no answer,
+// and the id at that path, or Ambiguous when it cannot tell.
+type CreateOutcome struct {
+	RequestID  string `json:"request_id"`
+	Status     int    `json:"status"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
+}
+
+// ReportCreateOutcome posts o to `{gate}/v1/create-outcome`. When it fails,
+// the gate tracks no resource, so deleting it asks the person.
+func (c *Client) ReportCreateOutcome(ctx context.Context, o CreateOutcome) error {
+	return c.reportOutcome(ctx, "create outcome", "/v1/create-outcome", o.RequestID, o)
 }
 
 // HetznerCreateOutcome is the upstream outcome of an authorized
@@ -482,10 +690,16 @@ type HetznerCreateOutcome struct {
 // create to `{gate}/v1/hetzner/create-outcome`. Errors fail closed on the gate
 // (the server ID is not tracked, so deleting it asks the person).
 func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreateOutcome) error {
-	if o.RequestID == "" {
-		return errors.New("hetzner create outcome: missing request_id")
+	return c.reportOutcome(ctx, "hetzner create outcome", "/v1/hetzner/create-outcome", o.RequestID, o)
+}
+
+// reportOutcome posts one create's outcome to path on the gate process; what
+// names the report in an error.
+func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string, outcome any) error {
+	if requestID == "" {
+		return errors.New(what + ": missing request_id")
 	}
-	payload, err := json.Marshal(o)
+	payload, err := json.Marshal(outcome)
 	if err != nil {
 		return err
 	}
@@ -495,7 +709,7 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + "/v1/hetzner/create-outcome"
+	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -504,12 +718,12 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("hetzner create outcome: %w", stripURL(err))
+		return fmt.Errorf("%s: %w", what, stripURL(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("hetzner create outcome: status %d", resp.StatusCode)
+		return fmt.Errorf("%s: status %d", what, resp.StatusCode)
 	}
 	return nil
 }
@@ -519,17 +733,12 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 const redacted = "[scro:redacted]"
 
 // recordHeaders is h as the request record keeps it: a declared header that
-// carries a credential (cloudflare.CredentialNames, mcp.CredentialNames) keeps
-// its name, and its value is redacted, so the vault page never shows it
+// carries a credential (CredentialNames of cloudflare, mcp and npm) keeps its
+// name, and its value is redacted, so the vault page never shows it
 // (docs/seam.md §5).
 func recordHeaders(h map[string]string) map[string]string {
 	out := maps.Clone(h)
-	for _, name := range cloudflare.CredentialNames {
-		if _, ok := out[name]; ok {
-			out[name] = redacted
-		}
-	}
-	for _, name := range mcp.CredentialNames {
+	for _, name := range slices.Concat(cloudflare.CredentialNames, mcp.CredentialNames, npm.CredentialNames) {
 		if _, ok := out[name]; ok {
 			out[name] = redacted
 		}

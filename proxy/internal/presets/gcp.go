@@ -13,20 +13,25 @@ const (
 	gcpVertexLocation  = "{l}-aiplatform.googleapis.com"
 	gcpVertexUS        = "aiplatform.us.rep.googleapis.com"
 	gcpVertexEU        = "aiplatform.eu.rep.googleapis.com"
+	gcpSpeech          = "speech.googleapis.com"
+	gcpSpeechUS        = "us-speech.googleapis.com"
+	gcpSpeechEU        = "eu-speech.googleapis.com"
+	gcpSpeechLocation  = "{l}-speech.googleapis.com"
 	gcpStorage         = "storage.googleapis.com"
 	gcpIAM             = "iam.googleapis.com"
 	gcpResourceManager = "cloudresourcemanager.googleapis.com"
 )
 
-// GCP returns the preset gcp: Vertex AI on its global host, its us and eu
-// multi-region hosts and the host of each location the person picks, Cloud Storage's JSON API, IAM and Resource
-// Manager, every call classified by the gate gcp, plus Google's token host,
-// which the proxy process answers itself. The secret is a Google root, an
-// authorized_user or service_account file; the proxy process exchanges it for
-// Google access tokens and never lets one reach the agent machine (C327).
+// GCP returns the preset gcp: Vertex AI and Speech-to-Text v2 on their global
+// hosts, their us and eu multi-region hosts and the host of each location the
+// person picks, Cloud Storage's JSON API, IAM and Resource Manager, every call
+// classified by the gate gcp, plus Google's token host, which the proxy
+// process answers itself. The secret is a Google root, an authorized_user or
+// service_account file; the proxy process exchanges it for Google access
+// tokens and never lets one reach the agent machine (C327).
 // Each call returns fresh slices.
 func GCP() Preset {
-	api := []string{gcpVertex, gcpVertexLocation, gcpVertexUS, gcpVertexEU, gcpStorage, gcpIAM, gcpResourceManager}
+	api := []string{gcpVertex, gcpVertexLocation, gcpVertexUS, gcpVertexEU, gcpSpeech, gcpSpeechUS, gcpSpeechEU, gcpSpeechLocation, gcpStorage, gcpIAM, gcpResourceManager}
 	allow := make([]allowlist.Rule, 0, len(api)+1)
 	inject := make([]store.Injection, 0, len(api)+1)
 	for _, h := range api {

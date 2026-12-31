@@ -3,22 +3,38 @@ import { assert, describe, it } from "@effect/vitest"
 import { renderToStaticMarkup } from "react-dom/server"
 import { awsActionNames, awsActions, awsDefaultPolicy, awsPolicyChange, awsPolicyRules, type AwsRule, awsRuleWarnings } from "@scro/core/aws"
 import type { GateReview } from "../lib/api"
-import { actionLoophole, actionLoopholeWith, awsRuleLoopholes, gateChangeLines, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
+import { awsRuleLoopholes } from "../lib/aws-policy-view"
+import { actionLoophole, actionLoopholeWith, gateChangeLines, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { AgentText } from "./AgentText"
+import { Loading, pickLoader } from "./Loader"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { NotificationKinds } from "./Notifications"
 import { BackupPasskey, backupPasskeyDue, unlocksAllSync } from "./BackupPasskey"
 import { Adoption, CredentialRows, prefilledId } from "./Onboarding"
 import { AddRule, PolicyView } from "./PolicyView"
 import { ProposalEdits } from "./ProposalEdits"
+import { ProposalStatus } from "./ProposalStatus"
 import { RejectProposal } from "./RejectProposal"
 import { ChangesAndSign, ReviewAndSign } from "./ReviewAndSign"
+import { EndedList, HistoryList } from "./Activity"
+import { ProviderLabel } from "./ProviderIcon"
+import { gateName } from "../lib/gate-name"
 import { Hint, type HintEvent, type HintState, nextHint } from "./ui"
 import { VaultLockNotice } from "./VaultLock"
 
 const acme = defaultPolicy(["acme"])
 
 describe("components", () => {
+  it("C-brand-loaders: a wait says its words, keeps the loader's box from the first paint and hides it from a screen reader", () => {
+    for (const html of [renderToStaticMarkup(<Loading />), renderToStaticMarkup(<Loading page />)]) {
+      assert.include(html, 'role="status"')
+      assert.include(html, '<span class="loader" aria-hidden="true"></span><span>Loading…</span>')
+      // The server cannot know the browser's pick, so it draws none.
+      assert.notInclude(html, "data-kind")
+    }
+    assert.deepStrictEqual([0, 0.32, 0.34, 0.66, 0.67, 0.999].map(pickLoader), ["turn", "turn", "trace", "trace", "relay", "relay"])
+  })
+
   it("the notifications dialog lists the kinds before they are on, and offers a switch per kind once they are", () => {
     const off = renderToStaticMarkup(<NotificationKinds on={false} muted={[]} busy={false} onChange={() => undefined} />)
     assert.notInclude(off, "checkbox")
@@ -51,6 +67,30 @@ describe("components", () => {
     assert.include(linked, 'href="https://vault.example.com/#passkeys"')
     const unlinked = renderToStaticMarkup(<BackupPasskey vaultUrl={null} />)
     assert.include(unlinked, "Set SCRO_GATE_VAULT_URL")
+  })
+
+  it("renders unified caller surface labels across ProviderLabel and renames route to API key", () => {
+    assert.strictEqual(gateName("route"), "API key")
+    const routeHeader = renderToStaticMarkup(<ProviderLabel gate="route" />)
+    assert.include(routeHeader, "<span>API key</span>")
+    assert.notInclude(routeHeader, ">Route<")
+    const llmHeader = renderToStaticMarkup(<ProviderLabel gate="llm" providerHint={[{ label: "Provider", text: "openai" }]} />)
+    assert.include(llmHeader, "<span>OpenAI · API key</span>")
+    const llmFallback = renderToStaticMarkup(<ProviderLabel gate="llm" />)
+    assert.include(llmFallback, "<span>Direct LLM · API key</span>")
+    const mcpHeader = renderToStaticMarkup(<ProviderLabel gate="mcp" />)
+    assert.include(mcpHeader, 'class="surface-tag" aria-hidden="true">MCP</span>')
+    assert.include(mcpHeader, "<span>MCP server</span>")
+    const pgHeader = renderToStaticMarkup(<ProviderLabel gate="pg" />)
+    assert.include(pgHeader, "<span>PostgreSQL · MCP</span>")
+    const routeCompact = renderToStaticMarkup(<ProviderLabel gate="route" compact />)
+    assert.include(routeCompact, 'class="surface-tag" data-tip="API key"')
+    assert.include(routeCompact, '>KEY</span>')
+    const mcpCompact = renderToStaticMarkup(<ProviderLabel gate="mcp" compact />)
+    assert.include(mcpCompact, 'class="surface-tag" data-tip="MCP server"')
+    assert.include(mcpCompact, '>MCP</span>')
+    assert.isFunction(HistoryList)
+    assert.isFunction(EndedList)
   })
 
   it("F2: the backup passkey prompt waits for the first approval, and stops at two passkeys that unlock", () => {
@@ -111,6 +151,37 @@ describe("components", () => {
     assert.include(open, "The agent reads this with scro policy proposals.")
     assert.match(open, /<textarea[^>]*maxLength="500"/)
     assert.include(open, ">Cancel</button>")
+  })
+
+  it("renders Withdrawn distinctly from Rejected in ProposalStatus", () => {
+    const withdrawn = renderToStaticMarkup(
+      <ProposalStatus
+        proposal={{
+          id: "p1",
+          gate: "github",
+          agentId: "laptop",
+          reason: "superseded",
+          state: { _tag: "Withdrawn", createdAt: 10, withdrawnAt: 20 },
+          stale: false,
+        }}
+      />,
+    )
+    const rejected = renderToStaticMarkup(
+      <ProposalStatus
+        proposal={{
+          id: "p2",
+          gate: "github",
+          agentId: "laptop",
+          reason: "too wide",
+          state: { _tag: "Rejected", createdAt: 10, rejectedAt: 20 },
+          stale: false,
+        }}
+      />,
+    )
+    assert.include(withdrawn, "withdrawn")
+    assert.notInclude(withdrawn, "rejected")
+    assert.include(rejected, "rejected")
+    assert.notInclude(rejected, "withdrawn")
   })
 
   it("render the policy matrix, read-only and editing", () => {
@@ -466,6 +537,8 @@ describe("components", () => {
   })
 
   it("label agent-written text", () => {
-    assert.include(renderToStaticMarkup(<AgentText label="Reason" text="hi" />), "Reason — written by the agent")
+    const html = renderToStaticMarkup(<AgentText label="Reason" text="hi" />)
+    assert.include(html, "Reason — From the agent")
+    assert.include(html, "Written by the agent. scro verified the action and targets, not this content — it can say anything.")
   })
 })

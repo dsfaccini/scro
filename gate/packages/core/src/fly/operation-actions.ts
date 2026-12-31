@@ -12,7 +12,9 @@ import type { FlyActionName } from "./actions"
  * A split: what the request shows that moves an operation to another row.
  * `show-secrets`: `show_secrets` other than `false` reads the values,
  * `secret.read`. `volume-snapshots`: a volume whose snapshots are off, or
- * unknown, is `store.destroy`.
+ * unknown, is `store.destroy`. An `app.delete` needs no split: every one waits
+ * for the `app-volumes` lookup, and an app that holds a volume, or whose
+ * volumes are unknown, is `store.destroy`.
  */
 export type FlySplit = "show-secrets" | "volume-snapshots"
 
@@ -27,12 +29,13 @@ const row = (action: FlyActionName, split?: FlySplit): FlyRow => (split === unde
 export const machinesRows: Readonly<Record<string, FlyRow>> = {
   Apps_list: row("read"),
   Apps_create: row("app.write"),
-  Apps_delete: row("store.destroy"),
+  Apps_delete: row("app.delete"),
   Apps_show: row("read"),
   App_Certificates_list: row("read"),
   App_Certificates_acme_create: row("network.write"),
   App_Certificates_custom_create: row("network.write"),
   App_Certificates_show: row("read"),
+  App_Certificates_update: row("network.write"),
   App_Certificates_delete: row("network.write"),
   App_Certificates_acme_delete: row("network.write"),
   // Asks Fly to check the hostname's DNS again: it changes nothing.
@@ -85,6 +88,7 @@ export const machinesRows: Readonly<Record<string, FlyRow>> = {
   Secrets_update: row("secret.write"),
   Secret_get: row("read", "show-secrets"),
   Secret_create: row("secret.write"),
+  Secret_create_only: row("secret.write"),
   Secret_delete: row("secret.write"),
   Volumes_list: row("read"),
   Volumes_create: row("volume.write"),
@@ -166,7 +170,7 @@ export const mutationRows: Readonly<Record<string, FlyActionName>> = {
   createTemplateDeployment: "app.write",
   createThirdPartyConfiguration: "access.grant",
   deleteAddOn: "store.destroy",
-  deleteApp: "store.destroy",
+  deleteApp: "app.delete",
   deleteCertificate: "network.write",
   deleteDeploymentSource: "app.write",
   deleteLimitedAccessToken: "credential.revoke",
@@ -227,9 +231,11 @@ export const secretFields: ReadonlySet<string> = new Set([
   "AddOn.password",
   // A Redis URL with its password.
   "AddOn.publicUrl",
+  "AddWireGuardPeerPayload.presharedKey",
   "App.key",
   "AttachPostgresClusterPayload.connectionString",
   "CreateOrganizationPayload.token",
+  "DummyWireGuardPeerPayload.privkey",
   "EnablePostgresConsulPayload.consulUrl",
   "EnsureDepotRemoteBuilderPayload.buildToken",
   "EstablishSSHKeyPayload.certificate",
@@ -363,7 +369,8 @@ export const registryRows: ReadonlyArray<HandRow> = [
   registry(["GET"], "/v2/_catalog", "catalog", "read"),
   registry(["GET"], "/v2/{app}/tags/list", "tags", "read"),
   registry(["GET", "HEAD"], "/v2/{app}/manifests/{reference}", "manifest", "read"),
-  registry(["PUT", "DELETE"], "/v2/{app}/manifests/{reference}", "manifest-write", "machine.write"),
+  registry(["PUT"], "/v2/{app}/manifests/{reference}", "manifest-write", "machine.write"),
+  registry(["DELETE"], "/v2/{app}/manifests/{reference}", "manifest-delete", "machine.write"),
   registry(["GET", "HEAD"], "/v2/{app}/blobs/{digest}", "blob", "read"),
   registry(["DELETE"], "/v2/{app}/blobs/{digest}", "blob-delete", "machine.write"),
   registry(["POST"], "/v2/{app}/blobs/uploads", "upload-start", "image.upload"),

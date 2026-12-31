@@ -16,6 +16,8 @@ import {
   hasMcpSchemaDrift,
   mcpAgentProposalIssue,
   mcpAllowAllPolicy,
+  mcpApprovalContext,
+  mcpCredentialChoice,
   mcpDefaultPolicy,
   mcpDiffLoosens,
   mcpEditsWithoutEffect,
@@ -26,6 +28,7 @@ import {
   mcpPolicyDiff,
   mcpRecheckDifference,
   mcpRetryRequest,
+  mcpRuleReach,
   mcpSchemaDriftFinding,
   mcpStopAskingDrafts,
   mcpTruncatedWarning,
@@ -402,6 +405,115 @@ describe("mcp core", () => {
     }),
   )
 
+  it.effect("suppresses false-alarm unshown:fields for folded JSON args, surfaces unshown:meta/args_truncated, drops duplicate uri row, and supports mcp.prompt_get StopAsking", () =>
+    Effect.gen(function* () {
+      // 1. Nested object + 7+ small scalar args folded in full JSON must NOT emit unshown:fields.
+      const foldedCall = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: {
+            name: "list_issues",
+            arguments: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, filter: { status: "open" } },
+            _meta: { traceId: "trace-1" },
+          },
+        }),
+      })
+      const clsFolded = yield* classifyMcp(foldedCall)
+      const decFolded = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsFolded.actions })
+      const gFolded = yield* gatherMcpIntent(foldedCall, decFolded, mcpDefaultPolicy)
+      assert.isFalse(gFolded.facts.some((f) => f.key === "unshown:fields"))
+      assert.isTrue(gFolded.facts.some((f) => f.key === "mcp:args_json"))
+      assert.isTrue(gFolded.facts.some((f) => f.key === "unshown:meta"))
+      const foldedIntent = buildMcpIntent({
+        call: foldedCall,
+        url: foldedCall.url,
+        decision: decFolded,
+        gathered: gFolded,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "d".repeat(64),
+      })
+      const foldedCtx = mcpApprovalContext(mcpDefaultPolicy, foldedIntent, mcpGrantOffer(mcpDefaultPolicy, foldedIntent))
+      assert.isTrue(foldedCtx.some((l) => l.label === "Unshown" && l.tone === "warning" && l.text.includes("traceId")))
+      assert.isFalse(foldedCtx.some((l) => l.text.includes("Omitted or truncated fields")))
+
+      // 2. Truncated >32 KiB args emit unshown:args_truncated and surface it in mcpApprovalContext.
+      const hugeCall = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: { name: "note", arguments: { body: "z".repeat(35 * 1024), extra: { k: 1 } } },
+        }),
+      })
+      const clsHuge = yield* classifyMcp(hugeCall)
+      const decHuge = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsHuge.actions })
+      const gHuge = yield* gatherMcpIntent(hugeCall, decHuge, mcpDefaultPolicy)
+      assert.isTrue(gHuge.facts.some((f) => f.key === "unshown:args_truncated"))
+      assert.isTrue(gHuge.facts.some((f) => f.key === "unshown:fields"))
+      const hugeIntent = buildMcpIntent({
+        call: hugeCall,
+        url: hugeCall.url,
+        decision: decHuge,
+        gathered: gHuge,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "e".repeat(64),
+      })
+      const hugeCtx = mcpApprovalContext(mcpDefaultPolicy, hugeIntent, mcpGrantOffer(mcpDefaultPolicy, hugeIntent))
+      assert.isTrue(hugeCtx.some((l) => l.label === "Unshown" && l.tone === "warning" && l.text.includes("32 KiB")))
+
+      // 3. resources/read drops duplicate mcp:arg:uri row while keeping mcp:uri.
+      const resCall = callOf({
+        rawBody: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "resources/read", params: { uri: "docs://org/file.md" } }),
+      })
+      const clsRes = yield* classifyMcp(resCall)
+      assert.deepStrictEqual(clsRes.actions[0]?.scalarArgs, [])
+      const decRes = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsRes.actions })
+      const gRes = yield* gatherMcpIntent(resCall, decRes, mcpDefaultPolicy)
+      assert.strictEqual(gRes.facts.find((f) => f.key === "mcp:uri")?.value, "docs://org/file.md")
+      assert.isUndefined(gRes.facts.find((f) => f.key === "mcp:arg:uri"))
+
+      // 4. mcp.prompt_get offers a StopAsking draft when put on ask.
+      const askPromptPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.prompt_get" as const, mode: "ask" as const }],
+      }
+      const promptCall = callOf({
+        rawBody: JSON.stringify({ jsonrpc: "2.0", id: 13, method: "prompts/get", params: { name: "release_notes" } }),
+      })
+      const clsPrompt = yield* classifyMcp(promptCall)
+      const decPrompt = evaluateMcp(askPromptPolicy, { agentId: "laptop", actions: clsPrompt.actions })
+      const gPrompt = yield* gatherMcpIntent(promptCall, decPrompt, askPromptPolicy)
+      const promptIntent = buildMcpIntent({
+        call: promptCall,
+        url: promptCall.url,
+        decision: decPrompt,
+        gathered: gPrompt,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "f".repeat(64),
+      })
+      const [promptDraft] = mcpStopAskingDrafts(askPromptPolicy, promptIntent)
+      assert.isDefined(promptDraft)
+      assert.deepStrictEqual(promptDraft?.rule, {
+        action: "mcp.prompt_get",
+        credential: "mcp-linear",
+        prompt: "release_notes",
+        mode: "allow",
+      })
+      assert.strictEqual(promptDraft === undefined ? "" : mcpRuleReach(promptDraft.rule), "get prompt release_notes on mcp-linear")
+    }),
+  )
+
+  it("selects a single MCP candidate and refuses multiple candidates with placeholder guidance", () => {
+    assert.deepStrictEqual(mcpCredentialChoice(["mcp-alpha"]), { _tag: "Chosen", credential: { id: "mcp-alpha" } })
+    const refused = mcpCredentialChoice(["mcp-alpha", "mcp-beta"])
+    assert.strictEqual(refused._tag, "Refused")
+    if (refused._tag === "Refused") {
+      assert.include(refused.message, "placeholder")
+    }
+  })
+
   describe("policy diff pattern sampling and work cap", () => {
     it("detects broad allow loosening alongside when.agent _* ask", () => {
       const proposed: McpPolicy = {
@@ -522,6 +634,99 @@ describe("mcp core", () => {
       assert.isTrue(alphaDiff.tooLargeToCompare)
       assert.isTrue(mcpDiffLoosens(alphaDiff))
       assert.deepStrictEqual(mcpAgentProposalIssue(mcpDefaultPolicy, exhausted), { _tag: "TooLarge" })
+    })
+
+    it("detects HighImpact loosening when removing an unpinned shadowing ask/deny rule above a retained schemaSha256 allow rule", () => {
+      const pin = "a".repeat(64)
+      const pinnedAllow: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { schemaSha256: pin },
+        mode: "allow",
+      }
+      const shadowingAsk: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { agent: "ci-*" },
+        mode: "ask",
+      }
+      const beforeAsk: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow, shadowingAsk],
+      }
+      const after: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow],
+      }
+      const diffAsk = mcpPolicyDiff(beforeAsk, after)
+      assert.isFalse(diffAsk.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diffAsk))
+      assert.isTrue(
+        diffAsk.modes.some(
+          (m) => m.action === "mcp.tool_call" && m.target === "run" && m.before === "ask" && m.after === "allow" && m.loosens,
+        ),
+      )
+      const issueAsk = mcpAgentProposalIssue(beforeAsk, after)
+      assert.strictEqual(issueAsk?._tag, "HighImpact")
+      if (issueAsk?._tag === "HighImpact") assert.strictEqual(issueAsk.kind, "allow")
+
+      const shadowingDeny: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { agent: "ci-*" },
+        mode: "deny",
+      }
+      const beforeDeny: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow, shadowingDeny],
+      }
+      const diffDeny = mcpPolicyDiff(beforeDeny, after)
+      assert.isTrue(
+        diffDeny.modes.some(
+          (m) => m.action === "mcp.tool_call" && m.target === "run" && m.before === "deny" && m.after === "allow" && m.loosens,
+        ),
+      )
+      assert.strictEqual(mcpAgentProposalIssue(beforeDeny, after)?._tag, "HighImpact")
+    })
+
+    it("detects mcp.list:<op> operation-qualified rule diffs", () => {
+      const before: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.list:tools/list", mode: "deny" }],
+      }
+      const after: McpPolicy = { ...mcpDefaultPolicy }
+      const diff = mcpPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some(
+          (m) => m.action === "mcp.list" && m.target === "mcp.list:tools/list" && m.before === "deny" && m.after === "allow" && m.loosens,
+        ),
+      )
+    })
+
+    it("deduplicates unpinned mode changes when multiple schemaSha256 pins exist", () => {
+      const pinA = "a".repeat(64)
+      const pinB = "b".repeat(64)
+      const base: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_a", when: { schemaSha256: pinA }, mode: "allow" },
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_b", when: { schemaSha256: pinB }, mode: "allow" },
+        ],
+      }
+      const after: McpPolicy = {
+        ...base,
+        rules: [...base.rules, { action: "mcp.tool_call", credential: "mcp-1", tool: "unpinned", mode: "allow" }],
+      }
+      const diff = mcpPolicyDiff(base, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      const unpinned = diff.modes.filter((m) => m.action === "mcp.tool_call" && m.target === "unpinned")
+      assert.strictEqual(unpinned.length, 1)
     })
   })
 })

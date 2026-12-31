@@ -1,6 +1,6 @@
 /**
- * The items the `polar` preset's ask rules name
- * (`proxy/internal/presets/services.go`, `Polar`): a Polar id is a UUID, so
+ * The items the ask rules of a Polar credential name when it was stored before
+ * the preset `polar` carried the gate `polar`: a Polar id is a UUID, so
  * each asked route with a `GET` on the same item path is looked up, and the
  * approval shows what the item is. Response fields are read from Polar's
  * OpenAPI document, https://api.polar.sh/openapi.json; a lookup sends no
@@ -20,7 +20,7 @@ type Customer = typeof Customer.Type
 const Recurring = Schema.Struct({ amount: count, currency: text, recurring_interval: text, recurring_interval_count: count })
 type Recurring = typeof Recurring.Type
 
-const Price = Schema.Struct({ amount_type: text, price_amount: count, price_currency: text })
+export const Price = Schema.Struct({ amount_type: text, price_amount: count, price_currency: text })
 
 const Order = Schema.Struct({
   total_amount: Schema.Number,
@@ -67,7 +67,7 @@ export const polarAmount = (amount: number, currency: string): string => {
   return `${(amount / 10 ** digits).toFixed(digits)} ${code}`
 }
 
-const recurring = (r: Recurring): string | undefined => {
+export const recurring = (r: Recurring): string | undefined => {
   if (r.amount === undefined || r.amount === null || !r.currency) return undefined
   const times = r.recurring_interval_count ?? 1
   const every = r.recurring_interval ? ` every ${times > 1 ? `${times} ${r.recurring_interval}s` : r.recurring_interval}` : ""
@@ -79,7 +79,7 @@ const price = (p: typeof Price.Type): string =>
     ? polarAmount(p.price_amount, p.price_currency)
     : (p.amount_type ?? "unknown")
 
-const prices = (list: ReadonlyArray<typeof Price.Type> | undefined): string | undefined =>
+export const prices = (list: ReadonlyArray<typeof Price.Type> | undefined): string | undefined =>
   list === undefined || list.length === 0 ? undefined : list.map(price).join(", ")
 
 /** One shown field; an absent value is left out. */
@@ -286,7 +286,7 @@ export const polarCall = (method: string, segments: ReadonlyArray<string>): Pola
 }
 
 /** A provider's string on one line, without characters that hide or reorder text. */
-const oneLine = (value: string): string => {
+export const oneLine = (value: string): string => {
   const line = stripInvisible(value.replace(/\s+/g, " ")).trim()
   return line.length > 200 ? `${line.slice(0, 200)}…` : line
 }

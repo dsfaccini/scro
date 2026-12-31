@@ -25,8 +25,9 @@ import {
   type StopAskingMachineReach,
 } from "../stop-asking"
 import { Schema } from "effect"
+import { fold } from "../fold"
 import { globMatches } from "../pattern"
-import { actions, type ExclusionKey, highImpactPushBranches, isLocked } from "./actions"
+import { type ActionName, actions, type ExclusionKey, highImpactPushBranches, isLocked } from "./actions"
 import { type ClassifiedAction, ownerOf } from "./classified-action"
 import { highImpactPush } from "./grant"
 import {
@@ -35,10 +36,12 @@ import {
   defaultBranchToken,
   evaluateAction,
   gateLabelToken,
+  grantCapFor,
   isGateLabel,
   moreSpecific,
   Policy,
   type Rule,
+  selfAuthorToken,
   specificity,
   targetConditionKeys,
 } from "./policy"
@@ -47,7 +50,15 @@ import {
 export type StopAskingReach = "repo" | "owner" | "outsideOwners" | "listOwner"
 
 /** A case a "Stop asking" draft guarantees still asks, checked by `variant`. */
-export type StillAsksKey = ExclusionKey | "defaultBranch" | "releaseBase" | "releaseTags" | "gateLabels" | "humanReviewer"
+export type StillAsksKey =
+  | ExclusionKey
+  | "defaultBranch"
+  | "releaseBase"
+  | "releaseTags"
+  | "gateLabels"
+  | "humanReviewer"
+  | "permanentDelete"
+  | "otherAuthors"
 
 export interface StopAskingDraft {
   readonly reach: StopAskingReach
@@ -74,16 +85,25 @@ const isStackedBase = (action: ClassifiedAction): boolean =>
   !highImpactPushBranches.some((pattern) => globMatches(pattern, action.targets.base ?? ""))
 
 /**
- * Actions whose "Stop asking" the page leaves out (§6.4): those that ask by
- * default and can never be granted, since "`none` means every request needs
- * its own approval", and those that act through text, a bot's command, whose
- * one rule the approval page already links.
+ * Actions whose timed grant cap is `"none"` because every request pins its
+ * commit (`pinnedGrantTargets`), yet that still offer a "Stop asking" rule.
  */
-const offersNoRule = (action: ClassifiedAction): boolean => {
-  const meta = actions[action.action]
+const stopAskingWithoutGrant: ReadonlySet<ActionName> = new Set(["tag.push", "workflow.dispatch", "status.set"])
+
+/**
+ * Actions whose "Stop asking" the page leaves out (§6.4): those whose grant
+ * cap is `none`, since no timed grant can be created (except the commit-pinned
+ * actions in `stopAskingWithoutGrant`), and those that act through text, a
+ * bot's command, whose one rule the approval page already links.
+ */
+const offersNoRule = (policy: Policy, action: ClassifiedAction): boolean => {
   if (isLocked(action.action) || action.action === "read") return true
   if (action.action === "bot.invoke" || action.targets.command !== undefined || action.targets.renamedFrom !== undefined) return true
-  return meta.defaultMode === "ask" && meta.grantCap === "none"
+  if (action.action === "repo.create" || action.action === "repo.settings" || action.action === "repo.protection") return true
+  if (stopAskingWithoutGrant.has(action.action)) {
+    return policy.grantCaps.some((g) => g.action === action.action && g.cap === "none")
+  }
+  return grantCapFor(policy, action.action) === "none"
 }
 
 /** The exclusions a "Stop asking" rule for this action names; all fixed. */
@@ -107,6 +127,10 @@ const requestConditions = (action: ClassifiedAction): Conditions => {
   const stacked = isStackedBase(action)
   for (const key of targetConditionKeys) {
     if (!actions[action.action].conditions.includes(key)) continue
+    if (key === "kind") {
+      if (targets.kind !== undefined) out.kind = targets.kind
+      continue
+    }
     const value = targets[key]
     if (value === undefined) continue
     if (key === "tag" && (action.action === "tag.push" || action.action === "tag.delete")) {
@@ -120,8 +144,14 @@ const requestConditions = (action: ClassifiedAction): Conditions => {
     }
     if (key === "label" && action.action === "label.manage") continue
     if (key === "base" && stacked) continue
-    if (key === "author" && action.action === "review.dismiss" && isBotAuthor(value)) {
-      out.author = botAuthorToken
+    if (key === "author") {
+      if (targets.viewer !== undefined && fold(value) === fold(targets.viewer)) {
+        out.author = selfAuthorToken
+      } else if (isBotAuthor(value)) {
+        out.author = botAuthorToken
+      } else {
+        out.author = value
+      }
       continue
     }
     const isRef = key === "base" || key === "branch" || key === "ref"
@@ -194,6 +224,13 @@ const variant = (policy: Policy, action: ClassifiedAction, key: StillAsksKey): C
       return policy.gateLabels.length === 0 ? undefined : withTarget(action, { label: sampleGateLabel(policy) })
     case "humanReviewer":
       return withTarget(action, { author: "human-reviewer" })
+    case "permanentDelete":
+      return withTarget(action, { kind: "delete" })
+    case "otherAuthors": {
+      const taken = new Set([action.targets.author, action.targets.viewer].filter((v): v is string => v !== undefined).map(fold))
+      const candidate = ["other-author", "another-author", "third-author"].find((name) => !taken.has(name)) ?? "third-author"
+      return withTarget(action, { author: candidate })
+    }
   }
 }
 
@@ -231,8 +268,13 @@ const companionGuards = (
       highImpactPushBranches.map((pattern): Rule => ({ action: action.action, repo: added.repo, when: { base: pattern }, mode: "ask" })),
     )
   }
-  if (action.action === "review.dismiss" && added.when?.author === botAuthorToken) {
-    guardIfProtected("humanReviewer", [])
+  if (action.action === "review.dismiss") {
+    if (added.when?.author === botAuthorToken) guardIfProtected("humanReviewer", [])
+    else if (added.when?.author === selfAuthorToken) guardIfProtected("otherAuthors", [])
+  }
+  if (action.action === "comment.delete") {
+    if (added.when?.kind === "minimize") guardIfProtected("permanentDelete", [])
+    if (added.when?.author !== undefined) guardIfProtected("otherAuthors", [])
   }
   return { policy: next, stillAsks }
 }
@@ -266,7 +308,7 @@ export const stopAskingDrafts = (
   machine?: StopAskingMachineReach,
 ): ReadonlyArray<StopAskingDraft> => {
   const decision = evaluateAction(policy, agentId, action)
-  if (decision.mode !== "ask" || decision.because._tag !== "Rules" || offersNoRule(action)) return []
+  if (decision.mode !== "ask" || decision.because._tag !== "Rules" || offersNoRule(policy, action)) return []
   if (machine === "thisMachine" && !canScopeRuleToAgent(agentId)) return []
   if (
     (action.action === "label.add" || action.action === "label.remove" || action.action === "label.manage") &&

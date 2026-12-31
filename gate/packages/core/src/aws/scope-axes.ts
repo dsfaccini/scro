@@ -149,12 +149,169 @@ export const awsParameterAxis: ScopeAxis = {
   },
 }
 
+export const awsInstanceAxis: ScopeAxis = {
+  id: "instance",
+  label: "Instance",
+  targetSlot: "instance",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: true,
+  options: [],
+  observable: {
+    dimension: "instance",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsSecurityGroupAxis: ScopeAxis = {
+  id: "securityGroup",
+  label: "Security group",
+  targetSlot: "securityGroup",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "securityGroup",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsVpcAxis: ScopeAxis = {
+  id: "vpc",
+  label: "VPC",
+  targetSlot: "vpc",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "vpc",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsSubnetAxis: ScopeAxis = {
+  id: "subnet",
+  label: "Subnet",
+  targetSlot: "subnet",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "subnet",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsVolumeAxis: ScopeAxis = {
+  id: "volume",
+  label: "Volume",
+  targetSlot: "volume",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "volume",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsSnapshotAxis: ScopeAxis = {
+  id: "snapshot",
+  label: "Snapshot",
+  targetSlot: "snapshot",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "snapshot",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsImageAxis: ScopeAxis = {
+  id: "image",
+  label: "Image",
+  targetSlot: "image",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "image",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
+export const awsKeyPairAxis: ScopeAxis = {
+  id: "keyPair",
+  label: "Key pair",
+  targetSlot: "keyPair",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "keyPair",
+    partitionKey: "account",
+    valuePattern: "^[^\\u0000]+$",
+  },
+}
+
+export const awsResourceAxis: ScopeAxis = {
+  id: "resource",
+  label: "Resource",
+  targetSlot: "resource",
+  tone: "a",
+  placement: "primary",
+  appliesToGrant: false,
+  appliesToStopAsking: false,
+  options: [],
+  observable: {
+    dimension: "resource",
+    partitionKey: "account",
+    valuePattern: "^[a-zA-Z0-9._:/-]+$",
+  },
+}
+
 export const awsBedrockScopeAxes: ReadonlyArray<ScopeAxis> = [awsModelAxis, awsRegionAxis, awsOperationAxis]
 export const awsBedrockGuardrailScopeAxes: ReadonlyArray<ScopeAxis> = [awsGuardrailAxis, awsRegionAxis, awsOperationAxis]
 export const awsBedrockAsyncScopeAxes: ReadonlyArray<ScopeAxis> = [awsModelAxis, awsRegionAxis, awsKeyAxis]
-export const awsS3ScopeAxes: ReadonlyArray<ScopeAxis> = [awsS3BucketAxis, awsRegionAxis, awsOperationAxis]
+export const awsS3ScopeAxes: ReadonlyArray<ScopeAxis> = [awsS3BucketAxis, awsS3KeyAxis, awsRegionAxis, awsOperationAxis]
 export const awsSecretScopeAxes: ReadonlyArray<ScopeAxis> = [awsSecretAxis, awsRegionAxis]
 export const awsParameterScopeAxes: ReadonlyArray<ScopeAxis> = [awsParameterAxis, awsRegionAxis]
+export const awsEc2ScopeAxes: ReadonlyArray<ScopeAxis> = [
+  awsInstanceAxis,
+  awsSecurityGroupAxis,
+  awsVpcAxis,
+  awsSubnetAxis,
+  awsVolumeAxis,
+  awsSnapshotAxis,
+  awsImageAxis,
+  awsKeyPairAxis,
+  awsResourceAxis,
+  awsRegionAxis,
+  awsOperationAxis,
+]
 
 /** Static gate-owned `ScopeAxis` descriptors by AWS action family. */
 export const awsScopeAxesForAction = (action: AwsActionName, options?: { readonly hasModel?: boolean }): ReadonlyArray<ScopeAxis> => {
@@ -165,11 +322,21 @@ export const awsScopeAxesForAction = (action: AwsActionName, options?: { readonl
       return awsBedrockAsyncScopeAxes
     case "object.read":
     case "object.put":
+    case "object.delete":
       return awsS3ScopeAxes
     case "secret.read":
       return awsSecretScopeAxes
     case "parameter.read":
       return awsParameterScopeAxes
+    case "ec2.data_read":
+    case "ec2.instance_write":
+    case "ec2.network_write":
+    case "ec2.storage_write":
+    case "ec2.key_pair_write":
+    case "ec2.key_pair_mint":
+    case "ec2.tag_write":
+    case "ec2.policy_write":
+      return awsEc2ScopeAxes
     default:
       return []
   }
@@ -186,4 +353,13 @@ export const awsScopeAxes: ReadonlyArray<ScopeAxis> = [
   awsS3KeyAxis,
   awsSecretAxis,
   awsParameterAxis,
+  awsInstanceAxis,
+  awsSecurityGroupAxis,
+  awsVpcAxis,
+  awsSubnetAxis,
+  awsVolumeAxis,
+  awsSnapshotAxis,
+  awsImageAxis,
+  awsKeyPairAxis,
+  awsResourceAxis,
 ]

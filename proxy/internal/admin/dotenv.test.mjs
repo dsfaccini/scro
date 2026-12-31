@@ -3,9 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
-  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetForEnv, presetServices,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, templateService,
+  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
+  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -165,6 +165,10 @@ test("presetForEnv", () => {
   assert.deepEqual(presetForEnv("HUGGING_FACE_HUB_TOKEN"), { kind: "bulk", preset: "huggingface" });
   assert.deepEqual(presetForEnv("DEEPSEEK_API_KEY"), { kind: "bulk", preset: "deepseek" });
   assert.deepEqual(presetForEnv("GH_TOKEN"), { kind: "single", preset: "github" });
+  assert.deepEqual(presetForEnv("NPM_TOKEN"), { kind: "bulk", preset: "npm" });
+  assert.deepEqual(presetForEnv("NODE_AUTH_TOKEN"), { kind: "bulk", preset: "npm" });
+  assert.deepEqual(presetForEnv("UV_PUBLISH_TOKEN"), { kind: "bulk", preset: "pypi" });
+  assert.deepEqual(presetForEnv("CARGO_REGISTRY_TOKEN"), { kind: "bulk", preset: "crates-io" });
   assert.deepEqual(presetForEnv("GITHUB_TOKEN"), { kind: "single", preset: "github" });
   assert.deepEqual(presetForEnv("openai_api_key"), { kind: "unmapped" });
   assert.deepEqual(presetForEnv("AWS_SECRET_ACCESS_KEY"), { kind: "bulk", preset: "aws" });
@@ -378,7 +382,15 @@ test("presetForEnv maps the phase-3 names", () => {
     TS_API_KEY: "tailscale",
     VULTR_API_KEY: "vultr",
     E2B_API_KEY: "e2b",
-    POLAR_ACCESS_TOKEN: "polar",
+    FAL_KEY: "fal",
+    VERCEL_TOKEN: "vercel",
+    PLANETSCALE_SERVICE_TOKEN: "planetscale",
+    PLANETSCALE_SERVICE_TOKEN_ID: "planetscale",
+    SCRAPECREATORS_API_KEY: "scrapecreators",
+    AGENT37_API_KEY: "agent37",
+    FISH_API_KEY: "fishaudio",
+    SCW_SECRET_KEY: "scaleway",
+    META_API_KEY: "meta",
   };
   for (const [name, preset] of Object.entries(bulk)) assert.deepEqual(presetForEnv(name), { kind: "bulk", preset }, name);
   assert.deepEqual(presetForEnv("GITHUB_PERSONAL_ACCESS_TOKEN"), { kind: "single", preset: "github" });
@@ -395,6 +407,8 @@ test("presetForEnv maps the phase-3 names", () => {
   assert.deepEqual(presetForEnv("SLACK_USER_TOKEN"), { kind: "single", preset: "slack-user" });
   // A Hetzner Cloud token carries the gate hetzner, which credential.put_many refuses.
   assert.deepEqual(presetForEnv("HCLOUD_TOKEN"), { kind: "single", preset: "hetzner-cloud" });
+  // A Polar token carries the gate polar, which credential.put_many refuses.
+  assert.deepEqual(presetForEnv("POLAR_ACCESS_TOKEN"), { kind: "single", preset: "polar" });
   assert.deepEqual(presetForEnv("PYDANTIC_AI_GATEWAY_BASE_URL"), { kind: "host", preset: "pydantic-ai-gateway" });
   assert.deepEqual(presetForEnv("PAIG_BASE_URL"), { kind: "host", preset: "pydantic-ai-gateway" });
   assert.deepEqual(presetForEnv("TYPESAFE_BASE_URL"), { kind: "host", preset: "typesafe" });
@@ -411,6 +425,60 @@ test("presetForEnv maps the phase-3 names", () => {
   }
   assert.equal(classifyEnv("ZAI_CODING_PLAN_BASE_URL", new TextEncoder().encode("https://api.z.ai/api/coding/paas/v4")).kind, "setting");
   assert.equal(classifyEnv("ZAI_CODING_PLAN_ADMIN_KEY", new TextEncoder().encode("z")).kind, "refuse");
+  // PlanetScale names never pair with a suffix, like AWS key pairs.
+  assert.deepEqual(presetForEnv("PLANETSCALE_SERVICE_TOKEN_STAGING"), { kind: "unmapped" });
+});
+
+test("planImport pairs PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN, accepts combined <id>:<token>, and refuses bare tokens", () => {
+  const dec = (b) => new TextDecoder().decode(b);
+  // 1. Standard two-variable PlanetScale .env pair joins into <id>:<token> and maps both env names.
+  const paired = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\nPLANETSCALE_SERVICE_TOKEN=pscale_tkn_secretvalue\n").entries);
+  assert.equal(paired.credentials.length, 1);
+  assert.equal(paired.credentials[0].preset, "planetscale");
+  assert.equal(paired.credentials[0].id, "planetscale");
+  assert.deepEqual(paired.credentials[0].names, ["PLANETSCALE_SERVICE_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID"]);
+  assert.equal(dec(paired.credentials[0].value), "tokid123:pscale_tkn_secretvalue");
+  assert.deepEqual(paired.unmapped, []);
+  assert.deepEqual(paired.settings, []);
+  wipe(paired.credentials);
+
+  // 2. Single combined <id>:<token> value in PLANETSCALE_SERVICE_TOKEN imports directly.
+  const combined = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN=tokid123:pscale_tkn_secretvalue\n").entries);
+  assert.equal(combined.credentials.length, 1);
+  assert.equal(combined.credentials[0].preset, "planetscale");
+  assert.deepEqual(combined.credentials[0].names, ["PLANETSCALE_SERVICE_TOKEN"]);
+  assert.equal(dec(combined.credentials[0].value), "tokid123:pscale_tkn_secretvalue");
+  assert.deepEqual(combined.unmapped, []);
+  wipe(combined.credentials);
+
+  // 3. Bare PLANETSCALE_SERVICE_TOKEN without ':' and without ID is never sealed; listed as unmapped with reason.
+  const bare = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN=pscale_tkn_onlysecret\n").entries);
+  assert.deepEqual(bare.credentials, []);
+  assert.equal(bare.unmapped.length, 1);
+  assert.equal(bare.unmapped[0].name, "PLANETSCALE_SERVICE_TOKEN");
+  assert.match(bare.unmapped[0].reason, /PLANETSCALE_SERVICE_TOKEN_ID/);
+
+  // 4. Lone PLANETSCALE_SERVICE_TOKEN_ID without token is listed as unmapped with reason.
+  const loneId = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\n").entries);
+  assert.deepEqual(loneId.credentials, []);
+  assert.equal(loneId.unmapped.length, 1);
+  assert.equal(loneId.unmapped[0].name, "PLANETSCALE_SERVICE_TOKEN_ID");
+  assert.match(loneId.unmapped[0].reason, /PLANETSCALE_SERVICE_TOKEN/);
+
+  // 5. Paired entries where token already contains ':' are refused rather than double-prefixed.
+  const doubleColon = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\nPLANETSCALE_SERVICE_TOKEN=tokid123:pscale_tkn_x\n").entries);
+  assert.deepEqual(doubleColon.credentials, []);
+  assert.equal(doubleColon.unmapped.length, 2);
+  assert.match(doubleColon.unmapped[0].reason, /without ':'/);
+
+  // 6. pairPlanetScale groups strictly per source file.
+  const enc = (s) => new TextEncoder().encode(s);
+  const crossSource = pairPlanetScale([
+    { source: "a.env", name: "PLANETSCALE_SERVICE_TOKEN_ID", value: enc("idA") },
+    { source: "b.env", name: "PLANETSCALE_SERVICE_TOKEN", value: enc("pscale_tkn_B") },
+  ]);
+  assert.deepEqual(crossSource.pairs, []);
+  assert.equal(crossSource.listed.length, 2);
 });
 
 test("baseUrlHost", () => {
@@ -431,6 +499,36 @@ test("baseUrlHost", () => {
     "https://gateway.example/a b",
     "gateway-us.pydantic.dev",
   ]) assert.ok(host(bad).reason, bad);
+});
+
+test("registry entries name a preset and the placeholder their value answers to", () => {
+  for (const [name, preset, env] of [
+    ["[registry.npmjs.org] _authToken", "npm", "NPM_TOKEN"],
+    ["[pypi] password", "pypi", "TWINE_PASSWORD"],
+    ["[testpypi] password", "testpypi", "TWINE_PASSWORD"],
+    ["[registry] token", "crates-io", "CARGO_REGISTRY_TOKEN"],
+  ]) {
+    assert.deepEqual(classifyEnv(name, new TextEncoder().encode("x")), { kind: "bulk", preset });
+    assert.equal(entryEnv(name), env);
+  }
+  assert.equal(entryEnv("OPENAI_API_KEY"), "OPENAI_API_KEY");
+  assert.deepEqual(presetForEnv("[npm.pkg.github.com] _authToken"), { kind: "unmapped" });
+});
+
+test("a preset's ask rules travel with its other rules", () => {
+  const ask = [{ host: "a.example", methods: ["DELETE"], path: "/x" }];
+  const p = { name: "p", allow: [{ host: "a.example", methods: ["GET"], path: "/**" }], ask, deny: [], inject: [{ host: "a.example", scheme: "bearer" }] };
+  assert.deepEqual(rehost(p, "b.example").ask, [{ ...ask[0], host: "b.example" }]);
+  const t = { ...p, host_params: { r: "^[a-z]+$" }, ask: [{ ...ask[0], host: "{r}.example" }], allow: [{ ...p.allow[0], host: "{r}.example" }], inject: [{ host: "{r}.example", scheme: "bearer" }] };
+  assert.deepEqual(fillPreset(t, { r: ["eu"] }).ask, [{ ...ask[0], host: "eu.example" }]);
+  assert.equal("ask" in fillPreset({ ...t, ask: undefined }, { r: ["eu"] }), false);
+});
+
+test("a credential with ask rules alone is of its preset", () => {
+  const ask = [{ host: "upload.example", methods: ["POST"], path: "/legacy" }];
+  const p = { name: "up", allow: [], ask, deny: [], inject: [{ host: "upload.example", scheme: "bearer" }], placeholder: "up_scro" };
+  assert.equal(presetPart([p], ask, p.inject), "up_scro");
+  assert.equal(presetAskUpdate([p], { allow: [], ask, inject: p.inject }), null);
 });
 
 test("rehost", () => {
@@ -696,7 +794,10 @@ test("fillPreset and paramValues fill the preset gcp's {l}-aiplatform hosts as t
     assert.deepEqual(paramValues(g.preset, c.hosts.map((host) => ({ host }))), c.values, c.hosts.join());
   }
   assert.equal(templateService("{l}-aiplatform.googleapis.com"), "aiplatform");
-  assert.ok(namesHost(g.preset, "us-east5-aiplatform.googleapis.com") && namesHost(g.preset, "oauth2.googleapis.com") && !namesHost(g.preset, "x-aiplatform.googleapis.com"));
+  assert.equal(templateService("{l}-speech.googleapis.com"), "speech");
+  assert.equal(templateService("us-speech.googleapis.com"), "speech");
+  assert.equal(templateService("eu-speech.googleapis.com"), "speech");
+  assert.ok(namesHost(g.preset, "us-east5-aiplatform.googleapis.com") && namesHost(g.preset, "us-speech.googleapis.com") && namesHost(g.preset, "us-central1-speech.googleapis.com") && namesHost(g.preset, "oauth2.googleapis.com") && !namesHost(g.preset, "x-aiplatform.googleapis.com") && !namesHost(g.preset, "x-speech.googleapis.com"));
 });
 
 test("paramError checks a region and a bucket against the preset's patterns and S3's reserved suffixes", () => {
@@ -767,8 +868,8 @@ test("a gcp offer's regions fill {l}, and the hosts that are no template stay wh
   const always = g.allow.map((r) => r.host).filter((host) => !host.includes("{"));
   assert.deepEqual(hosts({ [offerParam(g)]: [] }), always);
   const filled = hosts({ [offerParam(g)]: ["us-central1", "europe-west4"] });
-  for (const host of [...always, "us-central1-aiplatform.googleapis.com", "europe-west4-aiplatform.googleapis.com"]) assert.ok(filled.includes(host), host);
-  assert.equal(filled.length, always.length + 2);
+  for (const host of [...always, "us-central1-aiplatform.googleapis.com", "europe-west4-aiplatform.googleapis.com", "us-central1-speech.googleapis.com", "europe-west4-speech.googleapis.com"]) assert.ok(filled.includes(host), host);
+  assert.equal(filled.length, always.length + 4);
   for (const l of ["us-central1", "northamerica-northeast1", "us", "eu"]) assert.equal(paramError(g, "l", l), null, l);
   for (const l of ["global", "US-CENTRAL1", "us-central", "asia"]) assert.ok(paramError(g, "l", l), l);
 });
@@ -841,6 +942,48 @@ test("storeChoicePath names the gate app's page for a Cloudflare key only (C365)
   for (const [gate, id] of [["github", "github-k3n9x2ab"], ["aws", "aws-k3n9x2ab"], ["", "custom-k3n9x2ab"], ["cloudflare", "../policy"], ["cloudflare", ""]]) {
     assert.equal(storeChoicePath(gate, id), null, `${gate} ${id}`);
   }
+  assert.equal(offersStoreChoice("cloudflare", "cloudflare"), true);
+  assert.equal(offersStoreChoice("cloudflare", "cloudflare-r2"), false);
+  assert.equal(offersStoreChoice("mcp", "mcp"), true);
+  assert.equal(offersStoreChoice("aws", "aws"), false);
+});
+
+test("Cloudflare store choice policy helpers format allows, asks, account labels, and policy editor links", () => {
+  assert.equal(cloudflarePolicyAllows({ allows: true, policy_version: 4 }), true);
+  assert.equal(cloudflarePolicyAllows({ allows: false, policy_version: 4 }), false);
+  assert.equal(cloudflarePolicyAllows(null), false);
+
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: true, policy_version: 4 }),
+    "This account already lets agents act without asking (policy v4).",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: true, policy_version: null }),
+    "This account already lets agents act without asking.",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: false, policy_version: null }),
+    "This account asks before changes.",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: false, policy_version: 2 }),
+    "This account asks before changes.",
+  );
+  assert.equal(cloudflarePolicyStatusText(null), null);
+
+  assert.equal(
+    cloudflareAccountLabel({ account_id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", account_name: "Acme" }),
+    "Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)",
+  );
+  assert.equal(
+    cloudflareAccountLabel({ account_id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", account_name: "" }),
+    "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+  );
+  assert.equal(cloudflareAccountLabel(null), "that account");
+
+  assert.equal(cloudflarePolicyHref("https://scro.example"), "https://scro.example/policy?gate=cloudflare");
+  assert.equal(cloudflarePolicyHref("https://scro.example/extra"), null);
+  assert.equal(cloudflarePolicyHref(""), null);
 });
 
 test("presetAskUpdate detects pre-upgrade Tailscale and Hetzner credentials and clears once ask rules apply", () => {
@@ -884,6 +1027,71 @@ test("presetAskUpdate detects pre-upgrade Tailscale and Hetzner credentials and 
 
   // Gated credentials never get ask-rule prompts.
   assert.equal(presetAskUpdate(presets, { ...oldHz, gate: "github" }), null);
+});
+
+test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and keeps broader ones", () => {
+  const vultrPreset = {
+    name: "vultr",
+    title: "Vultr",
+    gate: "",
+    allow: [{ methods: ["*"], host: "api.vultr.com", path: "/v2/**" }],
+    ask: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*/halt" },
+    ],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const cred = {
+    id: "vultr-1",
+    allow: [
+      { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+      { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    ],
+    ask: [],
+    deny: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" },
+    ],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const { rules, removedAllow } = presetAskUpdateRules(cred, vultrPreset);
+  assert.deepEqual(removedAllow, [
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+  ]);
+  assert.deepEqual(rules.allow, [
+    { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+    { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+  ]);
+  assert.deepEqual(rules.ask, vultrPreset.ask);
+  assert.deepEqual(rules.deny, [{ methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" }]);
+
+  // Never drop the final allow rule if all allow rules would be shadowed.
+  const onlyShadowed = {
+    id: "vultr-2",
+    allow: [{ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }],
+    ask: [],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const guarded = presetAskUpdateRules(onlyShadowed, vultrPreset);
+  assert.deepEqual(guarded.rules.allow, onlyShadowed.allow);
+  assert.deepEqual(guarded.removedAllow, []);
+
+  // Direct askRuleShadowsAllow edge checks.
+  assert.equal(askRuleShadowsAllow({ methods: ["*"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }, { methods: ["POST"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }), true);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["*"], host: "api.vultr.com", path: "/v2/**" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  const covers = (a, b) => askRuleShadowsAllow({ methods: ["*"], host: "a.example", path: a }, { methods: ["GET"], host: "a.example", path: b });
+  for (const [a, b] of [["/app-*", "/app-*"], ["/app-*", "/app-b*"], ["/a*", "/a*b"], ["/*", "/app-*"], ["/app-*", "/app-x"], ["/app-*/**", "/app-b*/x/**"]]) assert.equal(covers(a, b), true, `${a} ${b}`);
+  for (const [a, b] of [["/app-b*", "/app-*"], ["/app-*", "/*"], ["/a*b", "/a*"], ["/app-x", "/app-*"], ["/app-*", "/app-*/**"]]) assert.equal(covers(a, b), false, `${a} ${b}`);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
@@ -994,6 +1202,55 @@ test("mintNoteWarnings: a rules change warns of each mint note its rules open th
   assert.equal(mintNoteWarnings(served, { ...noTokens, ask: [anyRule("generativelanguage.googleapis.com", "/v1beta/auth_tokens")] }, gemini).length, 1);
 });
 
+test("mintNoteWarnings reads a glob within a segment as the routes it takes", () => {
+  const note = (path) => [{ mint_notes: [{ kind: "unbounded", method: "POST", host: "a.example", path }] }];
+  const rules = (allow, deny = []) => ({ allow: [{ host: "a.example", methods: ["*"], path: allow }], deny: deny.map((path) => ({ host: "a.example", methods: ["*"], path })) });
+  const warns = (path, ...r) => mintNoteWarnings(note(path), rules(...r)).length === 1;
+  assert.equal(warns("/v1/tokens", "/v1/tok*"), true);
+  assert.equal(warns("/v1/tokens", "/v1/app*"), false);
+  assert.equal(warns("/v1/tokens", "/v1/**", ["/v1/tok*"]), false);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*"), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/app-b*"]), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/a*"]), false);
+});
+
+test("globMatches never backtracks", () => {
+  const long = "a".repeat(1 << 14);
+  assert.equal(globMatches(`${"a*".repeat(1000)}b`, long), false);
+  assert.equal(globMatches(`${"*a".repeat(1000)}*b`, `${long}b`), true);
+});
+
+test("rulePathError matches allowlist.Validate path glob rules", () => {
+  for (const ok of ["/", "/**", "/v1/**", "/v1/*", "/wait-for-git*", "/*.tgz", "/pre*post", "/a*b*c/**"]) {
+    assert.equal(rulePathError(ok), null, ok);
+  }
+  for (const [bad, pattern] of [
+    ["", /start with "\/"/],
+    ["v1/items", /start with "\/"/],
+    ["/v1/", /empty segments or a trailing slash/],
+    ["/v1//items", /empty segments or a trailing slash/],
+    ["/v1/./items", /dot segments/],
+    ["/a*/../b", /dot segments/],
+    ["/v1/**/items", /only as the final segment/],
+    ["/a**", /"\*\*" must be a whole segment/],
+    ["/**b", /"\*\*" must be a whole segment/],
+    ["/a**b", /"\*\*" must be a whole segment/],
+    ["/***", /"\*\*" must be a whole segment/],
+    ["/a*b**", /"\*\*" must be a whole segment/],
+    ["/a*%2fb", /forbidden character/],
+    ["/a*%2Fb", /forbidden character/],
+    ["/a*\\b", /forbidden character/],
+    ["/a*\x00b", /forbidden character/],
+    ["/a*?q=1", /forbidden character/],
+    ["/a*#frag", /forbidden character/],
+    ["/a*;p", /forbidden character/],
+    ["/a* b", /forbidden character/],
+    ["/a*\u00e9", /forbidden character/],
+  ]) {
+    assert.match(rulePathError(bad) ?? "", pattern, bad);
+  }
+});
+
 test("presetSocketUpdate gives a credential stored before its preset carried WebSockets the preset's rules, and clears once applied", () => {
   const lines = { openai: 3, xai: 2, deepinfra: 0, elevenlabs: 4, gemini: 0 };
   for (const [name, c] of Object.entries(BEFORE)) {
@@ -1034,6 +1291,10 @@ test("presetSocketUpdate keeps what the person changed, and leaves a credential 
   const own = anyRule("api.openai.com", "/v1/files/**");
   const update = presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, own] });
   assert.ok(update.rules.deny.some((r) => r.path === own.path));
+  // A deny glob within a segment stays, though it refuses a socket route.
+  const glob = anyRule("api.openai.com", "/v1/re*");
+  assert.ok(presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, glob] }).rules.deny.some((r) => r.path === glob.path));
+  assert.equal(presetSocketUpdate(served, { ...servedPreset("openai"), gate: "", deny: [...servedPreset("openai").deny, glob] }), null);
   // Socket routes added by hand behind the deny rule that refuses them: the update swaps that rule.
   const handmade = { ...BEFORE.openai, allow: servedPreset("openai").allow };
   sameRules(presetSocketUpdate(served, handmade).rules.deny, servedPreset("openai").deny);
@@ -1142,17 +1403,42 @@ test("credentialMatches filters stored credentials by service, host, placeholder
   assert.deepEqual(ids("does-not-exist"), []);
 });
 
-test("the presets gcp and google-workspace share Google's token host, which names neither beside another host", () => {
-  const [gcp, ws] = [servedPreset("gcp"), servedPreset("google-workspace")];
-  const names = (allow, inject) => presetsNaming(served, { allow, inject }).map((p) => p.name);
+test("the presets gcp, google-workspace and google-search-console share Google's token host, which names none beside another host", () => {
+  const [gcp, ws, gsc] = [servedPreset("gcp"), servedPreset("google-workspace"), servedPreset("google-search-console")];
+  const names = (allow, inject, ask = []) => presetsNaming(served, { allow, ask, inject }).map((p) => p.name);
   assert.deepEqual(names(ws.allow, ws.inject), ["google-workspace"]);
+  assert.deepEqual(names(gsc.allow, gsc.inject), ["google-search-console"]);
+  assert.deepEqual(names([{ host: "oauth2.googleapis.com" }], gsc.inject, [{ host: "searchconsole.googleapis.com" }]), ["google-search-console"]);
   assert.deepEqual(names([...gcp.allow.filter((r) => r.host === "storage.googleapis.com"), { host: "oauth2.googleapis.com" }], []), ["gcp"]);
   assert.deepEqual(serviceRules([{ host: "oauth2.googleapis.com:443" }]), [{ host: "oauth2.googleapis.com:443" }]);
   assert.equal(skippedGate(served, { gate: "", allow: ws.allow }), null);
+  assert.equal(skippedGate(served, { gate: "", allow: gsc.allow }), null);
 });
 
-test("checkGoogleRoot takes only a person's sign-in for google-workspace", () => {
+test("checkGoogleRoot takes only a person's sign-in for google-workspace and either root for google-search-console", () => {
   const user = { type: "authorized_user", client_id: "ws.apps.googleusercontent.com", client_secret: "s", refresh_token: "1//0r" };
   assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-workspace"), { type: "authorized_user", client_id: user.client_id });
   assert.match(checkGoogleRoot('{"type": "service_account"}', "google-workspace").error, /authorized_user/);
+  assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-search-console"), { type: "authorized_user", client_id: user.client_id });
+});
+
+test("ss-broker takes the one host the person names, and only its gate tells a credential is of it", () => {
+  const p = served.find((x) => x.name === "ss-broker");
+  const withGate = served.map((x) => ({ ...x, gate: { "ss-broker": "ssbroker", github: "github" }[x.name] || "" }));
+  const host = "broker-admin.example.com";
+  assert.equal(anyHost(p), true);
+  assert.deepEqual(served.filter(anyHost).map((x) => x.name), ["ss-broker"]);
+  assert.equal(offerParam(p), "h");
+  const filled = fillPreset(p, { h: [host] });
+  assert.deepEqual([...new Set(filled.allow.map((r) => r.host))], [host]);
+  assert.deepEqual(filled.inject, [{ host, scheme: "bearer" }]);
+  assert.equal(paramError(p, "h", host), null);
+  const tooLong = `${"a".repeat(60)}.`.repeat(4) + "example.com";
+  for (const bad of ["localhost", "Broker.example.com", "a.example.com:8443", "192.0.2.1", "*.example.com", "https://a.example.com", tooLong]) assert.ok(paramError(p, "h", bad), bad);
+  // Every host fits its template, so a host alone names no ss-broker preset.
+  assert.equal(namesHost(p, host), false);
+  const stored = { allow: filled.allow, inject: filled.inject };
+  assert.deepEqual(presetsNaming(withGate, { ...stored, gate: "ssbroker" }).map((x) => x.name), ["ss-broker"]);
+  assert.deepEqual(presetsNaming(withGate, stored), []);
+  assert.deepEqual(presetForEnv("SS_BROKER_ADMIN_TOKEN"), { kind: "single", preset: "ss-broker" });
 });

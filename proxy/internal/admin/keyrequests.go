@@ -1,10 +1,12 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -18,10 +20,41 @@ type KeyRequests interface {
 	Request(id []byte) (keybox.Request, error)
 	CheckRequest(id []byte, tokenID string) error
 	DecideRequest(id []byte, tokenID string, credentials []string) error
+	DecideDeleteRequests(credID string)
+	CheckCustomRequest(id []byte) error
+	DecideCustomRequest(id []byte)
+	CheckDeleteRequest(id []byte, credID string) error
+	RejectRequest(id []byte) error
+	DecideRulesRequests(credID string, allow, ask, deny []allowlist.Rule, inject []store.Injection)
 }
 
 func noCredentialRequest() error {
 	return &apiError{http.StatusNotFound, "not_found", "this request is closed: it was not answered within an hour, the vault locked, or the proxy process restarted"}
+}
+
+type rulesProposalView struct {
+	Replace       bool              `json:"replace"`
+	Allow         []allowlist.Rule  `json:"allow"`
+	Ask           []allowlist.Rule  `json:"ask"`
+	Deny          []allowlist.Rule  `json:"deny"`
+	Inject        []store.Injection `json:"inject"`
+	AddedHosts    []string          `json:"added_hosts"`
+	BaseUpdatedAt *time.Time        `json:"base_updated_at,omitempty"`
+	AddAllow      []allowlist.Rule  `json:"add_allow"`
+	AddAsk        []allowlist.Rule  `json:"add_ask"`
+	AddDeny       []allowlist.Rule  `json:"add_deny"`
+	RemoveAllow   []allowlist.Rule  `json:"remove_allow"`
+	RemoveAsk     []allowlist.Rule  `json:"remove_ask"`
+	RemoveDeny    []allowlist.Rule  `json:"remove_deny"`
+}
+
+type customProposalView struct {
+	Hosts  []string          `json:"hosts"`
+	Allow  []allowlist.Rule  `json:"allow"`
+	Ask    []allowlist.Rule  `json:"ask"`
+	Deny   []allowlist.Rule  `json:"deny"`
+	Inject []store.Injection `json:"inject"`
+	Label  string            `json:"label"`
 }
 
 // credentialRequestView is a credential request as the vault page reads it. Answered
@@ -51,6 +84,17 @@ type credentialRequestView struct {
 	// NamesOf is the credential whose placeholder names a names request
 	// asks to change to Env; "" for a request for a key.
 	NamesOf string `json:"names_of"`
+	// RulesOf is the credential whose rules a rules request asks to change
+	// to RulesProposal; "" for any other request kind.
+	RulesOf       string             `json:"rules_of,omitempty"`
+	RulesProposal *rulesProposalView `json:"rules_proposal,omitempty"`
+	// Custom is what a custom request proposes; absent for any other kind.
+	Custom *customProposalView `json:"custom,omitempty"`
+	// DeleteOf is the credential a delete request asks to delete, and Reason
+	// the agent's text; absent for any other kind.
+	DeleteOf string `json:"delete_of,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Rejected bool   `json:"rejected"`
 }
 
 // changeRequestMatched reports whether tok holds every credential r asks to
@@ -77,12 +121,72 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 	v := credentialRequestView{
 		RequestID: r.ID, Preset: r.Preset, Title: title, SecretPage: r.SecretPage,
 		Env: nonNilStrings(r.Env), Credentials: nonNilStrings(r.Credentials), Release: nonNilStrings(r.Release),
-		Decided: r.State == keybox.Decided, NamesOf: r.NamesOf,
+		Decided: r.State == keybox.Decided, Rejected: r.State == keybox.RequestRejected, NamesOf: r.NamesOf,
 		AgentID: r.Sender.AgentID, TokenID: r.Sender.TokenID, TokenLabel: r.Sender.TokenLabel, AgentAddr: r.Sender.AgentAddr,
 		AskedAt: r.AskedAt, ExpiresAt: r.ExpiresAt,
 	}
-	if r.IsChange() {
+	if r.State == keybox.RequestRejected {
+		v.Answered = true
+	}
+	if r.IsDelete() {
+		v.DeleteOf, v.Reason = r.DeleteOf, r.Reason
+		if r.State == keybox.Decided || !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == r.DeleteOf }) {
+			v.Answered = true
+		}
+		return v
+	}
+	if r.Custom != nil {
+		v.Title = r.Custom.Hosts[0]
+		v.Custom = &customProposalView{
+			Hosts: nonNilStrings(r.Custom.Hosts), Allow: nonNilRules(r.Custom.Allow), Ask: nonNilRules(r.Custom.Ask), Deny: nonNilRules(r.Custom.Deny),
+			Inject: nonNilInjections(r.Custom.Inject), Label: r.Custom.Label,
+		}
+		if r.State != keybox.Asked {
+			v.Answered = true
+		}
+		if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
+			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env); ok {
+				v.Answered, v.CredentialID = true, c.ID
+			}
+		}
+		return v
+	}
+	if r.IsRules() {
+		v.RulesOf = r.RulesOf
+		var baseUpdatedAt *time.Time
+		if !r.Rules.BaseUpdatedAt.IsZero() {
+			t := r.Rules.BaseUpdatedAt.UTC()
+			baseUpdatedAt = &t
+		}
+		v.RulesProposal = &rulesProposalView{
+			Replace:       r.Rules.Replace,
+			Allow:         nonNilRules(r.Rules.Allow),
+			Ask:           nonNilRules(r.Rules.Ask),
+			Deny:          nonNilRules(r.Rules.Deny),
+			Inject:        nonNilInjections(r.Rules.Inject),
+			AddedHosts:    nonNilStrings(r.Rules.AddedHosts),
+			BaseUpdatedAt: baseUpdatedAt,
+			AddAllow:      nonNilRules(r.Rules.AddAllow),
+			AddAsk:        nonNilRules(r.Rules.AddAsk),
+			AddDeny:       nonNilRules(r.Rules.AddDeny),
+			RemoveAllow:   nonNilRules(r.Rules.RemoveAllow),
+			RemoveAsk:     nonNilRules(r.Rules.RemoveAsk),
+			RemoveDeny:    nonNilRules(r.Rules.RemoveDeny),
+		}
 		if r.State == keybox.Decided {
+			v.Answered, v.CredentialID = true, r.RulesOf
+		} else if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 && st.Tokens[i].MayUse(r.RulesOf) {
+			if ci := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == r.RulesOf }); ci >= 0 {
+				c := st.Credentials[ci]
+				if r.Rules.RulesMatch(c.Allow, c.Ask, c.Deny, c.Inject) {
+					v.Answered, v.CredentialID = true, c.ID
+				}
+			}
+		}
+		return v
+	}
+	if r.IsChange() {
+		if r.State != keybox.Asked {
 			v.Answered = true
 		} else if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
 			v.Answered = changeRequestMatched(st.Tokens[i], r)
@@ -132,4 +236,61 @@ func (h *Handler) credentialRequestRead(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, viewCredentialRequest(req, h.o.Store.Snapshot()))
+}
+
+// checkRequestOpen maps a keybox open-request check error to an HTTP error.
+// No id passes. The caller holds h.mu.
+func (h *Handler) checkRequestOpen(id []byte, check func() error) error {
+	if len(id) == 0 {
+		return nil
+	}
+	if h.o.Keys == nil {
+		return keysOff()
+	}
+	err := check()
+	if errors.Is(err, keybox.ErrRequestDecided) {
+		return conflict("request_decided", "this credential request was already decided")
+	}
+	if err != nil {
+		return noCredentialRequest()
+	}
+	return nil
+}
+
+func (h *Handler) checkCustomRequest(id []byte) error {
+	return h.checkRequestOpen(id, func() error { return h.o.Keys.CheckCustomRequest(id) })
+}
+
+func (h *Handler) checkDeleteRequest(id []byte, credID string) error {
+	return h.checkRequestOpen(id, func() error { return h.o.Keys.CheckDeleteRequest(id, credID) })
+}
+
+// credentialRequestReject serves DELETE /v1/credential-requests/{request_id}:
+// the person rejects a change, custom or delete request, which can then change
+// nothing. Like a batch offer's rejection it only ends what waits in memory,
+// so it takes a reader and no assertion. It holds h.mu, so a request is
+// signed or rejected, never both.
+func (h *Handler) credentialRequestReject(w http.ResponseWriter, r *http.Request) {
+	if h.o.Keys == nil {
+		h.writeError(w, keysOff())
+		return
+	}
+	id, ok := pathID(r, "request_id")
+	if !ok {
+		h.writeError(w, noCredentialRequest())
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	err := h.o.Keys.RejectRequest(id)
+	if errors.Is(err, keybox.ErrRequestDecided) {
+		h.writeError(w, conflict("request_decided", "this credential request was already decided"))
+		return
+	}
+	if err != nil {
+		h.writeError(w, noCredentialRequest())
+		return
+	}
+	h.o.Logger.Info("credential request rejected")
+	writeJSON(w, http.StatusOK, okResponse)
 }

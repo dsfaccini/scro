@@ -12,17 +12,22 @@ import { Result, Schema } from "effect"
 import { Sha256Hex } from "../authorize-request"
 import { CredentialId } from "../credential"
 import type { PolicyChangePresentation } from "../gate-module"
-import { GrantCap } from "../grant"
+import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
+import { grantDurationsUnchanged, sameCanonical } from "../lower-policy"
 import { Mode } from "../mode"
 import { globRank } from "../pattern"
 import {
   actionPatternSchema,
+  grantCapForWith,
+  grantCapsIssue,
   type PolicyRules,
   match,
   noMatch,
   type RuleMatchOf,
 } from "../policy"
 import { EditConflict } from "../proposal"
+import { boundText, renderBounds } from "../render-model"
 import { pgActionNames, pgActions } from "./actions"
 import type { PgCallAction, PgTargetKind } from "./classify"
 
@@ -89,7 +94,9 @@ export const PgPolicy = Schema.Struct({
   targets: Schema.Array(PgTargetPin),
   rules: Schema.Array(PgRule),
   grantCaps: Schema.Array(PgGrantCapOverride),
-})
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
+}).check(Schema.makeFilter((policy) => grantCapsIssue((action) => pgActions[action], policy.grantCaps)))
 export type PgPolicy = typeof PgPolicy.Type
 
 export const pgDefaultPolicy: PgPolicy = {
@@ -185,18 +192,125 @@ export const evaluatePgAction = (policy: PgPolicy, action: PgCallAction): { read
   return { mode: checked.opPin.mode, reason: checked.opPin.mode }
 }
 
+const modeStrictness: Readonly<Record<Mode, number>> = { allow: 0, ask: 1, deny: 2 }
+
+const formatCap = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
+
+const targetMetadataChanged = (before: PgTargetPin, after: PgTargetPin): boolean =>
+  before.targetRevision !== after.targetRevision ||
+  before.environment !== after.environment ||
+  before.endpointHostPortDb !== after.endpointHostPortDb ||
+  before.tlsCaSha256 !== after.tlsCaSha256 ||
+  before.readCredentialId !== after.readCredentialId ||
+  before.readDbUser !== after.readDbUser ||
+  before.execCredentialId !== after.execCredentialId ||
+  before.execDbUser !== after.execDbUser ||
+  before.contractSha256 !== after.contractSha256
+
+const operationDefinitionChanged = (before: PgOperationPin, after: PgOperationPin): boolean =>
+  before.kind !== after.kind ||
+  before.opSha256 !== after.opSha256 ||
+  before.sqlRevision !== after.sqlRevision ||
+  before.expectedObjectSha256 !== after.expectedObjectSha256
+
+export interface PgPolicyChangeLine {
+  readonly text: string
+  readonly loosens: boolean
+}
+
+export const pgPolicyChangeLines = (before: PgPolicy, after: PgPolicy): ReadonlyArray<PgPolicyChangeLine> => {
+  const lines: Array<PgPolicyChangeLine> = []
+  const beforeById = new Map<string, PgTargetPin>(before.targets.map((t) => [t.targetId, t]))
+  const afterById = new Map<string, PgTargetPin>(after.targets.map((t) => [t.targetId, t]))
+
+  for (const afterTarget of after.targets) {
+    const beforeTarget = beforeById.get(afterTarget.targetId)
+    if (beforeTarget === undefined) {
+      const hasOpenOp = afterTarget.operations.some((op) => op.mode !== "deny")
+      lines.push({
+        text: `Pin target ${afterTarget.targetId}@rev${afterTarget.targetRevision} (${afterTarget.operations.length} ops)`,
+        loosens: hasOpenOp || afterTarget.operations.length === 0,
+      })
+      continue
+    }
+    if (targetMetadataChanged(beforeTarget, afterTarget)) {
+      lines.push({
+        text: `Update target ${afterTarget.targetId}@rev${afterTarget.targetRevision} (${afterTarget.environment})`,
+        loosens: true,
+      })
+    }
+    const beforeOps = new Map<string, PgOperationPin>(beforeTarget.operations.map((o) => [o.operationId, o]))
+    const afterOps = new Map<string, PgOperationPin>(afterTarget.operations.map((o) => [o.operationId, o]))
+    for (const afterOp of afterTarget.operations) {
+      const beforeOp = beforeOps.get(afterOp.operationId)
+      if (beforeOp === undefined) {
+        lines.push({
+          text: `Pin ${afterTarget.targetId}/${afterOp.operationId} (${afterOp.mode})`,
+          loosens: afterOp.mode !== "deny",
+        })
+        continue
+      }
+      const defChanged = operationDefinitionChanged(beforeOp, afterOp)
+      const modeChanged = beforeOp.mode !== afterOp.mode
+      if (defChanged && afterOp.mode !== "deny") {
+        lines.push({
+          text: `Update ${afterTarget.targetId}/${afterOp.operationId} (${afterOp.sqlRevision}, ${afterOp.mode})`,
+          loosens: true,
+        })
+      }
+      if (modeChanged) {
+        lines.push({
+          text: `${afterTarget.targetId}/${afterOp.operationId}: ${beforeOp.mode} → ${afterOp.mode}`,
+          loosens: modeStrictness[afterOp.mode] < modeStrictness[beforeOp.mode],
+        })
+      }
+    }
+    for (const beforeOp of beforeTarget.operations) {
+      if (!afterOps.has(beforeOp.operationId)) {
+        lines.push({
+          text: `Unpin ${beforeTarget.targetId}/${beforeOp.operationId}`,
+          loosens: false,
+        })
+      }
+    }
+  }
+
+  for (const beforeTarget of before.targets) {
+    if (!afterById.has(beforeTarget.targetId)) {
+      lines.push({
+        text: `Unpin target ${beforeTarget.targetId}@rev${beforeTarget.targetRevision}`,
+        loosens: false,
+      })
+    }
+  }
+
+  for (const action of pgActionNames) {
+    const bCap = grantCapForWith((a) => pgActions[a], before, action)
+    const aCap = grantCapForWith((a) => pgActions[a], after, action)
+    const same = capWithin(bCap, aCap) && capWithin(aCap, bCap)
+    if (!same) {
+      lines.push({
+        text: `grant cap for ${action}: ${formatCap(bCap)} → ${formatCap(aCap)}`,
+        loosens: !capWithin(aCap, bCap),
+      })
+    }
+  }
+
+  return lines.toSorted((x, y) => Number(y.loosens) - Number(x.loosens))
+}
+
 export const pgPolicyChangePresentation = (before: PgPolicy, after: PgPolicy): PolicyChangePresentation => {
-  const beforeIds = new Set(before.targets.map((t) => `${t.targetId}@${t.targetRevision}:${t.contractSha256}`))
-  const added = after.targets.filter((t) => !beforeIds.has(`${t.targetId}@${t.targetRevision}:${t.contractSha256}`))
-  const removed = before.targets.filter((t) => !after.targets.some((a) => a.targetId === t.targetId))
-  const loosening = added.map((t) => `Pin target ${t.targetId}@rev${t.targetRevision} (${t.operations.length} ops)`)
+  const lines = pgPolicyChangeLines(before, after)
+  const looseningAll = lines.filter((l) => l.loosens).map((l) => boundText(l.text, renderBounds.text))
+  const shown = looseningAll.slice(0, renderBounds.loosening)
+  const tighteningCount = lines.filter((l) => !l.loosens).length
   return {
     summary: {
-      loosens: loosening.length > 0,
+      loosens: looseningAll.length > 0,
       too_large: false,
-      loosening,
-      loosening_omitted: 0,
-      tightening_count: removed.length,
+      loosening: shown,
+      loosening_omitted: Math.max(0, looseningAll.length - shown.length),
+      tightening_count: tighteningCount,
     },
     loopholes: [],
     ruleWarnings: [],
@@ -219,7 +333,50 @@ export const applyPgEdits = (policy: PgPolicy, edits: ReadonlyArray<PgPolicyEdit
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(PgPolicy)({ targets, rules: policy.rules, grantCaps: policy.grantCaps }),
+    Schema.decodeUnknownResult(PgPolicy)({ ...policy, targets }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
+}
+
+/**
+ * Lowers a desired `PgPolicy` against `base` into `PinTarget`/`UnpinTarget` edits.
+ * Refuses `rules` or `grantCaps` changes, which have no pg proposal edits.
+ */
+export const lowerPgDesiredPolicy = (
+  base: PgPolicy,
+  desired: PgPolicy,
+): Result.Result<ReadonlyArray<PgPolicyEdit>, string> => {
+  if (!sameCanonical(base.rules, desired.rules)) {
+    return Result.fail("pg rules changes cannot be represented by policy proposal edits")
+  }
+  if (!sameCanonical(base.grantCaps, desired.grantCaps)) {
+    return Result.fail("pg grantCaps changes cannot be represented by policy proposal edits")
+  }
+  const durations = grantDurationsUnchanged(base, desired)
+  if (!sameCanonical(durations.base, durations.desired)) return Result.fail(durations.message)
+  const baseById = new Map<string, PgTargetPin>()
+  for (const target of base.targets) baseById.set(target.targetId, target)
+  const desiredById = new Map<string, PgTargetPin>()
+  for (const target of desired.targets) {
+    if (desiredById.has(target.targetId)) {
+      return Result.fail(`Duplicate pg target ${target.targetId} in desired policy cannot be represented by proposal edits`)
+    }
+    desiredById.set(target.targetId, target)
+  }
+  const edits: Array<PgPolicyEdit> = []
+  for (const target of base.targets) {
+    if (!desiredById.has(target.targetId)) {
+      edits.push({ _tag: "UnpinTarget", targetId: target.targetId })
+    }
+  }
+  for (const target of desired.targets) {
+    const prev = baseById.get(target.targetId)
+    if (prev === undefined || !sameCanonical(prev, target)) {
+      edits.push({ _tag: "PinTarget", target })
+    }
+  }
+  if (edits.length === 0) {
+    return Result.fail("Desired policy makes no changes to the base policy")
+  }
+  return Result.succeed(edits)
 }

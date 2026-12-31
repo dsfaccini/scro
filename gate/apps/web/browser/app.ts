@@ -22,6 +22,7 @@ import { commitChainGenesis } from "../src/server/device-proof"
 import type { ProxyPasskey } from "../src/server/proxy-passkeys"
 import { nextSecond } from "../test/next-second"
 import { SoftwareAuthenticator } from "../test/software-authenticator"
+import { clearRoute, setRoute } from "./route"
 
 export const secret = "browser-test-authorizer-secret-0123456789"
 export const webDir = join(import.meta.dirname, "..")
@@ -130,6 +131,35 @@ const slackAnswer = (envelope: string): string | undefined => {
     : JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(JSON.stringify(body)).toString("base64url"), credential_stamp: "5a".repeat(16) })
 }
 
+const polarCustomer = { id: "00000000-0000-4000-8000-000000000005", name: "Ada Example", email: "ada@example.com" }
+const polarProductId = "00000000-0000-4000-8000-000000000006"
+/** Polar's answers by path: an order, a subscription and the plan it moves to. */
+const polarBodies: ReadonlyArray<readonly [string, unknown]> = [
+  [
+    "orders/00000000-0000-4000-8000-000000000001",
+    {
+      id: "00000000-0000-4000-8000-000000000001", status: "partially_refunded", total_amount: 6000, due_amount: 0, refunded_amount: 1000, refundable_amount: 4000, currency: "usd",
+      created_at: "2026-12-01T10:00:00Z", customer_id: polarCustomer.id, product_id: polarProductId, subscription_id: "00000000-0000-4000-8000-000000000004", customer: polarCustomer, product: { name: "Pro plan" },
+    },
+  ],
+  [
+    "subscriptions/00000000-0000-4000-8000-000000000004",
+    {
+      id: "00000000-0000-4000-8000-000000000004", status: "active", customer_id: polarCustomer.id, product_id: polarProductId, amount: 1900, currency: "usd", recurring_interval: "month",
+      current_period_end: "2027-01-15T00:00:00Z", seats: 5, customer: polarCustomer, product: { name: "Pro plan" },
+    },
+  ],
+  ["products/00000000-0000-4000-8000-000000000007", { id: "00000000-0000-4000-8000-000000000007", name: "Team plan", prices: [{ amount_type: "fixed", price_amount: 9900, price_currency: "usd" }] }],
+]
+
+/** The fake fetch answer to the Polar gate's lookups. */
+const polarAnswer = (envelope: string): string | undefined => {
+  const body = polarBodies.find(([path]) => envelope.includes(`"url":"https://api.polar.sh/v1/${path}"`))?.[1]
+  return body === undefined
+    ? undefined
+    : JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(JSON.stringify(body)).toString("base64url"), credential_stamp: "5b".repeat(16) })
+}
+
 /** The Drive file the fake fetch listener knows, with the Google credential `workspace-me`. */
 const workspaceAnswer = (envelope: string): string | undefined => {
   if (!envelope.includes('"credential_id":"workspace-me","method":"GET"')) return undefined
@@ -231,7 +261,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
           envelope += chunk.toString()
         })
         request.on("end", () => {
-          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? slackAnswer(envelope) ?? workspaceAnswer(envelope)
+          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? slackAnswer(envelope) ?? polarAnswer(envelope) ?? workspaceAnswer(envelope)
           response.writeHead(answer === undefined ? 502 : 200, { "content-type": "application/json" })
           response.end(answer ?? "{}")
         })
@@ -244,6 +274,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
             credentials: [
               { id: "github-main", gate: "github", group: "github", label: "octo bot" },
               { id: "cloudflare-main", gate: "cloudflare", group: "cloudflare", label: "" },
+              { id: "aws-ops", gate: "aws", group: "", label: "", sts_regions: ["us-east-1"], stamp: awsStamp, agents: ["ci", "laptop-claude"] },
             ],
           }),
         )
@@ -412,6 +443,9 @@ export class VaultPlayer {
       case "bundle-activate":
         await this.#signChange("bundle_activate", { activation_id: id }, { confirm_high_impact: true })
         return undefined
+      case "bundle-remove":
+        await this.#signChange("bundle_remove", { removal_id: id })
+        return undefined
       case "approval":
         await this.#approve(id, options.grant)
         return undefined
@@ -505,7 +539,7 @@ export const signIn = async (page: Page, origin: string, vault: VaultPlayer, nex
 
 /** Serves the vault origin a blank page in `context`, so a hand-off lands and its fragment can be read. */
 export const serveVault = (context: BrowserContext) =>
-  context.route(`${vaultOrigin}/**`, (route) =>
+  setRoute(context, `${vaultOrigin}/**`, (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html lang=en><title>vault</title></html>" }),
   )
 
@@ -516,11 +550,14 @@ export const serveVault = (context: BrowserContext) =>
  * `closeSheet` shows it again. Both dispatch `visibilitychange`.
  */
 export const openSheet = async (page: Page, tap: () => Promise<void>): Promise<void> => {
-  await page.route(`${vaultOrigin}/**`, (route) => route.abort("aborted"))
-  const leaving = page.waitForEvent("requestfailed", (request) => request.url().startsWith(vaultOrigin))
-  await tap()
-  await leaving
-  await page.unroute(`${vaultOrigin}/**`)
+  await setRoute(page, `${vaultOrigin}/**`, (route) => route.abort("aborted"))
+  try {
+    const leaving = page.waitForEvent("requestfailed", (request) => request.url().startsWith(vaultOrigin))
+    await tap()
+    await leaving
+  } finally {
+    await clearRoute(page, `${vaultOrigin}/**`)
+  }
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" })
     document.dispatchEvent(new Event("visibilitychange"))
@@ -538,8 +575,9 @@ export const closeSheet = (page: Page): Promise<void> =>
  * whose passkey list holds the vault player's passkey, and resolves once it
  * listens: from then on it stops on a signal. A server that fails to start is
  * killed; one left running when the test process exits is killed then.
+ * `settings` are further variables of its environment.
  */
-export const startServer = async (port: number, database: string) => {
+export const startServer = async (port: number, database: string, settings: Readonly<Record<string, string>> = {}) => {
   const passkeys: Array<ProxyPasskey> = []
   const vault = new VaultPlayer(`http://127.0.0.1:${port}`, passkeys)
   await vault.enroll()
@@ -547,7 +585,7 @@ export const startServer = async (port: number, database: string) => {
   const started = await new Promise<{ readonly server: ChildProcess; readonly vault: VaultPlayer }>((resolve, reject) => {
     const server = spawn("node", ["node_modules/.bin/srvx", "--prod", "dist/server/server.js"], {
       cwd: webDir,
-      env: serverEnv(port, database, fetchUrl),
+      env: { ...serverEnv(port, database, fetchUrl), ...settings },
       stdio: ["ignore", "pipe", "pipe"],
     })
     const killOnExit = () => server.kill("SIGKILL")
@@ -658,6 +696,22 @@ export const gitPushCall = (agentId: string, repo: string, branch: string) => {
   return { ...call, headers: { "content-type": "application/x-git-receive-pack-request", "user-agent": "git/2.47.0" } }
 }
 
+/** The proxy process's authorize call for a Worker upload on `cloudflareAccount`, from `agentId`, as Wrangler sends it. */
+export const workerDeployCall = (agentId: string, script: string) => {
+  const boundary = "----scro"
+  const part = (disposition: string, type: string, text: string) => `--${boundary}\r\nContent-Disposition: form-data; ${disposition}\r\nContent-Type: ${type}\r\n\r\n${text}\r\n`
+  const metadata = part('name="metadata"', "application/json", JSON.stringify({ main_module: "index.js", bindings: [] }))
+  const module = part('name="index.js"; filename="index.js"', "application/javascript+module", "export default {}")
+  const url = `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccount.id}/workers/scripts/${script}`
+  return {
+    ...authorizeCall(agentId, "PUT", url, `${metadata}${module}--${boundary}--\r\n`),
+    gate: "cloudflare",
+    credential_ids: ["cloudflare-main"],
+    credential_stamps: { "cloudflare-main": "1".repeat(32) },
+    headers: { "content-type": `multipart/form-data; boundary=${boundary}`, "user-agent": "wrangler/4.50.0" },
+  }
+}
+
 /** The proxy process's authorize call for the botocore capture `name`, from `agentId` with the AWS credential `aws-main`. */
 export const awsAuthorizeCall = (agentId: string, name: string) => {
   const call = captured(name)
@@ -765,33 +819,85 @@ export const awsAsk = async (origin: string, call: ReturnType<typeof awsAuthoriz
   return id
 }
 
+const PendingApprovalList = Schema.Struct({
+  approvals: Schema.Array(Schema.Struct({ id: Schema.String })),
+})
+
+let pendingPollSeq = 0
+
 /**
- * Sends an authorize call and does not wait: scro holds it while the
- * approval is pending. `signal` ends the hold.
+ * Sends an authorize call and waits until the gate persists the resulting
+ * pending approval, resolving with its approval id while keeping the
+ * authorize request held open until `signal` aborts or the person decides.
  */
-export const holdAuthorize = (origin: string, call: object, signal: AbortSignal) => {
-  fetch(`${origin}/v1/authorize`, {
+export const holdAuthorize = async (
+  origin: string,
+  call: { readonly agent_id: string; readonly instance_id?: string | null },
+  signal: AbortSignal,
+): Promise<string> => {
+  const instanceId = call.instance_id ?? undefined
+  const listPending = async (): Promise<ReadonlyArray<string>> => {
+    const reply = await agentCall(
+      origin,
+      call.agent_id,
+      "GET",
+      `/v1/agent/approvals?status=pending&limit=200&_=${++pendingPollSeq}`,
+      undefined,
+      instanceId,
+    )
+    return Schema.decodeUnknownSync(PendingApprovalList)(reply).approvals.map((a) => a.id)
+  }
+  const before = new Set(await listPending())
+  let earlySettlement: string | undefined
+  void fetch(`${origin}/v1/authorize`, {
     method: "POST",
     headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
     body: JSON.stringify(call),
     signal,
-  }).catch(() => undefined)
+  })
+    .then(async (response) => {
+      earlySettlement = `${response.status} ${await response.text().catch(() => "")}`
+    })
+    .catch((cause: unknown) => {
+      if (!signal.aborted) earlySettlement = cause instanceof Error ? cause.message : String(cause)
+    })
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    if (signal.aborted) throw new Error(`holdAuthorize aborted before pending approval persisted for ${call.agent_id}`)
+    const ids = await listPending()
+    const created = ids.find((id) => !before.has(id))
+    if (created !== undefined) return created
+    if (earlySettlement !== undefined) {
+      throw new Error(`holdAuthorize settled before creating a pending approval for ${call.agent_id}: ${earlySettlement}`)
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 40))
+  }
+  throw new Error(`holdAuthorize timed out waiting for pending approval for ${call.agent_id}`)
 }
 
 /** Calls the agent API the way the proxy process's agent host forwards an agent's call. */
-export const agentCall = async (origin: string, agentId: string, method: string, path: string, body: unknown) => {
-  const bytes = Buffer.from(JSON.stringify(body), "utf8")
+export const agentCall = async (
+  origin: string,
+  agentId: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  instanceId?: string,
+) => {
+  const bytes = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body), "utf8")
   const timestamp = String(Math.floor(Date.now() / 1000))
   const response = await fetch(`${origin}${path}`, {
     method,
     headers: {
-      "content-type": "application/json",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
       "x-scro-agent-id": agentId,
+      ...(instanceId === undefined ? {} : { "x-scro-instance-id": instanceId }),
       "x-scro-agent-addr": agentAddr,
       "x-scro-agent-credentials": "github:github-main",
       "x-scro-timestamp": timestamp,
       "x-scro-signature": agentSignature(secret, {
         agentId,
+        ...(instanceId === undefined ? {} : { instanceId }),
         agentAddr,
         agentCredentials: "github:github-main",
         timestamp,
@@ -800,7 +906,7 @@ export const agentCall = async (origin: string, agentId: string, method: string,
         body: bytes,
       }),
     },
-    body: bytes,
+    ...(body === undefined ? {} : { body: bytes }),
   })
   if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`)
   const reply: unknown = await response.json()

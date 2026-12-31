@@ -94,6 +94,7 @@ export const gcpGate: ServedGate<GcpGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: gcpModule.holdMillis,
         summary: gcpIntentSummary(record.intent),
         view: gcpPresenter.approval(record.intent),
       })

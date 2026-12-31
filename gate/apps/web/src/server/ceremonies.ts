@@ -31,6 +31,7 @@ export type CeremonyKind =
   | "audit-export"
   | "bundle-template"
   | "bundle-activate"
+  | "bundle-remove"
 
 /**
  * Pending vault ceremonies. Each is bound to the object its begin named and

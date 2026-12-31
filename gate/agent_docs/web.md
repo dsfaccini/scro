@@ -52,10 +52,12 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `Hint` (an explanation behind an info button, C130; `nextHint` is its
     state machine; the explanation is a popover that `placeHint` puts beside
     the button, so no parent narrows or cuts it), `Modal` (the browser's `<dialog>` with `showModal`),
-    `Step`, `EmptyState`, `Loading`, `Ago`. A `Page`'s `about` and a
+    `Step`, `EmptyState`, `Ago`. A `Page`'s `about` and a
     `Card`'s `about` put their explanation in a `Hint` beside the title;
     `lede` and `description` are for a line the person needs to act.
-    `icons.tsx`: the line icons.
+    `icons.tsx`: the line icons. `Loader.tsx`: `Loading`, a wait's words with
+    the brand's loader (C-brand-loaders); `page` puts the loader in the middle
+    of a view that has nothing else to show yet.
   - `Page` (skip link, header, main) frames every page. The header (C228):
     signed in, `Menu`'s burger; the brand, the word scro with no mark
     (C506); `scroVersion` and the copyright in small type, on a phone two
@@ -129,7 +131,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     left. The buttons that open the vault page are `ui-flows/resolve.ts`
     (`useResolve` and `ResolveStatus` in `Resolve.tsx`), built as a lift;
     Unfreeze and the person's Unlock are lifts.
-  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
+  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine or cloud job`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
   - `Onboarding`: `CredentialRows` (an id per owner, prefilled by
     `prefilledId` from the ids scro has seen, those ids as suggestions, the
     check's result), `Adoption` (the defaults a first version adopts, by mode and
@@ -146,14 +148,18 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     once the person approved a request (`approvedOnce` in `GET
     /api/approvals`) while fewer than two unlock (`backupPasskeyDue`, C155).
   - `ApprovalView` lays out the approval page from the detail and the parsed
-    intent, in one column: the sentence, when the machine asked, the warnings
-    (such as the pull requests that change CI, from `IntentView`'s
-    `sensitiveChanges`), the deciding facts, the GitHub link from
-    `lib/github-link.ts`, Request details in a fold, and the buttons at the
-    bottom. "Review and approve all N" stands above them while the approval
-    group in `detail.group` waits and the sentence is as it opened. `bun run
-    browser` checks at 390×844 that the sentence, the warnings and the buttons
-    are on the first screen (`agent_docs/browser.md`).
+    intent, in one column: the compact header (provider badge, when asked, and
+    `AgentWaitIndicator`), the sentence (plus conditional `scopeDetail`
+    subtitle on non-`Once` picks), the warnings (such as the pull requests that
+    change CI, from `IntentView`'s `sensitiveChanges`), the deciding facts
+    (`.ask-facts`, including the GitHub link from `lib/github-link.ts`), the
+    Deny and Review and approve buttons (`.ask-foot`, pinned at the bottom on
+    phone only while every warning fits above them, otherwise in normal flow
+    after `.ask-facts` before `.ask-more`), and Request details in a fold. "Review and approve
+    all N" stands above the decision buttons while the approval group in
+    `detail.group` waits and the sentence is as it opened. `bun run browser`
+    checks at 390×844 that the sentence, every warning, and `.ask-foot` fit
+    without clipping (`agent_docs/browser.md`).
   - `lib/finished-approval.ts` marks a decided approval in the tab, and
     `ApprovalFlow` steps back past it when Back lands there.
 - A gate's `ApprovalPages` (`src/server/approvals/gate-options.ts`) writes the
@@ -260,9 +266,10 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     /api/credentials/check` (reads the token's GitHub user through the
     proxy process with that id).
   - `proxy-credentials.ts`: the credential read (`proxy/docs/seam.md` §8,
-    C149), the id, gate, group and display label of each credential with a
-    gate, served only while the vault is unlocked. A label is shown beside its
-    id and decides nothing.
+    C149), the id, gate, group, display label, and (for `aws` credentials)
+    allowed regional `sts_regions` of each credential with a gate, served only
+    while the vault is unlocked. A label is shown beside its id and decides
+    nothing.
 - `src/styles.css`: the one stylesheet: color tokens for light and dark (the
   OS setting picks), type in rem, which the person's text size scales
   (`html[data-text-size]`, C506), space, then components and pages in the
@@ -281,7 +288,9 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   hand-offs (`handOff`, `unlockOnVault`, `approveOnVault`, `approveGroupOnVault`, `signOnVault`,
   `openMachine`, `liftFreeze`). `vault-lock.ts` says what the vault's
   state stops; `landing.ts` where a signed-in browser lands (C134). `policy-view.ts` turns a
-  policy or a diff into what the pages show; `draft.ts` holds the editor's
+  policy or a diff into what the pages show (`aws-policy-view.ts` holds AWS's
+  loophole helper and `policy-panels.ts` lazy-loads non-default `/policy` gate
+  panels, C-policy-panel-code-splitting); `draft.ts` holds the editor's
   draft edits. `grant-words.ts` says what a grant scope covers.
   `activity-api.ts` holds the History page's schemas, `now-api.ts` the Now page's, `approval-api.ts` the
   approval and push schemas, `approval-status.ts` the state text an approval
@@ -289,7 +298,8 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   `approval-signing.ts` the D50 challenge the page computes, `push.ts` the
   browser's Web Push subscribe and `sweepNotifications`, which the root
   route calls when a page opens, comes back into view and leaves it, `time.ts` how the pages show times, `version.ts` the scro version, which
-  `git archive` fills in (`export-subst` in the root `.gitattributes`). Pages
+  `git archive` fills in (`export-subst` in the root `.gitattributes`), or a
+  release's image build with its tag (`VERSION` in `apps/web/Dockerfile`). Pages
   import `@scro/core/github` directly: the UI is the GitHub gate's.
 - `src/lib/reads.ts`: the pages' reads in one query cache (TanStack Query,
   C238). `reads` names each read's key and fetch; a 401 sends the person to
@@ -318,7 +328,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   scro to its home screen (iOS sends Web Push only to such an app).
 - `test/`: test-only helpers. `software-authenticator.ts`, `harness.ts`,
   `fake-broker.ts`, `agent.ts`.
-- `demo/`: the docs site demo's build of this app (`site/demo/README.md`):
+- `demo/`: the website demo's build of this app:
   `vite.config.ts` builds the routes client-only under `/docs/demo/app/`,
   `shim.ts` sends the app's `/api/` calls to the demo's fake backend, and
   `story.test.ts` plays the demo's story through the real gate and records
@@ -487,7 +497,7 @@ every migration not yet applied. Services use `SqlClient.SqlClient` from
   bounds both: when the lines do not fit, each kind's last line counts the
   rest, and the loophole lines leave the rule warnings at least that line.
 - `handlers.ts`: `GET /api/policy` (with `needsResign` while the version in
-  force was signed before phase 4), `POST /api/policy/review` (diff of a
+  force was signed before phase 4, and the gate's `observed` names), `POST /api/policy/review` (diff of a
   draft, applies nothing), `POST /api/policy/drafts`. Each names its gate
   with `gate`, in the query or the body; without one, GitHub's.
 - `proposals.ts`: `createProposal(gate, agentId, change, reason)`, the service
@@ -640,7 +650,8 @@ AWS gate's is `src/server/aws/gate.ts` ("The AWS gate" below).
    the credential.
 7. `ask`: a late approval of the same fingerprint (keyed with the retry key
    over the `request_hash` for the chosen credential, or over the module's
-   retry digest: a git push's ref updates, C199), else grants, else open
+   retry digest: a git push's ref updates, C199, or a secret write less its
+   sealed value, C-secret-write-retry), else grants, else open
    or join the approval, with the credential and the body HMAC in its intent,
    notify on open, and hold. Nothing stored holds an unkeyed hash of a body
    (C86). An ask the
@@ -771,7 +782,11 @@ goes through by the grant or rule that settled it.
   `person`), `/api/approvals/ask-again` (ends a standing deny: `denied_until`
   set to now), `/api/approvals/choose` (the grant option
   the vault page preselects) and `/api/approvals/stop-asking` (the draft of
-  "Stop asking", built by the gate's `pages.stopAsking`). `settle.ts` settles the waiting approvals a new grant
+  "Stop asking", built by the gate's `pages.stopAsking`). Both take
+  `selected`, names picked beside the request's own, only from the ones the
+  detail's `options.selection` offers. `observed-values.ts` keeps the names
+  the person signed for along the dimensions a gate's module declares
+  (`observableDimensions`, C-observed-values). `settle.ts` settles the waiting approvals a new grant
   or version lets through. `replace.ts` finds the agent's yeses a new grant
   contains, its grants (`pages.grantContains`) and its approved approvals it
   lets through, which `approveApproval` ends as `replaced` in the
@@ -917,16 +932,19 @@ waiting ids it announces in `waits`; the service worker closes it once the
 list names none of them (C263). The ntfy topic gets none of them.
 
 - `approval-notices.ts`: `ApprovalNotices.opened(record)`, how a new approval
-  notifies. An agent notifies at most once per `noticeWindowMillis` (60 s):
-  its first approval in a window at once, with its summary; those it opens
-  before the window ends in one notification at the end, "agent X has N
-  requests to decide", if one of them still waits. The window-end timers are
-  fibers in a `FiberMap` per agent, in process like the hold.
-- `proposal-notices.ts`: `ProposalNotices.filed`, how a proposal notifies,
-  coalesced per agent as approvals are, opening the proposal, or the list
-  when the window's end announces several. The agent API calls it for a
-  proposal with an edit that changes an answer; one that changes nothing
-  notifies nothing. The text names the agent and the gate, never the reason
+  notifies. An agent's first approval in a `noticeWindowMillis` (60 s)
+  notifies at once, with its summary; those it opens before the window ends
+  go out in one notification, "machine X has N requests to decide", if one of
+  them still waits: at the window's end, or `holdLeadMillis` (20 s) before the
+  earliest hold among them ends when that is sooner. An agent sends at most
+  `noticesPerWindow` (2) in any window, over every gate
+  (C-approval-notice-deadline). The timers are fibers in a `FiberMap` per
+  agent, in process like the hold.
+- `proposal-notices.ts`: `ProposalNotices.filed`, how a proposal notifies:
+  an agent's first in a window at once, the rest together at the window's
+  end, opening the proposal, or the list when that announces several. The
+  agent API calls it for a proposal with an edit that changes an answer; one
+  that changes nothing notifies nothing. The text names the agent and the gate, never the reason
   or the edits.
 - An unfreeze request (`agent/unfreeze-requests.ts`, C229) notifies once per
   freeze, kind `unfreeze`: "agent X asks you to unfreeze B in R", opening
@@ -993,10 +1011,16 @@ list names none of them (C263). The ntfy topic gets none of them.
   `relay_expires_at` already past, which the gate does not send, keeps it
   and logs a count. `docs/testdata/notice_hpke.json` pins the seal for the
   native app's tests.
-- `lapse-notices.ts`: a subscription or APNs device gets one notice, to that device only
-  (`Notifier.notifyDevice`), 7 days before its 30-day lapse, naming the date
-  (`lapse_noticed_at`); a visit puts the lapse out again. Production only:
-  `runtime.ts` polls it every hour.
+- `lapse-notices.ts`: a legacy (`notice_version = 0`) subscription or APNs device
+  gets one notice, to that device only (`Notifier.notifyDevice`), 7 days before
+  its 30-day lapse, naming the date (`lapse_noticed_at`); a visit puts the lapse
+  out again. A signed iOS v1 (`notice_version = 1`) registration strictly uses
+  `Notifier.sendSignedAlert` (never unsigned v0) with a fixed iOS 1.0 alert:
+  7 days before inactivity lapse (bounded by `created_at + 30 d` when enforced,
+  gated once per `seen_at` via `lapse_noticed_at`) or 24 hours before
+  `relay_expires_at` (gated once per `relay_expires_at` via
+  `relay_lapse_noticed_for`), updating those columns only after `sent` without
+  bumping `seen_at`. Production only: `runtime.ts` polls it every hour.
 - `handlers.ts`: `GET /api/push/key`, `POST /api/push/subscribe` (answers
   the kinds the device mutes), `/api/push/muted` (sets them; only this
   session's), `/api/push/unsubscribe` (only this session's), `POST

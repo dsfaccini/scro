@@ -287,12 +287,12 @@ describe("scro run", () => {
         assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
 
         writeFileSync(m.envFile, 'touch "$HOME/sourced"\n')
-        chmodSync(dir, 0o775)
+        chmodSync(dir, 0o777)
         const refused = yield* runCli({ url: "http://127.0.0.1:1", machine: m.layer, self }, "run", "--", "true")
         assert.strictEqual(refused.code, 1)
         assert.match(refused.err.join("\n"), /grants write permission/)
         assert.isFalse(existsSync(join(m.home, "sourced")))
-        assert.strictEqual(statSync(dir).mode & 0o777, 0o775)
+        assert.strictEqual(statSync(dir).mode & 0o777, 0o777)
       }).pipe(Effect.scoped),
     )
 
@@ -328,7 +328,7 @@ describe("scro run", () => {
         chmodSync(parent, 0o777)
         const refused = yield* runCli({ url: "http://127.0.0.1:1", machine: layer, self }, "run", "--", "true")
         assert.strictEqual(refused.code, 1)
-        assert.match(refused.err.join("\n"), /scro-home-parent-.*grants write permission/)
+        assert.match(refused.err.join("\n"), /scro-home-parent-.*grants write permission.*Run chmod go-w /)
         assert.isFalse(existsSync(join(home, "sourced")))
       }).pipe(Effect.scoped),
     )
@@ -384,10 +384,24 @@ describe("scro run", () => {
           `https://laptop-claude:${token}@vault.example.com:8080|withdraw apr_test`,
         )
         // Noun-verb groups that call the proxy load it too, and scro add-key, whose wizard lists the agents.
-        for (const args of [["approval", "withdraw", "apr_test"], ["vault", "wait"], ["key", "list"], ["branch", "unfreeze", "o/r#1"], ["add-key", "--wizard"]]) {
+        for (const args of [
+          ["approval", "withdraw", "apr_test"],
+          ["audit", "export"],
+          ["bundle", "propose", "demo"],
+          ["bundle", "list"],
+          ["bundle", "show", "demo"],
+          ["bundle", "request", "demo"],
+          ["bundle", "revoke", "demo"],
+          ["bundle", "delete", "demo", "--reason", "unused"],
+          ["vault", "wait"],
+          ["key", "list"],
+          ["branch", "unfreeze", "o/r#1"],
+          ["add-key", "--wizard"],
+        ]) {
           const groupResult = yield* proxyFromEnvFile(args).pipe(Effect.provide(Layer.merge(layer, self)))
           assert.isTrue(Option.isSome(groupResult), args.join(" "))
           assert.strictEqual(Option.getOrUndefined(groupResult), 0)
+          assert.strictEqual(readFileSync(out, "utf8"), `https://laptop-claude:${token}@vault.example.com:8080|${args.join(" ")}`)
         }
         // Non-proxy commands stay in-process.
         const local = yield* proxyFromEnvFile(["doctor"]).pipe(Effect.provide(Layer.merge(layer, self)))

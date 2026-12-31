@@ -11,7 +11,7 @@
  *   the account is narrower than its default in scope alone, so it wins.
  * - **What stays.** Locked actions stay denied, as in every policy, and so
  *   do the actions whose default is `deny`. An action whose account the gate
- *   cannot tell, such as a GraphQL analytics query, matches an `allow` rule
+ *   cannot tell, such as a GraphQL analytics query without a single readable target, matches an `allow` rule
  *   only through `*` (doubt, §8.4), so it keeps its default; so does a call
  *   on another account or on a user route, which names none.
  * - **Rules, not credentials.** A Cloudflare rule names no credential, so
@@ -21,7 +21,8 @@ import { Effect, Result } from "effect"
 import { decodeUtf8, isJsonObject, parseStrictJsonText } from "../github/classify/json"
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
 import { CloudflareLookupFailed, CloudflareResolver } from "./lookup"
-import type { CloudflarePolicy, CloudflareRule } from "./policy"
+import { cloudflareOtherAction, type CloudflarePolicy, type CloudflareRule } from "./policy"
+import { cloudflareAllCellsAllowOnAccount, maxCloudflareDiffWork } from "./policy-diff"
 import { cloudflareHost } from "./read"
 
 /** The actions the choice allows: every one neither locked nor `deny` by default. */
@@ -48,6 +49,33 @@ const isChoiceRule = (rule: CloudflareRule, account: string) =>
 export const withCloudflareStoreChoice = (policy: CloudflarePolicy, account: string): CloudflarePolicy => {
   const held = new Set(policy.rules.filter((r) => isChoiceRule(r, account)).map((r) => r.action))
   return { ...policy, rules: [...policy.rules, ...cloudflareStoreChoiceRules(account).filter((r) => !held.has(r.action))] }
+}
+
+const otherName: CloudflareActionName = "write.other"
+
+/**
+ * Whether `policy` already allows every store-choice action on `account`
+ * across all machines, zones, resources, and conditions. Directly evaluates
+ * `policy` over every sampled cell on `account`, failing closed to `false` on
+ * invalid `account`, stricter same-scope or narrower `ask`/`deny` rules,
+ * unsampleable globs, or work-budget exhaustion.
+ */
+export const cloudflareStoreChoiceAllowed = (
+  policy: CloudflarePolicy,
+  account: string,
+  work: number = maxCloudflareDiffWork,
+): boolean => {
+  if (!cloudflareAccountId.test(account)) return false
+  const operations = [
+    ...new Set(
+      policy.rules.flatMap((r) => (r.action.startsWith(`${cloudflareOtherAction}:`) ? [r.action.slice(cloudflareOtherAction.length + 1)] : [])),
+    ),
+  ].sort()
+  const subjects: ReadonlyArray<{ readonly action: CloudflareActionName; readonly operation?: string }> = [
+    ...cloudflareStoreChoiceActions.map((action) => (action === otherName ? { action, operation: "" } : { action })),
+    ...operations.map((operation) => ({ action: otherName, operation })),
+  ]
+  return cloudflareAllCellsAllowOnAccount(policy, account, subjects, work)
 }
 
 /** One account a token reaches, as `GET /accounts` names it. */

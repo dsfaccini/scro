@@ -129,6 +129,53 @@ describe("scro add-key", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("sends ss-broker's one --host as its region, lowercase, and refuses any other shape before it reads the key", () =>
+    Effect.gen(function* () {
+      const { r, world } = yield* addKey({ offerResult: storedSecond(["buildbox"]) }, { typed: ["ss_admin_0123456789"] }, "ss-broker", "--host", "Broker-Admin.example.com", "--for", "buildbox")
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepStrictEqual([world.offer?.["preset"], world.offer?.["regions"], world.offer?.["hosts"]], ["ss-broker", ["broker-admin.example.com"], undefined])
+      for (const [args, says] of [
+        [[], /needs one --host/],
+        [["--host", "a.example.com", "--host", "b.example.com"], /needs one --host/],
+        [["--host", "https://a.example.com"], /needs one --host/],
+        [["--host", "a.example.com:8443"], /needs one --host/],
+        [["--host", "192.0.2.1"], /needs one --host/],
+        [["--host", "*.example.com"], /needs one --host/],
+        [["--host", `${"a".repeat(60)}.`.repeat(4) + "example.com"], /needs one --host/],
+        [["--host", "a.example.com", "--region", "us-east-1"], /takes --host, not --region/],
+        [["--host", "a.example.com", "--ask", "GET a.example.com/**"], /--ask and --deny go with scro key add custom/],
+      ] as const) {
+        const bad = yield* addKey({}, { typed: ["k"] }, "ss-broker", ...args)
+        assert.strictEqual(bad.r.code, 1, args.join(" "))
+        assert.match(bad.r.err.join("\n"), says)
+        assert.deepStrictEqual([bad.asked, bad.world.calls], [[], []])
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("asks cloudflare-r2's two parts, joins them and sends its one --account as its region; refuses any other shape before it reads the key", () =>
+    Effect.gen(function* () {
+      const accountId = "0a".repeat(16)
+      const { r, world, asked } = yield* addKey({ offerResult: storedSecond(["buildbox"]) }, { typed: ["1b".repeat(16), "2c".repeat(32)] }, "cloudflare-r2", "--account", accountId, "--for", "buildbox")
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepStrictEqual(asked, ["R2 access key ID (hidden, then Enter)", "R2 secret access key (hidden, then Enter)"])
+      assert.strictEqual(world.opened, `${"1b".repeat(16)}:${"2c".repeat(32)}`)
+      assert.deepStrictEqual([world.offer?.["preset"], world.offer?.["regions"]], ["cloudflare-r2", [accountId]])
+      for (const [args, says] of [
+        [["cloudflare-r2"], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId, "--account", "1b".repeat(16)], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId.toUpperCase()], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId, "--region", "auto"], /takes --account, not --region/],
+        [["cloudflare", "--account", accountId], /--account goes with scro key add cloudflare-r2/],
+      ] as const) {
+        const bad = yield* addKey({}, { typed: ["k"] }, ...args)
+        assert.strictEqual(bad.r.code, 1, args.join(" "))
+        assert.match(bad.r.err.join("\n"), says)
+        assert.deepStrictEqual([bad.asked, bad.world.calls], [[], []])
+      }
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("asks aws's two parts and joins them; with this machine among the agents, it rewrites its env file", () =>
     Effect.gen(function* () {
       const lines = [...githubLines, "export AWS_ACCESS_KEY_ID=scro-aws-k3n9x2ab", "export AWS_SECRET_ACCESS_KEY=scro-aws-k3n9x2ab"]
@@ -194,7 +241,7 @@ describe("scro add-key", () => {
     Effect.gen(function* () {
       const { r, world } = yield* addKey({ send: (n) => (n < 2 ? locked : undefined), offerResult: () => storedFor(["buildbox"]) }, { typed: [key] }, "typesafe")
       assert.strictEqual(r.code, 0, printed(r))
-      assert.strictEqual(r.out[0], `The vault is locked. Unlock it on your phone by ${clockTime(10 * 60_000)}; scro key add sends the key then.`)
+      assert.strictEqual(r.out[0], `The vault is locked. Unlock it on your phone by ${clockTime(10 * 60_000)}; scro key add goes on then.`)
       assert.deepStrictEqual(world.calls.slice(0, 4), ["GET /v1/seal-key", "GET /v1/seal-key", "GET /v1/seal-key", "POST /v1/credential-offers"])
     }).pipe(Effect.scoped),
   )
@@ -249,7 +296,7 @@ describe("scro add-key", () => {
     Effect.gen(function* () {
       const { r, world, asked } = yield* addKey({}, { typed: [key] }, "typesafee")
       assert.notStrictEqual(r.code, 0)
-      assert.match(r.err.join("\n"), /Invalid value for argument <preset>: "typesafee"\. Expected: "anthropic" \| "aws" \|.* \| "custom"/)
+      assert.match(r.err.join("\n"), /Invalid value for argument <preset>: "typesafee"\. Expected: "agent37" \| "anthropic" \|.* \| "custom"/)
       assert.deepStrictEqual([asked, world.calls], [[], []])
     }).pipe(Effect.scoped),
   )
@@ -389,23 +436,167 @@ describe("scro add-key", () => {
 
     it.effect("reads --inject as the vault page writes injections, and refuses flags that do not go with it", () =>
       Effect.gen(function* () {
-        const named = yield* addKey({}, { typed: [] }, "custom", "--host", "a.example.com", "--host", "b.example.com", "--allow", "GET a.example.com/**",
-          "--allow", "GET b.example.com/**", "--inject", "a.example.com header x-api-key", "--inject", "b.example.com: bearer")
+        const named = yield* addKey({}, { typed: [] }, "custom", "--host", "a.example.com", "--host", "b.example.com", "--host", "c.example.com", "--allow", "GET a.example.com/**",
+          "--allow", "GET b.example.com/**", "--allow", "POST c.example.com/**", "--inject", "a.example.com header x-api-key", "--inject", "b.example.com: bearer", "--inject", "c.example.com key")
         assert.deepStrictEqual(named.world.check?.["inject"], [
           { host: "a.example.com", scheme: "header", name: "x-api-key" },
           { host: "b.example.com", scheme: "bearer" },
+          { host: "c.example.com", scheme: "key" },
         ])
         for (const [args, says] of [
-          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**"], /needs --host, --allow and --inject/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**"], /needs --host, --allow or --ask, and --inject/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--inject", "sigv4"], /--inject takes host scheme \[name\]/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--inject", "bearer", "--region", "us-east-1"], /takes no --region or --drop-deny/],
-          [["typesafe", "--host", "api.typesafe.ai"], /--host, --inject and --deny go with scro key add custom/],
+          [["typesafe", "--host", "api.typesafe.ai"], /--host, --inject, --field, --ask and --deny go with scro key add custom/],
+          [["typesafe", "--ask", "DELETE api.typesafe.ai/v1/**"], /--host, --inject, --field, --ask and --deny go with scro key add custom/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "not-a-rule", "--inject", "bearer"], /--ask takes a rule/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/v1/a**", "--inject", "bearer"], /--allow: "\*\*" must be a whole segment/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--deny", "GET a.example.com/a*%2fb", "--inject", "bearer"], /--deny: path contains a forbidden character/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "* GET a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "123 a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
         ] as const) {
           const bad = yield* addKey({}, { typed: ["k"] }, ...args)
           assert.strictEqual(bad.r.code, 1)
           assert.match(bad.r.err.join("\n"), says)
           assert.deepStrictEqual(bad.world.calls, [])
         }
+      }).pipe(Effect.scoped),
+    )
+
+    const withFields = [
+      "custom", "--host", "api.example.com", "--host", "b.example.com", "--allow", "GET api.example.com/**", "--allow", "GET b.example.com/**",
+      "--field", "client_id identifier acct-1 env=EXAMPLE_CLIENT_ID", "--field", "api_key secret env=EXAMPLE_API_KEY", "--field", "app_key secret",
+      "--inject", "api.example.com header X-Client-Id <- client_id", "--inject", "api.example.com header Authorization <- Key {api_key}",
+      "--inject", "api.example.com query appkey <- app_key", "--inject", "b.example.com basic client_id:api_key",
+    ]
+
+    it.effect("asks for each secret field at its own prompt and seals them as one secret, with a host's placements together", () =>
+      Effect.gen(function* () {
+        const stored: Answer = { status: 200, body: { state: "stored", credential_id: "custom-k3n9x2ab", agents: [], env: [] } }
+        const { r, world, asked, clipboard } = yield* addKey({ offerResult: () => stored }, { typed: ["first-value", "second-value"], clipboard: "second-value" }, ...withFields)
+        assert.strictEqual(r.code, 0, printed(r))
+        assert.deepStrictEqual(asked, ["api_key (hidden, then Enter)", "app_key (hidden, then Enter)"])
+        assert.strictEqual(world.opened, '{"api_key":"first-value","app_key":"second-value"}')
+        assert.isTrue(clipboard.cleared)
+        const members = {
+          fields: [
+            { name: "client_id", kind: "identifier", value: "acct-1", env: "EXAMPLE_CLIENT_ID" },
+            { name: "api_key", kind: "secret", env: "EXAMPLE_API_KEY" },
+            { name: "app_key", kind: "secret" },
+          ],
+          env: ["EXAMPLE_API_KEY", "EXAMPLE_CLIENT_ID"],
+          inject: [
+            {
+              host: "api.example.com",
+              scheme: "fields",
+              place: [
+                { in: "header", name: "X-Client-Id", value: "{client_id}" },
+                { in: "header", name: "Authorization", value: "Key {api_key}" },
+                { in: "query", name: "appkey", value: "{app_key}" },
+              ],
+            },
+            { host: "b.example.com", scheme: "fields", place: [{ in: "basic", value: "{client_id}:{api_key}" }] },
+          ],
+        }
+        for (const sent of [world.check, world.offer]) {
+          assert.deepStrictEqual({ fields: sent?.["fields"], env: sent?.["env"], inject: sent?.["inject"] }, members)
+        }
+        assert.notInclude(printed(r), "first-value")
+        assert.notInclude(JSON.stringify(world.offer), "first-value")
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("reads one line of --stdin for each secret field, and never repeats a secret written into --field", () =>
+      Effect.gen(function* () {
+        const stored: Answer = { status: 200, body: { state: "stored", credential_id: "custom-k3n9x2ab", agents: [], env: [] } }
+        const piped = yield* addKey({ offerResult: () => stored }, { stdin: "first-value\nsecond-value\n" }, ...withFields, "--stdin")
+        assert.deepStrictEqual([piped.r.code, piped.world.opened], [0, '{"api_key":"first-value","app_key":"second-value"}'])
+        const base = ["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--inject", "header X-Key <- api_key"]
+        for (const [args, says] of [
+          [["--field", "api_key secret pw_0123456789"], /leave its value out/],
+          [["--field", "api_key pw_0123456789"], /--field takes "app_key secret"/],
+          [["--field", "pw-0123456789"], /--field starts with a name/],
+          [["--field", "api_key secret", "--env", "EXAMPLE_API_KEY"], /--env does not go with --field/],
+        ] as const) {
+          const bad = yield* addKey({}, { typed: ["k"] }, ...base, ...args)
+          assert.deepStrictEqual([bad.r.code, bad.world.calls], [1, []])
+          assert.match(bad.r.err.join("\n"), says)
+          assert.notMatch(printed(bad.r), /0123456789/)
+        }
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("forwards repeatable --ask rules with allow and deny into checkOffer and the sealed offer payload (#167)", () =>
+      Effect.gen(function* () {
+        const stored: Answer = { status: 200, body: { state: "stored", credential_id: "custom-ask12345", agents: ["buildbox"], env: ["TEAM_API_KEY"] } }
+        const { r, world } = yield* addKey(
+          { offerResult: () => stored },
+          { typed: ["pw_0123456789"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--allow",
+          "GET team.example.com/api/**",
+          "--ask",
+          "POST,PUT team.example.com/api/devices/*",
+          "--ask",
+          "DELETE team.example.com/api/devices/*",
+          "--deny",
+          "* team.example.com/api/admin/**",
+          "--inject",
+          "bearer",
+          "--env",
+          "TEAM_API_KEY",
+          "--for",
+          "buildbox",
+        )
+        assert.strictEqual(r.code, 0, printed(r))
+        const expectedAsk = [
+          { host: "team.example.com", methods: ["POST", "PUT"], path: "/api/devices/*" },
+          { host: "team.example.com", methods: ["DELETE"], path: "/api/devices/*" },
+        ]
+        const expectedDeny = [{ host: "team.example.com", methods: ["*"], path: "/api/admin/**" }]
+        assert.deepStrictEqual(world.check?.["ask"], expectedAsk)
+        assert.deepStrictEqual(world.check?.["deny"], expectedDeny)
+        assert.deepStrictEqual(world.offer?.["ask"], expectedAsk)
+        assert.deepStrictEqual(world.offer?.["deny"], expectedDeny)
+
+        // Ask-only custom credential (no --allow) is also accepted locally and sent with allow: [] and ask: [...].
+        const askOnly = yield* addKey(
+          { offerResult: () => stored },
+          { typed: ["pw_9876543210"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--ask",
+          "DELETE team.example.com/api/**",
+          "--inject",
+          "bearer",
+          "--for",
+          "buildbox",
+        )
+        assert.strictEqual(askOnly.r.code, 0, printed(askOnly.r))
+        assert.deepStrictEqual(askOnly.world.check?.["allow"], [])
+        assert.deepStrictEqual(askOnly.world.check?.["ask"], [{ host: "team.example.com", methods: ["DELETE"], path: "/api/**" }])
+        assert.deepStrictEqual(askOnly.world.offer?.["ask"], [{ host: "team.example.com", methods: ["DELETE"], path: "/api/**" }])
+
+        // Older proxy that rejects strict body with --ask gives a clear upgrade message before reading any key.
+        const older: Answer = { status: 400, body: { error: "bad_request", message: "scro: the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)" } }
+        const old = yield* addKey(
+          { check: older },
+          { typed: ["pw_0123456789"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--allow",
+          "GET team.example.com/api/**",
+          "--ask",
+          "DELETE team.example.com/api/**",
+          "--inject",
+          "bearer",
+        )
+        assert.deepStrictEqual([old.r.code, old.asked], [1, []])
+        assert.match(old.r.err.join("\n"), /takes no --ask on custom keys yet/)
       }).pipe(Effect.scoped),
     )
   })
@@ -501,6 +692,28 @@ describe("scro add-key", () => {
       }).pipe(Effect.scoped),
     )
 
+    it.effect("reads a google-search-console service account key without suggesting scro setup gcloud", () =>
+      Effect.gen(function* () {
+        const key = serviceAccount()
+        const text = JSON.stringify(key)
+        const storedGsc = {
+          status: 200,
+          body: { state: "stored", credential_id: "google-search-console-k3n9x2ab", agents: ["buildbox"], env: ["GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN"] },
+        }
+        const { r, world } = yield* addKey({ offerResult: () => storedGsc }, { stdin: text }, "google-search-console", "-", "--for", "buildbox")
+        assert.strictEqual(r.code, 0, printed(r))
+        assert.strictEqual(world.opened, text)
+        assert.deepStrictEqual(
+          [world.offer?.["preset"], world.offer?.["regions"], world.offer?.["google_root"]],
+          ["google-search-console", [], { type: "service_account", client_email: key.client_email }],
+        )
+        assert.notInclude(printed(r), "scro setup gcloud")
+        const badLoc = yield* addKey({}, { stdin: text }, "google-search-console", "-", "--location", "us-central1")
+        assert.strictEqual(badLoc.r.code, 1)
+        assert.include(badLoc.r.err.join("\n"), "not --location")
+      }).pipe(Effect.scoped),
+    )
+
     it.effect("refuses a file that is no Google root scro takes, naming the member, and sends nothing", () =>
       Effect.gen(function* () {
         const { private_key: _key, ...noKey } = serviceAccount()
@@ -530,8 +743,8 @@ describe("scro add-key", () => {
           [["gcp", "-", "--region", "us-east-1"], /takes --location, not --region/],
           [["gcp", "-", "--stdin"], /takes --location, not --region, and FILE -, not --stdin/],
           [["gcp", "-", "--location", "global"], /--location takes a Vertex AI location/],
-          [["typesafe", "key.json"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
-          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
+          [["typesafe", "key.json"], /FILE goes with scro key add gcp, google-search-console or azure, and --location with gcp/],
+          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE goes with scro key add gcp, google-search-console or azure, and --location with gcp/],
         ] as const) {
           const bad = yield* addKey({}, { stdin: userFile }, ...args)
           assert.strictEqual(bad.r.code, 1)
@@ -1016,6 +1229,20 @@ describe("scro add-key", () => {
         assert.include(r.out.join("\n"), "Replacing github-xtcccupz (work).")
         assert.include(r.out.join("\n"), "Replaced github-xtcccupz. Used by buildbox and laptop.")
         assert.notInclude(printed(r), rotated)
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("asks for each secret field of a stored credential with fields", () =>
+      Effect.gen(function* () {
+        const check = { status: 200, body: { id: "custom-a1b2c3d4", preset: "custom", label: "work", secret_kind: "fields", secret_fields: ["api_key", "app_key"] } }
+        const offerResult = () => ({ status: 200, body: { state: "stored", credential_id: "custom-a1b2c3d4", agents: [], env: [] } })
+        const typed = yield* runReplace({ check, offerResult }, { typed: ["first-value", "second-value"] }, "custom-a1b2c3d4")
+        assert.deepStrictEqual([typed.r.code, typed.world.opened], [0, '{"api_key":"first-value","app_key":"second-value"}'])
+        assert.deepStrictEqual(typed.asked, ["api_key (hidden, then Enter)", "app_key (hidden, then Enter)"])
+        const short = yield* runReplace({ check, offerResult }, { stdin: "first-value\n" }, "custom-a1b2c3d4", "--stdin")
+        assert.deepStrictEqual([short.r.code, short.world.offer], [1, undefined])
+        assert.include(printed(short.r), "in this order: api_key, app_key")
+        assert.notInclude(printed(short.r), "first-value")
       }).pipe(Effect.scoped),
     )
 

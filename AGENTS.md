@@ -50,15 +50,9 @@ A task may name a role. Read the role's `ROLE.md` before you start.
   `docs/design/design-system.md` for routine UI bugfixes and copy edits; also
   read `ROLE.md` and `agent_docs/roles/design-ux/ui-change/SKILL.md` before you
   add a screen, change a layout or interaction pattern, or edit visual tokens in
-  `gate/apps/web/`, `proxy/internal/admin/assets/` or `site/src/styles/`.
+  `gate/apps/web/` or `proxy/internal/admin/assets/`.
   Its standing session is `claude --agent design-ux-owner`,
   `agy --agent design-ux-owner`, or Codex's `design-ux-owner` subagent.
-- SEO and AEO owner: `agent_docs/roles/seo-aeo/ROLE.md`. Also read it before
-  you change `site/`, `site/pages.ts`, `README.md`,
-  `gate/apps/cli/packaging/README.md`, `llms.txt`, `robots.txt` or public
-  indexing and crawler settings.
-  Its standing session is `claude --agent seo-aeo-owner`,
-  `agy --agent seo-aeo-owner`, or Codex's `seo-aeo-owner` subagent.
 
 ## Text on screen
 
@@ -101,67 +95,24 @@ The reason: the person moves between views many times in a minute, often on a
 phone. A view that blanks or jumps makes every tap feel slow, and content that
 moves makes the next tap land on the wrong thing.
 
-## Docs site
+## User docs
 
-`site/` builds the docs site at `https://scro.dev/docs/` (Astro
-Starlight, bun) from the user docs where they are. `site/pages.ts` lists the
-published pages with their routes and one-line descriptions, in sidebar order.
-The build also serves each page as Markdown at its route with `.md`, the agent
-skill as `/docs/scro-skill.tar.gz`, and `llms.txt`, which lists every page.
-
-- When you move, rename or delete a file that `site/pages.ts` lists, update
-  `site/pages.ts` in the same commit.
-- Edit a published page in its source file. `site/src/content/docs/` and the
-  Markdown files and the archive in `site/public/` are generated and ignored
-  by git.
-- For a standalone page outside `/docs/`, set its root canonical in the Astro
-  page and move its directory and sitemap entry in `site/scripts/postbuild.ts`.
-  Use a build route that does not collide with a docs page. Keep links to
-  shared assets rooted at `/docs/`.
 - In guides, put verification and history notes in closed `<details>`
   blocks with a short `<summary>`. Keep instructions the reader needs in
   the guide's main flow.
-- A blog post is a dated piece, served at `/blog/<name>/`. Write it as
-  `docs/blog/<date>-<name>.md` with an H1, and list it first in `posts` in
-  `site/pages.ts`, with the slug `blog/<name>`, its date and a description.
-  The blog and its index at `/blog/` build only once `posts` lists one. A
-  page you keep current, such as `docs/why-scro.md`, goes in the docs.
-- A legal page, such as the terms or the privacy policy, serves at
-  `/<slug>/`. Write it as `docs/legal/<slug>.md` with an H1 and its effective
-  date, and list it in `legalPages` in `site/pages.ts` with a description.
-  The site publishes its text as written, and the footer of every docs page
-  links it. Change its text only with the product owner's approval.
-- Keep Cloudflare Access in front of `scro.dev` until the pre-launch
-  static SEO and discovery items in `agent_docs/roles/seo-aeo/ROLE.md` are live
-  and the product owner approves lifting it.
 - Write none of scro's prices in a doc, published or not: no plan,
   subscription or fee amount. The pricing page is their only source: a doc
   that needs a price links to it, and until that page is published, a doc
   gives neither a price nor a link.
-- Published pages show no decision ids: the sync step drops each id in
+- Published pages show no decision ids: the docs build strips each id in
   parentheses, such as "(C-decision-files)", "(C128)" or "(proxy D124)". Write
   each sentence so it reads whole without its ids.
-- `/docs/demo/` is the interactive demo (`site/demo/README.md`).
-  `site/scripts/postbuild.ts` copies it to the homepage, which is its
-  canonical URL and the only page Google reads the site name from. The build
-  records its data from the real gate, CLI and proxy, and builds the gate app
-  and the vault page into it. Run `bun install` in `gate/` and put Go on
-  `PATH` before `bun run build` in `site/`.
-- Before you deploy `site/`, and after you change `site/demo/`,
-  `gate/apps/web/demo/` or a test that records the demo's data, run
-  `bun scripts/demo-browser.ts` in `site/` after the build. It plays the
-  whole demo in headless Chrome; no CI runs it.
-- No CI deploys `site/`. Deploy from `main` after that check: in `site/`,
-  `wrangler deploy` uploads `dist/` to the Worker `scro-docs`
-  (`site/wrangler.jsonc`). Its Cloudflare token needs Workers Scripts edit on
-  the account, and DNS and Workers Routes edit on the zone `scro.dev`. Through
-  scro, run the installed `wrangler` binary: `npx` can bypass the proxy.
 
 ## Review of a docs change
 
 Before you push a change to a doc, have a reviewer with a fresh context review
-it: a subagent or a new session that has not seen your work. A doc is a page
-`site/pages.ts` lists, `GLOSSARY.md`, or a Markdown file under `docs/`,
+it: a subagent or a new session that has not seen your work. A doc is
+`README.md`, `GLOSSARY.md`, or a Markdown file under `docs/`,
 `gate/docs/` or `proxy/docs/`, except the history in `canary/`, `reviews/`
 and `research/`.
 
@@ -193,6 +144,12 @@ should give the right answer at the first read.
   lacks what the server supports, fix the code in the same change. When the
   fix has to wait, open an issue in this repo: the text says what works today
   and links the issue, and so does the log row.
+- When your change adds, removes or changes a CLI command or flag, an MCP tool,
+  or how approvals, grants or bundles work, update the agent skill
+  (`gate/skills/scro/`) and the command's `--help` in the same pull request.
+  `gate/apps/cli/src/skill.test.ts` fails when a command or tool has no entry;
+  only you can tell whether the entry still says the right thing
+  (C-skill-cli-parity).
 - Add the question to `agent_docs/doc-questions.md`, with the right answer,
   the file that gives it and a quote of the text that misled. Add the row in
   commit that makes the fix.
@@ -211,12 +168,15 @@ scro.
   3. Autonomous rehearsal (`bun run rehearse <scenario>` in `gate/`): run during iteration whenever a change crosses process, origin, browser, relay, cache-header or real-CLI boundaries, or when reproducing a multi-component bug against local test upstreams is faster than mocking.
   4. Cross-process Vitest seam suite (`bun run e2e` in `gate/`, `make e2e` in `proxy/`): run for full pre-merge seam regression coverage.
 - Before you run or extend autonomous rehearsal, read `gate/agent_docs/rehearse.md`.
-- For each new surface, consider TLA+ before choosing tests. Use a model
+- For each new surface, or any concurrency, ordering, or restart bug or flake,
+  consider TLA+ before choosing tests. Use a model
   when a property depends on the order of events, such as concurrent
   requests or recovery after a restart. See `verification/README.md`.
   In the pull request description or direct-to-main commit message, name
   the properties the model checks or explain why tests can cover the
   relevant behavior directly.
+- Synchronize tests with events, barriers, or an injected clock rather than
+  sleeps or raised timeouts.
 - Test user workflows and observable experience through their real entry
   points. Keep a check that can fail for each security or performance
   invariant the change affects. Remove cases another test already covers
@@ -232,6 +192,10 @@ These rules are for the maintainers' agents. An outside contributor follows
 - `main` is the integration branch.
 - A bare `#N` names an issue of this repo. Cite no issue of the private
   repo: not in a file, a commit message or a pull request.
+- Before running `gh issue create` or `gh pr create`, and before implementing a
+  small issue that may batch with sibling open issues, load the `github-filing`
+  skill (`.agents/skills/github-filing/SKILL.md`) through your harness's skill
+  tool (`Skill` in Claude Code) and apply matching labels from `gh label list`.
 - Link each new issue as a GitHub Sub-issue under its matching pinned epic:
   `#27` (CLI, setup & local safety), `#28` (presets, rules & provider gates),
   or `#29` (deploy guides, packaging & docs), with
@@ -240,15 +204,14 @@ These rules are for the maintainers' agents. An outside contributor follows
   cut from `origin/main`, only while another agent edits overlapping files at
   the same time. Keep each branch to one concern.
 - Before every commit, run the check of each folder you changed: `bun run check`
-  in `gate/`, `make check` in `proxy/` and `push-relay/`, and `bun run build`
-  in `site/`. After a change to any Markdown file, also run `bun run sync`
-  in `site/`. A commit with a failing check does not merge.
+  in `gate/`, and `make check` in `proxy/` and `push-relay/`. A commit with a
+  failing check does not merge.
 - On `main`, when the checks pass, rebase on `origin/main`, resolve conflicts
   yourself, and push with `git push origin HEAD:main`. Fast-forward only; never
   force push.
 - A branch reaches `main` only through a pull request. Open it with
-  `gh pr create --base main` as soon as the branch's checks pass, so the review
-  and its discussion happen on GitHub.
+  `gh pr create --base main --label <labels>` as soon as the branch's checks
+  pass, so the review and its discussion happen on GitHub.
 - Put `Fixes #N` or `Closes #N` in the pull request description for each
   issue in this repo the change resolves. Record private issue links in the
   private merge handoff.
@@ -279,9 +242,14 @@ These rules are for the maintainers' agents. An outside contributor follows
 - `cli-release.yml` restores no cache: every setup step in it turns its cache
   off so release builds use fresh dependencies.
 - Each folder's workflow runs on a change to its folder or its workflow file:
-  `gate-*.yml` for `gate/`, `proxy-*.yml` for `proxy/` and `push-relay-ci.yml`
-  for `push-relay/`. The push relay's workflow runs on pull requests and
-  pushes to `main`, and skips changes to its Markdown files.
+  `gate-*.yml` for `gate/`, `proxy-*.yml` for `proxy/`, `push-relay-ci.yml`
+  for `push-relay/` and `image-*.yml` for `image/`. The push relay and image
+  workflows run on pull requests and pushes to `main`, and skip changes to
+  their Markdown files.
+- `image-docker.yml` builds the Dockerfiles under `image/`, only on a change to
+  a file they copy or a step reads, except the module's Go code, which
+  `image-ci.yml` compiles. When a Dockerfile copies another file, or a step
+  reads one, add its path to the workflow's `paths` list in the same commit.
 - `gate-ci.yml` and `proxy-ci.yml` also skip a push that changes only the
   negated paths in their `paths` lists. When a test starts to read a file that
   a negated path covers, make that file trigger the workflow again in the same
@@ -294,11 +262,6 @@ These rules are for the maintainers' agents. An outside contributor follows
   list in the same commit.
 - When a check starts to read a file in the other folder, add that path to the
   workflow's `paths` list in the same commit.
-- `site-sync.yml` runs `bun run build:docs` (static UI check, sync, Astro build,
-  discovery files, link/SEO/AEO/budget/parity/private-leak checks) on a pull
-  request or a push to `main` that changes a Markdown file, `site/`,
-  `gate/apps/cli/packaging/names.json`, `gate/packages/core/src/`,
-  `scripts/check-ui-static.mjs`, or `docs/design/tokens.json`.
 - `seam-e2e.yml` runs the cross-process e2e only on a pull request or a push to
   `main` that changes a path in its `paths` list. A change that moves seam code
   updates that list in the same commit.
@@ -346,8 +309,8 @@ the most to repeat.
 ## Telemetry
 
 `docs/design/telemetry.md` §2 is the counter list: every value scro's weekly
-telemetry report may carry besides the install id. Telemetry is planned, not
-built.
+telemetry report may carry besides the install id. Telemetry is built but off
+by default, and no build sends a report (C-telemetry-dark-default).
 
 - When your change adds or changes a feature, decide whether the feature
   needs a counter.
@@ -355,7 +318,8 @@ built.
   change or a setting.
 - A feature needs a counter when the team cannot otherwise tell how people
   use it.
-- Add each counter the feature needs to the counter list in the same commit.
+- Add each counter the feature needs to the counter list in the same commit,
+  and to the closed schema in `gate/packages/core/src/telemetry/`.
 - Give each counter its name, its type from §2.1, its source and why it is
   safe.
 - When your change removes or renames what a counter counts, change that

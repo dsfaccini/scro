@@ -35,7 +35,7 @@ import { actionLabel, targetLabel } from "./intent-schema"
  * from GitHub as it is when it decides; the commit, head and run they describe
  * are re-checked.
  */
-const contextTargets: ReadonlySet<TargetKey> = new Set(["defaultBranch", "headRepo", "forced", "sensitive", "tagRun"])
+const contextTargets: ReadonlySet<TargetKey> = new Set(["defaultBranch", "viewer", "headRepo", "forced", "sensitive", "tagRun"])
 
 /** The targets the re-check compares, in every action that has them. */
 export const recheckedTargets: ReadonlyArray<TargetKey> = targetKeys.filter((key) => !contextTargets.has(key))
@@ -61,7 +61,7 @@ const withoutBotCommand = (action: SignedAction): SignedAction => {
 /** GitHub's targets for the re-check and the standing deny. */
 export const githubRecheckRules: RecheckRules<TargetKey, SignedAction> = {
   recheckedTargets,
-  targetNouns: { headSha: "head", sha: "commit", assets: "asset list", pr: "pull request" },
+  targetNouns: { headSha: "head", sha: "commit", assets: "asset list", pr: "pull request", kind: "comment action" },
   describe: (action) => `${actionLabel(action)} ${targetLabel(action.targets)}`.trim(),
   cannotRecheck: (described, keys) =>
     `scro cannot re-check ${described}: it could not look up its ${keys.join(", ")} on GitHub\n${lookupFailedNextStep}`,

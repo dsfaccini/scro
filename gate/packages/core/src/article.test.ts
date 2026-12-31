@@ -20,6 +20,8 @@ describe("withArticle", () => {
       ["Hugging Face", "a Hugging Face"],
       ["Hetzner Cloud", "a Hetzner Cloud"],
       ["Slack", "a Slack"],
+      ["Session Syncer broker", "a Session Syncer broker"],
+      ["Polar", "a Polar"],
       ["MiniMax", "a MiniMax"],
       ["Fly.io", "a Fly.io"],
       ["Z.ai", "a Z.ai"],

@@ -77,6 +77,51 @@ cases.push(
     request: "dismiss a review on pull request 12 in octo/hello",
     grants: ["dismiss or delete any review of pull request 12 in octo/hello"],
   },
+  {
+    // With a resolved review author, exact and anyPr grants keep the author and still name both dismiss and delete.
+    action: "review.dismiss",
+    targets: { repo: "octo/hello", pr: 12, author: "coderabbitai[bot]", viewer: "octocat" },
+    request: "dismiss a review by “coderabbitai[bot]” on pull request 12 in octo/hello",
+    grants: [
+      "dismiss or delete any review by “coderabbitai[bot]” of pull request 12 in octo/hello",
+      "dismiss or delete any review by “coderabbitai[bot]” of any pull request in octo/hello",
+      "dismiss or delete any review of any pull request in octo/hello",
+    ],
+  },
+  {
+    action: "comment.delete",
+    targets: { repo: "octo/hello", pr: 12, kind: "minimize", author: "octocat", viewer: "octocat" },
+    request: "minimize a comment by octocat on #12 in octo/hello",
+    grants: [
+      "minimize comments by octocat on #12 in octo/hello",
+      "minimize comments by octocat in octo/hello",
+      "delete or minimize any comment in octo/hello",
+    ],
+  },
+  {
+    action: "tag.delete",
+    targets: { repo: "octo/hello", tag: "v1.2.3" },
+    request: "delete tag v1.2.3 in octo/hello",
+    grants: ["delete tag v1.2.3 in octo/hello", "delete any tag in octo/hello"],
+  },
+  {
+    action: "label.manage",
+    targets: { repo: "octo/hello", label: "bug" },
+    request: "create, rename or delete label bug in octo/hello",
+    grants: ["create, rename or delete label bug in octo/hello", "create, rename or delete any label in octo/hello"],
+  },
+  {
+    action: "branch.delete",
+    targets: { repo: "octo/hello", branch: "release/1", defaultBranch: "main" },
+    request: "delete branch release/1 of octo/hello",
+    grants: ["delete branch release/1 of octo/hello", "delete any branch of octo/hello"],
+  },
+  {
+    action: "git.push",
+    targets: { repo: "octo/hello", branch: "feature/x", defaultBranch: "main", sha, forced: false, sensitive: false },
+    request: "push to feature/x of octo/hello",
+    grants: ["push to feature/x of octo/hello", "push to any branch but the default branch or release/* of octo/hello"],
+  },
 )
 
 describe("the sentence of a GitHub approval", () => {
@@ -117,5 +162,35 @@ describe("the sentence of a GitHub approval", () => {
     assert.isUndefined(requestSentence(intentOf("repo.create", { repo: "octo/fresh" }, base)))
     const two = intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha }, base)
     assert.isUndefined(requestSentence({ ...two, actions: [...two.actions, ...two.actions] }))
+  })
+
+  it("writes a readable sentence for variable.write and tag.push requests", () => {
+    const varIntent = (method: string, targets: Targets) =>
+      buildIntent({
+        agentId: "laptop",
+        request: { method, url: "https://api.github.com/x", sentUrl: "https://api.github.com/x", bodyHmac: "0".repeat(64), bodyTruncated: false },
+        decision: evaluate(base, { agentId: "laptop", actions: [{ action: "variable.write", targets, unresolved: [] }] }),
+        facts: [],
+        agentText: [],
+        credential: { id: "github-octo", owner: "octo" },
+      })
+    assert.strictEqual(
+      words(requestSentence(varIntent("PATCH", { repo: "octo/hello", variableStore: "actions", variable: "NPM_REGISTRY" }))),
+      "update Actions variable NPM_REGISTRY in octo/hello",
+    )
+    assert.strictEqual(
+      words(requestSentence(varIntent("POST", { repo: "octo/hello", environment: "prod", variableStore: "actions", variable: "DEPLOY_HOST" }))),
+      "create Actions variable DEPLOY_HOST in environment prod in octo/hello",
+    )
+    assert.strictEqual(
+      words(requestSentence(varIntent("DELETE", { owner: "octo", variableStore: "actions", variable: "FOO" }))),
+      "delete Actions variable FOO in octo",
+    )
+    assert.strictEqual(
+      words(requestSentence(varIntent("POST", { repo: "octo/hello", variableStore: "agents", variable: "API_URL" }))),
+      "create agent variable API_URL in octo/hello",
+    )
+    const tagPush = intentOf("tag.push", { repo: "octo/hello", tag: "v1.2.3", sha, forced: false }, base)
+    assert.strictEqual(words(requestSentence(tagPush)), `push tag v1.2.3 at commit ${sha.slice(0, 7)} to octo/hello`)
   })
 })

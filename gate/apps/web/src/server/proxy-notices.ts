@@ -28,7 +28,10 @@ const fields = {
   expires_at: UtcSeconds,
 }
 
-/** A key the person's computer sent with `scro add-key`, waiting on the vault page, with its code. */
+/** The `preset` of a batch offer (`scro key add-batch`), whose `title` counts its credentials. */
+export const batchPreset = "batch"
+
+/** A key the person's computer sent with `scro key add`, or a batch with `scro key add-batch`, waiting on the vault page, with its code. */
 export const OfferNotice = Schema.Struct({
   kind: Schema.Literal("credential_offer"),
   ...fields,
@@ -36,10 +39,17 @@ export const OfferNotice = Schema.Struct({
 })
 
 /**
- * An agent's `scro request-key`, open until a token's credential answers it; with `names`, its
- * `scro request-names`, which asks for new placeholder names of a credential of that preset.
+ * An agent's `scro key request`, open until a token's credential answers it; with `names`, its
+ * `scro key names` (new placeholder names); with `rules`, its `scro key rules propose` (route rules);
+ * with `delete`, its `scro key delete`.
  */
-export const RequestNotice = Schema.Struct({ kind: Schema.Literal("credential_request"), ...fields, names: Schema.optionalKey(Schema.Literal(true)) })
+export const RequestNotice = Schema.Struct({
+  kind: Schema.Literal("credential_request"),
+  ...fields,
+  names: Schema.optionalKey(Schema.Literal(true)),
+  rules: Schema.optionalKey(Schema.Literal(true)),
+  delete: Schema.optionalKey(Schema.Literal(true)),
+})
 
 /** An agent's `scro request-key ID... [--release ...]`, asking to add and remove stored credentials at one tap (docs/design/credential-prompts.md §5.2). */
 export const ChangeRequestNotice = Schema.Struct({

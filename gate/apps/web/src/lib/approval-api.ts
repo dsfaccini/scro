@@ -1,4 +1,4 @@
-import { EntityChip, ExpireReason, GrantAudience, GrantLimit, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
+import { ContextLine, EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -111,6 +111,8 @@ export const ForAWhileWidth = Schema.Struct({
   reach: Schema.String,
   /** The approval sentence of this width, after the machine's name; without it the page shows `reach`. */
   parts: Schema.optionalKey(Schema.Array(SentencePart)),
+  /** Always-visible scope subtitle shown under the sentence when this timed or widened width is picked. */
+  scopeDetail: Schema.optionalKey(Schema.String),
   /** What still asks, one phrase each: `force pushes`. */
   stillAsks: Schema.Array(Schema.String),
   /** Optional per-width cap (e.g. `anyWorkflow` on `workflow.rerun` allows 24 h / 20 uses while other widths keep 1 h / 20). */
@@ -121,12 +123,16 @@ export const ForAWhileWidth = Schema.Struct({
   uses: Schema.optionalKey(Schema.Int),
   /** Optional tone hint for warning-toned widths (e.g. Hetzner `namePrefix` paired delete). */
   tone: Schema.optionalKey(Schema.Literals(["info", "warning", "danger"])),
+  /** This yes sends the request once, and then lets only what it creates be deleted, within the time (C-tracked-create-teardown). */
+  teardown: Schema.optionalKey(Schema.Boolean),
   /** Proposed prefix (approved server name cut at last `-`) when this width lets the person edit a prefix. */
   prefixDefault: Schema.optionalKey(Schema.String),
   /** Approved server name that any edited prefix must match. */
   serverName: Schema.optionalKey(Schema.String),
   /** Pinned server details (e.g. `cx23, fsn1`) shown beside the warning-tone sentence. */
   pinnedDetails: Schema.optionalKey(Schema.String),
+  /** Optional width-specific cap explanation when a width has its own cap (e.g. Hetzner `namePrefix`). */
+  capReason: Schema.optionalKey(Schema.String),
 })
 export type ForAWhileWidth = typeof ForAWhileWidth.Type
 
@@ -150,10 +156,11 @@ export const StopAskingReach = Schema.Struct({
    * `account` (AWS, Cloudflare), `project` (Google Cloud), or
    * `resourceGroup` or `vault` (Azure); on Railway
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
-   * then `org`; on Google Workspace a send's `exact` to
+   * then `org`; on Hetzner `resource`, then `namePrefix`; on Google Workspace a send's `exact` to
    * `internalDomainAnyAttachments`, or `file`, `folder`, `calendar` or
    * `action`; on Slack `conversation` or `conversationBroadcast`, then
-   * `anyPublic`, or `workspace` for an action in no conversation.
+   * `anyPublic`, or `workspace` for an action in no conversation; on Polar
+   * `customer`, `product`, `benefit` or `action`.
    */
   reach: Schema.Literals([
     "repo",
@@ -161,6 +168,7 @@ export const StopAskingReach = Schema.Struct({
     "outsideOwners",
     "listOwner",
     "resource",
+    "namePrefix",
     "account",
     "project",
     "resourceGroup",
@@ -190,6 +198,9 @@ export const StopAskingReach = Schema.Struct({
     "conversationBroadcast",
     "anyPublic",
     "workspace",
+    "customer",
+    "product",
+    "benefit",
   ]),
   /** The chip: `acme/web`, `all of acme`, `worker/api`, `any model, any region`. */
   chip: Schema.String,
@@ -197,6 +208,8 @@ export const StopAskingReach = Schema.Struct({
   sentence: Schema.String,
   /** The approval sentence of this reach, after the machine's name; without it the page shows `sentence`. */
   parts: Schema.optionalKey(Schema.Array(SentencePart)),
+  /** Always-visible scope subtitle shown under the sentence when this reach is picked. */
+  scopeDetail: Schema.optionalKey(Schema.String),
   /** What still asks after the change, one phrase each. */
   stillAsks: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the reach covers beyond the sentence, such as a target scro could not read. */
@@ -233,6 +246,8 @@ export const ApprovalOptions = Schema.Struct({
       widths: Schema.Array(ForAWhileWidth),
       /** The durations to pick from, in minutes, 4 h first when it fits. */
       durations: Schema.Array(Schema.Int),
+      /** The policy's own grant durations, those over the grant cap too; absent when the policy sets none. */
+      grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
       /** The grant's uses: the cap's, a runaway bound the details state. */
       uses: Schema.Int,
       /** What the uses count: `pushes`. */
@@ -264,6 +279,23 @@ export const ApprovalOptions = Schema.Struct({
       reaches: Schema.Array(StopAskingReach),
     }),
   ),
+  /** What the person may add to the request's own target (C-observed-values); absent when nothing else is known. */
+  selection: Schema.optionalKey(
+    Schema.Struct({
+      /** The request's own value, always part of what is picked. */
+      current: Schema.String,
+      currentLabel: Schema.String,
+      /** One value and several, in words: `Worker`, `Workers`. */
+      noun: Schema.String,
+      plural: Schema.String,
+      /** The width whose grant may name several, and the reach that adds one rule each. */
+      width: Schema.String,
+      reach: Schema.String,
+      /** The most a yes names, the request's own among them. */
+      max: Schema.Int,
+      values: Schema.Array(Schema.Struct({ value: Schema.String, label: Schema.String, waiting: Schema.Boolean })),
+    }),
+  ),
   /** Optional gate-owned `ScopeAxis` descriptors, for the choices that are not offered and why. */
   scopeAxes: Schema.optionalKey(Schema.Array(ScopeAxis)),
 })
@@ -279,6 +311,8 @@ export const ChooseRequest = Schema.Struct({
       uses: Schema.optionalKey(Schema.Int),
       audience: Schema.optionalKey(GrantAudience),
       prefix: Schema.optionalKey(Schema.String),
+      /** The values picked beside the request's own, of the ones `selection` offers. */
+      selected: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(maxSelectedValues))),
     }),
   ),
 })
@@ -288,6 +322,8 @@ export const StopAskingRequest = Schema.Struct({
   approvalId: Schema.String,
   reach: StopAskingReach.fields.reach,
   machine: Schema.optionalKey(StopAskingMachineReach),
+  /** The values picked beside the request's own: one rule each. */
+  selected: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(maxSelectedValues))),
 })
 
 /** `POST /api/remembered-picks/forget`: forgets one remembered pick (session-only). */
@@ -376,6 +412,8 @@ export const ApprovalDetail = Schema.Struct({
   targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */
   view: Schema.Array(ViewSection),
+  /** Severity-tiered context lines from the gate's presenter (grouped findings, calm info stores, merged warnings). */
+  context: Schema.optionalKey(Schema.Array(ContextLine)),
   /** The action a grant would cover, the vault page's grant offer's; `null` when the policy allows no grant. */
   grantAction: Schema.NullOr(Schema.String),
   /** The grant cap for the one action that needs approval; `null` when it cannot be granted. */
