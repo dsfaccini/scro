@@ -45,11 +45,12 @@ const world = () => {
   w.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: shaA, title: "Fix typo", labels: [] })
   w.github.defaultBranches.push({ repo: "octo/hello", branch: "main" }, { repo: "ada/hello", branch: "main" }, { repo: "bob/lib", branch: "main" })
   // A default-branch push asks only for a commit GitHub has, whose changes the page can show;
-  // wholeRepo push grants require a verified sensitive: false comparison for covered branches.
+  // a push grant is offered on, and covers, only a push whose comparison shows no sensitive path.
   w.github = {
     ...w.github,
     commits: [{ repo: "ada/hello", sha: shaA }],
     comparisons: [
+      { repo: "ada/hello", branch: "fix-typo", sha: shaA, baseSha: shaA, status: "ahead", aheadBy: 1, behindBy: 0, commits: [], paths: ["README.md"], complete: true },
       { repo: "ada/hello", branch: "docs", sha: shaA, baseSha: shaA, status: "ahead", aheadBy: 1, behindBy: 0, commits: [], paths: ["README.md"], complete: true },
       { repo: "ada/hello", branch: "release/1", sha: shaA, baseSha: shaA, status: "ahead", aheadBy: 1, behindBy: 0, commits: [], paths: ["README.md"], complete: true },
     ],

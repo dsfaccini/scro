@@ -453,6 +453,10 @@ Machine; Google Cloud drops ephemeral `cachedContents/*` narrow rules on
   most `ask` (`matchAtLeast("ask")`, as `aws/policy.ts` does for
   `bypassesGovernance`), never `Indeterminate`, which would deny the request
   and leave the person no way to approve it once.
+- **A grant covers the request it is signed on**
+  (C-grants-cover-their-request). A request that an exclusion in the table of
+  §6.4 keeps out, or whose fact the gate could not read, gets no option 2,
+  and the vault page says why.
 - **Lookups.** Today the facts are gathered only when an approval opens, and
   for pushes only on the default branch (`defaultBranchPush` in
   `intent-facts.ts`); a grant is spent with no lookup (`spendGrants`). With

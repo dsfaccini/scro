@@ -2,12 +2,14 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
   type ActionName,
+  actionNames,
   actions,
   buildIntent,
   canonicalJson,
   choiceCapOf,
   defaultPolicy,
   evaluate,
+  grantCovers,
   type GrantOffer,
   parseCanonicalJson,
   type Policy,
@@ -149,11 +151,11 @@ describe("the vault page's grant passes checkedGrant", () => {
     }
   })
 
-  it("C-sentence-approval-form: a merge that changes CI files offers any pull request for a time, never from now on", () => {
+  it("C-sentence-approval-form: a merge that changes CI files offers no grant and nothing from now on", () => {
     const offered = (sensitive: boolean) => approvalOptions(policy, intentOf("pr.merge", { ...merge, sensitive }))
     assert.isAtLeast(offered(false)?.stopAsking?.reaches.length ?? 0, 1)
-    assert.isNull(offered(true)?.stopAsking ?? null)
-    assert.deepStrictEqual(offered(true)?.forAWhile?.widths.map((w) => w.stillAsks), [["PRs that change CI, build or dependency files", "PRs from forks"]])
+    assert.deepStrictEqual(offered(false)?.forAWhile?.widths.map((w) => w.stillAsks), [["PRs that change CI, build or dependency files", "PRs from forks"]])
+    assert.isNull(offered(true))
   })
 
   it("a rerun's grants keep out a tag's run, and one that leaves it out is refused", () => {
@@ -206,5 +208,223 @@ describe("the vault page's grant passes checkedGrant", () => {
     )
     assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, createWithRepo, exactGrant))), "This approval cannot create a grant.")
     assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, createWithoutRepo, ownerGrant))), "This approval cannot create a grant.")
+  })
+})
+
+describe("no grant is offered or accepted that misses the request it is signed on", () => {
+  const release = { ...rerun, ref: "v1.2.0" }
+  const { sensitive: _sensitive, ...unread } = push("octo/hello", "main")
+  const keptOut: ReadonlyArray<{ readonly what: string; readonly action: ActionName; readonly clean: Targets; readonly targets: Targets; readonly why: string }> = [
+    {
+      what: "a rerun of a tag's run",
+      action: "workflow.rerun",
+      clean: { ...release, tagRun: false },
+      targets: { ...release, tagRun: true },
+      why: "a rerun grant never covers a run on a tag",
+    },
+    {
+      what: "a force push",
+      action: "git.push",
+      clean: push("octo/hello", "main"),
+      targets: { ...push("octo/hello", "main"), forced: true },
+      why: "a push grant never covers a force push",
+    },
+    {
+      what: "a push that changes a sensitive path",
+      action: "git.push",
+      clean: push("octo/hello", "main"),
+      targets: { ...push("octo/hello", "main"), sensitive: true },
+      why: "a push grant never covers a change to CI, build or dependency files",
+    },
+    {
+      what: "a push whose paths scro could not read",
+      action: "git.push",
+      clean: push("octo/hello", "main"),
+      targets: unread,
+      why: "scro could not check every path this changes, and a push grant never covers a change to CI, build or dependency files",
+    },
+    ...(["pr.merge", "pr.auto_merge"] as const).flatMap((action) => [
+      {
+        what: `${action} of a fork's PR`,
+        action,
+        clean: merge,
+        targets: { ...merge, headRepo: "ada/hello" },
+        why: "a merge grant never covers a PR from a fork",
+      },
+      {
+        what: `${action} of a PR that changes a sensitive path`,
+        action,
+        clean: merge,
+        targets: { ...merge, sensitive: true },
+        why: "a merge grant never covers a PR that changes CI, build or dependency files",
+      },
+    ]),
+  ]
+  for (const c of keptOut) {
+    it(`${c.what}: offers none, says why, and refuses each one the page could sign`, () => {
+      const intent = intentOf(c.action, c.targets)
+      assert.isNull(grantOffer(policy, intent))
+      assert.deepStrictEqual(
+        approvalContext(policy, intent, null).filter((line) => line.label === "No grant").map((line) => line.text),
+        [c.why],
+      )
+      const choices = grantOffer(policy, intentOf(c.action, c.clean))?.choices ?? []
+      assert.isAbove(choices.length, 0)
+      for (const choice of choices) {
+        const checked = checkedGrant(policy, intent, grantText(choice.scope, { minutes: 1, uses: 1 }))
+        assert.strictEqual(Result.getOrUndefined(Result.flip(checked)), c.why, choice.width)
+      }
+    })
+  }
+
+  it("still accepts a grant an older page signed that lets sensitive paths through, since it covers the request", () => {
+    const intent = intentOf("pr.merge", { ...merge, sensitive: true })
+    const older = Result.getOrThrow(
+      canonicalJson({
+        agentId: "laptop",
+        action: "pr.merge",
+        repo: "octo/hello",
+        wholeRepo: false,
+        targets: { base: "main", fork: false },
+        limit: { minutes: 60, uses: 100 },
+      }),
+    )
+    const scope = Result.getOrThrow(checkedGrant(policy, intent, older))
+    const action = { action: "pr.merge" as const, targets: { ...merge, sensitive: true }, unresolved: [] }
+    assert.isTrue(grantCovers(policy, { id: "g", scope, createdAt: 0, used: 0 }, { agentId: "laptop", action, now: 0 }))
+  })
+
+  it("refuses an older grant without sensitive: false when a fixed exclusion is violated or unread", () => {
+    const olderMerge = Result.getOrThrow(
+      canonicalJson({
+        agentId: "laptop",
+        action: "pr.merge",
+        repo: "octo/hello",
+        wholeRepo: false,
+        targets: { base: "main", fork: false },
+        limit: { minutes: 60, uses: 100 },
+      }),
+    )
+    const { headRepo: _headRepo, ...forkUnread } = merge
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...merge, headRepo: "ada/hello", sensitive: true }), olderMerge))),
+      "a merge grant never covers a PR from a fork",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...forkUnread, sensitive: true }), olderMerge))),
+      "scro could not tell whether this PR comes from a fork, and a merge grant never covers a PR from a fork",
+    )
+
+    const olderPush = Result.getOrThrow(
+      canonicalJson({
+        agentId: "laptop",
+        action: "git.push",
+        repo: "octo/hello",
+        wholeRepo: false,
+        anyCommit: true,
+        targets: { branch: "main", forced: false },
+        limit: { minutes: 60, uses: 100 },
+      }),
+    )
+    const { forced: _forced, ...forcedUnread } = push("octo/hello", "main")
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("git.push", { ...push("octo/hello", "main"), forced: true, sensitive: true }), olderPush))),
+      "a push grant never covers a force push",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("git.push", { ...forcedUnread, sensitive: true }), olderPush))),
+      "scro could not tell whether this push drops commits, and a push grant never covers a force push",
+    )
+  })
+
+  it("refuses an anyPr merge grant on a fork or sensitive PR without headSha with the exclusion reason", () => {
+    const { headSha: _headSha, ...mergeNoSha } = merge
+    const anyPrChoice = grantOffer(policy, intentOf("pr.merge", merge))?.choices.find((c) => c.width === "anyPr")
+    if (anyPrChoice === undefined) return assert.fail("expected anyPr choice")
+    const signed = grantText(anyPrChoice.scope, { minutes: 1, uses: 1 })
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...mergeNoSha, headRepo: "ada/hello" }), signed))),
+      "a merge grant never covers a PR from a fork",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...mergeNoSha, sensitive: true }), signed))),
+      "a merge grant never covers a PR that changes CI, build or dependency files",
+    )
+  })
+
+  it("every action: each offered choice, signed at its cap, passes checkedGrant and covers the same request", () => {
+    const grantable = actionNames.filter((name) => !actions[name].locked)
+    const asks: Policy = { ...policy, rules: grantable.map((action) => ({ action, repo: "*", mode: "ask" })) }
+    const base: Targets = {
+      repo: "octo/hello",
+      pr: 12,
+      base: "main",
+      headRepo: "octo/hello",
+      headSha: shaB,
+      sha: shaA,
+      branch: "feature/login",
+      defaultBranch: "main",
+      tag: "v1.2.0",
+      ref: "feature/login",
+      label: "docs",
+      workflow: "ci.yml",
+      event: "push",
+      context: "ci",
+      state: "success",
+      author: "ada",
+      kind: "delete",
+      forced: false,
+      sensitive: false,
+      tagRun: false,
+    }
+    const { forced: _f, ...noForced } = base
+    const { sensitive: _s, ...noSensitive } = base
+    const { tagRun: _t, ...noTagRun } = base
+    const { headRepo: _h, ...noHeadRepo } = base
+    const { pr: _p, ...noPr } = base
+    const variants: ReadonlyArray<Targets> = [
+      base,
+      { ...base, branch: "main" },
+      { ...base, branch: "release/1" },
+      { ...base, label: "safe-to-test" },
+      { ...base, forced: true },
+      { ...base, sensitive: true },
+      { ...base, tagRun: true },
+      { ...base, headRepo: "ada/hello" },
+      noForced,
+      noSensitive,
+      noTagRun,
+      noHeadRepo,
+      noPr,
+    ]
+    const offeredFor = new Set<ActionName>()
+    for (const name of grantable) {
+      for (const targets of variants) {
+        const classified = { action: name, targets, unresolved: [], ...(name === "write.other" ? { operation: "x" } : {}) }
+        const decision = evaluate(asks, { agentId: "laptop", actions: [classified] })
+        assert.strictEqual(decision.mode, "ask", name)
+        const intent = buildIntent({
+          agentId: "laptop",
+          request: { method: "POST", url: "https://github.com/x", sentUrl: "https://github.com/x", bodyHmac: "0".repeat(64), bodyTruncated: false },
+          decision,
+          facts: [],
+          agentText: [],
+          credential: { id: "github-octo", owner: "octo" },
+        })
+        const offer = grantOffer(asks, intent)
+        for (const choice of offer?.choices ?? []) {
+          offeredFor.add(name)
+          if (offer === null) continue
+          const at = `${name} ${choice.width} ${JSON.stringify(targets)}`
+          const checked = checkedGrant(asks, intent, grantText(choice.scope, choiceCapOf(offer, choice)))
+          if (Result.isFailure(checked)) return assert.fail(`${at}: ${checked.failure}`)
+          const grant = { id: "g", scope: checked.success, createdAt: 0, used: 0 }
+          assert.isTrue(grantCovers(asks, grant, { agentId: "laptop", action: classified, now: 0 }), at)
+        }
+      }
+    }
+    for (const name of ["git.push", "pr.merge", "pr.auto_merge", "workflow.rerun", "label.add", "review.dismiss"] as const) {
+      assert.isTrue(offeredFor.has(name), name)
+    }
   })
 })

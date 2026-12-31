@@ -148,8 +148,8 @@ describe("the sentence of a GitHub approval", () => {
 
   it("offers no \"from now on\" for a pull request that itself changes CI, build or dependency files", () => {
     const merge = (sensitive: boolean) => intentOf("pr.merge", { repo: "octo/hello", pr: 12, base: "main", headSha: sha, headRepo: "octo/hello", sensitive }, base)
-    assert.isNull(approvalOptions(base, merge(true))?.stopAsking)
-    assert.isNotNull(approvalOptions(base, merge(false))?.stopAsking)
+    assert.isNull(approvalOptions(base, merge(true))?.stopAsking ?? null)
+    assert.isNotNull(approvalOptions(base, merge(false))?.stopAsking ?? null)
   })
 
   it("names in full ink what a lasting merge rule covers", () => {

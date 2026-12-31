@@ -260,6 +260,52 @@ export const grantExclusions = (
   return { fixed: [], optional: [] }
 }
 
+/** What a grant of this action never covers, by the exclusion that keeps it out. */
+const keptOutWords = (action: ActionName, key: ExclusionKey): string => {
+  switch (key) {
+    case "forced":
+      return "a push grant never covers a force push"
+    case "fork":
+      return "a merge grant never covers a PR from a fork"
+    case "tagRun":
+      return "a rerun grant never covers a run on a tag"
+    case "sensitive":
+      return action === "git.push"
+        ? "a push grant never covers a change to CI, build or dependency files"
+        : "a merge grant never covers a PR that changes CI, build or dependency files"
+  }
+}
+
+/** What scro could not read about a request, by the exclusion that needs it. */
+const unreadWords = (key: ExclusionKey): string => {
+  switch (key) {
+    case "forced":
+      return "scro could not tell whether this push drops commits"
+    case "fork":
+      return "scro could not tell whether this PR comes from a fork"
+    case "tagRun":
+      return "scro could not tell whether this run was on a tag"
+    case "sensitive":
+      return "scro could not check every path this changes"
+  }
+}
+
+/**
+ * Why a grant for `action` could not cover `action` itself: an exclusion the
+ * grant carries keeps the request out, or the gate could not read its fact.
+ * `undefined` when every exclusion but those in `letThrough` holds. A stored
+ * grant is checked by its own exclusions instead (`grantCovers`), since one
+ * signed before may let sensitive paths through.
+ */
+const exclusionIssue = (action: GrantableAction, letThrough: ReadonlyArray<ExclusionKey>): string | undefined => {
+  const { fixed, optional } = grantExclusions(action)
+  const kept = [...fixed, ...optional.filter((key) => !letThrough.includes(key))]
+  const met = kept.find((key) => exclusionFact(action, key) === true)
+  if (met !== undefined) return keptOutWords(action.action, met)
+  const unread = kept.find((key) => exclusionFact(action, key) === undefined)
+  return unread === undefined ? undefined : `${unreadWords(unread)}, and ${keptOutWords(action.action, unread)}`
+}
+
 /**
  * The loophole warning (glossary) a grant of `scope` needs, if any. A rerun
  * grant keeps out a tag's runs (C251), so once it names the workflow and the
@@ -372,6 +418,9 @@ export const grantWidthIssue = (
   if (width === "anyPr" && !kindKeys.some((key) => action.targets[key] !== undefined) && !mergeIntoBase) {
     return `a ${action.action} grant for any issue or PR would cover anything in the repo`
   }
+  if (width === "anyPr" && isMerge(action.action) && action.targets.pr === undefined) {
+    return `a ${action.action} grant needs a request that names its PR`
+  }
   if (width === "wholeRepo" && action.action === "git.push" && highImpactPush(action.targets)) {
     return "git.push to the default branch or release/* is never granted for a whole repo"
   }
@@ -442,8 +491,8 @@ const exclusionTargets = (action: GrantableAction, letThrough: ReadonlyArray<Exc
 }
 
 /**
- * The widths the approval page offers, narrowest first: each width
- * `grantWidthIssue` allows that covers more than the narrower one before it.
+ * The widths `grantWidthIssue` allows, narrowest first, that cover more than
+ * the narrower one before them and pin no commit.
  * A width that pins a commit is never offered: a merge at one head, a push
  * of one commit to the default branch, a dispatch at one commit or a status
  * on one commit (D121) could only let this same change through again, which
@@ -451,11 +500,10 @@ const exclusionTargets = (action: GrantableAction, letThrough: ReadonlyArray<Exc
  * `anyCommit` instead, merges `anyPr` into their base; tags, dispatches and
  * statuses keep their pins, so they get no grant.
  */
-export const offeredGrantWidths = (
+const widthsWithoutCommit = (
   policy: Pick<Policy, "gateLabels">,
   action: GrantableAction,
 ): ReadonlyArray<GrantWidth> => {
-  if (action.action === "repo.create") return []
   const offered: Array<{ readonly width: GrantWidth; readonly scope: GrantScope }> = []
   const anyLimit: GrantLimit = { minutes: 1, uses: 1 }
   for (const width of GrantWidth.literals) {
@@ -480,7 +528,21 @@ export const offeredGrantWidths = (
 }
 
 /**
- * Why the approval page offers no grant for `action`: why even the exact
+ * The widths the approval page offers, narrowest first (`widthsWithoutCommit`).
+ * Each one's grant covers the request it is offered on: a request that an
+ * exclusion keeps out, or that names no repo, gets none.
+ */
+export const offeredGrantWidths = (
+  policy: Pick<Policy, "gateLabels">,
+  action: GrantableAction,
+): ReadonlyArray<GrantWidth> =>
+  action.action === "repo.create" || action.targets.repo === undefined || exclusionIssue(action, []) !== undefined
+    ? []
+    : widthsWithoutCommit(policy, action)
+
+/**
+ * Why the approval page offers no grant for `action`: that an exclusion
+ * keeps the request out of every width it could get, why even the exact
  * grant is impossible, that it would pin a commit, or that its grant cap is
  * `none`.
  */
@@ -491,21 +553,30 @@ export const noGrantReason = (
   if (action.action === "repo.create") {
     return "creating one repository cannot be repeated as a single-request grant; approve each creation or use a scoped grant bundle"
   }
-  const issue = grantWidthIssue(policy, action, "exact")
-  if (issue !== undefined) return issue
-  const offered = offeredGrantWidths(policy, action)
   const capOf = (width?: GrantWidth) =>
     policy.grantCaps === undefined ? actions[action.action].grantCap : grantCapFor({ grantCaps: policy.grantCaps }, action.action, width)
-  if (offered.length === 0) {
-    const exact = grantTargetsFor(action, "exact")
-    if (exact.sha !== undefined || exact.headSha !== undefined) {
-      return `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
-    }
-    return capOf() === "none" ? `${action.action} gets no grant: each request needs its own approval` : undefined
+  const offered = offeredGrantWidths(policy, action)
+  if (offered.length > 0) {
+    return offered.every((width) => capOf(width) === "none")
+      ? `${action.action} gets no grant: each request needs its own approval`
+      : undefined
   }
-  return offered.every((width) => capOf(width) === "none")
-    ? `${action.action} gets no grant: each request needs its own approval`
-    : undefined
+  if (widthsWithoutCommit(policy, action).length > 0) {
+    if (action.targets.repo === undefined) {
+      return capOf() === "none"
+        ? `${action.action} gets no grant: each request needs its own approval`
+        : "a grant covers one repo, and this request names none"
+    }
+    return exclusionIssue(action, [])
+  }
+  const issue = grantWidthIssue(policy, action, "exact")
+  if (issue !== undefined) return issue
+  const exact = grantTargetsFor(action, "exact")
+  if (exact.sha !== undefined || exact.headSha !== undefined) {
+    return `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
+  }
+  if (capOf() !== "none" && action.targets.repo === undefined) return "a grant covers one repo, and this request names none"
+  return capOf() === "none" ? `${action.action} gets no grant: each request needs its own approval` : undefined
 }
 
 /**
@@ -540,8 +611,9 @@ export const grantScopeOf = (options: {
 
 /**
  * Builds a grant scope for an approved action and checks it against the policy:
- * the action must have a grant cap, the limit must fit under it, and the width
- * must be one `grantWidthIssue` allows.
+ * the action must have a grant cap, the limit must fit under it, the width
+ * must be one `grantWidthIssue` allows, and no exclusion the grant carries may
+ * keep the action itself out.
  */
 export const grantScopeFor = (
   policy: Policy,
@@ -576,9 +648,9 @@ export const grantScopeFor = (
     return Result.fail(new GrantError({ reason: "not-grantable", message: `a ${action.action} grant keeps every exclusion it cannot leave out` }))
   }
   const scope = grantScopeOf(options)
-  return scope === undefined
-    ? Result.fail(new GrantError({ reason: "no-repo", message: "a grant needs a repo" }))
-    : Result.succeed(scope)
+  if (scope === undefined) return Result.fail(new GrantError({ reason: "no-repo", message: "a grant needs a repo" }))
+  const excluded = exclusionIssue(action, options.letThrough ?? [])
+  return excluded === undefined ? Result.succeed(scope) : Result.fail(new GrantError({ reason: "not-grantable", message: excluded }))
 }
 
 /**
