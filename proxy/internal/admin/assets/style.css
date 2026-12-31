@@ -814,6 +814,17 @@ select option { color: CanvasText; background: Canvas; }
 .field.inline select { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; }
 
 input[type=checkbox], input[type=radio] { width: 1.25rem; height: 1.25rem; margin: 0.1rem 0 0; flex: none; accent-color: var(--accent); }
+/* Defense-in-depth: suppress native number input spinbuttons. */
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+input[type=number] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
 label.check { display: flex; align-items: flex-start; gap: var(--space-2); min-height: var(--control); padding: var(--space-2) 0; cursor: pointer; }
 label.check > span { min-width: 0; overflow-wrap: anywhere; }
 label.check:has(> input:disabled) { cursor: default; color: var(--muted-foreground); }

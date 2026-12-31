@@ -1226,7 +1226,7 @@
       </div>
       <div class="field">
         <label for="jwt-trust-ttl">Ephemeral token lifetime (seconds)</label>
-        <input id="jwt-trust-ttl" name="ttl_s" type="number" min="60" max="3600" required value="900">
+        <input id="jwt-trust-ttl" name="ttl_s" type="text" inputmode="numeric" pattern="[0-9]*" required value="900" title="Enter a whole number of seconds from 60 to 3600">
       </div>
       <label class="check"><input type="checkbox" id="jwt-trust-jti" name="require_jti"> Require single-use jti (replay cache)</label>
       <fieldset class="field">

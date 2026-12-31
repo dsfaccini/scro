@@ -105,6 +105,26 @@ const retiredCopy = [
   },
 ]
 
+export function checkNoNumberInputs(rel, text) {
+  const found = []
+  const lines = text.split("\n")
+  const attrRe = /(?<!\[)\btype\s*=\s*(?:\{\s*["']number["']\s*\}|["']number["']|number(?=[\s/>]))/i
+  const propRe = /\btype\s*:\s*["']number["']/i
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*|\*\/|<!--)/.test(line)) continue
+    const code = line.replace(/(^|[^:])\/\/.*$/, "$1").replace(/<!--[\s\S]*?-->/g, "")
+    if (attrRe.test(code) || propRe.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-number-input",
+        detail: "use `type=\"text\" inputMode=\"numeric\" pattern=\"[0-9]*\"` (lowercase `inputmode` in plain HTML) with explicit integer validation instead of `type=\"number\"`",
+      })
+    }
+  }
+  return found
+}
+
 export function checkRetiredCopy(rel, text) {
   const found = []
   const lines = text.split("\n")
@@ -482,6 +502,9 @@ function checkRetired(rel) {
   if (!rel.endsWith(".css")) {
     const normalized = rel.split(path.sep).join("/")
     for (const issue of checkRetiredCopy(normalized, text)) {
+      fail(full, issue.line, issue.rule, issue.detail)
+    }
+    for (const issue of checkNoNumberInputs(normalized, text)) {
       fail(full, issue.line, issue.rule, issue.detail)
     }
   }

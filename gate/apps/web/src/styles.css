@@ -1847,6 +1847,19 @@ input[type="radio"] {
   accent-color: var(--accent-solid);
 }
 
+/* Defense-in-depth: suppress native number input spinbuttons. */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 .check {
   display: flex;
   gap: var(--space-3);
@@ -1881,7 +1894,7 @@ input[type="radio"] {
   min-width: 0;
 }
 
-.inline-form input[type="number"] {
+.inline-form input[inputmode="numeric"] {
   flex: 0 1 6rem;
 }
 
