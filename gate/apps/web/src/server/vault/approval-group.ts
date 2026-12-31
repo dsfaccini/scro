@@ -23,6 +23,7 @@ import { Ceremonies } from "../ceremonies"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
 import { PersonSettings } from "../person-settings"
+import { awaitUntilWallClock } from "../wall-clock"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, VaultError, vaultError } from "./http"
 import {
   approvalModel,
@@ -280,7 +281,7 @@ export const approvalsFinish = vaultCall(
         deserializeResult: (raw) => Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(true) }))(JSON.parse(raw)),
         mapFenceError,
       })
-      yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
+      yield* Effect.forEach(held, (id) => awaitUntilWallClock(outcomeWaitMillis, signals.released(id)), { concurrency: "unbounded" })
       const skipDone = yield* (yield* PersonSettings).skipApprovalDone
       return skipDone ? { ...res, auto_return: true as const } : res
     }),

@@ -24,6 +24,7 @@ import { type AuditExportRecord, AuditExports, exportCreatedBy } from "../audit-
 import { WebConfig } from "../config"
 import { Gates } from "../gate-registry"
 import { ApiError } from "../http"
+import { awaitUntilWallClock } from "../wall-clock"
 import { agentJson, readBody } from "./handlers"
 import type { AgentCall } from "./signature"
 
@@ -178,7 +179,7 @@ export const getAuditExport = (call: AgentCall, id: string) =>
         const woken = yield* (yield* AuditExportSignals).listen(id)
         const current = yield* ownExport(call, id)
         if (current.status === "pending") {
-          yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait * 1000))
+          yield* awaitUntilWallClock(wait * 1000, Deferred.await(woken))
         }
       }),
     )

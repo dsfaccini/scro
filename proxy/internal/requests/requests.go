@@ -143,13 +143,13 @@ type Table struct {
 	bytes int
 }
 
-// New returns an empty table on the clock now; nil means time.Now. Each
+// New returns an empty table on the clock now; nil means time.Now().Round(0). Each
 // record lives TTL plus gateTimeout, SCRO_PROXY_GATE_TIMEOUT, from its call,
 // so it outlives every approval the call opened: the gate opens one during
 // the call, which the gate timeout bounds.
 func New(now func() time.Time, gateTimeout time.Duration) *Table {
 	if now == nil {
-		now = time.Now
+		now = func() time.Time { return time.Now().Round(0) }
 	}
 	return &Table{now: now, ttl: TTL + gateTimeout, order: list.New(), byID: map[string]*list.Element{}}
 }
@@ -162,7 +162,7 @@ func New(now func() time.Time, gateTimeout time.Duration) *Table {
 func (t *Table) Held(r Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := t.now()
+	now := t.now().Round(0)
 	t.expireLocked(now)
 	if el, ok := t.byID[r.RequestID]; ok {
 		t.removeLocked(el)
@@ -220,7 +220,7 @@ func (t *Table) Answered(requestID string, o Outcome) error {
 func (t *Table) Lookup(requestID string) (Entry, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.expireLocked(t.now())
+	t.expireLocked(t.now().Round(0))
 	el, ok := t.byID[requestID]
 	if !ok {
 		return Entry{}, false
@@ -235,7 +235,7 @@ func (t *Table) Lookup(requestID string) (Entry, bool) {
 func (t *Table) Holds(requestID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.expireLocked(t.now())
+	t.expireLocked(t.now().Round(0))
 	_, ok := t.byID[requestID]
 	return ok
 }

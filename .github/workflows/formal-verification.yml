@@ -35,6 +35,8 @@ on:
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
+      - gate/apps/web/src/server/suspend-deadlines.test.ts
+      - gate/apps/web/src/server/wall-clock.ts
       - gate/e2e/**
       - proxy/internal/blocks/**
       - proxy/internal/canaries/**
@@ -45,6 +47,8 @@ on:
       - proxy/internal/admin/mutate.go
       - proxy/internal/admin/machine_offers.go
       - proxy/internal/admin/requests.go
+      - proxy/internal/fetch/budget.go
+      - proxy/internal/fetch/fetch.go
       - proxy/internal/fetch/notices.go
       - proxy/internal/fetch/vaultstate.go
       - proxy/internal/gate/**
@@ -53,7 +57,10 @@ on:
       - proxy/internal/oauthcache/**
       - proxy/internal/pgbroker/**
       - proxy/internal/proxy/**
+      - proxy/internal/requests/**
+      - proxy/internal/server/datawait.go
       - proxy/internal/store/**
+      - proxy/internal/vault/**
       - proxy/e2e/**
       - proxy/docs/testdata/request_hash.json
       - proxy/docs/testdata/action_v1.json
@@ -120,13 +127,15 @@ jobs:
               gate/apps/web/src/server/authorize/ask-refusal.test.ts \
               gate/apps/web/src/server/authorize/authorize.test.ts \
               gate/apps/web/src/server/pg/action-commit.test.ts \
-             gate/apps/web/src/server/teardown/teardown.test.ts \
+              gate/apps/web/src/server/suspend-deadlines.test.ts \
+              gate/apps/web/src/server/teardown/teardown.test.ts \
               proxy/internal/oauthcache/exchange_test.go \
               proxy/internal/pgbroker/commit_replay_test.go \
               proxy/internal/proxy/created_test.go \
-             proxy/internal/proxy/keyproof_test.go \
+              proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
-              proxy/internal/proxy/recheck_test.go
+              proxy/internal/proxy/recheck_test.go \
+              proxy/internal/vault/vault_suspend_test.go
             do
               if ! cmp -s "baseline/$replay" "candidate/$replay"; then
                 printf 'Review the changed implementation replay in `%s`.\n\n' "$replay"

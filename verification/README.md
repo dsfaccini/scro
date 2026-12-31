@@ -154,6 +154,20 @@ removing selected safeguards produces an invariant violation.
   a teardown and of each refusal. Paired with
   [teardown.test.ts](../gate/apps/web/src/server/teardown/teardown.test.ts)
   and [created_test.go](../proxy/internal/proxy/created_test.go).
+- `SuspendDeadline.tla` checks suspend/wake deadline enforcement across wall
+  time (`wallNow`), a suspend-aware monotonic clock (`contNow`,
+  `CLOCK_BOOTTIME` on Linux / `wall - kern.boottime` on macOS), and an
+  OS-paused monotonic clock (`monoNow`), covering proxy vault unlock windows, in-flight credential open
+  and first-write checks, in-flight holds, approval pending and consume
+  deadlines, NTP forward/backward wall steps, and gate restart reconciliation.
+  Using purely state-derived invariants, it proves `NoOverdueOpenOrWriteOnWake`,
+  `NoExtensionOnBackwardClockStep`, `NoFreshHoldBudgetOnWake`,
+  `NoOverdueApprovalConsume`, and `SleepDoesNotTriggerRestartExpiry`, with
+  negative fault controls (`monoOnlyVault`, `wallOnlyVault`,
+  `freshHoldAfterSleep`, `skipConsumeDeadline`, `sleepTriggersRestart`) exiting
+  12 and five witnesses confirming reachability. Paired with
+  [vault_suspend_test.go](../proxy/internal/vault/vault_suspend_test.go) and
+  [suspend-deadlines.test.ts](../gate/apps/web/src/server/suspend-deadlines.test.ts).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

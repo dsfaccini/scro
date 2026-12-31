@@ -56,7 +56,7 @@ type EphemeralStore struct {
 // NewEphemeralStore creates an empty in-memory ephemeral token store.
 func NewEphemeralStore(now func() time.Time) *EphemeralStore {
 	if now == nil {
-		now = time.Now
+		now = func() time.Time { return time.Now().Round(0) }
 	}
 	return &EphemeralStore{
 		now:       now,
@@ -95,7 +95,7 @@ func (s *EphemeralStore) mint(trust store.JWTTrust, sub, instanceID, displayHint
 	if err != nil {
 		return "", EphemeralToken{}, err
 	}
-	now := s.now().UTC()
+	now := s.now().UTC().Round(0)
 	tok := store.Token{
 		ID:          id,
 		AgentID:     trust.CanonicalAgentID(),
@@ -140,7 +140,7 @@ func (s *EphemeralStore) mint(trust store.JWTTrust, sub, instanceID, displayHint
 
 // Lookup returns the live ephemeral token with id if it exists and has not expired.
 func (s *EphemeralStore) Lookup(id string) (EphemeralToken, bool) {
-	now := s.now().UTC()
+	now := s.now().UTC().Round(0)
 	s.mu.RLock()
 	et, ok := s.tokens[id]
 	s.mu.RUnlock()
@@ -207,7 +207,7 @@ type Run struct {
 // Runs lists the runs under trustID that hold a live token or signed in within
 // RecentRunWindow, connected runs first and newest first within each group.
 func (s *EphemeralStore) Runs(trustID string) []Run {
-	now := s.now().UTC()
+	now := s.now().UTC().Round(0)
 	runs := map[string]Run{}
 	s.mu.RLock()
 	for _, et := range s.tokens {

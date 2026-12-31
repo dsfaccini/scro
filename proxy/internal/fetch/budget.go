@@ -25,6 +25,7 @@ type bucket struct {
 // newBudget returns full buckets, one per gate id with its per-minute
 // value, each at least 1.
 func newBudget(perMinute map[string]int, now time.Time) *budget {
+	now = now.Round(0)
 	b := &budget{buckets: map[string]*bucket{}}
 	for name, n := range perMinute {
 		cost := max(time.Minute/time.Duration(n), 1)
@@ -38,6 +39,7 @@ func newBudget(perMinute map[string]int, now time.Time) *budget {
 // the gate is paused, how long until the pause ends, and paused. A gate
 // without a bucket is refused.
 func (b *budget) take(gate string, now time.Time) (ok bool, wait time.Duration, paused bool) {
+	now = now.Round(0)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	k, found := b.buckets[gate]
@@ -60,6 +62,7 @@ func (b *budget) take(gate string, now time.Time) (ok bool, wait time.Duration, 
 
 // pause stops the gate's fetches until until, or keeps a later pause.
 func (b *budget) pause(gate string, until time.Time) {
+	until = until.Round(0)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if k, found := b.buckets[gate]; found && until.After(k.pausedUntil) {
@@ -70,6 +73,7 @@ func (b *budget) pause(gate string, until time.Time) {
 // update replaces per-gate rates after a SIGHUP fetch-lists reload, preserving
 // existing credit (clamped to the new capacity) and pause deadlines.
 func (b *budget) update(perMinute map[string]int, now time.Time) {
+	now = now.Round(0)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	next := make(map[string]*bucket, len(perMinute))
