@@ -490,7 +490,7 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	if err := h.checkOpenRequest(req.Request); err != nil {
+	if err := h.checkCustomRequest(req.Request); err != nil {
 		return nil, err
 	}
 	st := h.o.Store.Snapshot()
@@ -538,6 +538,9 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 				resp.RedirectURL = redirectURL
 			}
 		}
+	}
+	if len(req.Request) > 0 && h.o.Keys != nil {
+		h.o.Keys.DecideCustomRequest(req.Request)
 	}
 	return resp, nil
 }

@@ -2,11 +2,13 @@ package admin_test
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -146,6 +148,11 @@ func TestDeleteRequest(t *testing.T) {
 	}
 	status, resp := e.act(del, first.cred, nil, map[string]any{"request": keptID})
 	wantError(t, "deleting for a rejected request", status, resp, 409, "request_decided")
+	// A request for another credential or another kind is refused as not_found.
+	otherDel, _, err := e.keys.AskDelete("github-main", "github", "wrong target", keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"})
+	_, otherDelID := openRequest(otherDel, err)
+	status, resp = e.act(del, first.cred, nil, map[string]any{"request": otherDelID})
+	wantError(t, "deleting with another credential's request", status, resp, 404, "not_found")
 	_, id := openRequest(req, nil)
 	e.mustAct(del, first.cred, nil, map[string]any{"request": id})
 	if tok, _ := e.store.Token(other); len(tok.Credentials) != 0 {
@@ -186,6 +193,69 @@ func TestRejectRequestKinds(t *testing.T) {
 	if status, view := e.do("GET", path, nil); status != 200 || view["rejected"] != true || view["answered"] != true {
 		t.Fatalf("GET rejected request = %d %v", status, view)
 	}
+}
+
+// TestCustomRequestDecideAndKindCheck verifies that credential.add naming a
+// custom request refuses non-custom request ids, transitions the custom
+// request out of Asked (freeing its open slot and stopping later rejection),
+// and marks it answered in the vault view even when stored without the asking
+// token ticked.
+func TestCustomRequestDecideAndKindCheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	hp := e.runHappyPath()
+	first := hp.second
+	tokID := e.mintFor(first, "agent-one", "github-main")
+	sender := keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"}
+
+	allow := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v1/app-*"}}
+	inject := []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}}
+	custom, _, err := e.keys.AskCustom(keybox.CustomProposal{
+		Hosts: []string{"api.example.com"}, Allow: allow, Inject: inject, Label: "Example",
+	}, []string{"EXAMPLE_API_KEY"}, sender)
+	path, reqID := openRequest(custom, err)
+
+	delReq, _, err := e.keys.AskDelete("github-main", "github", "old", sender)
+	_, delReqID := openRequest(delReq, err)
+
+	const credID = "custom-c1234567"
+	enc, ct, err := vault.SealToKey(e.sealKey(), vault.AddInfo(credID), []byte("example-secret-value-012345"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	add := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": credID, "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": inject, "gate": "", "group": "",
+		"env": []string{"EXAMPLE_API_KEY"}, "placeholder": "scro-" + credID, "label": "Example",
+	}
+	sealed := map[string]any{"enc": webauthn.Base64URL(enc), "ciphertext": webauthn.Base64URL(ct)}
+
+	// Passing a delete request id to credential.add fails closed.
+	status, resp := e.act(add, first.cred, nil, map[string]any{"sealed": sealed, "request": delReqID})
+	wantError(t, "adding with a delete request id", status, resp, 404, "not_found")
+
+	// Storing for no tokens still decides the custom request, freeing its slot and stopping later rejection.
+	e.mustAct(add, first.cred, nil, map[string]any{"sealed": sealed, "request": reqID})
+	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != true || view["decided"] != true {
+		t.Fatalf("GET decided custom request = %d %v", status, view)
+	}
+	status, resp = e.do("DELETE", path, nil)
+	wantError(t, "rejecting a decided custom request", status, resp, 409, "request_decided")
+	const credID2 = "custom-c2234567"
+	enc2, ct2, err := vault.SealToKey(e.sealKey(), vault.AddInfo(credID2), []byte("example-secret-value-987654"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum2 := vault.SealedSHA256(enc2, ct2)
+	add2 := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": credID2, "sealed_sha256": hex.EncodeToString(sum2[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": inject, "gate": "", "group": "",
+		"env": []string{"EXAMPLE_API_KEY"}, "placeholder": "scro-" + credID2, "label": "Example 2",
+	}
+	sealed2 := map[string]any{"enc": webauthn.Base64URL(enc2), "ciphertext": webauthn.Base64URL(ct2)}
+	status, resp = e.act(add2, first.cred, nil, map[string]any{"sealed": sealed2, "request": reqID})
+	wantError(t, "reusing a decided custom request", status, resp, 409, "request_decided")
 }
 
 // TestSetCredentialsRequestAndApprovesOnly covers Q3/Q5:

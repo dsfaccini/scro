@@ -9,7 +9,7 @@ import { ScroClient } from "../client"
 import { UsageError } from "../operations"
 import { escapeTerminal as e } from "../terminal"
 import { isOlderProxyStrictBody, olderProxyMessage } from "./add-key"
-import { type HostRules, validateHostRules, validateHosts } from "./propose-rules"
+import { type HostRules, validateHostForm, validateHostRules, validateHosts } from "./propose-rules"
 import { answered, reviewLink, sentence, waitAnswered } from "./request-key"
 import { keyPaths, listed, RequestReply } from "./wire"
 
@@ -51,10 +51,15 @@ export const validateCustomRequest = (input: CustomRequestInput): Effect.Effect<
     if (several !== undefined) {
       return yield* usage("scro key request custom takes one key, not one with several values: ask the person to run scro key add custom with --field")
     }
-    const named = new Set(hosts)
-    const outside = [...checked.allow, ...checked.ask, ...checked.deny, ...checked.inject].find((x) => !named.has(x.host))
+    const canonicalOf = (host: string) => {
+      const form = validateHostForm(host)
+      return form.ok ? form.canonical : host
+    }
+    const named = new Set(hosts.map(canonicalOf))
+    const outside = [...checked.allow, ...checked.ask, ...checked.deny, ...checked.inject].find((x) => !named.has(canonicalOf(x.host)))
     if (outside !== undefined) return yield* usage(`${outside.host} is in a rule or an injection but not in --host; add --host ${outside.host}`)
-    const bare = hosts.find((host) => !checked.inject.some((inj) => inj.host === host))
+    const injected = new Set(checked.inject.map((inj) => canonicalOf(inj.host)))
+    const bare = hosts.find((host) => !injected.has(canonicalOf(host)))
     if (bare !== undefined) return yield* usage(`--host ${bare} needs an --inject that says how the key is sent there, such as "${bare} bearer"`)
     return { ...checked, env: [...new Set(input.env)].sort(), label }
   })
@@ -103,6 +108,10 @@ export const requestCustom = (request: CustomRequest, timeoutMillis: number) =>
     if (typeof result === "number") return result
     if (result.state === "rejected") {
       yield* say("The person rejected the request. Nothing was stored.")
+      return 3
+    }
+    if (result.state === "decided") {
+      yield* say("The person stored the key without adding it to this machine's token.")
       return 3
     }
     return yield* answered(result)

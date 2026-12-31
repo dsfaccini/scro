@@ -9797,6 +9797,8 @@ function updateKeyButton(k) {
   }
   button.textContent = storeLabel([...k.picked]);
   button.disabled = !k.ch || !k.label || (widenings(k.offer).length > 0 && !k.widened) || (k.unresolved && k.unresolved.size > 0);
+  const reject = $("key-request-reject");
+  if (reject) reject.disabled = false;
   fill($("key-line"), addIntro(keyAction(k)).split(". ")[0] + ".");
   updateSecondGithubWarning($("key-github-warning"), (k.offer && k.offer.gate) || k.preset.gate, k.picked);
   updateKeyClash(k);
@@ -10417,7 +10419,11 @@ const ADD_KEY_VIEWS = {
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
     if (k.batch) enableBatchReject();
-    else if (isRejectedSealedOffer(k)) {
+    else {
+      const reject = $("key-request-reject");
+      if (reject) reject.disabled = false;
+    }
+    if (!k.batch && isRejectedSealedOffer(k)) {
       const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${(k.preset && k.preset.name) || "custom"}`;
       if (k.offer.mcp_oauth || (!k.replaces && k.preset && k.preset.name === "mcp")) {
         fill(box,

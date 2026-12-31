@@ -1223,7 +1223,7 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	if err := h.requireUnlocked(); err != nil {
 		return err
 	}
-	if err := h.checkOpenRequest(req.Request); err != nil {
+	if err := h.checkDeleteRequest(req.Request, body.ID); err != nil {
 		return err
 	}
 	st := h.o.Store.Snapshot()

@@ -938,29 +938,36 @@ export const createGateStartupCallbacks = (options?: {
             return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
           }
           const signedChange = Schema.decodeUnknownOption(Schema.fromJsonString(BundleRemoveSignedChange))(data.change)
-          if (Option.isNone(signedChange) || signedChange.value.removalId !== data.removal_id) {
+          if (Option.isNone(signedChange) || signedChange.value.removalId !== data.removal_id || signedChange.value.nonce !== data.nonce) {
             return yield* redoApplyFailed(`Invalid bundle removal signed change in redo ${entry.commit_id}.`)
           }
-          const { templateName, templateVersion } = signedChange.value
+          const { templateName, templateVersion, templateDigest } = signedChange.value
           const ended = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
             const bundles = yield* GrantBundles
-            const template = yield* bundles.findTemplateVersion(templateName, templateVersion)
-            // A template no longer active needs nothing more: the removal only narrows.
-            if (Option.isSome(template) && template.value.status !== "active") return 0
-            if (Option.isNone(template) || mode === "validate_after_start_over") {
-              return yield* redoApplyFailed(`Bundle template ${templateName} v${templateVersion} is not removed for redo ${entry.commit_id}.`)
-            }
-            const done = yield* bundles
-              .commitRemoval({
-                removalId: data.removal_id,
-                signer: toSigner(data.signer),
-                nonce: data.nonce,
-                signature: data.signature,
-                now: yield* Clock.currentTimeMillis,
-                redo: true,
-              })
-              .pipe(Effect.mapError((err) => redoApplyFailed(`Bundle removal ${data.removal_id} for redo ${entry.commit_id}: ${err.message}`)))
-            return done.endedActivations
+            return yield* Effect.gen(function* () {
+              const template = yield* bundles.findTemplateVersion(templateName, templateVersion)
+              // A template no longer active needs nothing more: the removal only narrows.
+              if (Option.isSome(template) && template.value.status !== "active") return 0
+              if (Option.isNone(template) || mode === "validate_after_start_over") {
+                return yield* redoApplyFailed(`Bundle template ${templateName} v${templateVersion} is not removed for redo ${entry.commit_id}.`)
+              }
+              if (template.value.templateDigest !== templateDigest) {
+                return yield* redoApplyFailed(`Bundle template ${templateName} v${templateVersion} digest mismatch for redo ${entry.commit_id}.`)
+              }
+              const done = yield* bundles
+                .commitRemoval({
+                  removalId: data.removal_id,
+                  signer: toSigner(data.signer),
+                  nonce: data.nonce,
+                  signature: data.signature,
+                  now: yield* Clock.currentTimeMillis,
+                  redo: true,
+                  expected: { templateName, templateVersion, templateDigest },
+                })
+                .pipe(Effect.mapError((err) => redoApplyFailed(`Bundle removal ${data.removal_id} for redo ${entry.commit_id}: ${err.message}`)))
+              return done.endedActivations
+            }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e)))
           }).pipe(Effect.provide(redoServices))
           return {
             resultJson: JSON.stringify({ ok: true, name: templateName, version: templateVersion, ended }),

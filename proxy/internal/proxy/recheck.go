@@ -64,12 +64,6 @@ func (p *Proxy) blockFault(s *session, tok store.Token) *fault {
 
 // refuseToken refuses a request whose token verifiedToken refused with err.
 func (p *Proxy) refuseToken(bw *bufio.Writer, req *http.Request, s *session, err error, l requestLog) bool {
-	if errors.Is(err, ErrVaultLocked) && !p.cfg.Vault.Unlocked() && s.route == routeAgent && !s.ephemeral && pathOnly(req.RequestURI) == releasesPath {
-		msg := "scro: the vault is locked, so nothing attaches now, but the token still lists its credentials. Run this again once the person unlocks it"
-		p.logRequest(l, "keys", http.StatusConflict, "vault locked")
-		writeIntakeJSON(bw, req, http.StatusConflict, map[string]string{"error": "vault_locked", "message": msg}, true)
-		return false
-	}
 	return p.rejectFault(bw, req, s, p.tokenFault(req, err), &l)
 }
 

@@ -401,6 +401,8 @@ export class GrantBundles extends Context.Service<
       readonly now: number
       /** A redo of a removal the proxy process already committed: it applies even if the request has ended since. */
       readonly redo?: true
+      /** When set, asserts the removal row targets this exact template identity. */
+      readonly expected?: { readonly templateName: string; readonly templateVersion: number; readonly templateDigest: string }
     }) => Effect.Effect<{ readonly endedActivations: number; readonly revokedGrants: number }, BundleConflict>
     readonly createActivation: (input: {
       readonly templateName: string
@@ -933,6 +935,17 @@ export class GrantBundles extends Context.Service<
             const row = rows[0]
             if (row === undefined) {
               return yield* new BundleConflict({ code: "not_pending", message: "This request to remove a bundle template is no longer pending." })
+            }
+            if (
+              input.expected !== undefined &&
+              (row.template_name !== input.expected.templateName ||
+                row.template_version !== input.expected.templateVersion ||
+                row.template_digest !== input.expected.templateDigest)
+            ) {
+              return yield* new BundleConflict({
+                code: "template_stale",
+                message: `Bundle removal ${row.id} does not match signed template ${input.expected.templateName} v${input.expected.templateVersion}.`,
+              })
             }
             const template = yield* findTemplateVersionSql({ name: row.template_name, version: row.template_version }).pipe(Effect.orDie)
             if (Option.isNone(template) || template.value.status !== "active" || template.value.template_digest !== row.template_digest) {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -209,6 +210,7 @@ func TestCustomRequest(t *testing.T) {
 		"no injection":        body(map[string]any{"inject": []map[string]any{}}, "EXAMPLE_API_KEY"),
 		"several values":      body(map[string]any{"inject": []map[string]any{{"host": "api.example.com", "scheme": "fields"}}}, "EXAMPLE_API_KEY"),
 		"a label of lines":    body(map[string]any{"label": "a\nb"}, "EXAMPLE_API_KEY"),
+		"an empty label":      body(map[string]any{"label": "   "}, "EXAMPLE_API_KEY"),
 	} {
 		if r := h.intakePost("POST", "/v1/credential-requests", bad); r.status != http.StatusBadRequest {
 			t.Errorf("%s = %d %s", name, r.status, r.body)
@@ -269,6 +271,22 @@ func TestCustomRequest(t *testing.T) {
 	give("custom-k3n9x2ab", "api.example.com")
 	if r := resultOf(wider.body); r.status != http.StatusOK || !strings.Contains(r.body, `"state":"answered"`) || !strings.Contains(r.body, `"custom-k3n9x2ab"`) {
 		t.Fatalf("answered = %d %s", r.status, r.body)
+	}
+	// Intra-segment glob (C-path-rule-globs) is accepted, and a custom request
+	// decided without granting the asking token settles as decided/matched=false.
+	globbed := h.intakePost("POST", "/v1/credential-requests", body(map[string]any{
+		"allow": []map[string]any{{"host": "api.example.com", "methods": []string{"GET"}, "path": "/v1/app-*"}},
+	}, "OTHER_API_KEY"))
+	if globbed.status != http.StatusCreated {
+		t.Fatalf("intra-segment glob = %d %s", globbed.status, globbed.body)
+	}
+	globID, err := base64.RawURLEncoding.DecodeString(id(globbed.body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.DecideCustomRequest(globID)
+	if r := resultOf(globbed.body); r.status != http.StatusOK || !strings.Contains(r.body, `"state":"decided"`) || !strings.Contains(r.body, `"matched":false`) {
+		t.Fatalf("decided without token = %d %s", r.status, r.body)
 	}
 	if r := h.intakePost("POST", "/v1/credential-requests", good); r.status != http.StatusConflict || !strings.Contains(r.body, `"has_credential"`) {
 		t.Fatalf("ask with the key = %d %s", r.status, r.body)

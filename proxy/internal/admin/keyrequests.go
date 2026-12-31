@@ -21,8 +21,10 @@ type KeyRequests interface {
 	CheckRequest(id []byte, tokenID string) error
 	DecideRequest(id []byte, tokenID string, credentials []string) error
 	DecideDeleteRequests(credID string)
+	CheckCustomRequest(id []byte) error
+	DecideCustomRequest(id []byte)
+	CheckDeleteRequest(id []byte, credID string) error
 	RejectRequest(id []byte) error
-	CheckOpen(id []byte) error
 	DecideRulesRequests(credID string, allow, ask, deny []allowlist.Rule, inject []store.Injection)
 }
 
@@ -139,6 +141,9 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 			Hosts: nonNilStrings(r.Custom.Hosts), Allow: nonNilRules(r.Custom.Allow), Ask: nonNilRules(r.Custom.Ask), Deny: nonNilRules(r.Custom.Deny),
 			Inject: nonNilInjections(r.Custom.Inject), Label: r.Custom.Label,
 		}
+		if r.State != keybox.Asked {
+			v.Answered = true
+		}
 		if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
 			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env); ok {
 				v.Answered, v.CredentialID = true, c.ID
@@ -233,16 +238,16 @@ func (h *Handler) credentialRequestRead(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, viewCredentialRequest(req, h.o.Store.Snapshot()))
 }
 
-// checkOpenRequest refuses an action that answers the credential request id
-// once the person rejected it or it closed. No id passes. The caller holds h.mu.
-func (h *Handler) checkOpenRequest(id []byte) error {
+// checkRequestOpen maps a keybox open-request check error to an HTTP error.
+// No id passes. The caller holds h.mu.
+func (h *Handler) checkRequestOpen(id []byte, check func() error) error {
 	if len(id) == 0 {
 		return nil
 	}
 	if h.o.Keys == nil {
 		return keysOff()
 	}
-	err := h.o.Keys.CheckOpen(id)
+	err := check()
 	if errors.Is(err, keybox.ErrRequestDecided) {
 		return conflict("request_decided", "this credential request was already decided")
 	}
@@ -250,6 +255,14 @@ func (h *Handler) checkOpenRequest(id []byte) error {
 		return noCredentialRequest()
 	}
 	return nil
+}
+
+func (h *Handler) checkCustomRequest(id []byte) error {
+	return h.checkRequestOpen(id, func() error { return h.o.Keys.CheckCustomRequest(id) })
+}
+
+func (h *Handler) checkDeleteRequest(id []byte, credID string) error {
+	return h.checkRequestOpen(id, func() error { return h.o.Keys.CheckDeleteRequest(id, credID) })
 }
 
 // credentialRequestReject serves DELETE /v1/credential-requests/{request_id}:

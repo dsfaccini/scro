@@ -75,8 +75,8 @@ describe("scro bundle delete", () => {
     decidedAt: null,
     url: "https://ui.example/approvals",
   })
-  /** A gate process that opens the request as pending, then reads `status`, and what it was sent. */
-  const gate = (status: string) =>
+  /** A gate process that opens the request with `postStatus`, then reads `status`, and what it was sent. */
+  const gate = (status: string, postStatus = "pending") =>
     Effect.gen(function* () {
       const seen: Array<string> = []
       const server = createServer((req, res) => {
@@ -85,7 +85,7 @@ describe("scro bundle delete", () => {
         req.on("end", () => {
           seen.push(`${req.method} ${req.url?.replace(/\?nonce=.*$/, "")} ${body}`.trim())
           res.writeHead(200, { "content-type": "application/json" })
-          res.end(JSON.stringify(removal(req.url?.endsWith("/removals") === true ? "pending" : status)))
+          res.end(JSON.stringify(removal(req.url?.endsWith("/removals") === true ? postStatus : status)))
         })
       })
       yield* Effect.promise(() => new Promise<void>((done) => server.listen(0, "127.0.0.1", done)))
@@ -102,6 +102,22 @@ describe("scro bundle delete", () => {
       assert.strictEqual(ran.code, 0)
       assert.deepStrictEqual(ran.out, [`removal request: ${id}`, "review on scro: https://ui.example/approvals"])
       assert.deepStrictEqual(seen, ['POST /v1/agent/bundles/demo/removals {"reason":"Nothing uses it"}'])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("reports an already-settled answer directly even without --wait", () =>
+    Effect.gen(function* () {
+      const kept = yield* gate("rejected", "rejected")
+      const ranKept = yield* runCli({ url: kept.url }, "bundle", "delete", "demo", "--reason", "Nothing uses it")
+      assert.strictEqual(ranKept.code, 3)
+      assert.deepStrictEqual(ranKept.out, ["the person kept demo. Do not ask again unless something changed."])
+      assert.deepStrictEqual(kept.seen, ['POST /v1/agent/bundles/demo/removals {"reason":"Nothing uses it"}'])
+
+      const done = yield* gate("removed", "removed")
+      const ranDone = yield* runCli({ url: done.url }, "bundle", "delete", "demo", "--reason", "Nothing uses it")
+      assert.strictEqual(ranDone.code, 0)
+      assert.deepStrictEqual(ranDone.out, ["removed bundle template: demo v2"])
+      assert.deepStrictEqual(done.seen, ['POST /v1/agent/bundles/demo/removals {"reason":"Nothing uses it"}'])
     }).pipe(Effect.scoped),
   )
 

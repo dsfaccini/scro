@@ -258,6 +258,9 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 				v.State, v.CredentialID, v.Env = "answered", c.ID, nonNil(c.Env)
 			} else if r.State == keybox.RequestRejected {
 				v.State, v.Rejected = "rejected", true
+			} else if r.State == keybox.Decided {
+				matched := false
+				v.State, v.Matched = "decided", &matched
 			}
 			return answer(http.StatusOK, v)
 		}
@@ -464,6 +467,10 @@ func (p *Proxy) askCustom(in customAskBody, env []string, tok store.Token, sende
 	}
 	if len(env) == 0 {
 		return bad("name at least one placeholder name with --env")
+	}
+	in.Label = strings.TrimSpace(in.Label)
+	if in.Label == "" {
+		return bad("give a label of 1 to 100 characters on one line")
 	}
 	if err := store.ValidateLabel(in.Label); err != nil {
 		return bad(err.Error())

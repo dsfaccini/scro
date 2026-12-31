@@ -614,7 +614,7 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.remove templateDigest invalid")
       if (!bundleAgentIdRe.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.remove agentId invalid")
       const reason = str(resolve(change, "/reason"), "/reason")
-      if (reason.length > 200 || !bundleRemovalReasonRe.test(reason)) fail("binding", "bundle.remove reason invalid")
+      if ([...reason].length > 200 || !bundleRemovalReasonRe.test(reason)) fail("binding", "bundle.remove reason invalid")
     }
     if (ceremony === "bundle.activate") {
       if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1")

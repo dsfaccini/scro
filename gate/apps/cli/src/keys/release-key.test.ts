@@ -161,12 +161,40 @@ describe("scro key request custom (docs/design/credential-prompts.md §5.6)", ()
     }).pipe(Effect.scoped),
   )
 
-  it.effect("exits 3 when rejected and 2 while undecided", () =>
+  it.effect("exits 3 when rejected or stored for other machines, and 2 while undecided", () =>
     Effect.gen(function* () {
       const rejected = yield* run({ requestResult: result({ state: "rejected", rejected: true }) }, ...flags)
       assert.deepStrictEqual([rejected.r.code, rejected.r.out[2]], [3, "The person rejected the request. Nothing was stored."])
+      const other = yield* run({ requestResult: result({ state: "decided", matched: false }) }, ...flags)
+      assert.deepStrictEqual([other.r.code, other.r.out[2]], [3, "The person stored the key without adding it to this machine's token."])
       const pending = yield* run({}, ...flags, "--timeout", "4s")
       assert.strictEqual(pending.r.code, 2)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("accepts canonical :443 host forms and intra-segment path globs", () =>
+    Effect.gen(function* () {
+      const { r, world } = yield* run(
+        { requestResult: result({ state: "answered", credential_id: "custom-k3n9x2ab", env: ["EXAMPLE_API_KEY"] }) },
+        "--host",
+        "api.example.com:443",
+        "--allow",
+        "GET api.example.com/v1/app-*",
+        "--inject",
+        "api.example.com bearer",
+        "--env",
+        "EXAMPLE_API_KEY",
+      )
+      assert.strictEqual(r.code, 0)
+      assert.deepStrictEqual(world.request, {
+        custom: {
+          hosts: ["api.example.com:443"],
+          allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/app-*" }],
+          inject: [{ host: "api.example.com", scheme: "bearer" }],
+          label: "api.example.com:443",
+        },
+        env: ["EXAMPLE_API_KEY"],
+      })
     }).pipe(Effect.scoped),
   )
 

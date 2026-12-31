@@ -617,6 +617,20 @@ export const makeBundleCommand = <E, R = never>(deps: {
         const asked = yield* ScroClient.use((c) =>
           c.call("POST", `${agentPaths.bundles}/${encodeURIComponent(flags.name)}/removals`, RemovalReply, { body: { reason } }),
         )
+        const reportSettled = (reply: typeof RemovalReply.Type) =>
+          Effect.gen(function* () {
+            if (reply.status === "removed") {
+              yield* printJsonOr(json, reply, [`removed bundle template: ${e(reply.templateName)} v${reply.templateVersion}`])
+              return
+            }
+            yield* printJsonOr(json, reply, [
+              reply.status === "rejected"
+                ? `the person kept ${e(reply.templateName)}. Do not ask again unless something changed.`
+                : `removal request ${e(reply.id)} ${reply.status}`,
+            ])
+            return yield* deps.failCode(3)
+          })
+        if (asked.status !== "pending") return yield* reportSettled(asked)
         const lines = [`removal request: ${e(asked.id)}`, `review on scro: ${e(asked.url)}`]
         if (!flags.wait) {
           yield* printJsonOr(json, asked, lines)
@@ -627,18 +641,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
         const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
         while (true) {
           const poll = yield* ScroClient.use((c) => c.call("GET", `${agentPaths.bundles}/removals/${asked.id}`, RemovalReply))
-          if (poll.status === "removed") {
-            yield* printJsonOr(json, poll, [`removed bundle template: ${e(poll.templateName)} v${poll.templateVersion}`])
-            return
-          }
-          if (poll.status !== "pending") {
-            yield* printJsonOr(json, poll, [
-              poll.status === "rejected"
-                ? `the person kept ${e(poll.templateName)}. Do not ask again unless something changed.`
-                : `removal request ${e(poll.id)} ${poll.status}`,
-            ])
-            return yield* deps.failCode(3)
-          }
+          if (poll.status !== "pending") return yield* reportSettled(poll)
           if ((yield* Clock.currentTimeMillis) >= deadline) {
             yield* printJsonOr(json, poll, [`still pending: ${e(poll.id)}`])
             return yield* deps.failCode(2)

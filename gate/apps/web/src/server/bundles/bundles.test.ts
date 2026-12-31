@@ -873,10 +873,15 @@ describe("an agent's request to remove a bundle template", () => {
       assert.strictEqual(yield* statusOf(agent, removal.id), "expired")
       const { applyHistoricRedo } = yield* createGateStartupCallbacks()
       if (applyHistoricRedo === undefined) return assert.fail("no redo applier")
-      // Another passkey's redo, or a change that names another request, applies nothing.
+      // Another passkey's redo, a mismatched nonce, a mismatched digest, or a change that names another request applies nothing.
       assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, passkey_id: "someone-else" }))))
       const otherRequest = JSON.stringify({ ...JSON.parse(payload), removal_id: `bdr_${"Z".repeat(22)}` })
       assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, redo_payload_json: otherRequest }))))
+      const wrongNonce = JSON.stringify({ ...JSON.parse(payload), nonce: "AAAAAAAAAAAAAAAAAAAAAA" })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, redo_payload_json: wrongNonce }))))
+      const wrongDigestChange = JSON.stringify({ ...JSON.parse(begun.model.signed.change), templateDigest: "0".repeat(64) })
+      const wrongDigest = JSON.stringify({ ...JSON.parse(payload), change: wrongDigestChange })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, redo_payload_json: wrongDigest }))))
       assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 200)
       yield* applyHistoricRedo(entry)
       yield* applyHistoricRedo(entry)

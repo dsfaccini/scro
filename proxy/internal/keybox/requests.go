@@ -499,13 +499,55 @@ func (b *Box) DeletedFor(tokenID, id string) (Request, bool) {
 	return Request{}, false
 }
 
-// CheckOpen checks that id names a request that still waits for the person.
-func (b *Box) CheckOpen(id []byte) error {
+// CheckCustomRequest checks that id names an open custom request.
+func (b *Box) CheckCustomRequest(id []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
+		if sameID(r.ID, id) {
+			if r.Custom == nil {
+				return ErrNoRequest
+			}
+			if r.State != Asked {
+				return ErrRequestDecided
+			}
+			return nil
+		}
+	}
+	return ErrNoRequest
+}
+
+// DecideCustomRequest marks the open custom request id as decided after
+// credential.add commits, freeing its open slot and stopping later rejection.
+func (b *Box) DecideCustomRequest(id []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
 	for _, r := range b.requests {
+		if sameID(r.ID, id) && r.Custom != nil && r.State == Asked {
+			r.State = Decided
+			return
+		}
+	}
+}
+
+// CheckDeleteRequest checks that id names an open delete request for credID.
+func (b *Box) CheckDeleteRequest(id []byte, credID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	if !b.o.Unlocked() {
+		return ErrLocked
+	}
+	for _, r := range b.requests {
 		if sameID(r.ID, id) {
+			if !r.IsDelete() || r.DeleteOf != credID {
+				return ErrNoRequest
+			}
 			if r.State != Asked {
 				return ErrRequestDecided
 			}
