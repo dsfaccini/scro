@@ -768,7 +768,7 @@ const mergeIntent = intentV3({
   url: "https://api.github.com/repos/octo/hello/pulls/12/merge",
   sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
   facts: mergeFacts,
-  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix the release workflow\nand bump actions/checkout" }],
+  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix a typo in the guide\nand reword its intro" }],
 })
 const mergeView = githubPresenter.approval(mergeIntent)
 // The same merge of a PR that changes a workflow file: a grant would keep it out, so none is offered (C-grants-cover-their-request).
@@ -779,7 +779,7 @@ const sensitiveMergeIntent = intentV3({
   url: mergeIntent.request.url,
   sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
   facts: mergeFacts.map((fact) => (fact.key.endsWith(":sensitive-paths") ? { ...fact, value: ".github/workflows/ci.yml", code: true } : fact)),
-  agentText: mergeIntent.agentText,
+  agentText: mergeIntent.agentText.map((item) => ({ ...item, text: "Fix the release workflow\nand bump actions/checkout" })),
 })
 if (grantOffer(policy0, sensitiveMergeIntent) !== null) throw new Error("a merge that changes a sensitive path offers a grant")
 // A merge offers a grant for any PR into its base, never one from a fork or one that changes a sensitive path.

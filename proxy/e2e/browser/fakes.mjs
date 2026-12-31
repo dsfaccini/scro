@@ -180,13 +180,6 @@ function changesWorkflow(_model, intent) {
   fact.code = true;
 }
 
-// A merge whose fork and sensitive-path targets the gate could not read, so a group's row shows only the looked-up facts.
-function withoutPullFacts(model, intent) {
-  delete intent.actions[0].targets.headRepo;
-  delete intent.actions[0].targets.sensitive;
-  if (model.view[0]) model.view[0].items = model.view[0].items.filter((item) => !/\/targets\/(?:headRepo|sensitive)$/.test(item.ref));
-}
-
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
 function sensitiveIncluded(model, intent) {
   changesWorkflow(model, intent);
@@ -426,9 +419,9 @@ const APPROVALS = {
   apr_gone000000000000: { vector: "approval-once", patch: false },
   apr_invalid000000000: { vector: "pointer-outside", patch: false },
   // An approval group (C487): merges of PR 12 and PR 13 into main of octo/hello by one agent.
-  apr_groupa0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts },
-  apr_groupb0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts, pr: 13, head: "1207abc071230000000000000000000000000000" },
-  apr_groupc0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
+  apr_groupa0000000000: { vector: "approval-once", patch: true },
+  apr_groupb0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000" },
+  apr_groupc0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
   apr_commenta00000000: commentEdit(211),
   apr_commentb00000000: commentEdit(222),
   apr_commentc00000000: commentEdit(233),

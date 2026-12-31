@@ -830,34 +830,34 @@ describe("C-grants-cover-their-request: a grant covers the request it is signed 
 
   it("offers none and gives the reason when an exclusion keeps the request out, or scro could not read its fact", () => {
     const cases: ReadonlyArray<readonly [ClassifiedAction, string]> = [
-      [withTargets(rerun, { tagRun: true }), "a rerun grant never covers a run on a tag; approve each one"],
-      [withTargets(push("main", shaA), { forced: true }), "a push grant never covers a force push; approve each one"],
-      [withTargets(push("feature", shaA), { forced: true, sensitive: true }), "a push grant never covers a force push; approve each one"],
+      [withTargets(rerun, { tagRun: true }), "a rerun grant never covers a run on a tag"],
+      [withTargets(push("main", shaA), { forced: true }), "a push grant never covers a force push"],
+      [withTargets(push("feature", shaA), { forced: true, sensitive: true }), "a push grant never covers a force push"],
       [
         withTargets(push("release/1", shaA), { sensitive: true }),
-        "a push grant never covers a change to CI, build or dependency files; approve each one",
+        "a push grant never covers a change to CI, build or dependency files",
       ],
-      [withTargets(merge(12, shaA), { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork; approve each one"],
+      [withTargets(merge(12, shaA), { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork"],
       [
         withTargets(merge(12, shaA), { sensitive: true }),
-        "a merge grant never covers a PR that changes CI, build or dependency files; approve each one",
+        "a merge grant never covers a PR that changes CI, build or dependency files",
       ],
-      [withTargets(autoMerge, { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork; approve each one"],
+      [withTargets(autoMerge, { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork"],
       [
         withTargets(autoMerge, { sensitive: true }),
-        "a merge grant never covers a PR that changes CI, build or dependency files; approve each one",
+        "a merge grant never covers a PR that changes CI, build or dependency files",
       ],
       [
         { ...push("feature"), targets: forcedUnread },
-        "scro could not tell whether this push drops commits, and a push grant never covers a force push; approve each one",
+        "scro could not tell whether this push drops commits, and a push grant never covers a force push",
       ],
       [
         { ...merge(12, shaA), targets: forkUnread },
-        "scro could not tell whether this PR comes from a fork, and a merge grant never covers a PR from a fork; approve each one",
+        "scro could not tell whether this PR comes from a fork, and a merge grant never covers a PR from a fork",
       ],
       [
         { ...rerun, targets: tagRunUnread },
-        "scro could not tell whether this run was on a tag, and a rerun grant never covers a run on a tag; approve each one",
+        "scro could not tell whether this run was on a tag, and a rerun grant never covers a run on a tag",
       ],
     ]
     for (const [action, why] of cases) {
@@ -877,7 +877,7 @@ describe("C-grants-cover-their-request: a grant covers the request it is signed 
     assert.isTrue(grantCovers(policy, grant(through), { agentId: "laptop", action: sensitive, now: 0 }))
   })
 
-  it("every action, target and exclusion fact: each offered width covers the same request, and no offer comes with a reason", () => {
+  it("every action, target and exclusion fact: each offered width covers the same request, and a request offered none gets a reason", () => {
     const full: Targets = {
       repo: "acme/web",
       pr: 12,

@@ -920,10 +920,12 @@ expect("group: the screen lists each request with its own checks and fold, the a
   && checks.group.folds === 2 && checks.group.button === "Approve all 2 with passkey" && checks.group.denyHref === "https://scro.example/approvals" && checks.group.warnings === 1, checks.group);
 checks.groupSecondPhone = await atPhone("#ceremony-member-2");
 const groupReview = await text(".group-member .review-facts");
+// A row names the repo of its own head branch, never the shared repo again.
+const besidesHeadRepo = (row) => row.replace(/Head branch's repository\s*octo\/hello/, "");
 const groupShared = (await text(".group-summary"))[0];
 expect("group: shared scope once, both requests and material changes on the first phone screen",
   ["pr.merge", "octo/hello", "github-octo"].every((value) => groupShared.includes(value)) && groupReview.length === 2
-  && groupReview.every((row) => row.includes("3 files") && !row.includes("octo/hello") && !row.includes("github-octo"))
+  && groupReview.every((row) => row.includes("3 files") && !besidesHeadRepo(row).includes("octo/hello") && !row.includes("github-octo"))
   && groupReview[0].includes(".github/workflows/ci.yml") && !groupReview[0].includes("release.yml")
   && groupReview[1].includes(".github/workflows/release.yml") && !groupReview[1].includes("ci.yml")
   && groupReview[0].includes(fullHead.slice(0, 12)) && groupReview[1].includes("1207abc07123")

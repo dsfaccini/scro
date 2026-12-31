@@ -301,9 +301,9 @@ const exclusionIssue = (action: GrantableAction, letThrough: ReadonlyArray<Exclu
   const { fixed, optional } = grantExclusions(action)
   const kept = [...fixed, ...optional.filter((key) => !letThrough.includes(key))]
   const met = kept.find((key) => exclusionFact(action, key) === true)
-  if (met !== undefined) return `${keptOutWords(action.action, met)}; approve each one`
+  if (met !== undefined) return keptOutWords(action.action, met)
   const unread = kept.find((key) => exclusionFact(action, key) === undefined)
-  return unread === undefined ? undefined : `${unreadWords(unread)}, and ${keptOutWords(action.action, unread)}; approve each one`
+  return unread === undefined ? undefined : `${unreadWords(unread)}, and ${keptOutWords(action.action, unread)}`
 }
 
 /**
