@@ -1,0 +1,196 @@
+package redact
+
+import (
+	"context"
+	"errors"
+	"runtime/debug"
+	"sync"
+	"unsafe"
+)
+
+// DefaultBudgetBytes bounds the total live automaton memory held concurrently
+// across a proxy process (12 MiB, sized alongside bodyBudget for small-VM
+// memory limits).
+const DefaultBudgetBytes = 12 << 20
+
+const budgetReleaseAfter = 1 << 20
+
+// ErrBudgetExceeded is returned when a reservation exceeds the Budget's total
+// size or ctx ends before sufficient capacity frees up.
+var ErrBudgetExceeded = errors.New("redactor memory budget exceeded")
+
+// MemoryBytes returns the live heap footprint of r's automaton tables and
+// replacement bytes (plus struct overhead). Safe on a nil or cleared Redactor.
+func (r *Redactor) MemoryBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	return int64(unsafe.Sizeof(*r)) +
+		int64(cap(r.states))*int64(unsafe.Sizeof(acState{})) +
+		int64(cap(r.edges))*int64(unsafe.Sizeof(acEdge{})) +
+		int64(cap(r.replacement))
+}
+
+// Budget bounds the total live automaton memory held concurrently by active
+// requests and sockets. Callers must call the returned release function when
+// done so the Redactor is cleared and its bytes are returned to the budget.
+type Budget struct {
+	size int64
+
+	mu    sync.Mutex
+	free  int64
+	high  int64
+	freed chan struct{}
+}
+
+// NewBudget returns a Budget holding maxBytes. If maxBytes <= 0,
+// DefaultBudgetBytes is used.
+func NewBudget(maxBytes int64) *Budget {
+	if maxBytes <= 0 {
+		maxBytes = DefaultBudgetBytes
+	}
+	return &Budget{
+		size:  maxBytes,
+		free:  maxBytes,
+		freed: make(chan struct{}),
+	}
+}
+
+// Size returns the Budget's configured total capacity in bytes.
+func (b *Budget) Size() int64 { return b.size }
+
+// Free returns the currently unreserved bytes in the Budget.
+func (b *Budget) Free() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.free
+}
+
+// Reserve holds n bytes from b until the returned release function is called,
+// waiting until capacity frees up or ctx ends. Returns ErrBudgetExceeded if
+// n > b.Size() or ctx ends before room becomes available.
+func (b *Budget) Reserve(ctx context.Context, n int64) (func(), error) {
+	if n < 0 {
+		n = 0
+	}
+	if err := b.take(ctx, n); err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.give(n)
+		})
+	}, nil
+}
+
+// Compile reserves a conservative compile estimate from b, compiles spec into
+// a Redactor, then immediately adjusts the held reservation to the Redactor's
+// exact MemoryBytes. Call the returned release function when finished to clear
+// the Redactor and return its bytes to b.
+func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*Redactor, func(), error) {
+	est := estimateCompileBytes(spec, replacement)
+	if err := b.take(ctx, est); err != nil {
+		return nil, nil, err
+	}
+	red := New(spec, replacement)
+	held := red.MemoryBytes()
+	b.adjust(est, held)
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			red.Clear()
+			b.give(held)
+		})
+	}
+	return red, release, nil
+}
+
+func estimateCompileBytes(spec Spec, replacement []byte) int64 {
+	bytesPerState := int64(unsafe.Sizeof(acState{}) + unsafe.Sizeof(acEdge{}))
+	var tier1Bytes int64
+	for _, s := range spec.Seeds {
+		tier1Bytes += int64(len(s))
+	}
+	for _, l := range spec.Literals {
+		tier1Bytes += int64(len(l))
+	}
+	if tier1Bytes == 0 && len(spec.DerivedLiterals) == 0 {
+		return int64(unsafe.Sizeof(Redactor{}))
+	}
+
+	var potentialDerived int64
+	for _, d := range spec.DerivedLiterals {
+		potentialDerived += int64(len(d))
+	}
+	for _, s := range spec.Seeds {
+		if len(s) >= MinEncodedLen {
+			potentialDerived += min(int64(len(s))*64, int64(DefaultMaxDerivedPatternBytes))
+		}
+	}
+	derivedCap := min(potentialDerived, int64(DefaultMaxDerivedPatternBytes))
+
+	tier1States := tier1Bytes + 1
+	maxTier2States := max(int64(0), int64(DefaultMaxStates)-tier1States)
+	derivedBytes := min(derivedCap, maxTier2States)
+
+	return (tier1Bytes+derivedBytes)*bytesPerState +
+		int64(unsafe.Sizeof(Redactor{})) +
+		int64(len(replacement))
+}
+
+func (b *Budget) take(ctx context.Context, n int64) error {
+	if n > b.size {
+		return ErrBudgetExceeded
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.free < n {
+		freed := b.freed
+		b.mu.Unlock()
+		select {
+		case <-freed:
+		case <-ctx.Done():
+		}
+		b.mu.Lock()
+		if ctx.Err() != nil {
+			return ErrBudgetExceeded
+		}
+	}
+	b.free -= n
+	b.high = max(b.high, b.size-b.free)
+	return nil
+}
+
+func (b *Budget) adjust(est, actual int64) {
+	delta := actual - est
+	if delta == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.free -= delta
+	if delta < 0 {
+		close(b.freed)
+		b.freed = make(chan struct{})
+	} else {
+		b.high = max(b.high, b.size-b.free)
+	}
+}
+
+func (b *Budget) give(n int64) {
+	if n <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.free += n
+	close(b.freed)
+	b.freed = make(chan struct{})
+	if b.free == b.size {
+		if b.high > budgetReleaseAfter {
+			go debug.FreeOSMemory()
+		}
+		b.high = 0
+	}
+}

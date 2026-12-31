@@ -2,13 +2,17 @@ package proxy
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -244,5 +248,113 @@ func TestSocketInjectionFields(t *testing.T) {
 	inj.Place = append(inj.Place, queryPlace("k", "{pin}"))
 	if socketInjection(inj) {
 		t.Error("a socket takes a query placement")
+	}
+}
+
+func TestFieldsWorstCase8x4KiBBoundedAndScrubbed(t *testing.T) {
+	const (
+		nFields   = 8
+		fieldSize = 4 << 10
+	)
+	fields := make([]store.Field, nFields)
+	places := make([]store.Placement, nFields)
+	secretMap := make(map[string]string, nFields)
+	for i := range nFields {
+		name := fmt.Sprintf("k%d", i)
+		fields[i] = store.Field{Name: name, Kind: store.FieldSecret}
+		if i == 0 {
+			places[i] = store.Placement{In: store.PlaceBasic, Value: fmt.Sprintf("{k0}:{%s}", "k1")}
+		} else {
+			places[i] = headerPlace(fmt.Sprintf("X-K-%d", i), fmt.Sprintf("Hdr%d {%s}", i, name))
+		}
+		buf := make([]byte, fieldSize)
+		for j := range buf {
+			c := byte('A' + ((i*17 + j*29) % 26))
+			if (i+j)%11 == 0 {
+				c = byte('0' + ((i + j) % 10))
+			}
+			buf[j] = c
+		}
+		secretMap[name] = string(buf)
+	}
+	secretJSON, err := json.Marshal(secretMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := store.Credential{
+		ID:     "max-fields",
+		Fields: fields,
+		Inject: []store.Injection{{Host: "example.com:443", Scheme: store.SchemeFields, Place: places}},
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	forms, spec, err := injectFields(req, cred, cred.Inject[0], secretJSON)
+	if err != nil {
+		t.Fatalf("injectFields: %v", err)
+	}
+	defer clearAll(forms)
+
+	budget := redact.NewBudget(redact.DefaultBudgetBytes)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	red, rel, err := budget.Compile(t.Context(), spec, []byte(Redacted))
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	defer rel()
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	t.Logf("injectFields 8x4KiB x8 placements: table=%d bytes (%.2f MiB), heapDelta=%d bytes (%.2f MiB)",
+		red.MemoryBytes(), float64(red.MemoryBytes())/(1<<20),
+		int64(after.HeapAlloc)-int64(before.HeapAlloc), float64(int64(after.HeapAlloc)-int64(before.HeapAlloc))/(1<<20))
+
+	if red.MemoryBytes() > 3<<20 {
+		t.Fatalf("redactor table too large: %d bytes", red.MemoryBytes())
+	}
+	// Every raw secret field and exact Basic wire form must be scrubbed.
+	for i := range nFields {
+		v := secretMap[fmt.Sprintf("k%d", i)]
+		if got := red.RedactString("leak=" + v); got != "leak="+Redacted {
+			t.Fatalf("field k%d not scrubbed", i)
+		}
+	}
+	basicWire := base64.StdEncoding.EncodeToString([]byte(secretMap["k0"] + ":" + secretMap["k1"]))
+	if got := red.RedactString("auth=" + basicWire); got != "auth="+Redacted {
+		t.Fatalf("basic wire form not scrubbed")
+	}
+}
+
+func TestFieldsRejectsOversizedRenderedPlacement(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("A", 4096)
+	secretJSON, _ := json.Marshal(map[string]string{"s": big})
+	// Repeat {s} 5 times -> 20 KiB > maxRenderedPlacementBytes (16 KiB).
+	cred := store.Credential{
+		ID:     "amp-fields",
+		Fields: []store.Field{{Name: "s", Kind: store.FieldSecret}},
+		Inject: []store.Injection{{
+			Host:   "example.com:443",
+			Scheme: store.SchemeFields,
+			Place:  []store.Placement{headerPlace("X-Amp", "{s}{s}{s}{s}{s}")},
+		}},
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	if _, _, err := injectFields(req, cred, cred.Inject[0], secretJSON); err == nil {
+		t.Fatal("expected oversized rendered placement to be rejected")
+	}
+}
+
+func TestRedactorBudgetExhaustionFailsClosed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.proxy.redactors = redact.NewBudget(1) // smaller than any compiled redactor
+	r := h.get("/repos/o/r", nil)
+	if r.status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+	}
+	if len(h.hits()) != 0 {
+		t.Fatalf("upstream was called despite exhausted redactor budget")
 	}
 }

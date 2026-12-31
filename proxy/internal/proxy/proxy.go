@@ -44,6 +44,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
@@ -187,6 +188,9 @@ type Config struct {
 	// BodyBudgetBytes bounds the request body bytes held at once, at least
 	// MaxBodyBytes; 0 means MaxBodyBytes plus 16 MiB.
 	BodyBudgetBytes int64
+	// RedactorBudget bounds the total live automaton memory held concurrently
+	// by active requests and sockets; nil defaults to redact.DefaultBudgetBytes.
+	RedactorBudget *redact.Budget
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Logger receives request logs; nil means slog.Default().
@@ -296,6 +300,8 @@ type Proxy struct {
 	srv   *http.Server
 	// bodies is the body budget (C303).
 	bodies *bodyBudget
+	// redactors bounds concurrent compiled Redactor memory.
+	redactors *redact.Budget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
 	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,
@@ -419,6 +425,9 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.BodyBudgetBytes < cfg.MaxBodyBytes {
 		return nil, errors.New("proxy: BodyBudgetBytes must be at least MaxBodyBytes")
 	}
+	if cfg.RedactorBudget == nil {
+		cfg.RedactorBudget = redact.NewBudget(redact.DefaultBudgetBytes)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -456,6 +465,7 @@ func New(cfg Config) (*Proxy, error) {
 		upstreamByCred:      map[string]upstreamRecord{},
 		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
 		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
+		redactors:           cfg.RedactorBudget,
 		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
 		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
 		sessions:            newSessionTracker(),

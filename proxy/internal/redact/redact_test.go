@@ -692,3 +692,306 @@ func TestRedactStringCleanZeroAllocs(t *testing.T) {
 		t.Fatalf("RedactString clean allocs = %v, want 0", allocs)
 	}
 }
+
+// referenceLeftmostLongest is a simple O(n * |patterns| * maxLen) oracle for
+// leftmost-longest non-overlapping replacement.
+func referenceLeftmostLongest(patterns []string, input, repl string) string {
+	var out strings.Builder
+	for i := 0; i < len(input); {
+		bestLen := 0
+		for _, p := range patterns {
+			if len(p) > bestLen && i+len(p) <= len(input) && input[i:i+len(p)] == p {
+				bestLen = len(p)
+			}
+		}
+		if bestLen > 0 {
+			out.WriteString(repl)
+			i += bestLen
+			continue
+		}
+		out.WriteByte(input[i])
+		i++
+	}
+	return out.String()
+}
+
+func TestLeftmostLongestAgainstOracleAndLinearSteps(t *testing.T) {
+	t.Parallel()
+	nested := make([]string, 0, 8)
+	for n := 1; n <= 64; n *= 2 {
+		nested = append(nested, strings.Repeat("a", n))
+	}
+	nestedWithB := append(append([]string(nil), nested...), strings.Repeat("a", 2048)+"B")
+
+	cases := []struct {
+		name     string
+		patterns []string
+		inputs   []string
+	}{
+		{
+			name:     "ab_bcde_de",
+			patterns: []string{"ab", "bcde", "de"},
+			inputs:   []string{"abcde", "abbcde", "xabcdey", "bcde", "de"},
+		},
+		{
+			name:     "ab_abcxyz_c_d",
+			patterns: []string{"ab", "abcxyz", "c", "d"},
+			inputs:   []string{"abcd", "abcxy", "abcxyz", "abcxyd", "abxcd"},
+		},
+		{
+			name:     "ab_cd_abcde",
+			patterns: []string{"ab", "cd", "abcde"},
+			inputs:   []string{"abcd", "abcde", "abcdx", "abxcd"},
+		},
+		{
+			name:     "ab_de_cde_abcdeZ_d",
+			patterns: []string{"ab", "de", "cde", "abcdeZ", "d"},
+			inputs:   []string{"abcde", "abcdeZ", "abcdx", "bcde", "cde", "abcdd"},
+		},
+		{
+			name:     "bc_abcd",
+			patterns: []string{"bc", "abcd"},
+			inputs:   []string{"abcd", "abc", "bcd", "aabcdc"},
+		},
+		{
+			name:     "nested_powers_of_two_with_long_suffix",
+			patterns: nestedWithB,
+			inputs: []string{
+				strings.Repeat("a", 200),
+				strings.Repeat("a", 2048),
+				strings.Repeat("a", 2048) + "B",
+				strings.Repeat("a", 2049) + "B",
+				strings.Repeat("a", 4096),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lits := make([][]byte, len(tc.patterns))
+			for i, p := range tc.patterns {
+				lits[i] = []byte(p)
+			}
+			red := New(Spec{Literals: lits}, []byte(testRepl))
+			defer red.Clear()
+
+			for _, in := range tc.inputs {
+				want := referenceLeftmostLongest(tc.patterns, in, testRepl)
+				steps := 0
+				out, matched, nextCarry := red.redactPrefixWithSteps([]byte(in), len(in), nil, &steps)
+				if !matched {
+					out = []byte(in)
+				}
+				if string(out) != want {
+					t.Fatalf("input len=%d: got len=%d %q, want len=%d %q", len(in), len(out), truncForLog(string(out)), len(want), truncForLog(want))
+				}
+				if steps > len(in) {
+					t.Fatalf("input len=%d took %d steps (> len(input), non-linear!)", len(in), steps)
+				}
+				if matched && nextCarry < len(in) {
+					t.Fatalf("matched whole input len=%d returned nextCarry=%d", len(in), nextCarry)
+				}
+				// Also verify streaming matches whole across split points.
+				if len(in) <= 256 {
+					for i := 0; i <= len(in); i++ {
+						rd := red.NewReader(&segReader{segs: []string{in[:i], in[i:]}})
+						gotStream, err := io.ReadAll(rd)
+						rd.Clear()
+						if err != nil {
+							t.Fatalf("stream split %d error: %v", i, err)
+						}
+						if string(gotStream) != want {
+							t.Fatalf("stream split %d mismatch: got %q, want %q", i, gotStream, want)
+						}
+					}
+				}
+			}
+		})
+	}
+
+	// Explicit regression: 4096 bytes of 'a' with {"a", "a"^2048+"B"}.
+	t.Run("linear_steps_overlapping_2048", func(t *testing.T) {
+		t.Parallel()
+		pLong := strings.Repeat("a", 2048) + "B"
+		red := New(Spec{Literals: [][]byte{[]byte("a"), []byte(pLong)}}, []byte(testRepl))
+		defer red.Clear()
+
+		in := []byte(strings.Repeat("a", 4096))
+		steps := 0
+		out, matched, _ := red.redactPrefixWithSteps(in, len(in), nil, &steps)
+		if !matched {
+			t.Fatal("expected match")
+		}
+		if steps > len(in) {
+			t.Fatalf("steps = %d > len(input) = %d", steps, len(in))
+		}
+		if got, want := len(out), 4096*len(testRepl); got != want {
+			t.Fatalf("output len = %d, want %d", got, want)
+		}
+	})
+}
+
+func truncForLog(s string) string {
+	if len(s) <= 80 {
+		return s
+	}
+	return s[:80] + "..."
+}
+
+func TestJSONEscaperMatchesStdlib(t *testing.T) {
+	t.Parallel()
+	// Every ASCII byte 0x00..0x7f.
+	ascii := make([]byte, 0x80)
+	for i := range ascii {
+		ascii[i] = byte(i)
+	}
+	samples := [][]byte{
+		ascii,
+		[]byte(`plain text 0123456789`),
+		[]byte(`quotes " and \ slashes / and <tag>&amp;`),
+		[]byte("ctrl\x00\x07\x08\x09\x0a\x0b\x0c\x0d\x1b\x1f"),
+		[]byte("utf8 café 日本語 🚀 \u2028 line-sep \u2029 para-sep"),
+		[]byte{'a', 0xff, 'b', 0xfe, 0x80, 'c', 0xc3, 0x28, 'd'},
+		[]byte("\u2028\u2029<>&\"\\\n\r\t\x01\x7f"),
+	}
+
+	marshalInner := func(src []byte, escapeHTML bool) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(string(src)); err != nil {
+			t.Fatalf("json.Encode failed: %v", err)
+		}
+		b := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
+		return b[1 : len(b)-1]
+	}
+
+	for i, src := range samples {
+		for _, escapeHTML := range []bool{false, true} {
+			got := jsonEscapeBytes(src, escapeHTML)
+			want := marshalInner(src, escapeHTML)
+			if !bytes.Equal(got, want) {
+				t.Errorf("sample %d escapeHTML=%v:\ngot:  %q\nwant: %q", i, escapeHTML, got, want)
+			}
+			wantNeeds := !bytes.Equal(want, src) || bytes.IndexByte(src, '/') >= 0
+			if escapeHTML && needsJSONEscape(src) != wantNeeds {
+				t.Errorf("sample %d needsJSONEscape=%v, want %v (src=%q)", i, needsJSONEscape(src), wantNeeds, src)
+			}
+		}
+	}
+}
+
+func TestReaderBufferGrowthZeroesRetiredArrays(t *testing.T) {
+	t.Parallel()
+	secret := []byte("sk-grow-zero-" + strings.Repeat("Z", 120))
+	red := New(Spec{Literals: [][]byte{secret}}, []byte(testRepl))
+	defer red.Clear()
+
+	// Seed initial small backing arrays so Read deterministically grows all three.
+	initWork := make([]byte, 0, 8)
+	initCarry := make([]byte, 0, 8)
+	initScratch := make([]byte, 0, 8)
+
+	// Feed secret twice across two chunks (first chunk holds carry > 8 bytes).
+	chunk1 := append([]byte("HEAD-"), secret[:len(secret)-4]...)
+	chunk2 := append(append([]byte{}, secret[len(secret)-4:]...), []byte("-TAIL")...)
+	rd := red.NewReader(&segReader{segs: []string{string(chunk1), string(chunk2)}})
+	rd.work = initWork
+	rd.carry = initCarry
+	rd.scratch = initScratch
+
+	// Pre-fill initial backing arrays with non-zero bytes (cleared/reused during Read).
+	oldWork := initWork[:cap(initWork)]
+	oldCarry := initCarry[:cap(initCarry)]
+	oldScratch := initScratch[:cap(initScratch)]
+	for i := range oldWork {
+		oldWork[i] = 'W'
+	}
+	for i := range oldCarry {
+		oldCarry[i] = 'C'
+	}
+	for i := range oldScratch {
+		oldScratch[i] = 'S'
+	}
+
+	got, err := io.ReadAll(rd)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if want := "HEAD-" + testRepl + "-TAIL"; string(got) != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// Verify all three retired backing arrays are completely zeroed immediately
+	// after growth (even before Clear).
+	for i, b := range oldWork {
+		if b != 0 {
+			t.Fatalf("retired work[%d] = %d after growth", i, b)
+		}
+	}
+	for i, b := range oldCarry {
+		if b != 0 {
+			t.Fatalf("retired carry[%d] = %d after growth", i, b)
+		}
+	}
+	for i, b := range oldScratch {
+		if b != 0 {
+			t.Fatalf("retired scratch[%d] = %d after growth", i, b)
+		}
+	}
+
+	// Also verify current backing arrays are zeroed on Clear.
+	curWork := rd.work[:cap(rd.work)]
+	curCarry := rd.carry[:cap(rd.carry)]
+	curScratch := rd.scratch[:cap(rd.scratch)]
+	rd.Clear()
+	for name, buf := range map[string][]byte{"work": curWork, "carry": curCarry, "scratch": curScratch} {
+		for i, b := range buf {
+			if b != 0 {
+				t.Fatalf("current %s[%d] = %d after Clear", name, i, b)
+			}
+		}
+	}
+}
+
+func TestTieredCompilationBoundsWorstCaseAndKeepsVerbatim(t *testing.T) {
+	t.Parallel()
+	const (
+		fieldCount = 8
+		fieldSize  = 4 << 10
+	)
+	seeds := make([][]byte, 0, fieldCount*2)
+	fields := make([][]byte, fieldCount)
+	for i := range fieldCount {
+		b := make([]byte, fieldSize)
+		for j := range b {
+			b[j] = byte('!' + ((i*37 + j*13 + 7) % 90))
+		}
+		fields[i] = b
+		seeds = append(seeds, b)
+		// Distinct-prefix placement per field.
+		seeds = append(seeds, append([]byte(fmt.Sprintf("Hdr-%d: ", i)), b...))
+	}
+
+	red := New(Spec{Seeds: seeds}, []byte(testRepl))
+	defer red.Clear()
+
+	mem := red.MemoryBytes()
+	t.Logf("8x4KiB fields + 8 distinct placements: states=%d edges=%d mem=%d bytes (%.2f MiB)",
+		len(red.states), len(red.edges), mem, float64(mem)/(1<<20))
+
+	if mem > 3<<20 {
+		t.Fatalf("compiled MemoryBytes = %d (> 3 MiB bound)", mem)
+	}
+	for i, f := range fields {
+		if got := red.RedactBytes(f); string(got) != testRepl {
+			t.Fatalf("field %d verbatim was not redacted", i)
+		}
+		placed := append([]byte(fmt.Sprintf("Hdr-%d: ", i)), f...)
+		if got := red.RedactBytes(placed); string(got) != testRepl {
+			t.Fatalf("placement %d verbatim was not redacted", i)
+		}
+	}
+}

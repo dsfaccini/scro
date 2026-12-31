@@ -283,9 +283,11 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	outCtx, ended, cancel := checkAtSend(s.watch.start(ctx), check)
 	defer cancel()
-	resp, forms, red, err := p.dialSocket(outCtx, req, u, s, cred, inj, fwd, offered)
+	resp, forms, red, releaseRed, err := p.dialSocket(outCtx, req, u, s, cred, inj, fwd, offered)
 	defer clearAll(forms)
-	defer red.Clear()
+	if releaseRed != nil {
+		defer releaseRed()
+	}
 	if f := ended.Load(); f != nil {
 		return p.rejectFault(bw, req, s, *f, &l)
 	}
@@ -294,6 +296,9 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 		return false
 	}
 	if f, ok := errors.AsType[socketDialError](err); ok {
+		if f.kind == refBodyBudget {
+			return p.rejectWith(bw, req, s, f.kind, redactorBudgetMessage, f.detail, &l)
+		}
 		return p.reject(bw, req, s, f.kind, f.detail, &l)
 	}
 	if err != nil {
@@ -352,7 +357,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	p.cfg.Counters.CarriedSocket(presets.CounterName(cred))
 	p.logRequest(l, "socket", http.StatusSwitchingProtocols, "")
-	p.carry(sock, s, req, tok, cred, up, forms, red, l)
+	p.carry(sock, s, req, tok, cred, up, forms, red, releaseRed, l)
 	return false
 }
 
@@ -370,18 +375,18 @@ func (e socketDialError) Error() string { return e.detail }
 // which the caller clears when the socket closes. Its error is a
 // socketDialError, or errClientGone for a client that left during the
 // round trip, which gets no answer.
-func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s *session, cred store.Credential, inj store.Injection, fwd map[string]string, offered []string) (*http.Response, [][]byte, *redact.Redactor, error) {
+func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s *session, cred store.Credential, inj store.Injection, fwd map[string]string, offered []string) (*http.Response, [][]byte, *redact.Redactor, func(), error) {
 	secret, err := p.cfg.Vault.OpenSecret(cred)
 	defer clear(secret)
 	if errors.Is(err, ErrVaultLocked) {
-		return nil, nil, nil, socketDialError{kind: p.lockedRefusal()}
+		return nil, nil, nil, nil, socketDialError{kind: p.lockedRefusal()}
 	}
 	if err != nil {
-		return nil, nil, nil, socketDialError{kind: refCredentialUnavailable}
+		return nil, nil, nil, nil, socketDialError{kind: refCredentialUnavailable}
 	}
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.urlHost+req.RequestURI, nil)
 	if err != nil || out.URL.RequestURI() != u.RequestURI() {
-		return nil, nil, nil, socketDialError{kind: refTargetNotExact}
+		return nil, nil, nil, nil, socketDialError{kind: refTargetNotExact}
 	}
 	out.Header = headerFrom(fwd)
 	out.Header.Set("Upgrade", "websocket")
@@ -393,21 +398,24 @@ func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s
 	}
 	forms, spec, err := attach(out, cred, inj, secret, p.cfg.Now())
 	if err != nil {
-		return nil, nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
+		return nil, nil, nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
 	}
-	red := newRedactorSpec(spec)
+	red, releaseRed, err := p.redactors.Compile(ctx, spec, []byte(Redacted))
+	if err != nil {
+		return nil, forms, nil, nil, socketDialError{kind: refBodyBudget, detail: err.Error()}
+	}
 	resp, err := p.upstream.Do(out)
 	clear(secret)
 	if clientGone(ctx) {
 		if err == nil {
 			resp.Body.Close()
 		}
-		return nil, forms, red, errClientGone
+		return nil, forms, red, releaseRed, errClientGone
 	}
 	if err != nil {
-		return nil, forms, red, socketDialError{kind: refUpstreamFailed, detail: upstreamError(err, red)}
+		return nil, forms, red, releaseRed, socketDialError{kind: refUpstreamFailed, detail: upstreamError(err, red)}
 	}
-	return resp, forms, red, nil
+	return resp, forms, red, releaseRed, nil
 }
 
 // socketMatch runs the handshake's match for req, an upgrade on host (§4
@@ -604,7 +612,7 @@ type pumped struct {
 // It ends when either side ends, or when a cause ends the socket's
 // authority (§6), and closes both connections; serveTerminated closes the
 // client's.
-func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok store.Token, cred store.Credential, up io.ReadWriteCloser, forms [][]byte, red *redact.Redactor, l requestLog) {
+func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok store.Token, cred store.Credential, up io.ReadWriteCloser, forms [][]byte, red *redact.Redactor, releaseRed func(), l requestLog) {
 	conn, br := s.watch.conn, s.watch.br
 	start := p.cfg.Now()
 	// lastByte is when a byte last went either way, by cfg.Now.
@@ -710,7 +718,11 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 	}
 	<-drained
 	sr.Clear()
-	red.Clear()
+	if releaseRed != nil {
+		releaseRed()
+	} else {
+		red.Clear()
+	}
 	clearAll(forms)
 	if p.socketClosed != nil {
 		p.socketClosed(forms)

@@ -10,6 +10,48 @@ const (
 	maxConsecutiveEmptyReads = 100
 )
 
+// assignZeroed copies src into dst[:0], clearing the entire retired backing
+// array if dst must be reallocated.
+func assignZeroed(dst, src []byte) []byte {
+	if cap(dst) < len(src) {
+		clear(dst[:cap(dst)])
+		next := make([]byte, len(src))
+		copy(next, src)
+		return next
+	}
+	dst = dst[:len(src)]
+	copy(dst, src)
+	return dst
+}
+
+// appendZeroed appends src to dst, clearing the entire retired backing array if
+// dst must be reallocated.
+func appendZeroed(dst, src []byte) []byte {
+	if len(src) == 0 {
+		return dst
+	}
+	need := len(dst) + len(src)
+	if need <= cap(dst) {
+		return append(dst, src...)
+	}
+	newCap := max(cap(dst)*2, need)
+	next := make([]byte, need, newCap)
+	copy(next, dst)
+	copy(next[len(dst):], src)
+	clear(dst[:cap(dst)])
+	return next
+}
+
+// resetZeroed returns dst[:0] with capacity at least need, clearing the entire
+// retired backing array if a new slice is allocated.
+func resetZeroed(dst []byte, need int) []byte {
+	if cap(dst) >= need {
+		return dst[:0]
+	}
+	clear(dst[:cap(dst)])
+	return make([]byte, 0, need)
+}
+
 // Reader wraps an io.Reader and streams data with every leftmost-longest match
 // replaced by the Redactor's replacement. It holds back only the trailing bytes
 // that could begin a match split across reads: at most MaxPatternLen-1 bytes,
@@ -18,6 +60,9 @@ const (
 // Holdback depends only on compiled pattern lengths and newline positions
 // (never on prefix-match state against incoming bytes), so the size and timing
 // of emitted chunks cannot probe for secret prefixes.
+//
+// Owned internal buffers (buf, carry, work, scratch) and any retired backing
+// array replaced on buffer growth are deterministically zeroed with clear.
 type Reader struct {
 	red     *Redactor
 	r       io.Reader
@@ -148,7 +193,16 @@ func (rd *Reader) Read(p []byte) (int, error) {
 			rd.err = err
 			return 0, err
 		}
-		rd.work = append(append(rd.work[:0], rd.carry...), rd.buf[:n]...)
+		need := len(rd.carry) + n
+		if cap(rd.work) < need {
+			newCap := max(cap(rd.work)*2, need)
+			clear(rd.work[:cap(rd.work)])
+			rd.work = make([]byte, need, newCap)
+		} else {
+			rd.work = rd.work[:need]
+		}
+		copy(rd.work, rd.carry)
+		copy(rd.work[len(rd.carry):], rd.buf[:n])
 		clear(rd.buf[:n])
 		clear(rd.carry[:cap(rd.carry)])
 		rd.carry = rd.carry[:0]
@@ -168,7 +222,7 @@ func (rd *Reader) Read(p []byte) (int, error) {
 			rd.scratch = out
 		}
 		rd.out = out
-		rd.carry = append(rd.carry[:0], rd.work[nextCarry:]...)
+		rd.carry = assignZeroed(rd.carry, rd.work[nextCarry:])
 	}
 	n := copy(p, rd.out)
 	rd.out = rd.out[n:]

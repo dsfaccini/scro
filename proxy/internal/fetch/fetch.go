@@ -166,6 +166,9 @@ type Config struct {
 	Counters CounterSource
 	// PGTargets serves GET /v1/pg-targets with seam bearer auth.
 	PGTargets PGTargets
+	// RedactorBudget bounds concurrent compiled Redactor memory; nil defaults
+	// to redact.DefaultBudgetBytes.
+	RedactorBudget *redact.Budget
 }
 
 // AzureTokens exchanges an Azure root for an access token.
@@ -181,10 +184,11 @@ type AzureTokens interface {
 // GET /v1/request-records/{request_id}.
 // Create it with New.
 type Handler struct {
-	cfg      Config
-	log      *slog.Logger
-	upstream *http.Client
-	budget   *budget
+	cfg       Config
+	log       *slog.Logger
+	upstream  *http.Client
+	budget    *budget
+	redactors *redact.Budget
 
 	gatesMu sync.RWMutex
 	gates   map[string]config.Gate
@@ -218,11 +222,15 @@ func New(cfg Config) (*Handler, error) {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		cfg.Dial = d.DialContext
 	}
+	if cfg.RedactorBudget == nil {
+		cfg.RedactorBudget = redact.NewBudget(redact.DefaultBudgetBytes)
+	}
 	return &Handler{
-		cfg:    cfg,
-		log:    cfg.Logger,
-		budget: newBudget(perMinute, cfg.Now()),
-		gates:  maps.Clone(cfg.Gates),
+		cfg:       cfg,
+		log:       cfg.Logger,
+		budget:    newBudget(perMinute, cfg.Now()),
+		redactors: cfg.RedactorBudget,
+		gates:     maps.Clone(cfg.Gates),
 		upstream: &http.Client{
 			Transport: &http.Transport{
 				DialContext:         cfg.Dial,
@@ -1071,8 +1079,11 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 			clear(f)
 		}
 	}()
-	red := redact.New(spec, []byte(proxy.Redacted))
-	defer red.Clear()
+	red, releaseRed, err := h.redactors.Compile(ctx, spec, []byte(proxy.Redacted))
+	if err != nil {
+		return response{}, http.StatusServiceUnavailable, "the proxy process holds as many active secret redactors as it may at once; send the request again in a minute", err.Error()
+	}
+	defer releaseRed()
 	resp, err := h.upstream.Do(out)
 	if err != nil {
 		return response{}, http.StatusBadGateway, "upstream request failed", upstreamError(err, red)
