@@ -330,7 +330,7 @@ export const loadTlsKeyPair = (
   let resolvedCertPath = certPath
   let resolvedKeyPath = keyPath
   if (certSplit !== undefined && keySplit !== undefined && certSplit.rawParent === keySplit.rawParent) {
-    const resolvedDir = realpathSync(certSplit.rawParent)
+    const resolvedDir = realpathSync.native(certSplit.rawParent)
     hooks?.onAfterResolveDir?.()
     resolvedCertPath = join(resolvedDir, certSplit.baseName)
     resolvedKeyPath = join(resolvedDir, keySplit.baseName)
