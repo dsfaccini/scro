@@ -6,7 +6,7 @@ import { promisify } from "node:util"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
-import { WebConfig } from "./config"
+import { WebConfig, readAdmissionKeyFile, setConfiguredAdmissionKeyFile } from "./config"
 import { retryKey } from "./crypto"
 
 const fromEnv = (env: Record<string, string>) =>
@@ -15,7 +15,7 @@ const fromEnv = (env: Record<string, string>) =>
   )
 
 describe("WebConfig", () => {
-  it.effect("refuses a set-but-empty Gate admission key path at startup", () =>
+  it.effect("refuses a set-but-empty Gate admission key path at startup and routes valid path through WebConfig", () =>
     Effect.gen(function* () {
       vi.stubEnv("SCRO_GATE_ADMISSION_KEY_FILE", "")
       try {
@@ -23,6 +23,17 @@ describe("WebConfig", () => {
         assert.include(String(error), "SCRO_GATE_ADMISSION_KEY_FILE must not be empty")
       } finally {
         vi.unstubAllEnvs()
+        setConfiguredAdmissionKeyFile(undefined)
+      }
+      try {
+        const cfg = yield* fromEnv({ SCRO_GATE_ADMISSION_KEY_FILE: "/etc/scro-fence/admission.key" })
+        assert.strictEqual(cfg.admissionKeyFile, "/etc/scro-fence/admission.key")
+        assert.strictEqual(readAdmissionKeyFile(), "/etc/scro-fence/admission.key")
+        const unsetCfg = yield* fromEnv({})
+        assert.isUndefined(unsetCfg.admissionKeyFile)
+        assert.isUndefined(readAdmissionKeyFile())
+      } finally {
+        setConfiguredAdmissionKeyFile(undefined)
       }
     }),
   )

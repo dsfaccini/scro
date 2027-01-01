@@ -1167,3 +1167,133 @@ func TestVerifyTokenReleaseCredentials(t *testing.T) {
 		t.Fatal("Verify took a release that names no credential")
 	}
 }
+
+func TestRotateAndVerifySegmentedChain(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "audit.jsonl")
+	hmacKey := []byte("0123456789abcdef0123456789abcdef")
+
+	l, err := Open(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetCheckpointKey(hmacKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetCheckpointKey(nil); err == nil {
+		t.Fatal("SetCheckpointKey accepted empty key")
+	}
+	if _, err := l.Rotate(hmacKey); err == nil {
+		t.Fatal("Rotate accepted empty audit log")
+	}
+	for _, e := range entries()[:2] {
+		if err := l.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seg0, err := l.Rotate(nil)
+	if err != nil {
+		t.Fatalf("first Rotate: %v", err)
+	}
+	if l.Records() != 3 {
+		t.Fatalf("after first Rotate Records() = %d, want 3 (2 + checkpoint)", l.Records())
+	}
+	for _, e := range entries()[2:] {
+		if err := l.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening active segment preserves segmentSeq and cumulative Records().
+	l2, err := Open(active)
+	if err != nil {
+		t.Fatalf("reopen active rotated segment: %v", err)
+	}
+	if l2.Records() != 5 {
+		t.Fatalf("reopened Records() = %d, want 5", l2.Records())
+	}
+	seg1, err := l2.Rotate(hmacKey)
+	if err != nil {
+		t.Fatalf("second Rotate: %v", err)
+	}
+	if err := l2.Append(Entry{Time: t0.Add(3 * time.Hour), Kind: KindExpire}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	segments := []string{seg0, seg1, active}
+	total, err := VerifySegmentedChain(segments, hmacKey)
+	if err != nil {
+		t.Fatalf("VerifySegmentedChain failed: %v", err)
+	}
+	if total != 7 {
+		t.Fatalf("VerifySegmentedChain total = %d, want 7", total)
+	}
+
+	// Wrong HMAC key must fail closed.
+	if _, err := VerifySegmentedChain(segments, []byte("wrong-key-0123456789abcdef012345")); err == nil {
+		t.Fatal("VerifySegmentedChain accepted wrong HMAC key")
+	}
+	// Empty HMAC key must fail closed.
+	if _, err := VerifySegmentedChain(segments, nil); err == nil {
+		t.Fatal("VerifySegmentedChain accepted empty HMAC key")
+	}
+	// Missing middle segment must fail.
+	if _, err := VerifySegmentedChain([]string{seg0, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted missing middle segment")
+	}
+	// Missing segment 0 must fail.
+	if _, err := VerifySegmentedChain([]string{seg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted missing segment 0")
+	}
+
+	// Truncated tail on seg0 must fail verification.
+	truncSeg0 := filepath.Join(dir, "trunc-seg0.jsonl")
+	raw0, _ := os.ReadFile(seg0)
+	lines0 := strings.Split(strings.TrimSuffix(string(raw0), "\n"), "\n")
+	if err := os.WriteFile(truncSeg0, []byte(lines0[0]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySegmentedChain([]string{truncSeg0, seg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted truncated segment tail")
+	}
+
+	// Forged checkpoint HMAC in seg1 must fail.
+	forgedSeg1 := filepath.Join(dir, "forged-seg1.jsonl")
+	raw1, _ := os.ReadFile(seg1)
+	lines1 := strings.Split(strings.TrimSuffix(string(raw1), "\n"), "\n")
+	var cpRec record
+	if err := json.Unmarshal([]byte(lines1[0]), &cpRec); err != nil {
+		t.Fatal(err)
+	}
+	var cp CheckpointAction
+	if err := json.Unmarshal(cpRec.Action, &cp); err != nil {
+		t.Fatal(err)
+	}
+	cp.TipHashHMAC = strings.Repeat("0", 64)
+	cpRec.Action, _ = json.Marshal(cp)
+	forgedFirst, _ := encode(cpRec)
+	// Rewrite subsequent prev links so only the HMAC check catches the forgery.
+	var rebuilt []string
+	prev := hashLine(forgedFirst)
+	rebuilt = append(rebuilt, string(forgedFirst))
+	for _, ln := range lines1[1:] {
+		var r record
+		_ = json.Unmarshal([]byte(ln), &r)
+		r.Prev = prev
+		b, _ := encode(r)
+		prev = hashLine(b)
+		rebuilt = append(rebuilt, string(b))
+	}
+	if err := os.WriteFile(forgedSeg1, []byte(strings.Join(rebuilt, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySegmentedChain([]string{seg0, forgedSeg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted forged checkpoint HMAC")
+	}
+}

@@ -289,19 +289,26 @@ export {
   type ViewStyle,
 } from "./render-model"
 export {
+  CanonicalPayloadVisibility,
   type LlmExtractedPayload,
   type LlmHighRiskToolFinding,
   PayloadVisibility,
+  type PayloadVisibilityGate,
   credentialKeyPattern,
   defaultAwsPayloadVisibility,
   defaultGcpPayloadVisibility,
+  defaultLlmPayloadVisibility,
+  extractDirectLlmPayload,
   extractLlmPayload,
   extractVertexLlmPayload,
   isLlmBedrockOperation,
   isLlmVertexMethod,
   llmVertexMethodPattern,
+  meetPayloadVisibility,
+  normalizePayloadVisibility,
   payloadVisibilityLoosens,
   payloadVisibilityMaxChars,
+  payloadVisibilityRank,
   scrubCredentials,
 } from "./llm-payload"
 export {

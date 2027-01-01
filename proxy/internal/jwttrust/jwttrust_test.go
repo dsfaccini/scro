@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -858,5 +860,77 @@ func TestEphemeralStoreRecentRuns(t *testing.T) {
 	}
 	if got[len(got)-1].InstanceID != fmt.Sprintf("jwt:web-deploy:run:%04d", overflow) {
 		t.Fatalf("oldest kept run = %q, want run:%04d", got[len(got)-1].InstanceID, overflow)
+	}
+}
+
+func TestJWKSAllowCIDRsGuard(t *testing.T) {
+	isPublic := func(ip netip.Addr) bool {
+		return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+	}
+	allow := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("fd00:1::/48")}
+	if !JWKSAddrAllowed(netip.MustParseAddr("10.20.5.6"), allow, isPublic) {
+		t.Fatal("expected IP inside AllowCIDRs to be permitted")
+	}
+	if !JWKSAddrAllowed(netip.MustParseAddr("fd00:1::42"), allow, isPublic) {
+		t.Fatal("expected IPv6 inside AllowCIDRs to be permitted")
+	}
+	if JWKSAddrAllowed(netip.MustParseAddr("10.99.5.6"), allow, isPublic) {
+		t.Fatal("expected private IP outside AllowCIDRs to be refused")
+	}
+	// Wildcards (0.0.0.0/0, ::/0) are ignored defensively even if passed directly.
+	wildcards := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	if JWKSAddrAllowed(netip.MustParseAddr("10.20.5.6"), wildcards, isPublic) {
+		t.Fatal("wildcard 0.0.0.0/0 must never allow private IP")
+	}
+	if JWKSAddrAllowed(netip.MustParseAddr("fd00:1::42"), wildcards, isPublic) {
+		t.Fatal("wildcard ::/0 must never allow private IPv6")
+	}
+
+	var dialed []string
+	c := NewGuardedHTTPClient(GuardedClientOptions{
+		AllowCIDRs: allow,
+		SelfAddrs:  []netip.Prefix{netip.MustParsePrefix("10.20.99.1/32")},
+		GateHost:   "10.20.88.1",
+		GatePort:   3000,
+		IsPublic:   isPublic,
+		InterfaceAddrs: func() ([]net.Addr, error) {
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("10.20.77.1"), Mask: net.CIDRMask(32, 32)}}, nil
+		},
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			return nil, errors.New("reached-dial")
+		},
+	})
+	do := func(u string) error {
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	// Allowed internal IdP IP reaches dialer.
+	err := do("https://10.20.5.6:443/jwks")
+	if err == nil || !strings.Contains(err.Error(), "reached-dial") {
+		t.Fatalf("expected allowlisted IP to reach dialer, got %v", err)
+	}
+	if len(dialed) != 1 || dialed[0] != "10.20.5.6:443" {
+		t.Fatalf("dialed = %v, want [10.20.5.6:443]", dialed)
+	}
+	// Outside AllowCIDRs, self address, interface address, and gate process are ALL refused.
+	for _, blocked := range []string{
+		"https://10.99.5.6:443/jwks",
+		"https://192.168.1.1:443/jwks",
+		"https://10.20.99.1:443/jwks",
+		"https://10.20.77.1:443/jwks",
+		"https://10.20.88.1:3000/jwks",
+	} {
+		err := do(blocked)
+		if err == nil || !strings.Contains(err.Error(), ErrJWKSAddressRefused) {
+			t.Fatalf("%s: expected network guard refusal, got %v", blocked, err)
+		}
 	}
 }

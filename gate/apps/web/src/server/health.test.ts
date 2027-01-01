@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { scroVersion } from "../lib/version"
+import { setConfiguredAdmissionKeyFile } from "./config"
 import {
   computeAdmissionAck,
   type DurableHealthRead,
@@ -312,6 +313,56 @@ describe("health", () => {
         assert.strictEqual(
           r3.headers.get("x-scro-admission-ack"),
           computeAdmissionAck(new Uint8Array(keyBytes), "gate", gateBootId, validNonce, "1", "enforced", ""),
+        )
+      } finally {
+        unregister()
+      }
+    } finally {
+      if (prevGate === undefined) delete process.env.SCRO_GATE_ADMISSION_KEY_FILE
+      else process.env.SCRO_GATE_ADMISSION_KEY_FILE = prevGate
+      resetGateHealthStateForTest()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("honors explicit WebConfig admission key override including null disable", () => {
+    resetGateHealthStateForTest()
+    const vaultId = sha256Hex("webconfig-admission-vault")
+    const dir = mkdtempSync(join(tmpdir(), "scro-health-webconfig-"))
+    const prevGate = process.env.SCRO_GATE_ADMISSION_KEY_FILE
+    try {
+      const keyBytes = Buffer.alloc(32, 0x55)
+      const keyFile = join(dir, "admission.key")
+      writeFileSync(keyFile, keyBytes, { mode: 0o600 })
+      chmodSync(keyFile, 0o600)
+      setGateHealthState({ vaultId, mode: "enforced", enforcementGeneration: "1" })
+      const unregister = registerDurableHealthReader(() => ({
+        kind: "ok",
+        snapshot: { vaultId, mode: "enforced", enforcementGeneration: "1" },
+      }))
+      try {
+        const nonce = "YWRtLW5vbmNlLTAwMDAwMQ"
+        // Explicit null from WebConfig disables signing even if process.env holds a key file.
+        process.env.SCRO_GATE_ADMISSION_KEY_FILE = keyFile
+        setConfiguredAdmissionKeyFile(null)
+        const disabled = health({
+          request: new Request("https://gate.example.com/api/health", {
+            headers: { "x-scro-admission-nonce": nonce },
+          }),
+        })
+        assert.strictEqual(disabled.headers.get("x-scro-admission-ack"), null)
+
+        // Explicit path from WebConfig overrides process.env.
+        delete process.env.SCRO_GATE_ADMISSION_KEY_FILE
+        setConfiguredAdmissionKeyFile(keyFile)
+        const enabled = health({
+          request: new Request("https://gate.example.com/api/health", {
+            headers: { "x-scro-admission-nonce": nonce },
+          }),
+        })
+        assert.strictEqual(
+          enabled.headers.get("x-scro-admission-ack"),
+          computeAdmissionAck(new Uint8Array(keyBytes), "gate", gateBootId, nonce, "1", "enforced", ""),
         )
       } finally {
         unregister()

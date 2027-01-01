@@ -10,13 +10,17 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -38,6 +42,9 @@ const (
 	MaxJWTLifetime = 24 * time.Hour
 	// DefaultJWKSCacheTTL is how long fetched JWKS stay cached.
 	DefaultJWKSCacheTTL = 15 * time.Minute
+	// ErrJWKSAddressRefused is returned when the JWKS client network guard
+	// rejects every resolved IP address for an issuer or JWKS host.
+	ErrJWKSAddressRefused = "network guard refused JWKS address"
 	// UnknownKIDCooldown bounds unknown-kid JWKS refetches per issuer.
 	UnknownKIDCooldown = 5 * time.Minute
 	// MaxJTICacheEntries caps total in-memory single-use jti replay memory.
@@ -156,6 +163,152 @@ type Options struct {
 	MaxJTIsPerTrust    int
 	MaxJTIsGlobal      int
 	AllowInsecureHTTP  bool
+}
+
+// GuardedClientOptions configures an SSRF-guarded HTTP client strictly for
+// OIDC discovery and JWKS fetches. AllowCIDRs permits explicitly allowlisted
+// internal IdP subnets (such as RFC 1918 Keycloak/Vault/SPIRE endpoints) while
+// still blocking local interface addresses, SelfAddrs, and GateProcess.
+type GuardedClientOptions struct {
+	AllowCIDRs     []netip.Prefix
+	SelfAddrs      []netip.Prefix
+	GateHost       string
+	GatePort       uint16
+	UpstreamRoots  *x509.CertPool
+	Timeout        time.Duration
+	IsPublic       func(netip.Addr) bool
+	LookupIP       func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	InterfaceAddrs func() ([]net.Addr, error)
+	Dial           func(ctx context.Context, network, address string) (net.Conn, error)
+	// OverrideDial, when non-nil, bypasses the IP guard (used strictly for test hooks).
+	OverrideDial func(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// JWKSAddrAllowed reports whether ip is permitted for an OIDC discovery or
+// JWKS fetch. Wildcard prefixes (0.0.0.0/0, ::/0) are ignored defensively.
+func JWKSAddrAllowed(ip netip.Addr, allowCIDRs []netip.Prefix, isPublic func(netip.Addr) bool) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	if isPublic != nil && isPublic(ip) {
+		return true
+	}
+	for _, p := range allowCIDRs {
+		if !p.IsValid() || p.Bits() == 0 || p.Addr().Is4In6() {
+			continue
+		}
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// NewGuardedHTTPClient returns an HTTP client for OIDC discovery and JWKS
+// fetches that resolves once, refuses non-public addresses unless explicitly
+// matched by o.AllowCIDRs, always refuses interface addresses, SelfAddrs, and
+// the configured gate process host/port, disables redirects, and requires TLS 1.2+.
+func NewGuardedHTTPClient(o GuardedClientOptions) *http.Client {
+	baseDial := o.Dial
+	if baseDial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		baseDial = d.DialContext
+	}
+	lookupIP := o.LookupIP
+	if lookupIP == nil {
+		lookupIP = net.DefaultResolver.LookupNetIP
+	}
+	ifaceAddrs := o.InterfaceAddrs
+	if ifaceAddrs == nil {
+		ifaceAddrs = net.InterfaceAddrs
+	}
+	selfPrefixes := slices.Clone(o.SelfAddrs)
+	allowCIDRs := slices.Clone(o.AllowCIDRs)
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	guardedDial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if o.OverrideDial != nil {
+			return o.OverrideDial(ctx, network, address)
+		}
+		host, portStr, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		port64, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil {
+			return nil, err
+		}
+		port := uint16(port64)
+		var addrs []netip.Addr
+		if a, err := netip.ParseAddr(host); err == nil {
+			addrs = []netip.Addr{a.Unmap()}
+		} else {
+			ips, err := lookupIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				addrs = append(addrs, ip.Unmap())
+			}
+		}
+		ifAddrs, err := ifaceAddrs()
+		if err != nil {
+			return nil, errors.New("network guard: cannot list interface addresses")
+		}
+		localSet := map[netip.Addr]struct{}{}
+		for _, a := range ifAddrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				localSet[p.Addr().Unmap()] = struct{}{}
+			}
+		}
+		gateSet := map[netip.AddrPort]struct{}{}
+		if o.GateHost != "" && o.GatePort != 0 {
+			if a, err := netip.ParseAddr(o.GateHost); err == nil {
+				gateSet[netip.AddrPortFrom(a.Unmap(), o.GatePort)] = struct{}{}
+			} else if ips, err := lookupIP(ctx, "ip", o.GateHost); err == nil {
+				for _, ip := range ips {
+					gateSet[netip.AddrPortFrom(ip.Unmap(), o.GatePort)] = struct{}{}
+				}
+			}
+		}
+		var lastErr error
+		for _, ip := range addrs {
+			if !JWKSAddrAllowed(ip, allowCIDRs, o.IsPublic) {
+				continue
+			}
+			if _, ok := localSet[ip]; ok {
+				continue
+			}
+			if slices.ContainsFunc(selfPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {
+				continue
+			}
+			ap := netip.AddrPortFrom(ip, port)
+			if _, ok := gateSet[ap]; ok {
+				continue
+			}
+			c, err := baseDial(ctx, "tcp", ap.String())
+			if err == nil {
+				return c, nil
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, errors.New(ErrJWKSAddressRefused)
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:         guardedDial,
+			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 type jwksCacheEntry struct {

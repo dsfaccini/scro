@@ -16,7 +16,12 @@ import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
 import { GrantDurations } from "../grant-durations"
 import { revealInvisible } from "../intent-schema"
-import { defaultLlmPayloadVisibility, PayloadVisibility } from "../llm-payload"
+import {
+  type CanonicalPayloadVisibility,
+  defaultLlmPayloadVisibility,
+  normalizePayloadVisibility,
+  PayloadVisibility,
+} from "../llm-payload"
 import { Mode } from "../mode"
 import { agentDimension, makeShadowChecker } from "../shadow"
 import { Glob, globMatches, globRank } from "../pattern"
@@ -76,6 +81,9 @@ export type LlmPolicy = typeof LlmPolicy.Type
 
 export const llmPayloadVisibilityOf = (policy: Pick<LlmPolicy, "payloadVisibility">): PayloadVisibility =>
   policy.payloadVisibility ?? defaultLlmPayloadVisibility
+
+export const llmCanonicalPayloadVisibilityOf = (policy: Pick<LlmPolicy, "payloadVisibility">): CanonicalPayloadVisibility =>
+  normalizePayloadVisibility(llmPayloadVisibilityOf(policy), "llm")
 
 export const LlmCredential = Schema.Struct({ id: CredentialId })
 export type LlmCredential = typeof LlmCredential.Type

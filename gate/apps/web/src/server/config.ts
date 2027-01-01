@@ -117,6 +117,8 @@ export interface WebConfigValues {
   readonly hostNetwork?: HostNetwork
   /** Whether `SCRO_GATE_SEAM_SECRET_FILE` gave the seam secret. */
   readonly seamSecretFromFile?: boolean
+  /** Path to Gate's dedicated mode-0600 admission key file (`SCRO_GATE_ADMISSION_KEY_FILE`). */
+  readonly admissionKeyFile?: string
   /** Whether `SCRO_UPDATE_CHECK` disabled update checks (`off`, `0`, or `false`). */
   readonly updateCheckDisabled?: boolean
 }
@@ -216,6 +218,23 @@ const cramNames = (
   })
 
 
+/**
+ * Single owner of `SCRO_GATE_ADMISSION_KEY_FILE` resolution across the gate
+ * server. `undefined` defers to the process env var (for unit tests that omit
+ * `WebConfig.layer`), `null` explicitly disables it, and a string selects that
+ * path authoritatively.
+ */
+let configuredAdmissionKeyFile: string | null | undefined
+
+export const setConfiguredAdmissionKeyFile = (path: string | null | undefined): void => {
+  configuredAdmissionKeyFile = path
+}
+
+export const readAdmissionKeyFile = (): string | undefined =>
+  configuredAdmissionKeyFile !== undefined
+    ? (configuredAdmissionKeyFile ?? undefined)
+    : process.env.SCRO_GATE_ADMISSION_KEY_FILE
+
 export class WebConfig extends Context.Service<
   WebConfig,
   WebConfigValues & {
@@ -263,6 +282,9 @@ export class WebConfig extends Context.Service<
       if (sessionIdleMillis < 60_000 || sessionIdleMillis > sessionMaxMillis) {
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_SESSION_IDLE must be from 1m to 168h, such as 24h" })
       }
+      if (values.admissionKeyFile !== undefined && values.admissionKeyFile === "") {
+        return yield* new InvalidWebConfig({ message: "SCRO_GATE_ADMISSION_KEY_FILE must not be empty" })
+      }
       const vault = values.vaultUrl === undefined ? undefined : yield* vaultSite(values.vaultUrl, hostname)
       return WebConfig.of({
         ...values,
@@ -287,9 +309,12 @@ export class WebConfig extends Context.Service<
         })
       }
       // The default config provider treats empty strings as missing.
-      if (process.env.SCRO_GATE_ADMISSION_KEY_FILE === "") {
+      const rawAdmissionKeyEnv = process.env.SCRO_GATE_ADMISSION_KEY_FILE
+      if (rawAdmissionKeyEnv === "") {
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_ADMISSION_KEY_FILE must not be empty" })
       }
+      const admissionKeyFileOpt = yield* Config.option(Config.String("SCRO_GATE_ADMISSION_KEY_FILE"))
+      const admissionKeyFile = Option.getOrUndefined(admissionKeyFileOpt)
       const origin = yield* Config.String("SCRO_GATE_ORIGIN").pipe(Config.withDefault("http://localhost:3000"))
       const databasePath = yield* Config.String("SCRO_GATE_DATABASE").pipe(Config.withDefault("scro.db"))
       const seamSecret = yield* loadSeamSecret
@@ -322,7 +347,7 @@ export class WebConfig extends Context.Service<
       if (updateCheckEnv !== undefined && updateCheckEnv.trim() !== "" && !isKnownUpdateCheckValue(updateCheckEnv)) {
         yield* Effect.logWarning("SCRO_UPDATE_CHECK is not one of on, off, true, false, 1, 0; keeping default (on)")
       }
-      return yield* WebConfig.make({
+      const built = yield* WebConfig.make({
         origin,
         databasePath,
         telemetry: telemetrySettingOf(telemetry),
@@ -330,6 +355,7 @@ export class WebConfig extends Context.Service<
         hostNetwork: networks.find((n) => n === hostNetwork) ?? "unknown",
         seamSecretFromFile: Option.isSome(seamSecretFile),
         updateCheckDisabled: isUpdateCheckDisabledByEnv(updateCheckEnv),
+        ...(admissionKeyFile === undefined ? {} : { admissionKeyFile }),
         ...Option.match(seamSecret, { onNone: () => ({}), onSome: (secret) => ({ seamSecret: secret }) }),
         ...Option.match(ntfyUrl, { onNone: () => ({}), onSome: (url) => ({ ntfyUrl: url }) }),
         ...Option.match(ntfyToken, { onNone: () => ({}), onSome: (token) => ({ ntfyToken: token }) }),
@@ -340,6 +366,8 @@ export class WebConfig extends Context.Service<
         ...Option.match(noticeFencePath, { onNone: () => ({}), onSome: (p) => ({ noticeFencePath: p }) }),
         ...(sessionIdleMillis === undefined ? {} : { sessionIdleMillis }),
       })
+      setConfiguredAdmissionKeyFile(built.admissionKeyFile ?? null)
+      return built
     }),
   )
 }

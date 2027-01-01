@@ -86,6 +86,17 @@ type Config struct {
 	// listener terminate TLS itself (D42). Both empty means plain HTTP.
 	AdminTLSCert string
 	AdminTLSKey  string
+	// UpstreamCAFile is SCRO_PROXY_UPSTREAM_CA_FILE: an optional PEM bundle of
+	// custom root CAs appended to the system pool for upstream TLS connections.
+	UpstreamCAFile string
+	// UpstreamProxyURL is SCRO_PROXY_UPSTREAM_PROXY_URL: an optional outbound
+	// corporate HTTP/HTTPS proxy URL for upstream requests. Credentials inside
+	// userinfo are stripped from every String/log/error output.
+	UpstreamProxyURL *url.URL
+	// JWKSAllowCIDRs is SCRO_PROXY_JWKS_ALLOW_CIDRS: explicit IPv4/IPv6 CIDRs
+	// permitted strictly for OIDC discovery and JWKS fetches. Never widens
+	// general upstream, webhook, or MCP OAuth SSRF checks.
+	JWKSAllowCIDRs []netip.Prefix
 	// AdminPlaintextPrivateNetwork is SCRO_PROXY_VAULT_PLAINTEXT=private-network:
 	// a plain-HTTP vault listener on a non-loopback address is allowed, for a
 	// reverse proxy on a private network (D81). It still answers only loopback
@@ -312,6 +323,19 @@ func (c Config) String() string {
 	if c.GatesFile != "" {
 		fmt.Fprintf(&b, " gates_file=%s", c.GatesFile)
 	}
+	if c.UpstreamCAFile != "" {
+		fmt.Fprintf(&b, " upstream_ca_file=%s", c.UpstreamCAFile)
+	}
+	if c.UpstreamProxyURL != nil {
+		fmt.Fprintf(&b, " upstream_proxy_url=%s", c.RedactedUpstreamProxyURL())
+	}
+	if len(c.JWKSAllowCIDRs) > 0 {
+		cidrs := make([]string, len(c.JWKSAllowCIDRs))
+		for i, p := range c.JWKSAllowCIDRs {
+			cidrs[i] = p.String()
+		}
+		fmt.Fprintf(&b, " jwks_allow_cidrs=%s", strings.Join(cidrs, ","))
+	}
 	ids := make([]string, 0, len(c.Gates))
 	for id := range c.Gates {
 		ids = append(ids, id)
@@ -328,6 +352,22 @@ func (c Config) String() string {
 		}
 	}
 	return b.String()
+}
+
+// RedactedUpstreamProxyURL returns UpstreamProxyURL with any embedded
+// userinfo stripped so credentials never reach logs, errors, or summaries.
+func (c Config) RedactedUpstreamProxyURL() string {
+	return RedactProxyURL(c.UpstreamProxyURL)
+}
+
+// RedactProxyURL formats u with its User field cleared. It returns "" for nil.
+func RedactProxyURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cp := *u
+	cp.User = nil
+	return cp.String()
 }
 
 // GoString prints the same as String, so %#v redacts too.
@@ -642,6 +682,21 @@ func Parse(environ []string) (Config, error) {
 			fail("SCRO_PROXY_ADMISSION_KEY_FILE", err)
 		}
 	}
+	if v, ok := lookup("SCRO_PROXY_UPSTREAM_CA_FILE"); ok {
+		if c.UpstreamCAFile, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_UPSTREAM_CA_FILE", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_UPSTREAM_PROXY_URL"); ok {
+		if c.UpstreamProxyURL, err = parseUpstreamProxyURL(v); err != nil {
+			fail("SCRO_PROXY_UPSTREAM_PROXY_URL", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_JWKS_ALLOW_CIDRS"); ok {
+		if c.JWKSAllowCIDRs, err = parseJWKSAllowCIDRs(v); err != nil {
+			fail("SCRO_PROXY_JWKS_ALLOW_CIDRS", err)
+		}
+	}
 	var gateErrs []error
 	c.GateProcess, gateErrs = parseGateProcess(lookup)
 	errs = append(errs, gateErrs...)
@@ -673,6 +728,73 @@ func parseDataDir(v string) (string, error) {
 		return "", errors.New("must be an absolute path")
 	}
 	return filepath.Clean(v), nil
+}
+
+// parseUpstreamProxyURL validates an outbound corporate HTTP/HTTPS proxy URL.
+// Error messages never echo the input value or embedded credentials.
+func parseUpstreamProxyURL(v string) (*url.URL, error) {
+	if v == "" {
+		return nil, errors.New("must be an http or https URL with a host")
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return nil, errors.New("must not contain control characters")
+		}
+	}
+	if strings.TrimSpace(v) != v {
+		return nil, errors.New("must not start or end with whitespace")
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Opaque != "" {
+		return nil, errors.New("must be a valid http or https URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("scheme must be http or https")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("must include a host")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("port must be a number from 1 to 65535")
+		}
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("must not contain a path, query or fragment")
+	}
+	u.Scheme = scheme
+	u.Path = ""
+	u.RawPath = ""
+	return u, nil
+}
+
+// parseJWKSAllowCIDRs parses a comma-separated list of canonical IPv4/IPv6 CIDR
+// prefixes strictly for OIDC discovery and JWKS fetches. It rejects malformed
+// entries, wildcards (0.0.0.0/0, ::/0), unspecified, multicast, mapped IPv4,
+// zoned addresses, and prefixes with host bits set.
+func parseJWKSAllowCIDRs(v string) ([]netip.Prefix, error) {
+	if v == "" {
+		return nil, errors.New("must be one or more comma-separated CIDR prefixes")
+	}
+	items := strings.Split(v, ",")
+	out := make([]netip.Prefix, 0, len(items))
+	for i, raw := range items {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return nil, fmt.Errorf("item %d must be a CIDR prefix such as 10.20.0.0/16 or fd00:1::/48", i)
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("item %d must be a CIDR prefix such as 10.20.0.0/16 or fd00:1::/48", i)
+		}
+		if err := validateTrustedRouterPrefix(p, i); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 func isLowerHex64(v string) bool {
