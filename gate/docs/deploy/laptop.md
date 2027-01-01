@@ -56,12 +56,25 @@ address.
 
 ## Prerequisites
 
-- A release bundle directory containing `scro-proxy` and either `scro-gate`
-  or `gate/dist/server/server.js` (with `--gate-runtime <node-or-bun-path>`).
+- A release bundle directory staged in a root-owned protected path (for
+  example `/usr/local/lib/scro-releases/v0.14.0`, owned by `root`, mode `0755`,
+  verified against `SHA256SUMS`) containing `scro-proxy`, `release-manifest.json`,
+  and either `scro-gate` or a self-contained `gate/` tree (`gate/dist/server/server.js`,
+  `gate/node_modules/`, and `gate/package.json`, with `--gate-runtime <node-or-bun-path>`).
+  User-owned directories are refused because an unconfined or agent-run process
+  sharing the developer UID could swap files before installation.
 - On Linux: root-owned `bubblewrap` installed at `/usr/bin/bwrap` or
   `/bin/bwrap` (for example `sudo apt-get install -y bubblewrap`).
 - A non-root developer OS user (`--user NAME`). Never run `scro setup laptop`
   from inside an agent session (`SCRO_CONFINEMENT_ACTIVE=1` is refused).
+
+Verify and stage the release tarball as root before installing:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+sudo install -d -o 0 -g 0 -m 0755 /usr/local/lib/scro-releases/v0.14.0
+sudo tar -xzf scro-laptop-v0.14.0-<platform>.tar.gz -C /usr/local/lib/scro-releases/v0.14.0
+```
 
 ## Option A (Recommended): Two owned HTTPS names
 
@@ -73,7 +86,7 @@ both names to loopback on your laptop.
 ```sh
 sudo scro setup laptop \
   --user alice \
-  --bundle ./dist \
+  --bundle /usr/local/lib/scro-releases/v0.14.0 \
   --vault-origin https://vault.example.com:8443 \
   --ui-origin https://gate.example.com:8444 \
   --vault-tls-cert /path/to/vault.crt \
@@ -102,7 +115,7 @@ HTTPS certificates enabled, then run with `--magicdns`:
 ```sh
 sudo scro setup laptop \
   --user alice \
-  --bundle ./dist \
+  --bundle /usr/local/lib/scro-releases/v0.14.0 \
   --magicdns \
   --vault-origin https://laptop.example-tailnet.ts.net:8443 \
   --tailnet-ip 100.64.0.42
@@ -133,11 +146,27 @@ In MagicDNS mode:
 ## Upgrade and remove
 
 Replace staged binaries while keeping the seam secret, vault data, gate
-database, and existing TLS material:
+database, and existing TLS material (in `--magicdns` mode, `--upgrade` also
+renews the Tailscale vault certificate atomically; pass `--renew-cert` to
+force renewal on any MagicDNS run without replacing certificates on failure):
 
 ```sh
-sudo scro setup laptop --upgrade --bundle ./dist
+sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0
 ```
+
+To force a Tailscale certificate renewal in `--magicdns` mode:
+
+```sh
+sudo scro setup laptop --upgrade --renew-cert --bundle /usr/local/lib/scro-releases/v0.14.0
+```
+
+Before replacing binaries or stopping services, `scro setup laptop` reads
+`release-manifest.json` and refuses to downgrade if existing `state.json` has
+a newer version than `max_state_version`. After restarting services, it waits
+for service liveness and cold-start seam readiness (`GET /v1/status` over the
+gate seam socket and `GET /api/session` reporting vault state). If readiness
+fails on `--upgrade`, previous binaries, TLS files, and unit files are
+restored automatically and the previous services are restarted.
 
 Stop and remove the services while keeping vault data, the gate database, and
 the dedicated OS user:

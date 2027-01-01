@@ -1,5 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import net from "node:net"
 import { join } from "node:path"
 import { afterEach, assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
@@ -7,13 +7,37 @@ import { laptopNotes } from "./doctor"
 import type { LaptopPaths } from "./system-services"
 
 const tempDirs: Array<string> = []
+const openServers: Array<net.Server> = []
+
 const makeTempDir = (prefix: string): string => {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  // Keep paths short so Unix domain sockets stay below the 103-byte sun_path limit on macOS.
+  const dir = mkdtempSync(join("/tmp", prefix))
   tempDirs.push(dir)
   return dir
 }
 
-afterEach(() => {
+const createUnixSocket = (socketPath: string, mode: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const server = net.createServer()
+    openServers.push(server)
+    server.once("error", reject)
+    server.listen(socketPath, () => {
+      try {
+        chmodSync(socketPath, mode)
+        resolve()
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+
+afterEach(async () => {
+  while (openServers.length > 0) {
+    const server = openServers.pop()
+    if (server !== undefined) {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
@@ -21,22 +45,22 @@ afterEach(() => {
 })
 
 const makePaths = (root: string, platform: "linux" | "darwin"): LaptopPaths => {
-  const baseDir = join(root, "base")
-  const installDir = join(root, "install")
-  const runDir = join(root, "run")
-  const tlsDir = join(baseDir, "tls")
-  const svcDir = join(root, "services")
+  const baseDir = join(root, "b")
+  const installDir = join(root, "i")
+  const runDir = join(root, "r")
+  const tlsDir = join(baseDir, "t")
+  const svcDir = join(root, "s")
   return {
     user: platform === "darwin" ? "_scro" : "scro",
     baseDir,
     installDir,
     proxyBinaryPath: join(installDir, "scro-proxy"),
     gateBinaryPath: join(installDir, "scro-gate"),
-    proxyDataDir: join(baseDir, "proxy"),
-    gateDataDir: join(baseDir, "gate"),
+    proxyDataDir: join(baseDir, "p"),
+    gateDataDir: join(baseDir, "g"),
     runDir,
-    gateSeamSocketPath: join(runDir, "gate.sock"),
-    proxyFetchSocketPath: join(runDir, "fetch.sock"),
+    gateSeamSocketPath: join(runDir, "g.sock"),
+    proxyFetchSocketPath: join(runDir, "f.sock"),
     configPath: join(baseDir, "laptop.json"),
     launchConfigPath: join(baseDir, "laptop-launch.json"),
     seamSecretPath: join(baseDir, "laptop-seam.secret"),
@@ -59,14 +83,28 @@ const makePaths = (root: string, platform: "linux" | "darwin"): LaptopPaths => {
   }
 }
 
-const seedHealthyInstall = (paths: LaptopPaths) => {
+const seedHealthyInstall = async (paths: LaptopPaths, mode: "two-domain" | "magicdns" = "two-domain") => {
   mkdirSync(paths.baseDir, { recursive: true, mode: 0o755 })
   for (const dir of [paths.proxyDataDir, paths.gateDataDir, paths.runDir, paths.tlsDir]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     chmodSync(dir, 0o700)
   }
   mkdirSync(join(paths.proxyServicePath, ".."), { recursive: true, mode: 0o755 })
-  writeFileSync(paths.launchConfigPath, JSON.stringify({ version: 1 }), { mode: 0o644 })
+  writeFileSync(
+    paths.launchConfigPath,
+    JSON.stringify({
+      version: 1,
+      mode,
+      proxy_url_base: "https://localhost:8080",
+      agent_host: "scro.agent",
+      ca_path: join(paths.proxyDataDir, "ca.pem"),
+      ui_origin: mode === "magicdns" ? "http://scro-gate.localhost:8444" : "https://gate.example.com:8444",
+      vault_origin: mode === "magicdns" ? "https://lap.example-tailnet.ts.net:8443" : "https://vault.example.com:8443",
+      proxy_port: 8080,
+    }),
+    { mode: 0o644 },
+  )
+  writeFileSync(join(paths.proxyDataDir, "ca.pem"), "CA\n", { mode: 0o644 })
   for (const unitPath of [
     paths.proxyServicePath,
     paths.gateServicePath,
@@ -82,8 +120,17 @@ const seedHealthyInstall = (paths: LaptopPaths) => {
   }
   // Place sentinel secrets in 0600 files that doctor must never read or print.
   writeFileSync(paths.seamSecretPath, "SENTINEL_SEAM_SECRET_VALUE\n", { mode: 0o600 })
+  chmodSync(paths.seamSecretPath, 0o600)
   writeFileSync(paths.configPath, JSON.stringify({ secret: "SENTINEL_CONFIG_VALUE" }), { mode: 0o600 })
+  chmodSync(paths.configPath, 0o600)
   writeFileSync(paths.vaultTlsKeyPath, "SENTINEL_TLS_KEY_VALUE\n", { mode: 0o600 })
+  chmodSync(paths.vaultTlsKeyPath, 0o600)
+  if (mode === "two-domain") {
+    writeFileSync(paths.uiTlsKeyPath, "SENTINEL_UI_TLS_KEY_VALUE\n", { mode: 0o600 })
+    chmodSync(paths.uiTlsKeyPath, 0o600)
+  }
+  await createUnixSocket(paths.gateSeamSocketPath, 0o600)
+  await createUnixSocket(paths.proxyFetchSocketPath, 0o600)
 }
 
 const machine = { home: "/tmp/unused-home", env: {} }
@@ -91,7 +138,7 @@ const machine = { home: "/tmp/unused-home", env: {} }
 describe("laptopNotes (passive scro doctor checks)", () => {
   it.effect("returns no findings when no laptop deployment is installed", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-none-")
+      const root = makeTempDir("sdl-n-")
       const paths = makePaths(root, "linux")
       const notes = yield* laptopNotes(machine, {
         platform: "linux",
@@ -104,9 +151,9 @@ describe("laptopNotes (passive scro doctor checks)", () => {
 
   it.effect("returns no findings for a healthy Linux install", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-linux-ok-")
+      const root = makeTempDir("sdl-l-")
       const paths = makePaths(root, "linux")
-      seedHealthyInstall(paths)
+      yield* Effect.promise(() => seedHealthyInstall(paths))
       const notes = yield* laptopNotes(machine, {
         platform: "linux",
         paths,
@@ -118,9 +165,9 @@ describe("laptopNotes (passive scro doctor checks)", () => {
 
   it.effect("returns no findings for a healthy macOS install excluded from Time Machine", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-darwin-ok-")
+      const root = makeTempDir("sdl-d-")
       const paths = makePaths(root, "darwin")
-      seedHealthyInstall(paths)
+      yield* Effect.promise(() => seedHealthyInstall(paths))
       const checkedDirs: Array<string> = []
       const notes = yield* laptopNotes(machine, {
         platform: "darwin",
@@ -138,9 +185,9 @@ describe("laptopNotes (passive scro doctor checks)", () => {
 
   it.effect("flags permissive dirs, missing/writable units, missing socket unit, and missing bwrap on Linux without leaking secrets", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-linux-bad-")
+      const root = makeTempDir("sdl-b-")
       const paths = makePaths(root, "linux")
-      seedHealthyInstall(paths)
+      yield* Effect.promise(() => seedHealthyInstall(paths))
       chmodSync(paths.proxyDataDir, 0o755)
       chmodSync(paths.tlsDir, 0o755)
       chmodSync(paths.proxyServicePath, 0o666)
@@ -169,14 +216,113 @@ describe("laptopNotes (passive scro doctor checks)", () => {
       assert.notInclude(text, "SENTINEL_SEAM_SECRET_VALUE")
       assert.notInclude(text, "SENTINEL_CONFIG_VALUE")
       assert.notInclude(text, "SENTINEL_TLS_KEY_VALUE")
+      assert.notInclude(text, "SENTINEL_UI_TLS_KEY_VALUE")
+    }),
+  )
+
+  it.effect("flags absent dirs, 0600 dir missing traverse bit, bad seam socket/file mode, 0644 seamSecret, and missing configPath", () =>
+    Effect.gen(function* () {
+      const root = makeTempDir("sdl-s-")
+      const paths = makePaths(root, "linux")
+      yield* Effect.promise(() => seedHealthyInstall(paths))
+
+      // Remove proxyDataDir, runDir, tlsDir; set gateDataDir to 0600 (missing execute bit!).
+      rmSync(paths.proxyDataDir, { recursive: true, force: true })
+      rmSync(paths.tlsDir, { recursive: true, force: true })
+      chmodSync(paths.gateDataDir, 0o600)
+      chmodSync(paths.seamSecretPath, 0o644)
+      rmSync(paths.configPath)
+      // Over-permissive real UDS socket on gateSeamSocketPath and regular file on proxyFetchSocketPath.
+      chmodSync(paths.gateSeamSocketPath, 0o644)
+      rmSync(paths.proxyFetchSocketPath)
+      writeFileSync(paths.proxyFetchSocketPath, "not-a-socket", { mode: 0o644 })
+
+      const notes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+      })
+      const text = JSON.stringify(notes)
+      assert.include(text, `${paths.proxyDataDir}`)
+      assert.include(text, `${paths.tlsDir}`)
+      assert.include(text, "directory is missing")
+      assert.include(text, "mode 0600 (expected 0700)")
+      assert.include(text, "seam secret file has mode 0644 (expected 0600)")
+      assert.include(text, "config file is missing")
+      assert.include(text, "gate seam socket has mode 0644 (expected 0600)")
+      assert.include(text, "proxy fetch socket is not a Unix socket")
+      assert.include(text, "ca_path in laptop-launch.json does not exist")
+      assert.notInclude(text, "SENTINEL_SEAM_SECRET_VALUE")
+    }),
+  )
+
+  it.effect("flags absent runDir separately and skips inner EACCES files/sockets without false positives", () =>
+    Effect.gen(function* () {
+      const root = makeTempDir("sdl-e-")
+      const paths = makePaths(root, "darwin")
+      yield* Effect.promise(() => seedHealthyInstall(paths))
+      rmSync(paths.runDir, { recursive: true, force: true })
+
+      const eaccesPaths = new Set([
+        paths.vaultTlsKeyPath,
+        paths.uiTlsKeyPath,
+        paths.gateSeamSocketPath,
+        paths.proxyFetchSocketPath,
+        join(paths.proxyDataDir, "ca.pem"),
+      ])
+      const notes = yield* laptopNotes(machine, {
+        platform: "darwin",
+        paths,
+        runTmutil: async () => ({ code: 0, stdout: "[Excluded]\n" }),
+        checkSeatbelt: async () => true,
+        lstat: async (p) => {
+          if (eaccesPaths.has(p)) {
+            const err = Object.assign(new Error("EACCES"), { code: "EACCES" })
+            throw err
+          }
+          return lstatSync(p)
+        },
+      })
+      // Only missing runDir should be reported — EACCES on inner files/sockets/ca.pem must not falsely trigger.
+      assert.strictEqual(notes.length, 1)
+      assert.strictEqual(notes[0]?.source, paths.runDir)
+      assert.include(notes[0]?.what ?? "", "directory is missing")
+    }),
+  )
+
+  it.effect("consumes laptop-launch.json mode for UI TLS key requirement and validates ca_path", () =>
+    Effect.gen(function* () {
+      // magicdns mode: missing uiTlsKeyPath is OK!
+      const magicRoot = makeTempDir("sdl-m-")
+      const magicPaths = makePaths(magicRoot, "linux")
+      yield* Effect.promise(() => seedHealthyInstall(magicPaths, "magicdns"))
+      const magicNotes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths: magicPaths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+      })
+      assert.deepStrictEqual(magicNotes, [])
+
+      // two-domain mode: missing uiTlsKeyPath is flagged!
+      const tdRoot = makeTempDir("sdl-t-")
+      const tdPaths = makePaths(tdRoot, "linux")
+      yield* Effect.promise(() => seedHealthyInstall(tdPaths, "two-domain"))
+      rmSync(tdPaths.uiTlsKeyPath)
+      const tdNotes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths: tdPaths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+      })
+      assert.strictEqual(tdNotes.length, 1)
+      assert.include(tdNotes[0]?.what ?? "", "UI TLS private key file is missing")
     }),
   )
 
   it.effect("flags symlinked units and symlinked data dirs and skips tmutil on symlinked dirs", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-symlinks-")
+      const root = makeTempDir("sdl-y-")
       const paths = makePaths(root, "darwin")
-      seedHealthyInstall(paths)
+      yield* Effect.promise(() => seedHealthyInstall(paths))
       const realDir = join(root, "real-proxy-data")
       mkdirSync(realDir, { mode: 0o755 })
       rmSync(paths.proxyDataDir, { recursive: true, force: true })
@@ -198,7 +344,7 @@ describe("laptopNotes (passive scro doctor checks)", () => {
         checkSeatbelt: async () => true,
       })
 
-      assert.strictEqual(notes.length, 2)
+      assert.strictEqual(notes.length, 3) // symlinked dir, missing ca_path (in symlinked dir), symlinked unit
       assert.deepStrictEqual(checkedDirs, [paths.gateDataDir])
       const text = JSON.stringify(notes)
       assert.include(text, "directory path is a symlink")
@@ -209,11 +355,33 @@ describe("laptopNotes (passive scro doctor checks)", () => {
     }),
   )
 
+  it.effect("distinguishes EACCES and EIO on unit files from missing units", () =>
+    Effect.gen(function* () {
+      const root = makeTempDir("sdl-u-")
+      const paths = makePaths(root, "linux")
+      yield* Effect.promise(() => seedHealthyInstall(paths))
+      const notes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+        lstat: async (p) => {
+          if (p === paths.proxyServicePath) throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+          if (p === paths.gateServicePath) throw Object.assign(new Error("EIO"), { code: "EIO" })
+          return lstatSync(p)
+        },
+      })
+      const text = JSON.stringify(notes)
+      assert.include(text, "proxy unit is inaccessible")
+      assert.include(text, "could not inspect laptop deployment gate unit (EIO)")
+      assert.notInclude(text, "unit is missing")
+    }),
+  )
+
   it.effect("flags Time Machine [Included] dirs and missing sandbox-exec on macOS, handling tmutil spawn errors cleanly", () =>
     Effect.gen(function* () {
-      const root = makeTempDir("scro-doc-laptop-darwin-bad-")
+      const root = makeTempDir("sdl-i-")
       const paths = makePaths(root, "darwin")
-      seedHealthyInstall(paths)
+      yield* Effect.promise(() => seedHealthyInstall(paths))
 
       const notes = yield* laptopNotes(machine, {
         platform: "darwin",

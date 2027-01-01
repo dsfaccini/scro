@@ -25,6 +25,7 @@ import { dotenvSource } from "./intake/sources/dotenv"
 import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sources/gh"
 import { cargoSource, npmSource, pypiSource } from "./intake/sources/registries"
 import { isPlaceholder } from "./intake/wire"
+import { readLaptopLaunchConfig } from "./laptop/store"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
 import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
@@ -3831,6 +3832,25 @@ export interface LaptopDoctorDeps {
   readonly runTmutil?: (dir: string) => Promise<{ readonly code: number; readonly stdout: string } | undefined>
   readonly resolveBwrap?: () => Promise<string | undefined>
   readonly checkSeatbelt?: () => Promise<boolean>
+  readonly lstat?: (path: string) => Promise<Stats>
+}
+
+type LstatResult =
+  | { readonly _tag: "Ok"; readonly stat: Stats }
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "Inaccessible" }
+  | { readonly _tag: "Error"; readonly code: string }
+
+const lstatClassified = async (path: string, lstatFn: (p: string) => Promise<Stats> = lstat): Promise<LstatResult> => {
+  try {
+    const st = await lstatFn(path)
+    return { _tag: "Ok", stat: st }
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+    if (code === "ENOENT" || code === "ENOTDIR") return { _tag: "Missing" }
+    if (code === "EACCES" || code === "EPERM") return { _tag: "Inaccessible" }
+    return { _tag: "Error", code: code ?? "unknown" }
+  }
 }
 
 const runTmutilDefault = (dir: string): Promise<{ readonly code: number; readonly stdout: string } | undefined> =>
@@ -3869,23 +3889,84 @@ export const laptopNotes = (
   Effect.promise(async (): Promise<ReadonlyArray<Finding>> => {
     const platform = deps.platform ?? process.platform
     const paths = deps.paths ?? defaultLaptopPaths(platform)
-    const [launchSt, proxyUnitSt, gateUnitSt] = await Promise.all([
-      lstat(paths.launchConfigPath).catch(() => undefined),
-      lstat(paths.proxyServicePath).catch(() => undefined),
-      lstat(paths.gateServicePath).catch(() => undefined),
+    const lstatFn = deps.lstat ?? lstat
+    const [launchRes, proxyUnitRes, gateUnitRes] = await Promise.all([
+      lstatClassified(paths.launchConfigPath, lstatFn),
+      lstatClassified(paths.proxyServicePath, lstatFn),
+      lstatClassified(paths.gateServicePath, lstatFn),
     ])
-    if (launchSt === undefined && proxyUnitSt === undefined && gateUnitSt === undefined) {
+    const launchSt = launchRes._tag === "Ok" ? launchRes.stat : undefined
+    if (
+      launchRes._tag === "Missing" &&
+      proxyUnitRes._tag === "Missing" &&
+      gateUnitRes._tag === "Missing"
+    ) {
       return []
     }
 
     const out: Array<Finding> = []
     const upgradeHint = "sudo scro setup laptop --upgrade --bundle <dir>"
 
-    // 1. Permissions and regular-directory checks on stat-able data, runtime, and TLS directories.
+    // Read non-secret 0644 laptop-launch.json (when present as a regular non-symlink file)
+    // to determine deployment mode and verify ca_path.
+    const launchConfig =
+      launchSt !== undefined && !launchSt.isSymbolicLink() && launchSt.isFile()
+        ? await readLaptopLaunchConfig(paths.launchConfigPath)
+        : undefined
+    if (launchConfig !== undefined) {
+      const caRes = await lstatClassified(launchConfig.ca_path, lstatFn)
+      if (caRes._tag === "Missing") {
+        out.push({
+          source: launchConfig.ca_path,
+          what: "laptop deployment ca_path in laptop-launch.json does not exist",
+          fix: `Start scro-proxy to generate ca.pem in ${paths.proxyDataDir}, or run ${upgradeHint}.`,
+          note: true,
+        })
+      } else if (caRes._tag === "Ok" && (caRes.stat.isSymbolicLink() || !caRes.stat.isFile())) {
+        out.push({
+          source: launchConfig.ca_path,
+          what: caRes.stat.isSymbolicLink()
+            ? "laptop deployment ca_path is a symlink (expected a regular file)"
+            : "laptop deployment ca_path is not a regular file",
+          fix: `Run ${upgradeHint} to point ca_path at a regular CA certificate file.`,
+          note: true,
+        })
+      }
+      // `Inaccessible` is expected when ca_path sits inside 0700 _scro/scro-owned proxyDataDir.
+    }
+
+    // 1. Expected directories must exist, be real non-symlink directories, and have exact mode 0700.
     const dirStats = new Map<string, Stats>()
     for (const dir of [paths.proxyDataDir, paths.gateDataDir, paths.runDir, paths.tlsDir]) {
-      const st = await lstat(dir).catch(() => undefined)
-      if (st === undefined) continue
+      const res = await lstatClassified(dir, lstatFn)
+      if (res._tag === "Missing") {
+        out.push({
+          source: dir,
+          what: "laptop deployment directory is missing",
+          fix: `Run ${upgradeHint} to recreate the missing directory with mode 0700.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Inaccessible") {
+        out.push({
+          source: dir,
+          what: "laptop deployment directory parent is inaccessible to the current user",
+          fix: `Re-run sudo scro doctor to inspect permissions on ${dir}.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: dir,
+          what: `could not inspect laptop deployment directory (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect permissions on ${dir}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
       if (st.isSymbolicLink() || !st.isDirectory()) {
         out.push({
           source: dir,
@@ -3898,21 +3979,132 @@ export const laptopNotes = (
         continue
       }
       dirStats.set(dir, st)
-      if ((st.mode & 0o077) !== 0) {
-        const mode = (st.mode & 0o777).toString(8).padStart(4, "0")
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o700) {
+        const mode = modeBits.toString(8).padStart(4, "0")
         out.push({
           source: dir,
-          what: `laptop deployment directory has overly permissive mode ${mode} (expected 0700)`,
+          what: `laptop deployment directory has mode ${mode} (expected 0700)`,
           fix: `Run ${upgradeHint} (or sudo chmod 0700 ${shellArg(dir)}).`,
           note: true,
         })
       }
     }
 
-    // 2. Service units (and Linux socket units) present, regular non-symlink files, and not group/world-writable.
-    const unitChecks: Array<readonly [string, string, Stats | undefined]> = [
-      ["proxy", paths.proxyServicePath, proxyUnitSt],
-      ["gate", paths.gateServicePath, gateUnitSt],
+    // 2. Private 0600 files (metadata only via lstat; never read secret contents).
+    const privateFileChecks: Array<readonly [string, string, boolean]> = [
+      ["config", paths.configPath, true],
+      ["seam secret", paths.seamSecretPath, true],
+      ["vault TLS private key", paths.vaultTlsKeyPath, true],
+      ["UI TLS private key", paths.uiTlsKeyPath, launchConfig?.mode === "two-domain"],
+    ]
+    for (const [label, filePath, required] of privateFileChecks) {
+      if (launchConfig?.mode === "magicdns" && filePath === paths.uiTlsKeyPath) continue
+      const res = await lstatClassified(filePath, lstatFn)
+      if (res._tag === "Inaccessible") {
+        // Expected for files inside a 0700 _scro/scro-owned directory (e.g. tlsDir) when run unprivileged.
+        continue
+      }
+      if (res._tag === "Missing") {
+        if (required) {
+          out.push({
+            source: filePath,
+            what: `laptop deployment ${label} file is missing`,
+            fix: `Run ${upgradeHint} to restore ${label}.`,
+            note: true,
+          })
+        }
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: filePath,
+          what: `could not inspect laptop deployment ${label} file (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${filePath}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
+      if (st.isSymbolicLink() || !st.isFile()) {
+        out.push({
+          source: filePath,
+          what: st.isSymbolicLink()
+            ? `laptop deployment ${label} file is a symlink (expected a regular file)`
+            : `laptop deployment ${label} file is not a regular file`,
+          fix: `Run ${upgradeHint} to replace it with a regular mode 0600 file.`,
+          note: true,
+        })
+        continue
+      }
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o600) {
+        const mode = modeBits.toString(8).padStart(4, "0")
+        out.push({
+          source: filePath,
+          what: `laptop deployment ${label} file has mode ${mode} (expected 0600)`,
+          fix: `Run sudo chmod 0600 ${shellArg(filePath)} or ${upgradeHint}.`,
+          note: true,
+        })
+      }
+    }
+
+    // 3. Seam Unix domain sockets (metadata only via lstat; skip cleanly on EACCES/EPERM inside 0700 runDir).
+    const socketChecks: ReadonlyArray<readonly [string, string]> = [
+      ["gate seam socket", paths.gateSeamSocketPath],
+      ["proxy fetch socket", paths.proxyFetchSocketPath],
+    ]
+    for (const [label, socketPath] of socketChecks) {
+      const res = await lstatClassified(socketPath, lstatFn)
+      if (res._tag === "Inaccessible") {
+        continue
+      }
+      if (res._tag === "Missing") {
+        out.push({
+          source: socketPath,
+          what: `laptop deployment ${label} is missing`,
+          fix: `Start the laptop deployment services or run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: socketPath,
+          what: `could not inspect laptop deployment ${label} (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${socketPath}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
+      if (st.isSymbolicLink() || !st.isSocket()) {
+        out.push({
+          source: socketPath,
+          what: st.isSymbolicLink()
+            ? `laptop deployment ${label} is a symlink (expected a Unix socket)`
+            : `laptop deployment ${label} is not a Unix socket`,
+          fix: `Remove the unexpected entry and run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o600) {
+        const mode = modeBits.toString(8).padStart(4, "0")
+        out.push({
+          source: socketPath,
+          what: `laptop deployment ${label} has mode ${mode} (expected 0600)`,
+          fix: `Run ${upgradeHint} to recreate ${label} with mode 0600.`,
+          note: true,
+        })
+      }
+    }
+
+    // 4. Service units (and Linux socket units) present, regular non-symlink files, and not group/world-writable.
+    const unitChecks: Array<readonly [string, string, LstatResult]> = [
+      ["proxy", paths.proxyServicePath, proxyUnitRes],
+      ["gate", paths.gateServicePath, gateUnitRes],
     ]
     if (platform === "linux") {
       const socketCandidates: ReadonlyArray<readonly [string, string | undefined]> = [
@@ -3924,29 +4116,43 @@ export const laptopNotes = (
       ]
       for (const [label, unitPath] of socketCandidates) {
         if (unitPath === undefined) continue
-        const st = await lstat(unitPath).catch(() => undefined)
-        unitChecks.push([label, unitPath, st])
+        const res = await lstatClassified(unitPath, lstatFn)
+        unitChecks.push([label, unitPath, res])
       }
     }
-    for (const [label, unitPath, st] of unitChecks) {
-      if (st === undefined) {
+    for (const [label, unitPath, res] of unitChecks) {
+      if (res._tag === "Missing") {
         out.push({
           source: unitPath,
           what: `laptop deployment ${label} unit is missing`,
           fix: `Run ${upgradeHint} to reinstall the missing unit.`,
           note: true,
         })
-      } else if (st.isSymbolicLink() || !st.isFile()) {
+      } else if (res._tag === "Inaccessible") {
         out.push({
           source: unitPath,
-          what: st.isSymbolicLink()
+          what: `laptop deployment ${label} unit is inaccessible to the current user`,
+          fix: `Re-run sudo scro doctor to inspect ${unitPath}.`,
+          note: true,
+        })
+      } else if (res._tag === "Error") {
+        out.push({
+          source: unitPath,
+          what: `could not inspect laptop deployment ${label} unit (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${unitPath}.`,
+          note: true,
+        })
+      } else if (res.stat.isSymbolicLink() || !res.stat.isFile()) {
+        out.push({
+          source: unitPath,
+          what: res.stat.isSymbolicLink()
             ? `laptop deployment ${label} unit is a symlink (expected a regular file)`
             : `laptop deployment ${label} unit is not a regular file`,
           fix: `Run ${upgradeHint} to replace it with a regular root-owned unit file.`,
           note: true,
         })
-      } else if ((st.mode & 0o022) !== 0) {
-        const mode = (st.mode & 0o777).toString(8).padStart(4, "0")
+      } else if ((res.stat.mode & 0o022) !== 0) {
+        const mode = (res.stat.mode & 0o777).toString(8).padStart(4, "0")
         out.push({
           source: unitPath,
           what: `laptop deployment ${label} unit is writable by group or other users (mode ${mode})`,
@@ -3956,7 +4162,7 @@ export const laptopNotes = (
       }
     }
 
-    // 3. macOS Time Machine exclusion check on stat-able data directories.
+    // 5. macOS Time Machine exclusion check on stat-able data directories.
     if (platform === "darwin") {
       const runTmutil = deps.runTmutil ?? runTmutilDefault
       for (const dir of [paths.proxyDataDir, paths.gateDataDir]) {
@@ -3977,7 +4183,7 @@ export const laptopNotes = (
       }
     }
 
-    // 4. Confinement readiness check.
+    // 6. Confinement readiness check.
     if (platform === "linux") {
       const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
       const bwrap = await resolveBwrap().catch(() => undefined)

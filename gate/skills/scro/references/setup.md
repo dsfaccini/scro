@@ -85,10 +85,15 @@ https://scro.dev/docs/llms.txt lists every page.
 - On the person's own machine (never an agent factory), an admin can install
   `scro-proxy` and `scro-gate` under the dedicated OS user (`scro` on Linux,
   `_scro` on macOS) with `sudo scro setup laptop` (never run it inside a
-  confined session). Use two owned HTTPS names (recommended), or `--magicdns`
+  confined session). Verify the release tarball with `SHA256SUMS` and extract
+  it to a root-owned path (such as `/usr/local/lib/scro-releases/v0.14.0`,
+  mode `0755`); user-owned paths are refused. Use two owned HTTPS names
+  (recommended), or `--magicdns`
   for a Tailscale vault name plus loopback-only cookie-free
   `http://scro-gate.localhost:8444`. Upgrade with
-  `sudo scro setup laptop --upgrade --bundle ./dist`; remove with
+  `sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0`
+  (in `--magicdns` mode, `--upgrade` and `--renew-cert` renew the Tailscale
+  vault certificate atomically); remove with
   `sudo scro setup laptop --remove` (add `--purge-data` only to delete vault
   and gate data).
 - Run agent harnesses under whole-agent confinement with
