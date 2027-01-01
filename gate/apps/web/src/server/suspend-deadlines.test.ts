@@ -521,7 +521,7 @@ describe("flow.ts suspend/wake deadlines", () => {
 
         // Second retry must NOT get allow; it opens a new pending approval.
         const retry2Fiber = yield* Effect.forkChild(brokerCall(merge))
-        yield* settle
+        yield* holding(1)
         yield* suspend.adjustTimers(githubModule.holdMillis)
         const retry2 = yield* Fiber.join(retry2Fiber)
         assert.strictEqual(retry2.decision, "deny")
