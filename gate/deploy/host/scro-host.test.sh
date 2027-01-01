@@ -976,7 +976,7 @@ cold_restore_standin() (
 # Can run standalone without root/Docker via `bash gate/deploy/host/scro-host.test.sh --self-upgrade-only`,
 # and also runs in full under `sudo gate/deploy/host/scro-host.test.sh` (which includes EUID=0 receipt
 # write/reuse and stage -> --apply happy-path coverage).
-# shellcheck disable=SC2034,SC2317,SC2329
+# shellcheck disable=SC2030,SC2034,SC2317,SC2329
 self_upgrade_controls() (
   local kit=$1 fixture=$2 out='' rc=0
   mkdir -p "$fixture/scro/gate/deploy/host" "$fixture/run" "$fixture/fixtures"
@@ -1509,13 +1509,16 @@ EOF
 
   # 10. Full EUID=0 stage + receipt reuse + --apply happy path (runs in CI via sudo).
   if [[ $EUID -eq 0 ]]; then
-    local tar_downloads=0
+    local tar_dl_file=$fixture/tar-downloads
     self_upgrade_fetch() {
       local url=$1 out=$2
       case $url in
         "$SELF_UPGRADE_LATEST_URL") cp "$mock_latest_file" "$out" ;;
         *.sha256) cp "$mock_sha_file" "$out" ;;
-        *.tar.gz) tar_downloads=$((tar_downloads + 1)); cp "$mock_tar_file" "$out" ;;
+        *.tar.gz)
+          echo $(( $(cat "$tar_dl_file" 2>/dev/null || echo 0) + 1 )) >"$tar_dl_file"
+          cp "$mock_tar_file" "$out"
+          ;;
         *) return 2 ;;
       esac
     }
@@ -1530,13 +1533,13 @@ EOF
     lock_host_transition() { :; }
 
     # Stage v0.15.0.
-    tar_downloads=0
+    echo 0 >"$tar_dl_file"
     out=$(cmd_self_upgrade 2>&1) || fail "stage v0.15.0 failed: $out"
-    [[ $tar_downloads -eq 1 && -d $SCRO.new && $(stat -c '%u:%a' "$SCRO.new") == 0:700 &&
+    [[ $(cat "$tar_dl_file") -eq 1 && -d $SCRO.new && $(stat -c '%u:%a' "$SCRO.new") == 0:700 &&
        -f $SELF_UPGRADE_RECEIPT && $(stat -c '%u:%a' "$SELF_UPGRADE_RECEIPT") == 0:600 &&
        $out == *"sudo scro-host self-upgrade --apply"* &&
        $out == *"the host kit changes"* && $out == *"rollback will be refused after --apply"* ]] ||
-      fail "unexpected stage output or permissions: $out"
+      fail "unexpected stage output or permissions (tar_downloads=$(cat "$tar_dl_file")): $out"
 
     # Tampered mode on receipt forces refusal / re-download.
     chmod 644 "$SELF_UPGRADE_RECEIPT"
@@ -1552,15 +1555,15 @@ EOF
 
     # --apply reuses verified staged dir (tar_downloads stays 0), preserves .env/compose.local.yml/versions.json,
     # leaves $SCRO.old without .env, and clears receipt before exec.
-    tar_downloads=0
+    echo 0 >"$tar_dl_file"
     out=$(cmd_self_upgrade --version v0.15.0 --apply 2>&1) || fail "--apply failed: $out"
-    [[ $tar_downloads -eq 0 && $out == *"reusing verified staged bundle v0.15.0"* &&
+    [[ $(cat "$tar_dl_file") -eq 0 && $out == *"reusing verified staged bundle v0.15.0"* &&
        ! -e $SELF_UPGRADE_RECEIPT && -f $SCRO.old/gate/deploy/compose.yml &&
        ! -e $SCRO.old/gate/deploy/.env &&
        $(cat "$SCRO/gate/deploy/.env") == $'SCRO_HOST_NETWORK=public\nSCRO_GATE_SEAM_SECRET=keep-me' &&
        -f $SCRO/gate/deploy/compose.local.yml && -f $SCRO/gate/deploy/versions.json &&
        $(tree_version "$SCRO") == v0.15.0 ]] ||
-      fail "unexpected --apply result: $out (tar_downloads=$tar_downloads)"
+      fail "unexpected --apply result: $out (tar_downloads=$(cat "$tar_dl_file"))"
     echo "ok: self-upgrade stages with receipt, reuses verified /opt/scro.new on --apply, preserves state, and clears receipt"
   else
     echo "skip: EUID=0 self-upgrade receipt write/reuse and --apply happy-path run under sudo in CI"
