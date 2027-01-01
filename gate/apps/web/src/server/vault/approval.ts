@@ -481,6 +481,7 @@ const finish = <T extends GateTypes>(
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
         },
       }),
@@ -495,17 +496,15 @@ const finish = <T extends GateTypes>(
       signature: signatureText,
       decidedAt,
       policyVersion: effectivePolicy.version,
+      beforeCommitInTx: recordApprovalSignature({
+        targetKind: "approval",
+        targetId: record.id,
+        signer,
+        challenge,
+        signatureJson: signatureText,
+        signedAt: decidedAt,
+      }).pipe(Effect.orDie),
     }).pipe(
-      Effect.tap(() =>
-        recordApprovalSignature({
-          targetKind: "approval",
-          targetId: record.id,
-          signer,
-          challenge,
-          signatureJson: signatureText,
-          signedAt: decidedAt,
-        }),
-      ),
       Effect.as({ ok: true as const }),
       Effect.catchTags({
         IntentMoved: () => Effect.fail(intentChanged),

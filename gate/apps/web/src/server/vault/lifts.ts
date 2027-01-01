@@ -114,6 +114,7 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
         },
       }),
@@ -138,7 +139,7 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
           challenge,
           signatureJson: signatureText,
           signedAt: yield* Clock.currentTimeMillis,
-        })
+        }).pipe(Effect.orDie)
         return true
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       if (!lifted) return yield* notFrozen

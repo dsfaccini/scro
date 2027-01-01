@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
@@ -223,6 +225,21 @@ func ValidateWorkspaceID(id string) error {
 	return nil
 }
 
+func hasDisallowedActorRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) ||
+			unicode.Is(unicode.Cs, r) {
+			return true
+		}
+	}
+	return false
+}
+
 // Validate checks optional Actor fields against strict length and character bounds.
 func (a *Actor) Validate() error {
 	if a == nil {
@@ -249,10 +266,8 @@ func (a *Actor) Validate() error {
 		if len(val) > 256 {
 			return fmt.Errorf("%s exceeds 256 bytes", name)
 		}
-		for i := 0; i < len(val); i++ {
-			if val[i] < 0x20 || val[i] == 0x7f {
-				return fmt.Errorf("%s contains control character", name)
-			}
+		if hasDisallowedActorRune(val) {
+			return fmt.Errorf("%s contains invalid UTF-8 or disallowed control/invisible character", name)
 		}
 	}
 	if len(a.Groups) > 64 {
@@ -262,10 +277,8 @@ func (a *Actor) Validate() error {
 		if g == "" || len(g) > 128 {
 			return errors.New("actor.groups entry must be 1 to 128 bytes")
 		}
-		for i := 0; i < len(g); i++ {
-			if g[i] < 0x20 || g[i] == 0x7f {
-				return errors.New("actor.groups entry contains control character")
-			}
+		if hasDisallowedActorRune(g) {
+			return errors.New("actor.groups entry contains invalid UTF-8 or disallowed control/invisible character")
 		}
 	}
 	return nil

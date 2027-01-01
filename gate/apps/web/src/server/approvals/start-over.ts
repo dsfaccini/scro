@@ -2707,6 +2707,8 @@ const isPristineFirstSetupDbInTx = (
           (SELECT count(*) FROM account_checks) +
           (SELECT count(*) FROM workflow_scans) +
           (SELECT count(*) FROM person_settings) +
+          (SELECT count(*) FROM approval_signatures) +
+          (SELECT count(*) FROM principal_signout_epochs) +
           (SELECT count(*) FROM waiting_seen)
         ) AS n
       `.pipe(Effect.orDie),

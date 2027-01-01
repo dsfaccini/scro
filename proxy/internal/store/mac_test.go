@@ -243,19 +243,71 @@ func TestPasskeyPrincipalMACBackwardCompatAndTamperDetection(t *testing.T) {
 		t.Fatalf("legacy state CheckRecords failed: %v", err)
 	}
 
-	// Explicit default principal_id="owner" and roles=["owner"] produce the exact same MAC message.
-	explicitDefault := legacy.clone()
-	explicitDefault.PrincipalID = DefaultPrincipalID
-	explicitDefault.Roles = []string{DefaultRole}
-	defaultMsg, err := explicitDefault.MACMessage()
+	// Explicit default principal_id="owner" or roles=["owner"] changes the MAC
+	// message and MUST NOT verify against a legacy passkey MAC.
+	explicitPrincipal := legacy.clone()
+	explicitPrincipal.PrincipalID = DefaultPrincipalID
+	explicitPrincipalMsg, err := explicitPrincipal.MACMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(legacyMsg, defaultMsg) {
-		t.Fatalf("explicit default MAC message differs from legacy:\nlegacy:  %s\ndefault: %s", legacyMsg, defaultMsg)
+	if !bytes.Contains(explicitPrincipalMsg, []byte(`"principal_id":"owner"`)) {
+		t.Fatalf("explicit principal_id=owner missing from MAC message: %s", explicitPrincipalMsg)
 	}
-	if err := v.CheckRecordMAC(defaultMsg, legacy.MAC); err != nil {
-		t.Fatalf("legacy MAC must verify explicit default principal_id/roles: %v", err)
+	if v.CheckRecordMAC(explicitPrincipalMsg, legacy.MAC) == nil {
+		t.Fatal("legacy MAC unexpectedly verified explicit principal_id=owner")
+	}
+	explicitRole := legacy.clone()
+	explicitRole.Roles = []string{DefaultRole}
+	explicitRoleMsg, err := explicitRole.MACMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(explicitRoleMsg, []byte(`"roles":["owner"]`)) {
+		t.Fatalf("explicit roles=[owner] missing from MAC message: %s", explicitRoleMsg)
+	}
+	if v.CheckRecordMAC(explicitRoleMsg, legacy.MAC) == nil {
+		t.Fatal("legacy MAC unexpectedly verified explicit roles=[owner]")
+	}
+
+	// Legacy approves-only passkey defaults EffectiveRoles() to ["approver"] (never ["owner"]),
+	// and injecting roles=["owner"] fails both CheckRecords and Validate.
+	approvesOnly := Passkey{
+		CredentialID: []byte{11, 12, 13},
+		Name:         "Approver Key",
+		PublicKey:    []byte{14, 15, 16},
+		Alg:          -8,
+		CreatedAt:    now,
+	}
+	if got := approvesOnly.EffectiveRoles(); len(got) != 1 || got[0] != "approver" {
+		t.Fatalf("approves-only EffectiveRoles() = %v, want [approver]", got)
+	}
+	aoMsg, err := approvesOnly.MACMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvesOnly.MAC, err = v.RecordMAC(aoMsg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aoState := State{Version: stateVersion, VaultCheck: check, Passkeys: []Passkey{legacy, approvesOnly}}
+	if err := aoState.Seal(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := aoState.CheckRecords(v); err != nil {
+		t.Fatalf("approves-only state CheckRecords failed: %v", err)
+	}
+	injected := aoState.Clone()
+	injected.Passkeys[1].Roles = []string{DefaultRole}
+	if err := injected.CheckRecords(v); !errors.Is(err, vault.ErrRecordMAC) {
+		t.Fatalf("injecting roles=[owner] on approves-only passkey CheckRecords = %v, want ErrRecordMAC", err)
+	}
+	for _, privRole := range []string{"owner", "security_owner", "org_admin"} {
+		bad := aoState.Clone()
+		bad.Passkeys[1].Roles = []string{privRole}
+		if err := bad.Validate(); !errors.Is(err, ErrInvalidState) {
+			t.Errorf("approves-only role %q: Validate = %v, want ErrInvalidState", privRole, err)
+		}
 	}
 
 	// Escalating a legacy passkey to a non-default principal_id or role fails MAC check.

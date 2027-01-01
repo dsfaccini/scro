@@ -774,6 +774,9 @@ func TestWorkspaceIDAndActorWireOmissionAndValidation(t *testing.T) {
 		"workspace too long":   func(r *Request) { r.WorkspaceID = strings.Repeat("w", 65) },
 		"actor bad principal":  func(r *Request) { r.Actor = &Actor{PrincipalID: "alice smith"} },
 		"actor control issuer": func(r *Request) { r.Actor = &Actor{Issuer: "https://idp\n.example"} },
+		"actor bidi subject":   func(r *Request) { r.Actor = &Actor{Subject: "alice\u202ebob"} },
+		"actor c1 subject":     func(r *Request) { r.Actor = &Actor{Subject: "alice\u0085bob"} },
+		"actor invalid utf8":   func(r *Request) { r.Actor = &Actor{Subject: "alice\xff"} },
 		"actor empty group":    func(r *Request) { r.Actor = &Actor{Groups: []string{""}} },
 		"actor too many groups": func(r *Request) {
 			groups := make([]string, 65)

@@ -5,7 +5,7 @@ import {
   effectivePrincipalId,
   hasAuthority,
 } from "@scro/core"
-import { Effect, Result } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { AuthenticationResponseJSON } from "../../lib/webauthn-json"
 import { type Signer, verifyAssertion } from "../assertion"
@@ -20,6 +20,13 @@ export type ApprovalProofTargetKind =
   | "bundle_template"
   | "bundle_activate"
   | "bundle_remove"
+  | "notice_recovery"
+
+/** Raised when a second distinct proof conflicts with an existing `(target_kind, target_id, principal_id)` row. */
+export class ApprovalSignatureConflictError extends Schema.TaggedError<ApprovalSignatureConflictError>()(
+  "ApprovalSignatureConflictError",
+  { message: Schema.String },
+) {}
 
 /**
  * Verifies a finish call's assertion over `challenge` against the proxy
@@ -46,11 +53,8 @@ export const verifiedSigner = (assertion: AuthenticationResponseJSON, challenge:
 /**
  * Central fail-closed authority check for vault signing ceremonies.
  *
- * Delegates to `@scro/core` `hasAuthority`: explicit non-empty `roles`
- * govern least-privilege access, while solo/legacy passkeys without `roles`
- * fall back to `kind === "unlocks"` (all capabilities) and
- * `kind === "approves only"` (`approval.decide`, `bundle.activate`,
- * `grant.revoke`, `agent.block`).
+ * Delegates to `@scro/core` `hasAuthority`: `signer.kind` is always a hard
+ * ceiling, and explicit non-empty `roles` further narrow authority within it.
  */
 export const requireAuthority = (
   signer: Signer,
@@ -61,9 +65,12 @@ export const requireAuthority = (
   Effect.gen(function* () {
     if (!hasAuthority({ principalId: signer.principalId, kind: signer.kind, roles: signer.roles }, capability, scope)) {
       const hasExplicitRoles = signer.roles !== undefined && signer.roles.length > 0
-      const detail = hasExplicitRoles
-        ? `${what} requires authority for ${capability}.`
-        : `${what} requires a passkey that unlocks the vault.`
+      const detail =
+        signer.kind !== "unlocks"
+          ? `${what} requires a passkey that unlocks the vault.`
+          : hasExplicitRoles
+            ? `${what} requires authority for ${capability}.`
+            : `${what} requires a passkey that unlocks the vault.`
       return yield* vaultError("unlocks_required", detail)
     }
     return signer
@@ -83,7 +90,12 @@ export const verifiedUnlocker = (assertion: AuthenticationResponseJSON, challeng
 
 /**
  * Persists a verified WebAuthn assertion into `approval_signatures`
- * (`ApprovalProofSet` seam) alongside legacy single-signer columns.
+ * (`ApprovalProofSet` seam) without overwriting distinct existing proofs.
+ *
+ * - First proof for `(target_kind, target_id, principal_id)` inserts cleanly.
+ * - Re-running with the identical `challenge_digest` is idempotent.
+ * - A conflicting `challenge_digest` for the same principal fails with
+ *   `ApprovalSignatureConflictError`.
  */
 export const recordApprovalSignature = (input: {
   readonly targetKind: ApprovalProofTargetKind
@@ -98,19 +110,33 @@ export const recordApprovalSignature = (input: {
     const id = `sig_${yield* randomBase64Url(16)}`
     const principalId = effectivePrincipalId(input.signer.principalId)
     const digest = Buffer.from(input.challenge).toString("hex")
-    yield* sql`
+    const inserted = yield* sql`
       INSERT INTO approval_signatures (
         id, target_kind, target_id, principal_id, passkey_id, challenge_digest, signature_json, signed_at
       ) VALUES (
         ${id}, ${input.targetKind}, ${input.targetId}, ${principalId}, ${input.signer.credentialId},
         ${digest}, ${input.signatureJson}, ${input.signedAt}
       )
-      ON CONFLICT (target_kind, target_id, principal_id) DO UPDATE SET
-        passkey_id = excluded.passkey_id,
-        challenge_digest = excluded.challenge_digest,
-        signature_json = excluded.signature_json,
-        signed_at = excluded.signed_at
-    `.pipe(Effect.asVoid, Effect.orDie)
+      ON CONFLICT (target_kind, target_id, principal_id) DO NOTHING
+      RETURNING id
+    `.pipe(Effect.orDie)
+    if (inserted.length === 1) return
+    const existing = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ challenge_digest: Schema.String })),
+    )(
+      yield* sql`
+        SELECT challenge_digest FROM approval_signatures
+        WHERE target_kind = ${input.targetKind}
+          AND target_id = ${input.targetId}
+          AND principal_id = ${principalId}
+      `.pipe(Effect.orDie),
+    ).pipe(Effect.orDie)
+    const row = existing[0]
+    if (row === undefined || row.challenge_digest !== digest) {
+      return yield* new ApprovalSignatureConflictError({
+        message: `Conflicting signature already recorded for ${input.targetKind}:${input.targetId} by ${principalId}.`,
+      })
+    }
   })
 
 /** The change digest a lift, a policy version or a sign-in signs: SHA-256 of the canonical change. */

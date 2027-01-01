@@ -50,20 +50,17 @@ export type Capability = typeof Capability.Type
 
 export type PasskeyKind = "unlocks" | "approves only"
 
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code < 0x20 || code === 0x7f) return true
-  }
-  return false
+const hasDisallowedActorChar = (value: string): boolean => {
+  // Rejects C0/DEL/C1 controls, format/BiDi invisibles, line/paragraph separators, and surrogates.
+  return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(value)
 }
 
 const BoundedText = (maxLen: number, label: string) =>
-  Schema.String.check(
+  Schema.NonEmptyString.check(
     Schema.makeFilter((value: string) =>
-      value.length <= maxLen && !hasControlChar(value)
+      value.length <= maxLen && !hasDisallowedActorChar(value)
         ? undefined
-        : `expected ${label} of at most ${maxLen} characters without control characters`,
+        : `expected ${label} of 1 to ${maxLen} characters without control or invisible characters`,
     ),
   )
 
@@ -76,9 +73,9 @@ export const Actor = Schema.Struct({
     Schema.Array(
       Schema.NonEmptyString.check(
         Schema.makeFilter((value: string) =>
-          value.length <= 128 && !hasControlChar(value)
+          value.length <= 128 && !hasDisallowedActorChar(value)
             ? undefined
-            : "expected actor.groups entry of 1 to 128 characters without control characters",
+            : "expected actor.groups entry of 1 to 128 characters without control or invisible characters",
         ),
       ),
     ).check(Schema.isMaxLength(64)),
@@ -102,8 +99,13 @@ export interface AuthorityPrincipal {
 export const effectivePrincipalId = (principalId?: string | null): string =>
   principalId !== undefined && principalId !== null && principalId !== "" ? principalId : defaultPrincipalId
 
-export const effectiveRoles = (roles?: ReadonlyArray<PrincipalRole> | null): ReadonlyArray<PrincipalRole> =>
-  roles !== undefined && roles !== null && roles.length > 0 ? roles : [defaultPrincipalRole]
+export const effectiveRoles = (
+  roles?: ReadonlyArray<PrincipalRole> | null,
+  kind?: PasskeyKind,
+): ReadonlyArray<PrincipalRole> => {
+  if (roles !== undefined && roles !== null && roles.length > 0) return roles
+  return kind === "unlocks" ? [defaultPrincipalRole] : ["approver"]
+}
 
 export const effectiveWorkspaceId = (workspaceId?: string | null): string =>
   workspaceId !== undefined && workspaceId !== null && workspaceId !== "" ? workspaceId : defaultWorkspaceId
@@ -136,23 +138,27 @@ const roleCapabilities: Readonly<Record<PrincipalRole, ReadonlySet<Capability>>>
 /**
  * Central fail-closed authority predicate.
  *
- * - Explicit non-empty `roles` govern least-privilege access (with `"owner"`
- *   granting every capability).
- * - When `roles` is omitted or empty (solo/legacy passkeys), `kind === "unlocks"`
- *   satisfies every capability and `kind === "approves only"` satisfies
- *   `approval.decide`, `bundle.activate`, `grant.revoke`, and `agent.block`.
- * - Any missing/unknown role or kind fails closed (`false`).
+ * - `principal.kind` acts as a hard cryptographic ceiling even when explicit
+ *   `roles` are present: `"unlocks"` is required for `policy.sign`,
+ *   `bundle.template`, `audit.export`, and `vault.admin`; `"approves only"` is
+ *   strictly capped to `approval.decide`, `bundle.activate`, `grant.revoke`,
+ *   and `agent.block`; missing/unknown `kind` fails closed (`false`).
+ * - When explicit non-empty `roles` are present, they further narrow access
+ *   within the `kind` ceiling (least privilege).
  */
 export const hasAuthority = (
   principal: AuthorityPrincipal,
   capability: Capability,
   _scope?: AuthorityScope,
 ): boolean => {
+  if (principal.kind === "approves only") {
+    if (!legacyApprovesOnlyCapabilities.has(capability)) return false
+  } else if (principal.kind !== "unlocks") {
+    return false
+  }
   const roles = principal.roles
   if (roles !== undefined && roles !== null && roles.length > 0) {
     return roles.some((role) => roleCapabilities[role]?.has(capability) === true)
   }
-  if (principal.kind === "unlocks") return true
-  if (principal.kind === "approves only") return legacyApprovesOnlyCapabilities.has(capability)
-  return false
+  return true
 }

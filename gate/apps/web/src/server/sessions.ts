@@ -29,6 +29,8 @@ export interface Session {
   readonly passkeyId: string
   /** Durable human principal owning this session (defaults to `"owner"`). */
   readonly principalId?: string
+  /** Principal-scoped sign-out epoch captured when the session started. */
+  readonly principalSignoutEpoch?: number
   readonly expiresAt: number
   /** Known installation id (`B32`), present in enforced R21 sessions. */
   readonly deviceId?: string | null
@@ -58,6 +60,7 @@ const SessionRow = Schema.Struct({
   token_hash: Schema.String,
   passkey_id: Schema.String,
   principal_id: Schema.String,
+  principal_signout_epoch: Schema.Number,
   expires_at: Schema.Number,
   device_id: Schema.NullOr(Schema.String),
   ui_device_id: Schema.NullOr(Schema.String),
@@ -81,6 +84,7 @@ const rowToSession = (row: typeof SessionRow.Type): Session => ({
   tokenHash: row.token_hash,
   passkeyId: row.passkey_id,
   principalId: row.principal_id,
+  principalSignoutEpoch: row.principal_signout_epoch,
   expiresAt: row.expires_at,
   deviceId: row.device_id,
   uiDeviceId: row.ui_device_id,
@@ -147,15 +151,25 @@ export class Sessions extends Context.Service<
               FROM gate_meta WHERE id = 1`,
       })
 
+      const currentPrincipalEpoch = (principalId: string) =>
+        sql`SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${principalId} LIMIT 1`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.Number })))),
+          Effect.map((rows) => rows[0]?.epoch ?? 0),
+          Effect.orDie,
+        )
+
       const start = (passkeyId: string, principalId?: string) =>
         Effect.gen(function* () {
           const token = yield* randomBase64Url(32)
           const now = yield* Clock.currentTimeMillis
+          const pid = effectivePrincipalId(principalId)
+          const pEpoch = yield* currentPrincipalEpoch(pid)
           yield* sql`DELETE FROM sessions WHERE expires_at <= ${now}`
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: sha256Base64Url(token),
             passkey_id: passkeyId,
-            principal_id: effectivePrincipalId(principalId),
+            principal_id: pid,
+            principal_signout_epoch: pEpoch,
             created_at: now,
             expires_at: now + sessionIdleMillis,
             enforcement_generation: 0,
@@ -167,10 +181,13 @@ export class Sessions extends Context.Service<
       const stageEnforced = (input: StagedSessionInput) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
+          const pid = effectivePrincipalId(input.principalId)
+          const pEpoch = yield* currentPrincipalEpoch(pid)
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: input.tokenHash,
             passkey_id: input.passkeyId,
-            principal_id: effectivePrincipalId(input.principalId),
+            principal_id: pid,
+            principal_signout_epoch: pEpoch,
             created_at: now,
             expires_at: now + sessionIdleMillis,
             device_id: input.deviceId,
@@ -336,8 +353,14 @@ export class Sessions extends Context.Service<
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const rows = yield* sql`
-            SELECT 1 FROM sessions
-            WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
+            SELECT 1 FROM sessions s
+            WHERE s.token_hash = ${tokenHash}
+              AND s.published = 1
+              AND s.expires_at > ${now}
+              AND s.principal_signout_epoch = COALESCE(
+                (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = s.principal_id),
+                0
+              )
             LIMIT 1
           `
           return rows.length === 1
@@ -350,8 +373,14 @@ export class Sessions extends Context.Service<
         execute: ({ tokenHash, now }) =>
           sql`UPDATE sessions
               SET expires_at = min(${now + sessionIdleMillis}, created_at + ${sessionMaxMillis})
-              WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
-              RETURNING token_hash, passkey_id, principal_id, expires_at, device_id, ui_device_id, binding_id,
+              WHERE token_hash = ${tokenHash}
+                AND published = 1
+                AND expires_at > ${now}
+                AND principal_signout_epoch = COALESCE(
+                  (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                  0
+                )
+              RETURNING token_hash, passkey_id, principal_id, principal_signout_epoch, expires_at, device_id, ui_device_id, binding_id,
                         enforcement_generation, device_revocation_version, global_signout_epoch`,
       })
 
@@ -367,7 +396,7 @@ export class Sessions extends Context.Service<
         }),
         Result: SessionRow,
         execute: (p) =>
-          sql`SELECT token_hash, passkey_id, principal_id, expires_at, device_id, ui_device_id, binding_id,
+          sql`SELECT token_hash, passkey_id, principal_id, principal_signout_epoch, expires_at, device_id, ui_device_id, binding_id,
                      enforcement_generation, device_revocation_version, global_signout_epoch
               FROM sessions
               WHERE token_hash = ${p.tokenHash}
@@ -377,7 +406,11 @@ export class Sessions extends Context.Service<
                 AND binding_id = ${p.bindingId}
                 AND enforcement_generation = ${p.enforcementGeneration}
                 AND device_revocation_version = ${p.deviceRevocationVersion}
-                AND global_signout_epoch = ${p.globalSignoutEpoch}`,
+                AND global_signout_epoch = ${p.globalSignoutEpoch}
+                AND principal_signout_epoch = COALESCE(
+                  (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                  0
+                )`,
       })
 
       // Each signed-in request is a visit: the push subscriptions this session
@@ -418,7 +451,13 @@ export class Sessions extends Context.Service<
           const updated = yield* sql`
             UPDATE sessions
             SET expires_at = min(${now + sessionIdleMillis}, created_at + ${sessionMaxMillis})
-            WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
+            WHERE token_hash = ${tokenHash}
+              AND published = 1
+              AND expires_at > ${now}
+              AND principal_signout_epoch = COALESCE(
+                (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                0
+              )
             RETURNING token_hash
           `
           if (updated.length === 1) {
@@ -473,6 +512,7 @@ export class Sessions extends Context.Service<
               AND status = 'staged'
           `
           yield* sql`DELETE FROM sessions WHERE principal_id = ${pid}`
+          yield* sql`DELETE FROM signins WHERE principal_id = ${pid}`
         }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
       const endAllVaultWide = Effect.gen(function* () {
@@ -1019,7 +1059,7 @@ const assertLocalPublicationLive = (
       return yield* new ApiError({ status: 401, message: "signout_epoch_stale: response withheld after global sign-out." })
     }
     if (!(yield* sessions.isPublishedActive(session.tokenHash))) {
-      return yield* new ApiError({ status: 401, message: "session_ended: response withheld after local logout." })
+      return yield* new ApiError({ status: 401, message: "session_ended: response withheld after logout or principal sign-out." })
     }
     return { meta: { ...meta, vaultId: meta.vaultId }, deviceId, bindingId }
   })

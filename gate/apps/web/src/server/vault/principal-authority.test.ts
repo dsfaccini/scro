@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Capability, hasAuthority, type PrincipalRole } from "@scro/core"
+import { Capability, effectiveRoles, hasAuthority, type PrincipalRole } from "@scro/core"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Signer } from "../assertion"
@@ -27,7 +27,7 @@ const allCapabilities: ReadonlyArray<typeof Capability.Type> = [
 ]
 
 describe("requireAuthority and hasAuthority", () => {
-  it("preserves exact solo/legacy semantics when roles are omitted", () => {
+  it("preserves exact solo/legacy semantics when roles are omitted and enforces kind as a hard ceiling", () => {
     for (const cap of allCapabilities) {
       assert.isTrue(hasAuthority({ kind: "unlocks" }, cap), `unlocks should allow ${cap}`)
     }
@@ -38,11 +38,23 @@ describe("requireAuthority and hasAuthority", () => {
         expectedApprovesOnly.has(cap),
         `approves only capability ${cap}`,
       )
+      // Hard ceiling: even explicit roles: ["owner"] cannot bypass approves only.
+      assert.strictEqual(
+        hasAuthority({ kind: "approves only", roles: ["owner"] }, cap),
+        expectedApprovesOnly.has(cap),
+        `approves only + owner role capability ${cap}`,
+      )
     }
-    // Missing kind and roles fails closed.
+    // Missing kind fails closed even when roles: ["owner"] is supplied.
     for (const cap of allCapabilities) {
       assert.isFalse(hasAuthority({}, cap), `empty principal should fail closed for ${cap}`)
+      assert.isFalse(hasAuthority({ roles: ["owner"] }, cap), `missing kind should fail closed for ${cap}`)
     }
+    // effectiveRoles defaults approves only to ["approver"] and unlocks to ["owner"].
+    assert.deepStrictEqual(effectiveRoles(undefined, "approves only"), ["approver"])
+    assert.deepStrictEqual(effectiveRoles(undefined, "unlocks"), ["owner"])
+    assert.deepStrictEqual(effectiveRoles(undefined), ["approver"])
+    assert.deepStrictEqual(effectiveRoles(["developer"], "unlocks"), ["developer"])
   })
 
   it("enforces explicit least-privilege roles even when passkey kind is unlocks", () => {
@@ -77,6 +89,17 @@ describe("requireAuthority and hasAuthority", () => {
       assert.strictEqual(deniedLegacy.code, "unlocks_required")
       assert.include(deniedLegacy.message, "requires a passkey that unlocks the vault.")
 
+      const deniedEscalated = yield* Effect.flip(
+        requireAuthority(
+          baseSigner({ kind: "approves only", roles: ["owner"] }),
+          "vault.admin",
+          undefined,
+          "Administering vault",
+        ),
+      )
+      assert.strictEqual(deniedEscalated.code, "unlocks_required")
+      assert.include(deniedEscalated.message, "requires a passkey that unlocks the vault.")
+
       const deniedRole = yield* Effect.flip(
         requireAuthority(
           baseSigner({ kind: "unlocks", roles: ["auditor"] }),
@@ -92,10 +115,11 @@ describe("requireAuthority and hasAuthority", () => {
 })
 
 describe("recordApprovalSignature (ApprovalProofSet)", () => {
-  it.effect("persists one proof per (target_kind, target_id, principal_id) and supports multiple co-signers", () =>
+  it.effect("persists one proof per (target_kind, target_id, principal_id), allows idempotent retry, and rejects conflicts", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const challenge = sha256("canonical-change")
+      const otherChallenge = sha256("different-change")
       yield* recordApprovalSignature({
         targetKind: "approval",
         targetId: "apr_1",
@@ -112,7 +136,7 @@ describe("recordApprovalSignature (ApprovalProofSet)", () => {
         signatureJson: '{"sig":"b1"}',
         signedAt: 101,
       })
-      // Re-signing by the same principal replaces its row instead of duplicating.
+      // Idempotent retry with identical challenge_digest succeeds without overwriting original row.
       yield* recordApprovalSignature({
         targetKind: "approval",
         targetId: "apr_1",
@@ -121,6 +145,18 @@ describe("recordApprovalSignature (ApprovalProofSet)", () => {
         signatureJson: '{"sig":"a2"}',
         signedAt: 102,
       })
+      // Conflicting challenge_digest for the same principal fails with ApprovalSignatureConflictError.
+      const conflict = yield* Effect.flip(
+        recordApprovalSignature({
+          targetKind: "approval",
+          targetId: "apr_1",
+          signer: baseSigner({ credentialId: "pk_alice_2", principalId: "alice" }),
+          challenge: otherChallenge,
+          signatureJson: '{"sig":"a3"}',
+          signedAt: 103,
+        }),
+      )
+      assert.strictEqual(conflict._tag, "ApprovalSignatureConflictError")
       // Legacy signer without principalId defaults to "owner".
       yield* recordApprovalSignature({
         targetKind: "policy_version",
@@ -128,7 +164,7 @@ describe("recordApprovalSignature (ApprovalProofSet)", () => {
         signer: baseSigner({ credentialId: "pk_owner" }),
         challenge,
         signatureJson: '{"sig":"o1"}',
-        signedAt: 103,
+        signedAt: 104,
       })
       const rows = yield* sql`
         SELECT target_kind, target_id, principal_id, passkey_id, challenge_digest, signature_json, signed_at
@@ -140,10 +176,10 @@ describe("recordApprovalSignature (ApprovalProofSet)", () => {
           target_kind: "approval",
           target_id: "apr_1",
           principal_id: "alice",
-          passkey_id: "pk_alice_2",
+          passkey_id: "pk_alice",
           challenge_digest: Buffer.from(challenge).toString("hex"),
-          signature_json: '{"sig":"a2"}',
-          signed_at: 102,
+          signature_json: '{"sig":"a1"}',
+          signed_at: 100,
         },
         {
           target_kind: "approval",
@@ -161,7 +197,7 @@ describe("recordApprovalSignature (ApprovalProofSet)", () => {
           passkey_id: "pk_owner",
           challenge_digest: Buffer.from(challenge).toString("hex"),
           signature_json: '{"sig":"o1"}',
-          signed_at: 103,
+          signed_at: 104,
         },
       ])
     }).pipe(Effect.provide(sqliteLayer(":memory:"))),

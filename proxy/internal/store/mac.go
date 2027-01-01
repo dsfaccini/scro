@@ -39,18 +39,11 @@ func (t Token) MACMessage() ([]byte, error) {
 
 // MACMessage returns what the record MAC of p covers: the domain, 0x00 and the
 // canonical record, which is p's state.json encoding without mac, sign_count
-// and created_at. Default or empty principal_id ("owner") and roles (["owner"])
-// are omitted so legacy state.json passkeys keep their record MACs unchanged;
-// any non-default principal_id or roles are bound into the MAC.
+// and created_at. Because principal_id and roles carry omitempty, legacy
+// passkeys without them keep their record MACs unchanged, while any explicit
+// principal_id or roles (including "owner") is bound into the MAC.
 func (p Passkey) MACMessage() ([]byte, error) {
-	drop := []string{"mac", "sign_count", "created_at"}
-	if p.PrincipalID == "" || p.PrincipalID == DefaultPrincipalID {
-		drop = append(drop, "principal_id")
-	}
-	if len(p.Roles) == 0 || (len(p.Roles) == 1 && p.Roles[0] == DefaultRole) {
-		drop = append(drop, "roles")
-	}
-	return macMessage(passkeyMACDomain, p, nil, drop...)
+	return macMessage(passkeyMACDomain, p, nil, "mac", "sign_count", "created_at")
 }
 
 // MACMessage returns what the record MAC of jt covers: the domain, 0x00 and the

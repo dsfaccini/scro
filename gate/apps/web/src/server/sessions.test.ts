@@ -6,11 +6,12 @@ import { TestClock } from "effect/testing"
 import { decode, newAuthenticator, setUp, signIn, TestBrowser, TestWorld, worldLayer } from "../../test/harness"
 import { appLayer } from "./app-layer"
 import { listApprovals } from "./approvals/handlers"
-import { RememberedPicks } from "./approvals/remembered-picks"
+import { forgetRememberedPickRoute, RememberedPicks } from "./approvals/remembered-picks"
 import { defaultSessionIdleMillis, sessionMaxMillis, WebConfig } from "./config"
 import { pushSubscribe } from "./notify/handlers"
 import { PushSubscriptions } from "./notify/push-subscriptions"
-import { PersonSettings } from "./person-settings"
+import { getSettings, PersonSettings, settingsRoute } from "./person-settings"
+import { sha256Base64Url } from "./crypto"
 import { logoutEverywhere, sessionStatus } from "./session-routes"
 import { currentSession, sessionCookie, Sessions } from "./sessions"
 
@@ -174,6 +175,98 @@ describe("sign out everywhere", () => {
       // Explicit vault-wide revocation ends Bob's session too.
       yield* sessions.endAllVaultWide
       assert.isTrue(Option.isNone(yield* sessions.find(bobLaptop)))
+    }).pipe(Effect.provide(idleLayer())),
+  )
+
+  it.effect("enforces principal_signout_epochs, clears pending signins for principal, prevents cross-principal grantId forget, and gates org comms settings", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Sessions
+      const settings = yield* PersonSettings
+      const picks = yield* RememberedPicks
+      const sql = yield* SqlClient.SqlClient
+
+      // Seed pending signins for alice and bob.
+      yield* sql`INSERT INTO signins (nonce_hash, cookie_hash, principal_id, expires_at)
+                 VALUES ('n_alice', 'c_alice', 'alice', 999999999999),
+                        ('n_bob', 'c_bob', 'bob', 999999999999)`
+      const aliceTok = yield* sessions.start("pk_a", "alice")
+      const bobTok = yield* sessions.start("pk_b", "bob")
+      const aliceHash = sha256Base64Url(aliceTok)
+      assert.isTrue(yield* sessions.isPublishedActive(aliceHash))
+
+      // Bumping principal_signout_epochs directly invalidates Alice's session even before row deletion.
+      yield* sql`INSERT INTO principal_signout_epochs (principal_id, epoch) VALUES ('alice', 1)`
+      assert.isFalse(yield* sessions.isPublishedActive(aliceHash))
+      assert.isTrue(Option.isNone(yield* sessions.find(aliceTok)))
+      assert.isTrue(Option.isSome(yield* sessions.find(bobTok)))
+
+      // New session for Alice after epoch bump captures epoch 1 and works normally.
+      const aliceFresh = yield* sessions.start("pk_a", "alice")
+      assert.strictEqual(
+        Option.map(yield* sessions.find(aliceFresh), (s) => s.principalSignoutEpoch).pipe(Option.getOrUndefined),
+        1,
+      )
+
+      // Calling endAll("alice") clears Alice's pending signins without touching Bob's.
+      yield* sessions.endAll("alice")
+      assert.lengthOf(yield* sql`SELECT nonce_hash FROM signins WHERE principal_id = 'alice'`, 0)
+      assert.lengthOf(yield* sql`SELECT nonce_hash FROM signins WHERE principal_id = 'bob'`, 1)
+      assert.isTrue(Option.isSome(yield* sessions.find(bobTok)))
+
+      // Cross-principal { grantId } forget IDOR protection: Alice cannot delete Bob's remembered pick.
+      yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at)
+                 VALUES ('apr_idor', 'github', 'laptop', 'fp_i', 's', '{}', 'req_i', 'approved', '{}', 1)`
+      const scope = JSON.stringify({
+        agentId: "laptop",
+        action: "label.add",
+        repo: "o/r",
+        wholeRepo: true,
+        targets: {},
+        limit: { minutes: 30, uses: 5 },
+      })
+      yield* sql`INSERT INTO grants (id, gate, approval_id, agent_id, scope, created_at, expires_at, uses, used)
+                 VALUES ('gr_bob_only', 'github', 'apr_idor', 'laptop', ${scope}, 10, 999999999, 5, 0)`
+      yield* picks.remember({ principalId: "bob", gate: "github", agentId: "laptop", kind: "k_idor", grantId: "gr_bob_only", signedAt: 100 })
+      const aliceSession2 = yield* sessions.start("pk_a", "alice")
+      const forgetRes = yield* forgetRememberedPickRoute(
+        new Request("https://scro.example.com/api/remembered-picks/forget", {
+          method: "POST",
+          headers: {
+            origin: "https://scro.example.com",
+            "content-type": "application/json",
+            cookie: `__Host-scro-session=${aliceSession2}`,
+          },
+          body: JSON.stringify({ grantId: "gr_bob_only" }),
+        }),
+      )
+      assert.strictEqual(forgetRes.status, 200)
+      assert.deepStrictEqual((yield* picks.list(200, "bob")).map((r) => r.grant_id), ["gr_bob_only"])
+
+      // Non-owner cannot mutate org-wide comms limits (403) and reads them from 'owner'.
+      yield* settings.forPrincipal("owner").setAgentNoteMaxChars(900)
+      const aliceOrgAttempt = yield* settingsRoute(
+        new Request("https://scro.example.com/api/settings", {
+          method: "POST",
+          headers: {
+            origin: "https://scro.example.com",
+            "content-type": "application/json",
+            cookie: `__Host-scro-session=${aliceSession2}`,
+          },
+          body: JSON.stringify({ agentNoteMaxChars: 10 }),
+        }),
+      )
+      assert.strictEqual(aliceOrgAttempt.status, 403)
+      assert.strictEqual(yield* settings.forPrincipal("owner").agentNoteMaxChars, 900)
+
+      const aliceRead = yield* getSettings(
+        new Request("https://scro.example.com/api/settings", {
+          method: "GET",
+          headers: { cookie: `__Host-scro-session=${aliceSession2}` },
+        }),
+      )
+      assert.strictEqual(aliceRead.status, 200)
+      const aliceBody = yield* Effect.promise(() => aliceRead.json())
+      assert.strictEqual(aliceBody.agentNoteMaxChars, 900)
     }).pipe(Effect.provide(idleLayer())),
   )
 })

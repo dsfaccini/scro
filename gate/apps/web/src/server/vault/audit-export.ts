@@ -230,6 +230,7 @@ export const auditExportFinish = vaultCall(
             alg: signer.alg,
             credential_id: signer.credentialId,
             kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
           },
           snapshot_at: snapshotAt,
@@ -247,18 +248,16 @@ export const auditExportFinish = vaultCall(
           signer,
           signature: signatureText,
           nonce,
+          beforeCommitInTx: recordApprovalSignature({
+            targetKind: "audit_export",
+            targetId: exportId,
+            signer,
+            challenge,
+            signatureJson: signatureText,
+            signedAt: snapshotAt,
+          }).pipe(Effect.orDie),
         })
         .pipe(
-          Effect.tap(() =>
-            recordApprovalSignature({
-              targetKind: "audit_export",
-              targetId: exportId,
-              signer,
-              challenge,
-              signatureJson: signatureText,
-              signedAt: snapshotAt,
-            }),
-          ),
           Effect.map(() => ({ ok: true as const, export_id: exportId })),
           Effect.catchTags({
             AuditExportNotFoundError: () => Effect.fail(vaultError("not_found", "This audit export request no longer exists.")),

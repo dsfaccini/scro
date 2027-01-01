@@ -13,7 +13,7 @@ import { randomBase64Url } from "../crypto"
 import { V1NoticeRecoveryBeginSchema } from "../notify/signed-notice"
 import { type NoticeStoreError, SignedNoticeStore } from "../notify/signed-notice-store"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
+import { changeChallenge, checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const NoticeRecoveryCeremony = Schema.fromJsonString(
   Schema.Struct({
@@ -99,15 +99,29 @@ export const noticeRecoveryFinish = vaultCall(
         schema: NoticeRecoveryCeremony,
       })
       if (Option.isNone(ceremony)) return yield* ceremonyGone
-      // Fresh WebAuthn assertion by a passkey authorized to unlock.
-      yield* verifiedUnlocker(body.assertion, changeChallenge(ceremony.value.change), "Recovering notice signing key")
-      const nowS = BigInt(Math.floor((yield* Clock.currentTimeMillis) / 1000))
+      const challenge = changeChallenge(ceremony.value.change)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, challenge),
+        "vault.admin",
+        undefined,
+        "Recovering notice signing key",
+      )
+      const nowMs = yield* Clock.currentTimeMillis
+      const nowS = BigInt(Math.floor(nowMs / 1000))
       const store = yield* SignedNoticeStore
       const auth = yield* store.authorizeRecoveryAfterAssertion({
         ceremonyId: body.ceremony_id,
         nowS,
       })
       if (Result.isFailure(auth)) return yield* mapNoticeError(auth.failure)
+      yield* recordApprovalSignature({
+        targetKind: "notice_recovery",
+        targetId: ceremony.value.recoveryId,
+        signer,
+        challenge,
+        signatureJson: JSON.stringify(body.assertion),
+        signedAt: nowMs,
+      }).pipe(Effect.orDie)
       return auth.success
     }),
 )

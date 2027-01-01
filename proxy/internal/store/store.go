@@ -573,6 +573,13 @@ func (st State) Validate() error {
 		if err := ValidateRoles(p.Roles); err != nil {
 			return fail("passkey %d: %v", i, err)
 		}
+		if !p.Unlocks() {
+			for _, role := range p.Roles {
+				if role == "owner" || role == "security_owner" || role == "org_admin" {
+					return fail("passkey %d: approves-only passkey cannot hold role %q", i, role)
+				}
+			}
+		}
 		if seen[string(p.CredentialID)] {
 			return fail("passkey %d is a duplicate", i)
 		}
@@ -763,11 +770,14 @@ func (p Passkey) EffectivePrincipalID() string {
 	return p.PrincipalID
 }
 
-// EffectiveRoles returns a copy of p.Roles, or [DefaultRole] (["owner"]) when
-// unset.
+// EffectiveRoles returns a copy of p.Roles, or [DefaultRole] (["owner"]) for
+// an unlocking passkey and ["approver"] for an approves-only passkey when unset.
 func (p Passkey) EffectiveRoles() []string {
 	if len(p.Roles) == 0 {
-		return []string{DefaultRole}
+		if p.Unlocks() {
+			return []string{DefaultRole}
+		}
+		return []string{"approver"}
 	}
 	return slices.Clone(p.Roles)
 }

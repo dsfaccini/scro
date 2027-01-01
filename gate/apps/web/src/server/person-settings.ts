@@ -168,25 +168,27 @@ export class PersonSettings extends Context.Service<
   )
 }
 
-/** GET /api/settings: the calling principal's settings, for the Settings page (protected read `gate.read` + `check-live`). */
+/** GET /api/settings: per-principal ergonomics scoped to the caller, plus vault-wide comms limits from `'owner'`. */
 export const getSettings = (request: Request) =>
   respond(
     protectedRead(request, (session) =>
       Effect.gen(function* () {
-        const store = (yield* PersonSettings).forPrincipal(effectivePrincipalId(session.principalId))
+        const root = yield* PersonSettings
+        const personal = root.forPrincipal(effectivePrincipalId(session.principalId))
+        const vault = root.forPrincipal(defaultPrincipalId)
         const settings: SettingsResponse = {
-          afterDecision: yield* store.afterDecision,
-          skipApprovalDone: yield* store.skipApprovalDone,
-          agentNoteMaxChars: yield* store.agentNoteMaxChars,
-          defaultReplyTimeoutSeconds: yield* store.defaultReplyTimeoutSeconds,
-          orgMaxReplyTimeoutSeconds: yield* store.orgMaxReplyTimeoutSeconds,
+          afterDecision: yield* personal.afterDecision,
+          skipApprovalDone: yield* personal.skipApprovalDone,
+          agentNoteMaxChars: yield* vault.agentNoteMaxChars,
+          defaultReplyTimeoutSeconds: yield* vault.defaultReplyTimeoutSeconds,
+          orgMaxReplyTimeoutSeconds: yield* vault.orgMaxReplyTimeoutSeconds,
         }
         return Response.json(settings)
       }),
     ),
   )
 
-/** POST /api/settings: changes the calling principal's settings. */
+/** POST /api/settings: updates per-principal ergonomics for the caller; gates org-wide comms limits to owner/admin. */
 export const settingsRoute = (request: Request) =>
   respond(
     Effect.gen(function* () {
@@ -200,15 +202,30 @@ export const settingsRoute = (request: Request) =>
       ) {
         return yield* new ApiError({ status: 400, message: "No setting provided." })
       }
-      const store = (yield* PersonSettings).forPrincipal(effectivePrincipalId(session.principalId))
-      if (body.afterDecision !== undefined) yield* store.setAfterDecision(body.afterDecision)
-      if (body.skipApprovalDone !== undefined) yield* store.setSkipApprovalDone(body.skipApprovalDone)
-      if (body.agentNoteMaxChars !== undefined) yield* store.setAgentNoteMaxChars(body.agentNoteMaxChars)
-      if (body.orgMaxReplyTimeoutSeconds !== undefined) {
-        yield* store.setOrgMaxReplyTimeoutSeconds(body.orgMaxReplyTimeoutSeconds)
+      const principalId = effectivePrincipalId(session.principalId)
+      const mutatesOrgComms =
+        body.agentNoteMaxChars !== undefined ||
+        body.defaultReplyTimeoutSeconds !== undefined ||
+        body.orgMaxReplyTimeoutSeconds !== undefined
+      if (mutatesOrgComms && principalId !== defaultPrincipalId) {
+        return yield* new ApiError({
+          status: 403,
+          message: "Only vault owners can change organization communication limits.",
+        })
       }
-      if (body.defaultReplyTimeoutSeconds !== undefined) {
-        yield* store.setDefaultReplyTimeoutSeconds(body.defaultReplyTimeoutSeconds)
+      const root = yield* PersonSettings
+      const personal = root.forPrincipal(principalId)
+      if (body.afterDecision !== undefined) yield* personal.setAfterDecision(body.afterDecision)
+      if (body.skipApprovalDone !== undefined) yield* personal.setSkipApprovalDone(body.skipApprovalDone)
+      if (mutatesOrgComms) {
+        const vault = root.forPrincipal(defaultPrincipalId)
+        if (body.agentNoteMaxChars !== undefined) yield* vault.setAgentNoteMaxChars(body.agentNoteMaxChars)
+        if (body.orgMaxReplyTimeoutSeconds !== undefined) {
+          yield* vault.setOrgMaxReplyTimeoutSeconds(body.orgMaxReplyTimeoutSeconds)
+        }
+        if (body.defaultReplyTimeoutSeconds !== undefined) {
+          yield* vault.setDefaultReplyTimeoutSeconds(body.defaultReplyTimeoutSeconds)
+        }
       }
       return Response.json({ ok: true })
     }),

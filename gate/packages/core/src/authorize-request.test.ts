@@ -297,6 +297,9 @@ describe("optional workspace_id and actor wire seams", () => {
         { ...request, workspace_id: "w".repeat(65) },
         { ...request, actor: { principal_id: "alice smith" } },
         { ...request, actor: { issuer: "https://idp\n.example" } },
+        { ...request, actor: { subject: "" } },
+        { ...request, actor: { subject: "alice\u202ebob" } },
+        { ...request, actor: { subject: "alice\u0085bob" } },
         { ...request, actor: { groups: [""] } },
       ]) {
         assert.isFalse(decodes(bad), JSON.stringify(bad))

@@ -47,7 +47,7 @@ import { getSettings, settingsRoute } from "./person-settings"
 import { ProxyPasskeys } from "./proxy-passkeys"
 import { ProxyVaultState } from "./proxy-vault-state"
 import { RevocationPoller } from "./revocation-poller"
-import { createGateStartupCallbacks, listPasskeys, logout, logoutEverywhere, sessionStatus } from "./session-routes"
+import { createGateStartupCallbacks, listPasskeys, logout, logoutEverywhere, logoutEverywhereVaultWide, sessionStatus } from "./session-routes"
 import { authenticatedPostRoute, protectedRead, readAuthenticatedJson, Sessions } from "./sessions"
 import { finishSignIn, signInBegin, signInFinish, SignIns, startSignIn } from "./signin"
 import { postUpdateCheck, UpdateCheck } from "./update-check"
@@ -1242,7 +1242,7 @@ describe("R21 Gate sessions & proof enforcement", () => {
         timestampS: nowS,
         requestNonce: yield* randomBase64Url(16),
       })
-      const loeRes = yield* logoutEverywhere(
+      const loeRes = yield* logoutEverywhereVaultWide(
         new Request(`${uiOrigin}/api/logout-everywhere`, {
           method: "POST",
           headers: {
@@ -4609,10 +4609,10 @@ describe("R21 Gate sessions & proof enforcement", () => {
           VALUES (${s1Hash}, ${passkey.credentialId}, ${now}, ${now + 600_000}, ${browserVaultKey.id}, ${browserUiKey.id}, ${s1BindId}, 1, 1, 1, 1)
         `
 
-        // 1. Start `POST /api/logout-everywhere` so it reads `enforced` gen-1 meta and pauses inside `signoutEverywhere`.
+        // 1. Start `POST /api/logout-everywhere` (vault-wide) so it reads `enforced` gen-1 meta and pauses inside `signoutEverywhere`.
         const loeBody = "{}"
         const loeFiber = yield* Effect.forkChild(
-          logoutEverywhere(
+          logoutEverywhereVaultWide(
             new Request(`${uiOrigin}/api/logout-everywhere`, {
               method: "POST",
               headers: {
@@ -4910,10 +4910,10 @@ describe("R21 Gate sessions & proof enforcement", () => {
           VALUES (${s1Hash}, ${passkey.credentialId}, ${now}, ${now + 600_000}, ${browserVaultKey.id}, ${browserUiKey.id}, ${s1BindId}, 1, 1, 1, 1)
         `
 
-        // 1. Start gen-1 `logoutEverywhere` and hold it inside `signoutEverywhere`.
+        // 1. Start gen-1 vault-wide `logoutEverywhereVaultWide` and hold it inside `signoutEverywhere`.
         const loeBody = "{}"
         const loeFiber = yield* Effect.forkChild(
-          logoutEverywhere(
+          logoutEverywhereVaultWide(
             new Request(`${uiOrigin}/api/logout-everywhere`, {
               method: "POST",
               headers: {
@@ -5067,7 +5067,7 @@ describe("R21 Gate sessions & proof enforcement", () => {
         // 5. Valid matching-generation enforced sign-out (gen 2, epoch 1 -> 2) with delayed HTTP reply
         //    arriving AFTER a replacement epoch-2 cookie is installed at the same origin MUST ALSO omit
         //    `Set-Cookie` deletion: replacement epoch-2 cookie authorizes 200 while retired epoch-1 cookie fails 401!
-        const validLoeRes = yield* logoutEverywhere(
+        const validLoeRes = yield* logoutEverywhereVaultWide(
           new Request(`${uiOrigin}/api/logout-everywhere`, {
             method: "POST",
             headers: {
@@ -5166,6 +5166,149 @@ describe("R21 Gate sessions & proof enforcement", () => {
           ),
         )
         assert.strictEqual(retiredEpoch1ReadErr.status, 401)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("scopes enforced logoutEverywhere to calling principal without bumping global_signout_epoch or ending other principals", () =>
+    Effect.gen(function* () {
+      const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))
+      const aliceDev = makeEcDeviceKey("ES384")
+      const aliceUi = makeEcDeviceKey("ES384")
+      const bobDev = makeEcDeviceKey("ES384")
+      const bobUi = makeEcDeviceKey("ES384")
+      let globalSignoutCalls = 0
+      const nowS = () => Math.floor(Date.now() / 1000)
+
+      const layer = makeHarness(passkey, {
+        signoutEverywhere: () => {
+          globalSignoutCalls++
+          return Effect.succeed({ ok: true as const, global_signout_epoch: "2" })
+        },
+      })
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const fence = yield* GateFence
+        yield* fence.setMeta({ vaultId, enforcementMode: "enforced", enforcementGeneration: 1, globalSignoutEpoch: 1 })
+        const now = yield* Clock.currentTimeMillis
+        const ts = String(nowS())
+
+        const aliceTok = yield* randomBase64Url(32)
+        const aliceHash = sha256Base64Url(aliceTok)
+        const aliceBind = yield* randomBase64Url(16)
+        const aliceCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: aliceTok,
+          deviceId: aliceDev.id,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "1",
+          globalSignoutEpoch: "1",
+          gateBindingId: aliceBind,
+        })
+        assert.isDefined(aliceCookie)
+
+        const bobTok = yield* randomBase64Url(32)
+        const bobHash = sha256Base64Url(bobTok)
+        const bobBind = yield* randomBase64Url(16)
+        const bobCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: bobTok,
+          deviceId: bobDev.id,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "1",
+          globalSignoutEpoch: "1",
+          gateBindingId: bobBind,
+        })
+        assert.isDefined(bobCookie)
+
+        yield* sql`
+          INSERT INTO sessions (token_hash, passkey_id, principal_id, principal_signout_epoch, created_at, expires_at, device_id, ui_device_id, binding_id, enforcement_generation, device_revocation_version, global_signout_epoch, published)
+          VALUES (${aliceHash}, ${passkey.credentialId}, 'alice', 0, ${now}, ${now + 600_000}, ${aliceDev.id}, ${aliceUi.id}, ${aliceBind}, 1, 1, 1, 1),
+                 (${bobHash}, ${passkey.credentialId}, 'bob', 0, ${now}, ${now + 600_000}, ${bobDev.id}, ${bobUi.id}, ${bobBind}, 1, 1, 1, 1)
+        `
+
+        const loeRes = yield* logoutEverywhere(
+          new Request(`${uiOrigin}/api/logout-everywhere`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${aliceCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: aliceUi,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/logout-everywhere`,
+                rawBody: "{}",
+                deviceId: aliceDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: aliceBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: "{}",
+          }),
+        )
+        assert.strictEqual(loeRes.status, 200)
+        assert.strictEqual(globalSignoutCalls, 0)
+        assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 1)
+        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'alice'`, 0)
+        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'bob'`, 1)
+
+        // Alice's cookie now fails; Bob's cookie continues to pass protectedRead.
+        const aliceReadErr = yield* Effect.flip(
+          protectedRead(
+            new Request(`${uiOrigin}/api/waiting`, {
+              method: "GET",
+              headers: {
+                cookie: `__Host-scro-session=${aliceCookie}`,
+                "x-scro-device-proof": makeHttpV1Header({
+                  signer: aliceUi,
+                  purpose: "gate.read",
+                  method: "GET",
+                  url: `${uiOrigin}/api/waiting`,
+                  rawBody: "",
+                  deviceId: aliceDev.id,
+                  enforcementGeneration: "1",
+                  deviceRevocationVersion: "1",
+                  globalSignoutEpoch: "1",
+                  sessionBindingId: aliceBind,
+                  timestampS: ts,
+                  requestNonce: yield* randomBase64Url(16),
+                }),
+              },
+            }),
+            () => Effect.succeed(Response.json({ ok: false })),
+          ),
+        )
+        assert.strictEqual(aliceReadErr.status, 401)
+
+        const bobReadOk = yield* protectedRead(
+          new Request(`${uiOrigin}/api/waiting`, {
+            method: "GET",
+            headers: {
+              cookie: `__Host-scro-session=${bobCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: bobUi,
+                purpose: "gate.read",
+                method: "GET",
+                url: `${uiOrigin}/api/waiting`,
+                rawBody: "",
+                deviceId: bobDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: bobBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+          }),
+          () => Effect.succeed(Response.json({ ok: true })),
+        )
+        assert.strictEqual(bobReadOk.status, 200)
       }).pipe(Effect.provide(layer))
     }),
   )

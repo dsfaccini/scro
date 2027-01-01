@@ -217,6 +217,7 @@ const finish = <T extends GateTypes>(
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
         },
       }),
@@ -225,14 +226,22 @@ const finish = <T extends GateTypes>(
       Effect.mapError((err) => new FenceError({ status: 409, code: err.code, message: err.message })),
     )
     const applyEffect = Effect.gen(function* () {
-      const version = yield* storePolicyVersion(gate, { change, base, policy, proposal, signer, signature: signatureText })
-      yield* recordApprovalSignature({
-        targetKind: "policy_version",
-        targetId: `${gate.module.id}:v${version}`,
+      const version = yield* storePolicyVersion(gate, {
+        change,
+        base,
+        policy,
+        proposal,
         signer,
-        challenge,
-        signatureJson: signatureText,
-        signedAt: yield* Clock.currentTimeMillis,
+        signature: signatureText,
+        beforeCommitInTx: (storedVersion, signedAt) =>
+          recordApprovalSignature({
+            targetKind: "policy_version",
+            targetId: `${gate.module.id}:v${storedVersion}`,
+            signer,
+            challenge,
+            signatureJson: signatureText,
+            signedAt,
+          }).pipe(Effect.orDie),
       })
       yield* (yield* PolicyDrafts).signed(draftId)
       return { ok: true as const, version }

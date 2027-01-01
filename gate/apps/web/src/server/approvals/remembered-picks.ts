@@ -114,8 +114,8 @@ export class RememberedPicks extends Context.Service<
       readonly agentId: string
       readonly kind: string
     }): Effect.Effect<boolean>
-    /** Forgets any remembered pick referencing `grantId`. */
-    forgetForGrant(grantId: string): Effect.Effect<void>
+    /** Forgets any remembered pick referencing `grantId`, optionally scoped to one `principalId`. */
+    forgetForGrant(grantId: string, principalId?: string): Effect.Effect<void>
     /** Forgets all remembered picks for `agentId` across every gate and principal. */
     forgetAgent(agentId: string): Effect.Effect<void>
     /** Forgets the given kinds for `(principalId, gate, agentId)`. */
@@ -185,8 +185,13 @@ export class RememberedPicks extends Context.Service<
             Effect.orDie,
           ),
 
-        forgetForGrant: (grantId) =>
-          sql`DELETE FROM remembered_picks WHERE grant_id = ${grantId}`.pipe(Effect.asVoid, Effect.orDie),
+        forgetForGrant: (grantId, principalId) =>
+          principalId === undefined
+            ? sql`DELETE FROM remembered_picks WHERE grant_id = ${grantId}`.pipe(Effect.asVoid, Effect.orDie)
+            : sql`DELETE FROM remembered_picks WHERE grant_id = ${grantId} AND principal_id = ${effectivePrincipalId(principalId)}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              ),
 
         forgetAgent: (agentId) =>
           sql`DELETE FROM remembered_picks WHERE agent_id = ${agentId.toLowerCase()}`.pipe(Effect.asVoid, Effect.orDie),
@@ -246,7 +251,7 @@ export const forgetRememberedPickRoute = (request: Request) =>
       const { session, body } = yield* readAuthenticatedJson(ForgetRememberedPickRequest, request)
       const store = yield* RememberedPicks
       if ("grantId" in body) {
-        yield* store.forgetForGrant(body.grantId)
+        yield* store.forgetForGrant(body.grantId, effectivePrincipalId(session.principalId))
         return Response.json({ ok: true })
       }
       if (body.gate === "" || body.agentId === "" || body.kind === "") {

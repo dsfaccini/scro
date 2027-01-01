@@ -68,7 +68,11 @@ export default Effect.gen(function* () {
   yield* sql`CREATE INDEX remembered_picks_principal ON remembered_picks (principal_id)`
 
   yield* sql`ALTER TABLE sessions ADD COLUMN principal_id TEXT NOT NULL DEFAULT 'owner'`
+  yield* sql`ALTER TABLE sessions ADD COLUMN principal_signout_epoch INTEGER NOT NULL DEFAULT 0`
   yield* sql`CREATE INDEX sessions_principal ON sessions (principal_id)`
+
+  yield* sql`ALTER TABLE signins ADD COLUMN principal_id TEXT NOT NULL DEFAULT 'owner'`
+  yield* sql`CREATE INDEX signins_principal ON signins (principal_id)`
 
   yield* sql`
     CREATE TABLE principal_signout_epochs (
