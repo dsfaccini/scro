@@ -770,10 +770,19 @@ func parseUpstreamProxyURL(v string) (*url.URL, error) {
 	return u, nil
 }
 
+var jwksAllowedBlocks = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
 // parseJWKSAllowCIDRs parses a comma-separated list of canonical IPv4/IPv6 CIDR
-// prefixes strictly for OIDC discovery and JWKS fetches. It rejects malformed
-// entries, wildcards (0.0.0.0/0, ::/0), unspecified, multicast, mapped IPv4,
-// zoned addresses, and prefixes with host bits set.
+// prefixes strictly for OIDC discovery and JWKS fetches. It restricts entries
+// to private/internal address space (RFC 1918, RFC 6598, RFC 4193) and rejects
+// wildcards, loopback, link-local, IMDS, cloud-internal, broad public prefixes,
+// unspecified, multicast, mapped IPv4, zoned addresses, and host bits set.
 func parseJWKSAllowCIDRs(v string) ([]netip.Prefix, error) {
 	if v == "" {
 		return nil, errors.New("must be one or more comma-separated CIDR prefixes")
@@ -791,6 +800,16 @@ func parseJWKSAllowCIDRs(v string) ([]netip.Prefix, error) {
 		}
 		if err := validateTrustedRouterPrefix(p, i); err != nil {
 			return nil, err
+		}
+		allowed := false
+		for _, block := range jwksAllowedBlocks {
+			if p.Addr().Is4() == block.Addr().Is4() && p.Bits() >= block.Bits() && block.Contains(p.Addr()) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fmt.Errorf("item %d must fall inside private/internal space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, or fc00::/7)", i)
 		}
 		out = append(out, p)
 	}

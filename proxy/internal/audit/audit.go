@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -37,9 +38,15 @@ const KindExpire = "vault.expire"
 // header written at the start of a rotated audit.jsonl segment.
 const RecordKindCheckpoint = "audit.checkpoint"
 
+// MinCheckpointKeyLen is the minimum accepted HMAC-SHA256 key length in bytes
+// for audit.checkpoint authentication.
+const MinCheckpointKeyLen = 32
+
+const checkpointHMACDomain = "scro/v1/audit-checkpoint\x00"
+
 // CheckpointAction is the canonical action of an audit.checkpoint segment header.
-// TipHashHMAC is HMAC-SHA256 under the integrity key over canonical JSON of
-// {first_record_seq, prev_segment_tip_hash, segment_seq}.
+// TipHashHMAC is HMAC-SHA256 under the integrity key over the domain-separated
+// canonical JSON of {first_record_seq, prev_segment_tip_hash, segment_seq}.
 type CheckpointAction struct {
 	Kind               string `json:"kind"`
 	SegmentSeq         uint64 `json:"segment_seq"`
@@ -48,11 +55,12 @@ type CheckpointAction struct {
 	TipHashHMAC        string `json:"tip_hash_hmac"`
 }
 
-// ComputeCheckpointHMAC computes the lowercase hex HMAC-SHA256 over canonical
-// (segment_seq, first_record_seq, prev_segment_tip_hash). Fails closed on empty key.
+// ComputeCheckpointHMAC computes the lowercase hex HMAC-SHA256 over the
+// domain-separated canonical (segment_seq, first_record_seq,
+// prev_segment_tip_hash). Fails closed if hmacKey is shorter than 32 bytes.
 func ComputeCheckpointHMAC(hmacKey []byte, segmentSeq, firstRecordSeq uint64, prevSegmentTipHash string) (string, error) {
-	if len(hmacKey) == 0 {
-		return "", errors.New("audit checkpoint HMAC key must not be empty")
+	if len(hmacKey) < MinCheckpointKeyLen {
+		return "", fmt.Errorf("audit checkpoint HMAC key must be at least %d bytes", MinCheckpointKeyLen)
 	}
 	payload := struct {
 		FirstRecordSeq     uint64 `json:"first_record_seq"`
@@ -71,6 +79,7 @@ func ComputeCheckpointHMAC(hmacKey []byte, segmentSeq, firstRecordSeq uint64, pr
 	}
 	canonical := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 	mac := hmac.New(sha256.New, hmacKey)
+	_, _ = mac.Write([]byte(checkpointHMACDomain))
 	_, _ = mac.Write(canonical)
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
@@ -514,11 +523,27 @@ type Log struct {
 // Open verifies the chain in path, creating the file if missing, and opens it for appending.
 func Open(path string) (*Log, error) {
 	n, records, prev, err := verify(path)
+	missing := false
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		prev = ""
+		missing = true
 	case err != nil:
 		return nil, err
+	}
+	if missing || n == 0 {
+		hasArchived, archErr := hasArchivedSegments(path)
+		if archErr != nil {
+			return nil, archErr
+		}
+		if hasArchived {
+			return nil, fmt.Errorf("%w: archived audit segments exist while active log is missing or empty", ErrBrokenChain)
+		}
+	}
+	for i := 1; i < len(records); i++ {
+		if records[i].Kind == RecordKindCheckpoint {
+			return nil, fmt.Errorf("%w: record %d: unexpected mid-segment audit.checkpoint", ErrBrokenChain, i+1)
+		}
 	}
 	var segSeq uint64
 	total := n
@@ -527,8 +552,12 @@ func Open(path string) (*Log, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBrokenChain, err)
 		}
+		prior := cp.FirstRecordSeq - 1
+		if prior > uint64(math.MaxInt) || uint64(n) > uint64(math.MaxInt)-prior {
+			return nil, fmt.Errorf("%w: audit checkpoint record sequence overflows int", ErrBrokenChain)
+		}
 		segSeq = cp.SegmentSeq
-		total = int(cp.FirstRecordSeq-1) + n
+		total = int(prior) + n
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -541,11 +570,35 @@ func Open(path string) (*Log, error) {
 	return &Log{path: path, f: f, prev: prev, segmentSeq: segSeq, n: total}, nil
 }
 
+// hasArchivedSegments reports whether any archived segment file matching
+// <stem>.seg-*.<ext> exists beside activePath.
+func hasArchivedSegments(activePath string) (bool, error) {
+	dir := filepath.Dir(activePath)
+	base := filepath.Base(activePath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	prefix := stem + ".seg-"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ext) && len(name) > len(prefix)+len(ext) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // SetCheckpointKey sets the explicit HMAC-SHA256 integrity key used by Rotate
-// when authenticating audit.checkpoint segment headers. Rejects empty keys.
+// when authenticating audit.checkpoint segment headers. Requires >= 32 bytes.
 func (l *Log) SetCheckpointKey(key []byte) error {
-	if len(key) == 0 {
-		return errors.New("audit checkpoint key must not be empty")
+	if len(key) < MinCheckpointKeyLen {
+		return fmt.Errorf("audit checkpoint key must be at least %d bytes", MinCheckpointKeyLen)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -563,9 +616,9 @@ func segmentArchivePath(activePath string, segSeq uint64) string {
 	return filepath.Join(dir, fmt.Sprintf("%s.seg-%06d%s", stem, segSeq, ext))
 }
 
-// Rotate seals the active log file as an archived segment and opens a new
-// active log file starting with an HMAC-SHA256 authenticated audit.checkpoint
-// record linking to the previous segment's tip hash and record sequence.
+// Rotate crash-safely seals the active log file as an archived segment and
+// atomically promotes a staged sibling file starting with an HMAC-SHA256
+// authenticated audit.checkpoint record linking to the previous segment's tip.
 func (l *Log) Rotate(hmacKey []byte) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -576,8 +629,8 @@ func (l *Log) Rotate(hmacKey []byte) (string, error) {
 	if len(key) == 0 {
 		key = l.checkpointKey
 	}
-	if len(key) == 0 {
-		return "", errors.New("audit rotate requires a non-empty HMAC key")
+	if len(key) < MinCheckpointKeyLen {
+		return "", fmt.Errorf("audit rotate requires an HMAC key of at least %d bytes", MinCheckpointKeyLen)
 	}
 	if l.prev == "" {
 		return "", errors.New("cannot rotate an empty audit log")
@@ -618,34 +671,55 @@ func (l *Log) Rotate(hmacKey []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	dir := filepath.Dir(l.path)
 	if err := l.f.Sync(); err != nil {
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
 	}
+	// Stage and fsync the new segment file BEFORE moving the active segment out.
+	nextPath := l.path + ".next"
+	nf, err := os.OpenFile(nextPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("stage next audit segment: %w", err)
+	}
+	if _, err := nf.Write(append(slices.Clone(line), '\n')); err != nil {
+		_ = nf.Close()
+		_ = os.Remove(nextPath)
+		return "", fmt.Errorf("write next audit segment: %w", err)
+	}
+	if err := nf.Sync(); err != nil {
+		_ = nf.Close()
+		_ = os.Remove(nextPath)
+		return "", fmt.Errorf("sync next audit segment: %w", err)
+	}
+	if err := syncDir(dir); err != nil {
+		_ = nf.Close()
+		_ = os.Remove(nextPath)
+		return "", fmt.Errorf("sync audit dir: %w", err)
+	}
 	if err := l.f.Close(); err != nil {
+		_ = nf.Close()
+		_ = os.Remove(nextPath)
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
 	}
 	if err := os.Rename(l.path, archivedPath); err != nil {
+		_ = nf.Close()
+		_ = os.Remove(nextPath)
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
 	}
-	nf, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		l.err = errors.Join(ErrFailed, err)
-		return "", l.err
-	}
-	if _, err := nf.Write(append(slices.Clone(line), '\n')); err != nil {
+	if err := syncDir(dir); err != nil {
 		_ = nf.Close()
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
 	}
-	if err := nf.Sync(); err != nil {
+	if err := os.Rename(nextPath, l.path); err != nil {
 		_ = nf.Close()
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
 	}
-	if err := syncDir(filepath.Dir(l.path)); err != nil {
+	if err := syncDir(dir); err != nil {
 		_ = nf.Close()
 		l.err = errors.Join(ErrFailed, err)
 		return "", l.err
@@ -669,6 +743,9 @@ func (l *Log) Records() int {
 func (l *Log) Append(e Entry) error {
 	if e.Kind == "" || e.Time.IsZero() || e.Duration < 0 {
 		return ErrBadEntry
+	}
+	if e.Kind == RecordKindCheckpoint {
+		return fmt.Errorf("%w: audit.checkpoint records may only be written by Rotate", ErrBadEntry)
 	}
 	if (len(e.PasskeyID) > 0) != (e.Assertion != nil) || (len(e.PasskeyID) > 0) != (len(e.Nonce) > 0) {
 		return fmt.Errorf("%w: a passkey id needs a nonce and an assertion", ErrBadEntry)
@@ -796,8 +873,8 @@ func VerifyChain(path string) (int, error) {
 // and tip hash, and rejects missing segments, truncated tails, forged
 // checkpoints, or mid-segment checkpoints.
 func VerifySegmentedChain(segments []string, hmacKey []byte) (int, error) {
-	if len(hmacKey) == 0 {
-		return 0, errors.New("audit checkpoint verification requires a non-empty HMAC key")
+	if len(hmacKey) < MinCheckpointKeyLen {
+		return 0, fmt.Errorf("audit checkpoint verification requires an HMAC key of at least %d bytes", MinCheckpointKeyLen)
 	}
 	if len(segments) == 0 {
 		return 0, fmt.Errorf("%w: no audit segments provided", ErrBrokenChain)
@@ -1038,8 +1115,7 @@ func (v *verifier) record(r record) error {
 	}
 	switch r.Kind {
 	case RecordKindCheckpoint:
-		_, err := parseCheckpointRecord(r)
-		return err
+		return errors.New("audit.checkpoint requires keyed VerifySegmentedChain verification")
 	case KindFetchGet:
 		return checkFetch[FetchGetAction](r)
 	case KindFetchCall:

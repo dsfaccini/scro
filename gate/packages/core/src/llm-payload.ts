@@ -357,12 +357,16 @@ const scanAttachments = (value: Json, out: AttachmentSummary): void => {
   }
 }
 
-const formatAttachments = (a: AttachmentSummary): string | undefined => {
+const formatAttachments = (a: AttachmentSummary, allowlistedOnly: boolean): string | undefined => {
   const parts: Array<string> = []
   if (a.images > 0) {
-    const fmt = a.imageFormats.size === 1 ? [...a.imageFormats][0] : "image"
-    const label = fmt !== undefined && fmt.includes("/") ? fmt : `image/${fmt ?? "bin"}`
-    parts.push(`${a.images} ${label}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    if (allowlistedOnly) {
+      parts.push(`${a.images} ${a.images === 1 ? "image" : "images"}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    } else {
+      const fmt = a.imageFormats.size === 1 ? [...a.imageFormats][0] : "image"
+      const label = fmt !== undefined && fmt.includes("/") ? fmt : `image/${fmt ?? "bin"}`
+      parts.push(`${a.images} ${label}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    }
   }
   if (a.documents > 0) {
     parts.push(`${a.documents} ${a.documents === 1 ? "document" : "documents"}${a.documentBytes > 0 ? ` (${formatBytes(a.documentBytes)})` : ""}`)
@@ -622,7 +626,7 @@ export const extractLlmPayload = (
   // 3. Attachments & URIs (omit row completely when none present).
   const attachments = newAttachmentSummary()
   scanAttachments(source, attachments)
-  const rawAttachmentText = formatAttachments(attachments)
+  const rawAttachmentText = formatAttachments(attachments, mode === "counts_only")
   if (rawAttachmentText !== undefined) {
     const bounded = boundText(rawAttachmentText, maxAttachmentsFactChars)
     facts.push({ key: "llm:attachments", label: "Attachments & URIs", value: bounded, code: false })

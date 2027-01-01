@@ -527,5 +527,25 @@ describe("unified 4-level payloadVisibility lattice", () => {
     assert.strictEqual(directNames.facts.find((f) => f.key === "llm:tools")?.value, "direct_tool_beta")
     assert.notInclude(JSON.stringify(directNames.facts), "DIRECT_USER_SECRET")
     assert.notInclude(JSON.stringify(directNames.facts), "DIRECT_TOOL_DESC")
+
+    // AWS Bedrock counts_only must never emit raw agent-supplied image.format or source.media_type strings.
+    const awsMedia = extractLlmPayload(
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { image: { format: "x-evil-format-sentinel", source: { bytes: "YWJjZA==" } } },
+              { type: "image", source: { media_type: "image/x-evil-mime-sentinel", data: "YWJjZA==" } },
+            ],
+          },
+        ],
+      },
+      "counts_only",
+    )
+    const mediaText = awsMedia.facts.find((f) => f.key === "llm:attachments")?.value ?? ""
+    assert.include(mediaText, "2 images")
+    assert.notInclude(mediaText, "x-evil-format-sentinel")
+    assert.notInclude(mediaText, "x-evil-mime-sentinel")
   })
 })

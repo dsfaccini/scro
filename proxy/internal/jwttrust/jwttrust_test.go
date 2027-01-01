@@ -885,6 +885,22 @@ func TestJWKSAllowCIDRsGuard(t *testing.T) {
 	if JWKSAddrAllowed(netip.MustParseAddr("fd00:1::42"), wildcards, isPublic) {
 		t.Fatal("wildcard ::/0 must never allow private IPv6")
 	}
+	// Loopback, link-local, IMDS, and cloud-internal endpoints are ALWAYS refused even when listed in AllowCIDRs.
+	for _, forbidden := range []string{
+		"127.0.0.1",
+		"::1",
+		"169.254.169.254",
+		"fe80::1",
+		"168.63.129.16",
+		"161.26.0.10",
+		"166.8.1.5",
+	} {
+		ip := netip.MustParseAddr(forbidden)
+		exact := []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
+		if JWKSAddrAllowed(ip, exact, func(netip.Addr) bool { return true }) {
+			t.Fatalf("forbidden address %s must never be allowed even if listed in AllowCIDRs", forbidden)
+		}
+	}
 
 	var dialed []string
 	c := NewGuardedHTTPClient(GuardedClientOptions{
@@ -932,5 +948,30 @@ func TestJWKSAllowCIDRsGuard(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), ErrJWKSAddressRefused) {
 			t.Fatalf("%s: expected network guard refusal, got %v", blocked, err)
 		}
+	}
+
+	// GateHost DNS resolution failure must fail closed.
+	failGateClient := NewGuardedHTTPClient(GuardedClientOptions{
+		AllowCIDRs: allow,
+		GateHost:   "gate.internal",
+		GatePort:   3000,
+		IsPublic:   isPublic,
+		InterfaceAddrs: func() ([]net.Addr, error) {
+			return nil, nil
+		},
+		LookupIP: func(context.Context, string, string) ([]netip.Addr, error) {
+			return nil, errors.New("dns down")
+		},
+		Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+			t.Fatal("dialer must not be called when GateHost DNS fails")
+			return nil, nil
+		},
+	})
+	req, _ := http.NewRequest(http.MethodGet, "https://10.20.5.6:443/jwks", nil)
+	if resp, err := failGateClient.Do(req); err == nil || !strings.Contains(err.Error(), "cannot resolve the gate process") {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		t.Fatalf("expected fail-closed GateHost DNS error, got %v", err)
 	}
 }

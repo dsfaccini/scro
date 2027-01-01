@@ -311,6 +311,9 @@ export {
   payloadVisibilityRank,
   scrubCredentials,
 } from "./llm-payload"
+export { awsCanonicalPayloadVisibilityOf } from "./aws/policy"
+export { gcpCanonicalPayloadVisibilityOf } from "./gcp/policy"
+export { llmCanonicalPayloadVisibilityOf } from "./llm/policy"
 export {
   type Unshown,
   omittedTurnsPattern,

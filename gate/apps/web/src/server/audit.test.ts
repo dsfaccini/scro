@@ -122,4 +122,57 @@ describe("Audit hash chain", () => {
       if (!partial.ok) assert.include(partial.reason, "partial hash-chain metadata")
     }).pipe(Effect.provide(makeAuditLayer())),
   )
+
+  it.effect("detects tampering across every covered security column plus tail nulling and post-genesis unchained inserts", () =>
+    Effect.gen(function* () {
+      const audit = yield* Audit
+      const sql = yield* SqlClient.SqlClient
+      yield* audit.record({
+        kind: "approval.approve",
+        gate: "aws",
+        agentId: "laptop-1",
+        approvalId: "apr_1",
+        grantId: "gr_1",
+        passkeyId: "pk_1",
+        signature: "{\"sig\":\"ok\"}",
+        principalId: "alice",
+        workspaceId: "ws-prod",
+        actor: { principal_id: "alice", auth_method: "passkey" },
+        data: { ok: true },
+      })
+      yield* audit.record({ kind: "decision", data: { ok: true } })
+      assert.isTrue((yield* verifyAuditChain).ok)
+
+      const mutations: ReadonlyArray<{ readonly label: string; readonly sql: string; readonly restore: string }> = [
+        { label: "gate", sql: "UPDATE audit SET gate = 'github' WHERE seq = 1", restore: "UPDATE audit SET gate = 'aws' WHERE seq = 1" },
+        { label: "agent_id", sql: "UPDATE audit SET agent_id = 'mallory' WHERE seq = 1", restore: "UPDATE audit SET agent_id = 'laptop-1' WHERE seq = 1" },
+        { label: "approval_id", sql: "UPDATE audit SET approval_id = 'apr_evil' WHERE seq = 1", restore: "UPDATE audit SET approval_id = 'apr_1' WHERE seq = 1" },
+        { label: "grant_id", sql: "UPDATE audit SET grant_id = 'gr_evil' WHERE seq = 1", restore: "UPDATE audit SET grant_id = 'gr_1' WHERE seq = 1" },
+        { label: "passkey_id", sql: "UPDATE audit SET passkey_id = 'pk_evil' WHERE seq = 1", restore: "UPDATE audit SET passkey_id = 'pk_1' WHERE seq = 1" },
+        { label: "signature", sql: "UPDATE audit SET signature = '{\"sig\":\"forged\"}' WHERE seq = 1", restore: "UPDATE audit SET signature = '{\"sig\":\"ok\"}' WHERE seq = 1" },
+        { label: "signer_key", sql: "UPDATE audit SET signer_key = 'forged-key' WHERE seq = 1", restore: "UPDATE audit SET signer_key = NULL WHERE seq = 1" },
+      ]
+      for (const m of mutations) {
+        yield* sql.unsafe(m.sql)
+        const res = yield* verifyAuditChain
+        assert.isFalse(res.ok, `expected tamper on ${m.label} to fail verification`)
+        if (!res.ok) assert.include(res.reason, "entry_hash mismatch")
+        yield* sql.unsafe(m.restore)
+      }
+      assert.isTrue((yield* verifyAuditChain).ok)
+
+      // Tail nulling (setting chain columns to NULL on the final row) must fail.
+      yield* sql`UPDATE audit SET seq = NULL, prev_hash = NULL, entry_hash = NULL WHERE id = 2`
+      const nulledTail = yield* verifyAuditChain
+      assert.isFalse(nulledTail.ok)
+      if (!nulledTail.ok) assert.include(nulledTail.reason, "unchained audit row found after hash-chain genesis")
+
+      // Post-genesis unchained insertion must fail.
+      yield* sql`DELETE FROM audit WHERE id = 2`
+      yield* sql`INSERT INTO audit (at, kind, data) VALUES (999, 'decision', '{}')`
+      const injected = yield* verifyAuditChain
+      assert.isFalse(injected.ok)
+      if (!injected.ok) assert.include(injected.reason, "unchained audit row found after hash-chain genesis")
+    }).pipe(Effect.provide(makeAuditLayer())),
+  )
 })

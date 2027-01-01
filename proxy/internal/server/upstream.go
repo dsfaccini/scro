@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -16,21 +17,31 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
 )
 
-const maxUpstreamCAFileBytes = 16 << 20
+const (
+	maxUpstreamCAFileBytes     = 16 << 20
+	defaultProxyConnectTimeout = 10 * time.Second
+)
 
 // loadUpstreamRoots loads custom PEM root CAs from caFile and appends them to
-// a clone of base (or the system cert pool when base is nil). It fails closed
-// if caFile is not a regular readable file or contains no valid X.509 cert.
+// a clone of base (or the system cert pool when base is nil). It opens caFile
+// with O_NOFOLLOW and validates via f.Stat() to avoid symlink races, failing
+// closed if caFile is empty, unreadable, non-regular, or contains invalid PEM.
 func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, error) {
 	if caFile == "" {
 		return base, nil
 	}
-	info, err := os.Lstat(caFile)
+	f, err := os.OpenFile(caFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, errors.New("cannot open upstream CA file")
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, errors.New("cannot stat upstream CA file")
 	}
@@ -43,9 +54,15 @@ func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, erro
 	if info.Size() > maxUpstreamCAFileBytes {
 		return nil, errors.New("upstream CA file exceeds maximum size")
 	}
-	data, err := os.ReadFile(caFile)
+	data, err := io.ReadAll(io.LimitReader(f, maxUpstreamCAFileBytes+1))
 	if err != nil {
 		return nil, errors.New("cannot read upstream CA file")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("upstream CA file is empty")
+	}
+	if len(data) > maxUpstreamCAFileBytes {
+		return nil, errors.New("upstream CA file exceeds maximum size")
 	}
 	var certs []*x509.Certificate
 	rest := data
@@ -128,36 +145,6 @@ func upstreamBypassFn(cfg config.Config, skipCIDRs []netip.Prefix) func(host str
 	}
 }
 
-// upstreamProxyFunc returns an http.Transport Proxy function routing eligible
-// outbound HTTP/HTTPS requests through cfg.UpstreamProxyURL while never
-// proxying loopback, Unix-socket, link-local, self, gate, or internal JWKS
-// traffic.
-func upstreamProxyFunc(cfg config.Config) func(*http.Request) (*url.URL, error) {
-	if cfg.UpstreamProxyURL == nil {
-		return nil
-	}
-	bypass := upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs)
-	proxyCopy := *cfg.UpstreamProxyURL
-	return func(req *http.Request) (*url.URL, error) {
-		if req == nil || req.URL == nil {
-			return nil, nil
-		}
-		scheme := strings.ToLower(req.URL.Scheme)
-		if scheme == "unix" || scheme == "" {
-			return nil, nil
-		}
-		host := req.URL.Hostname()
-		if host == "" {
-			return nil, nil
-		}
-		if bypass(host, netip.Addr{}) {
-			return nil, nil
-		}
-		u := proxyCopy
-		return &u, nil
-	}
-}
-
 type bufferedConn struct {
 	net.Conn
 	r *bufio.Reader
@@ -168,7 +155,8 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 }
 
 // newUpstreamProxyDialer wraps base so non-bypassed TCP dials tunnel through
-// proxyURL using HTTP CONNECT. Any userinfo on proxyURL is sent solely in the
+// proxyURL using HTTP CONNECT with a bounded handshake deadline and prompt
+// context cancellation. Any userinfo on proxyURL is sent solely in the
 // Proxy-Authorization header and stripped from every error message.
 func newUpstreamProxyDialer(
 	proxyURL *url.URL,
@@ -177,7 +165,7 @@ func newUpstreamProxyDialer(
 	base func(ctx context.Context, network, address string) (net.Conn, error),
 ) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if base == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second}
+		d := &net.Dialer{Timeout: defaultProxyConnectTimeout}
 		base = d.DialContext
 	}
 	if proxyURL == nil {
@@ -229,9 +217,14 @@ func newUpstreamProxyDialer(
 			}
 			conn = tlsConn
 		}
-		if deadline, ok := ctx.Deadline(); ok {
-			_ = conn.SetDeadline(deadline)
+		deadline := time.Now().Add(defaultProxyConnectTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
 		}
+		_ = conn.SetDeadline(deadline)
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
 		req := &http.Request{
 			Method: http.MethodConnect,
 			URL:    &url.URL{Opaque: address},
@@ -242,20 +235,30 @@ func newUpstreamProxyDialer(
 			req.Header.Set("Proxy-Authorization", authHeader)
 		}
 		if err := req.Write(conn); err != nil {
+			stopCancel()
 			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("upstream proxy %s: CONNECT canceled", safeProxy)
+			}
 			return nil, fmt.Errorf("upstream proxy %s: CONNECT write failed", safeProxy)
 		}
 		br := bufio.NewReader(conn)
 		resp, err := http.ReadResponse(br, req)
 		if err != nil {
+			stopCancel()
 			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("upstream proxy %s: CONNECT canceled", safeProxy)
+			}
 			return nil, fmt.Errorf("upstream proxy %s: invalid CONNECT response", safeProxy)
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
+			stopCancel()
 			_ = conn.Close()
 			return nil, fmt.Errorf("upstream proxy %s: CONNECT refused with HTTP %d", safeProxy, resp.StatusCode)
 		}
+		stopCancel()
 		_ = conn.SetDeadline(time.Time{})
 		if br.Buffered() > 0 {
 			return &bufferedConn{Conn: conn, r: br}, nil

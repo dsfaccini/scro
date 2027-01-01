@@ -184,12 +184,30 @@ type GuardedClientOptions struct {
 	OverrideDial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
+var jwksForbiddenPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("161.26.0.0/16"),
+	netip.MustParsePrefix("166.8.0.0/14"),
+}
+
 // JWKSAddrAllowed reports whether ip is permitted for an OIDC discovery or
-// JWKS fetch. Wildcard prefixes (0.0.0.0/0, ::/0) are ignored defensively.
+// JWKS fetch. Loopback, link-local, IMDS, cloud-internal metadata endpoints,
+// unspecified, and multicast addresses are unconditionally rejected before
+// checking allowCIDRs or isPublic. Wildcard prefixes (0.0.0.0/0, ::/0) are
+// ignored defensively.
 func JWKSAddrAllowed(ip netip.Addr, allowCIDRs []netip.Prefix, isPublic func(netip.Addr) bool) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return false
+	}
+	for _, forbidden := range jwksForbiddenPrefixes {
+		if forbidden.Contains(ip) {
+			return false
+		}
 	}
 	if isPublic != nil && isPublic(ip) {
 		return true
@@ -268,7 +286,11 @@ func NewGuardedHTTPClient(o GuardedClientOptions) *http.Client {
 		if o.GateHost != "" && o.GatePort != 0 {
 			if a, err := netip.ParseAddr(o.GateHost); err == nil {
 				gateSet[netip.AddrPortFrom(a.Unmap(), o.GatePort)] = struct{}{}
-			} else if ips, err := lookupIP(ctx, "ip", o.GateHost); err == nil {
+			} else {
+				ips, err := lookupIP(ctx, "ip", o.GateHost)
+				if err != nil {
+					return nil, errors.New("network guard: cannot resolve the gate process")
+				}
 				for _, ip := range ips {
 					gateSet[netip.AddrPortFrom(ip.Unmap(), o.GatePort)] = struct{}{}
 				}

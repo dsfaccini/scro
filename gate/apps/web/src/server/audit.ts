@@ -116,7 +116,14 @@ export interface AuditChainFields {
   readonly prev_hash: string
   readonly at: number
   readonly kind: string
+  readonly gate: string | null
+  readonly agent_id: string | null
+  readonly approval_id: string | null
+  readonly grant_id: string | null
+  readonly passkey_id: string | null
   readonly detail: string
+  readonly signature: string | null
+  readonly signer_key: string | null
   readonly principal_id: string | null
   readonly workspace_id: string | null
   readonly actor_json: string | null
@@ -149,7 +156,14 @@ const AuditChainRow = Schema.Struct({
   entry_hash: Schema.String,
   at: Schema.Number,
   kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
+  agent_id: Schema.NullOr(Schema.String),
+  approval_id: Schema.NullOr(Schema.String),
+  grant_id: Schema.NullOr(Schema.String),
+  passkey_id: Schema.NullOr(Schema.String),
   data: Schema.String,
+  signature: Schema.NullOr(Schema.String),
+  signer_key: Schema.NullOr(Schema.String),
   principal_id: Schema.NullOr(Schema.String),
   workspace_id: Schema.NullOr(Schema.String),
   actor_json: Schema.NullOr(Schema.String),
@@ -157,8 +171,9 @@ const AuditChainRow = Schema.Struct({
 
 /**
  * Walks all hash-chained rows in Gate's `audit` table in `seq` order and
- * detects modified fields, deleted middle rows, reordered rows, partial chain
- * metadata, or broken `prev_hash` links.
+ * detects modified fields (including attribution and signature columns),
+ * deleted middle rows, tail nulling, post-genesis unchained insertions,
+ * reordered rows, partial chain metadata, or broken `prev_hash` links.
  */
 export const verifyAuditChain = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -179,9 +194,27 @@ export const verifyAuditChain = Effect.gen(function* () {
       id: partialRows[0].id,
     } satisfies AuditChainVerification
   }
+  const postGenesisUnchained = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.Number })))(
+    yield* sql`
+      SELECT id FROM audit
+      WHERE seq IS NULL
+        AND id > (SELECT MIN(id) FROM audit WHERE seq IS NOT NULL)
+      ORDER BY id ASC
+      LIMIT 1
+    `,
+  )
+  if (postGenesisUnchained[0] !== undefined) {
+    return {
+      ok: false,
+      reason: "unchained audit row found after hash-chain genesis (possible tail nulling or unchained insert)",
+      seq: null,
+      id: postGenesisUnchained[0].id,
+    } satisfies AuditChainVerification
+  }
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainRow))(
     yield* sql`
-      SELECT id, seq, prev_hash, entry_hash, at, kind, data, principal_id, workspace_id, actor_json
+      SELECT id, seq, prev_hash, entry_hash, at, kind, gate, agent_id, approval_id, grant_id,
+             passkey_id, data, signature, signer_key, principal_id, workspace_id, actor_json
       FROM audit
       WHERE seq IS NOT NULL
       ORDER BY seq ASC
@@ -220,7 +253,14 @@ export const verifyAuditChain = Effect.gen(function* () {
       prev_hash: row.prev_hash,
       at: row.at,
       kind: row.kind,
+      gate: row.gate,
+      agent_id: row.agent_id,
+      approval_id: row.approval_id,
+      grant_id: row.grant_id,
+      passkey_id: row.passkey_id,
       detail: row.data,
+      signature: row.signature,
+      signer_key: row.signer_key,
       principal_id: row.principal_id,
       workspace_id: row.workspace_id,
       actor_json: row.actor_json,
@@ -348,6 +388,13 @@ export class Audit extends Context.Service<
           Effect.gen(function* () {
             const detail = yield* Effect.fromResult(canonicalJson(entry.data))
             const actorJson = entry.actor === undefined ? null : yield* Effect.fromResult(canonicalJson(entry.actor))
+            const gate = entry.gate ?? null
+            const agentId = entry.agentId?.toLowerCase() ?? null
+            const approvalId = entry.approvalId ?? null
+            const grantId = entry.grantId ?? null
+            const passkeyId = entry.signer?.credentialId ?? entry.passkeyId ?? null
+            const signature = entry.signature ?? null
+            const signerKey = entry.signer === undefined ? null : signerRecord(entry.signer)
             const principalId = entry.principalId ?? null
             const workspaceId = entry.workspaceId ?? null
             yield* sql.withTransaction(
@@ -364,7 +411,14 @@ export class Audit extends Context.Service<
                   prev_hash: prevHash,
                   at,
                   kind: entry.kind,
+                  gate,
+                  agent_id: agentId,
+                  approval_id: approvalId,
+                  grant_id: grantId,
+                  passkey_id: passkeyId,
                   detail,
+                  signature,
+                  signer_key: signerKey,
                   principal_id: principalId,
                   workspace_id: workspaceId,
                   actor_json: actorJson,
@@ -372,14 +426,14 @@ export class Audit extends Context.Service<
                 yield* sql`INSERT INTO audit ${sql.insert({
                   at,
                   kind: entry.kind,
-                  gate: entry.gate ?? null,
-                  agent_id: entry.agentId?.toLowerCase() ?? null,
-                  approval_id: entry.approvalId ?? null,
-                  grant_id: entry.grantId ?? null,
-                  passkey_id: entry.signer?.credentialId ?? entry.passkeyId ?? null,
+                  gate,
+                  agent_id: agentId,
+                  approval_id: approvalId,
+                  grant_id: grantId,
+                  passkey_id: passkeyId,
                   data: detail,
-                  signature: entry.signature ?? null,
-                  signer_key: entry.signer === undefined ? null : signerRecord(entry.signer),
+                  signature,
+                  signer_key: signerKey,
                   seq,
                   prev_hash: prevHash,
                   entry_hash: entryHash,

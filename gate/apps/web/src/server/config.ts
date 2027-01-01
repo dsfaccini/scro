@@ -366,7 +366,13 @@ export class WebConfig extends Context.Service<
         ...Option.match(noticeFencePath, { onNone: () => ({}), onSome: (p) => ({ noticeFencePath: p }) }),
         ...(sessionIdleMillis === undefined ? {} : { sessionIdleMillis }),
       })
+      const previousAdmissionKeyFile = configuredAdmissionKeyFile
       setConfiguredAdmissionKeyFile(built.admissionKeyFile ?? null)
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          setConfiguredAdmissionKeyFile(previousAdmissionKeyFile)
+        }),
+      )
       return built
     }),
   )

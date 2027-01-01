@@ -3333,7 +3333,10 @@ const readUnfencedAuthorizeBasisInTx = (
 ): Effect.Effect<UnfencedAuthorizeBasis | undefined, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
     const configOpt = yield* Effect.serviceOption(WebConfig)
-    const admissionKeyFile = Option.isSome(configOpt) ? configOpt.value.admissionKeyFile : readAdmissionKeyFile()
+    const admissionKeyFile =
+      Option.isSome(configOpt) && configOpt.value.admissionKeyFile !== undefined
+        ? configOpt.value.admissionKeyFile
+        : readAdmissionKeyFile()
     if (admissionKeyFile !== undefined && admissionKeyFile !== "") return undefined
     const local = singletons ?? (yield* readDirectSingletonsInTx(sql))
     if (local === undefined) return undefined

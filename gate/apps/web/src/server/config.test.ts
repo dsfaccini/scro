@@ -26,9 +26,21 @@ describe("WebConfig", () => {
         setConfiguredAdmissionKeyFile(undefined)
       }
       try {
-        const cfg = yield* fromEnv({ SCRO_GATE_ADMISSION_KEY_FILE: "/etc/scro-fence/admission.key" })
-        assert.strictEqual(cfg.admissionKeyFile, "/etc/scro-fence/admission.key")
-        assert.strictEqual(readAdmissionKeyFile(), "/etc/scro-fence/admission.key")
+        const inside = yield* WebConfig.useSync((config) => ({
+          admissionKeyFile: config.admissionKeyFile,
+          resolved: readAdmissionKeyFile(),
+        })).pipe(
+          Effect.provide(
+            WebConfig.layer.pipe(
+              Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { SCRO_GATE_ADMISSION_KEY_FILE: "/etc/scro-fence/admission.key" } }))),
+            ),
+          ),
+        )
+        assert.strictEqual(inside.admissionKeyFile, "/etc/scro-fence/admission.key")
+        assert.strictEqual(inside.resolved, "/etc/scro-fence/admission.key")
+        // Layer scope finalizer restores prior state automatically.
+        assert.isUndefined(readAdmissionKeyFile())
+
         const unsetCfg = yield* fromEnv({})
         assert.isUndefined(unsetCfg.admissionKeyFile)
         assert.isUndefined(readAdmissionKeyFile())

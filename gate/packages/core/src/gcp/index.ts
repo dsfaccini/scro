@@ -72,6 +72,7 @@ export {
   GcpGrantCapOverride,
   gcpGrantCapFor,
   gcpOtherAction,
+  gcpCanonicalPayloadVisibilityOf,
   gcpPayloadVisibilityOf,
   GcpPolicy,
   gcpPolicyRules,

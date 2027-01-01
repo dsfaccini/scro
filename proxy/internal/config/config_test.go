@@ -958,11 +958,20 @@ func TestCorporateNetworkSettings(t *testing.T) {
 		}
 	}
 
-	// Invalid JWKS CIDRs (including 0.0.0.0/0 and ::/0 wildcards) fail closed.
+	// Invalid JWKS CIDRs (wildcards, broad, loopback, link-local, IMDS, cloud-internal) fail closed.
 	for _, bad := range []string{
 		"",
 		"0.0.0.0/0",
 		"::/0",
+		"128.0.0.0/1",
+		"127.0.0.0/8",
+		"::1/128",
+		"169.254.0.0/16",
+		"fe80::/10",
+		"168.63.129.16/32",
+		"161.26.0.0/16",
+		"166.8.0.0/14",
+		"203.0.113.0/24",
 		"10.0.0.1/8",
 		"10.0.0.0/8,",
 		"not-a-cidr",

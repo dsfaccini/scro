@@ -71,6 +71,7 @@ export {
   llmGrantCapFor,
   LlmGrantCapOverride,
   llmOtherAction,
+  llmCanonicalPayloadVisibilityOf,
   llmPayloadVisibilityOf,
   LlmPolicy,
   llmPolicyRules,

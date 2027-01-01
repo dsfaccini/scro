@@ -194,7 +194,7 @@ func TestUpstreamProxyDialerAndRedaction(t *testing.T) {
 		t.Fatalf("CONNECT error leaked credentials: %v", err)
 	}
 
-	// Bypass invariants: loopback, gate host, self addrs, and JWKS allow CIDRs never route via corporate proxy.
+	// Bypass invariants tested directly against newUpstreamProxyDialer + upstreamBypassFn.
 	gateURL, _ := url.Parse("http://gate.internal:3000")
 	cfg := config.Config{
 		UpstreamProxyURL: proxyURL,
@@ -202,24 +202,71 @@ func TestUpstreamProxyDialerAndRedaction(t *testing.T) {
 		JWKSAllowCIDRs:   []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
 		GateProcess:      &config.GateProcess{URL: gateURL},
 	}
-	pfn := upstreamProxyFunc(cfg)
-	for _, direct := range []string{
-		"http://127.0.0.1:8080/x",
-		"http://localhost:3000/x",
-		"http://[::1]:8080/x",
-		"http://gate.internal:3000/v1/authorize",
-		"http://198.51.100.10/x",
-		"http://10.20.5.6/jwks",
-		"unix:///tmp/claim.sock",
-	} {
-		req, _ := http.NewRequest(http.MethodGet, direct, nil)
-		got, err := pfn(req)
-		if err != nil || got != nil {
-			t.Fatalf("expected %s to bypass corporate proxy, got (%v, %v)", direct, got, err)
+	bypass := upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs)
+	var directCalls []string
+	var proxyCalls []string
+	probeDial := newUpstreamProxyDialer(proxyURL, roots, bypass, func(_ context.Context, network, addr string) (net.Conn, error) {
+		if addr == proxyLn.Addr().String() {
+			proxyCalls = append(proxyCalls, network+":"+addr)
+			return nil, http.ErrAbortHandler
 		}
+		directCalls = append(directCalls, network+":"+addr)
+		return nil, http.ErrAbortHandler
+	})
+	for _, tc := range []struct {
+		network string
+		addr    string
+	}{
+		{"tcp", "127.0.0.1:8080"},
+		{"tcp", "localhost:3000"},
+		{"tcp", "[::1]:8080"},
+		{"tcp", "gate.internal:3000"},
+		{"tcp", "198.51.100.10:443"},
+		{"tcp", "10.20.5.6:443"},
+		{"unix", "/tmp/claim.sock"},
+	} {
+		_, _ = probeDial(context.Background(), tc.network, tc.addr)
 	}
-	extReq, _ := http.NewRequest(http.MethodGet, "https://api.github.com/user", nil)
-	if got, err := pfn(extReq); err != nil || got == nil {
-		t.Fatalf("expected external URL to use corporate proxy, got (%v, %v)", got, err)
+	if len(proxyCalls) != 0 {
+		t.Fatalf("expected bypassed destinations to never hit proxy, got proxy calls: %v", proxyCalls)
+	}
+	if len(directCalls) != 7 {
+		t.Fatalf("expected 7 direct calls, got %d (%v)", len(directCalls), directCalls)
+	}
+	_, _ = probeDial(context.Background(), "tcp", "api.github.com:443")
+	if len(proxyCalls) != 1 {
+		t.Fatalf("expected external destination to dial corporate proxy, got proxyCalls=%v", proxyCalls)
+	}
+
+	// Context cancellation aborts a stalled CONNECT handshake promptly without leaking userinfo.
+	stallLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stallLn.Close()
+	go func() {
+		c, err := stallLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 1024)
+		_, _ = c.Read(buf)
+		time.Sleep(5 * time.Second)
+	}()
+	stallURL, _ := url.Parse("http://corpuser:super-secret-pass@" + stallLn.Addr().String())
+	stallDial := newUpstreamProxyDialer(stallURL, roots, func(string, netip.Addr) bool { return false }, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = stallDial(ctx, "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected canceled CONNECT dial error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("CONNECT dial did not abort promptly on ctx cancel: %s", time.Since(start))
+	}
+	if strings.Contains(err.Error(), "super-secret-pass") || strings.Contains(err.Error(), "corpuser") {
+		t.Fatalf("canceled CONNECT error leaked credentials: %v", err)
 	}
 }
