@@ -36,7 +36,12 @@ import {
   type RuleMatchOf,
   specificityWith,
 } from "../policy"
-import { defaultGcpPayloadVisibility, PayloadVisibility } from "../llm-payload"
+import {
+  type CanonicalPayloadVisibility,
+  defaultGcpPayloadVisibility,
+  normalizePayloadVisibility,
+  PayloadVisibility,
+} from "../llm-payload"
 import { type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys } from "./actions"
 import type { GcpAction, GcpTargetKind } from "./classify"
 
@@ -224,6 +229,9 @@ export const gcpGrantCapFor = (
 /** The effective payload visibility for a GCP policy: absent defaults to `"redacted"`. */
 export const gcpPayloadVisibilityOf = (policy: Pick<GcpPolicy, "payloadVisibility">): PayloadVisibility =>
   policy.payloadVisibility ?? defaultGcpPayloadVisibility
+
+export const gcpCanonicalPayloadVisibilityOf = (policy: Pick<GcpPolicy, "payloadVisibility">): CanonicalPayloadVisibility =>
+  normalizePayloadVisibility(gcpPayloadVisibilityOf(policy), "gcp")
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope. */
 export const gcpDefaultPolicy: GcpPolicy = {

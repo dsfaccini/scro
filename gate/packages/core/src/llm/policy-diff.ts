@@ -6,7 +6,7 @@
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, type GrantCap } from "../grant"
 import { revealInvisible } from "../intent-schema"
-import { type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
+import { normalizePayloadVisibility, type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
 import type { Mode } from "../mode"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf, raisedGrantCapIssue } from "../policy"
 import { boundText, renderBounds } from "../render-model"
@@ -255,7 +255,8 @@ export const diffLlmGrantCaps = (before: LlmPolicy, after: LlmPolicy): ReadonlyA
 export const diffLlmVisibility = (before: LlmPolicy, after: LlmPolicy): LlmVisibilityChange | null => {
   const b = llmPayloadVisibilityOf(before)
   const a = llmPayloadVisibilityOf(after)
-  return b === a ? null : { before: b, after: a, loosens: payloadVisibilityLoosens(b, a) }
+  if (normalizePayloadVisibility(b, "llm") === normalizePayloadVisibility(a, "llm")) return null
+  return { before: b, after: a, loosens: payloadVisibilityLoosens(b, a, "llm") }
 }
 
 export const llmPolicyDiff = (before: LlmPolicy, after: LlmPolicy, work: number = maxLlmDiffWork): LlmPolicyDiff => {

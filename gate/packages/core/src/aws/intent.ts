@@ -455,7 +455,7 @@ const carriedLlm = (
         unshown.push(name)
         continue
       }
-      if (visibility === "redacted") {
+      if (visibility === "redacted" || visibility === "counts_only" || visibility === "tool_names") {
         policyRedacted.push(name)
         continue
       }

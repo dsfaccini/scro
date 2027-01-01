@@ -8,9 +8,18 @@
  *   sudo scro-host compose exec gate node scripts/authorize-staged-start-over.mjs --show-current
  *   sudo scro-host compose exec gate node scripts/authorize-staged-start-over.mjs --from <vaultA> --to <vaultB>
  */
+import { createHash } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 
 const VAULT_ID_HEX = /^[0-9a-f]{64}$/
+const AUDIT_CHAIN_GENESIS = "genesis"
+
+const canonicalJson = (value) => {
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(",")}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`
+}
 
 const parseArgs = (argv) => {
   let showCurrent = false
@@ -191,11 +200,45 @@ const main = () => {
         ).run(fromVaultId, toVaultId, now)
       }
 
-      db.prepare("INSERT INTO audit (at, kind, data) VALUES (?, ?, ?)").run(
-        now,
-        "vault.start_over_authorize",
-        JSON.stringify({ fromVaultId, toVaultId }),
-      )
+      const detail = canonicalJson({ fromVaultId, toVaultId })
+      const auditCols = new Set(db.prepare("PRAGMA table_info(audit)").all().map((c) => c.name))
+      if (auditCols.has("seq") && auditCols.has("prev_hash") && auditCols.has("entry_hash")) {
+        const tip = db
+          .prepare("SELECT seq, entry_hash FROM audit WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1")
+          .get()
+        const seq = tip === undefined ? 1 : Number(tip.seq) + 1
+        const prevHash = tip === undefined ? AUDIT_CHAIN_GENESIS : String(tip.entry_hash)
+        const entryHash = createHash("sha256")
+          .update(
+            canonicalJson({
+              seq,
+              prev_hash: prevHash,
+              at: now,
+              kind: "vault.start_over_authorize",
+              gate: null,
+              agent_id: null,
+              approval_id: null,
+              grant_id: null,
+              passkey_id: null,
+              detail,
+              signature: null,
+              signer_key: null,
+              principal_id: null,
+              workspace_id: null,
+              actor_json: null,
+            }),
+          )
+          .digest("hex")
+        db.prepare(
+          "INSERT INTO audit (at, kind, data, seq, prev_hash, entry_hash, principal_id, workspace_id, actor_json) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
+        ).run(now, "vault.start_over_authorize", detail, seq, prevHash, entryHash)
+      } else {
+        db.prepare("INSERT INTO audit (at, kind, data) VALUES (?, ?, ?)").run(
+          now,
+          "vault.start_over_authorize",
+          detail,
+        )
+      }
       db.exec("COMMIT")
       console.log(
         JSON.stringify({

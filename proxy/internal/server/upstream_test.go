@@ -1,0 +1,272 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/config"
+)
+
+func writeTestCACert(t *testing.T, dir string) (string, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "corp-root-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "corp-root.pem")
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, cert, key
+}
+
+func TestLoadUpstreamRoots(t *testing.T) {
+	dir := t.TempDir()
+	caPath, caCert, caKey := writeTestCACert(t, dir)
+
+	// Appends corporate CA to system pool while verifying leaf signed by it.
+	pool, err := loadUpstreamRoots(caPath, nil)
+	if err != nil {
+		t.Fatalf("loadUpstreamRoots: %v", err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "internal.corp.example"},
+		DNSNames:     []string{"internal.corp.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "internal.corp.example", Roots: pool}); err != nil {
+		t.Fatalf("leaf signed by custom CA did not verify: %v", err)
+	}
+
+	// Empty file, invalid PEM, non-cert PEM, trailing data, symlink, missing, dir fail closed.
+	empty := filepath.Join(dir, "empty.pem")
+	_ = os.WriteFile(empty, nil, 0o600)
+	invalid := filepath.Join(dir, "invalid.pem")
+	_ = os.WriteFile(invalid, []byte("not a pem"), 0o600)
+	nonCert := filepath.Join(dir, "key.pem")
+	_ = os.WriteFile(nonCert, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1, 2, 3}}), 0o600)
+	trailing := filepath.Join(dir, "trailing.pem")
+	origPEM, _ := os.ReadFile(caPath)
+	_ = os.WriteFile(trailing, append(origPEM, []byte("junk")...), 0o600)
+	link := filepath.Join(dir, "link.pem")
+	_ = os.Symlink(caPath, link)
+
+	for _, bad := range []string{empty, invalid, nonCert, trailing, link, dir, filepath.Join(dir, "missing.pem")} {
+		if _, err := loadUpstreamRoots(bad, nil); err == nil {
+			t.Fatalf("expected loadUpstreamRoots(%s) to fail closed", bad)
+		}
+	}
+}
+
+func TestUpstreamProxyDialerAndRedaction(t *testing.T) {
+	// Spin up a local TLS target and a fake HTTP CONNECT proxy.
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("proxied-ok"))
+	}))
+	defer target.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(target.Certificate())
+
+	var sawAuth atomic.Value
+	var connectStatus atomic.Int32
+	connectStatus.Store(http.StatusOK)
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			c, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				sawAuth.Store(req.Header.Get("Proxy-Authorization"))
+				code := int(connectStatus.Load())
+				if code != http.StatusOK {
+					_, _ = conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"))
+					return
+				}
+				up, err := net.Dial("tcp", target.Listener.Addr().String())
+				if err != nil {
+					_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+					return
+				}
+				defer up.Close()
+				_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				done := make(chan struct{}, 2)
+				go func() { _, _ = br.WriteTo(up); done <- struct{}{} }()
+				go func() { _, _ = bufio.NewReader(up).WriteTo(conn); done <- struct{}{} }()
+				<-done
+			}(c)
+		}
+	}()
+
+	proxyURL, err := url.Parse("http://corpuser:super-secret-pass@" + proxyLn.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bypass only nothing for this test so we can test CONNECT to a synthetic public address mapped to target.
+	dial := newUpstreamProxyDialer(proxyURL, roots, func(string, netip.Addr) bool { return false }, nil)
+	conn, err := dial(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatalf("CONNECT dial failed: %v", err)
+	}
+	tlsConn := tls.Client(conn, &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12})
+	if err := tlsConn.Handshake(); err != nil {
+		conn.Close()
+		t.Fatalf("inner TLS handshake failed: %v", err)
+	}
+	tlsConn.Close()
+
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("corpuser:super-secret-pass"))
+	if got, _ := sawAuth.Load().(string); got != wantAuth {
+		t.Fatalf("Proxy-Authorization = %q, want %q", got, wantAuth)
+	}
+
+	// Refused CONNECT must strip userinfo from the error message.
+	connectStatus.Store(http.StatusProxyAuthRequired)
+	_, err = dial(context.Background(), "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected 407 CONNECT error")
+	}
+	if strings.Contains(err.Error(), "super-secret-pass") || strings.Contains(err.Error(), "corpuser") {
+		t.Fatalf("CONNECT error leaked credentials: %v", err)
+	}
+
+	// Bypass invariants tested directly against newUpstreamProxyDialer + upstreamBypassFn.
+	gateURL, _ := url.Parse("http://gate.internal:3000")
+	cfg := config.Config{
+		UpstreamProxyURL: proxyURL,
+		SelfAddrs:        []netip.Prefix{netip.MustParsePrefix("198.51.100.10/32")},
+		JWKSAllowCIDRs:   []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
+		GateProcess:      &config.GateProcess{URL: gateURL},
+	}
+	bypass := upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs)
+	var directCalls []string
+	var proxyCalls []string
+	probeDial := newUpstreamProxyDialer(proxyURL, roots, bypass, func(_ context.Context, network, addr string) (net.Conn, error) {
+		if addr == proxyLn.Addr().String() {
+			proxyCalls = append(proxyCalls, network+":"+addr)
+			return nil, http.ErrAbortHandler
+		}
+		directCalls = append(directCalls, network+":"+addr)
+		return nil, http.ErrAbortHandler
+	})
+	for _, tc := range []struct {
+		network string
+		addr    string
+	}{
+		{"tcp", "127.0.0.1:8080"},
+		{"tcp", "localhost:3000"},
+		{"tcp", "[::1]:8080"},
+		{"tcp", "gate.internal:3000"},
+		{"tcp", "198.51.100.10:443"},
+		{"tcp", "10.20.5.6:443"},
+		{"unix", "/tmp/claim.sock"},
+	} {
+		_, _ = probeDial(context.Background(), tc.network, tc.addr)
+	}
+	if len(proxyCalls) != 0 {
+		t.Fatalf("expected bypassed destinations to never hit proxy, got proxy calls: %v", proxyCalls)
+	}
+	if len(directCalls) != 7 {
+		t.Fatalf("expected 7 direct calls, got %d (%v)", len(directCalls), directCalls)
+	}
+	_, _ = probeDial(context.Background(), "tcp", "api.github.com:443")
+	if len(proxyCalls) != 1 {
+		t.Fatalf("expected external destination to dial corporate proxy, got proxyCalls=%v", proxyCalls)
+	}
+
+	// Context cancellation aborts a stalled CONNECT handshake promptly without leaking userinfo.
+	stallLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stallLn.Close()
+	go func() {
+		c, err := stallLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 1024)
+		_, _ = c.Read(buf)
+		time.Sleep(5 * time.Second)
+	}()
+	stallURL, _ := url.Parse("http://corpuser:super-secret-pass@" + stallLn.Addr().String())
+	stallDial := newUpstreamProxyDialer(stallURL, roots, func(string, netip.Addr) bool { return false }, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = stallDial(ctx, "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected canceled CONNECT dial error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("CONNECT dial did not abort promptly on ctx cancel: %s", time.Since(start))
+	}
+	if strings.Contains(err.Error(), "super-secret-pass") || strings.Contains(err.Error(), "corpuser") {
+		t.Fatalf("canceled CONNECT error leaked credentials: %v", err)
+	}
+}
