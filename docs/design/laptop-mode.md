@@ -1,6 +1,6 @@
 # Laptop deployment
 
-Status: implemented and qualified on Linux and macOS (macOS service setup uses unprivileged loopback ports until launchd multi-socket activation is added).
+Status: implemented with automated non-root qualification on Linux and macOS (host `systemd`/`launchd` daemon installation, live `tailscale cert` renewal, and third-party interactive agent harness runs are verified outside non-root CI harnesses; macOS service setup uses unprivileged loopback ports until launchd multi-socket activation is added).
 
 See [`gate/docs/deploy/laptop.md`](../../gate/docs/deploy/laptop.md) for the
 user guide. This document records the design, platform comparison, and

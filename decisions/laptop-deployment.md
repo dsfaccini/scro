@@ -8,12 +8,18 @@ requirements each profile must pass. Both Linux whole-agent confinement
 Keychain/IOKit HID/Authorization Services/GUI/cross-process access,
 `XCRUN_CACHE_PATH` and root-owned CLT `git` file verification, `.git`
 `file-write-unlink` and linked-worktree protection, and kernel-backed nested
-detection), home-installed tool/runtime prefix binding, bundled skill seeding
-inside isolated sandbox `$HOME`, `Effect.acquireRelease` teardown safety,
-namespace/context-aware `scro forwarder confinement why`, private Unix-socket
-seams, suspend-aware deadlines, and `sudo scro setup laptop` are implemented
-and qualified via `gate/e2e/src/whole-agent-qualification.test.ts`
-(`gate/docs/deploy/laptop.md`). On macOS, `sudo scro setup laptop` currently
-refuses port 443 and `--tailnet-ip` (use non-privileged loopback ports until
-launchd multi-socket activation is added). Both approval surfaces keep the
-amber same-address notice.
+detection), home-installed tool/runtime and hoisted `node_modules` binding,
+bundled skill seeding inside isolated sandbox `$HOME`, `Effect.acquireRelease`
+teardown safety, active-profile/namespace/runtime-bind-aware
+`scro forwarder confinement why`, private Unix-socket seams, suspend-aware
+deadlines, and `sudo scro setup laptop` are implemented and covered by
+automated non-root qualification (`gate/e2e/src/whole-agent-qualification.test.ts`,
+`scripts/build-laptop-bundle.test.mjs`, and platform confinement suites in
+`gate/apps/cli/src/confinement/`). Automated CI qualification runs in non-root
+harnesses (testing `setupLaptop` unit rendering, staging, atomic TLS, and live
+UDS seam readiness without installing live host `systemd`/`launchd` daemons,
+running live `tailscale cert`, or driving third-party interactive agent
+harnesses; those host-daemon steps remain operator/host verification outside CI).
+On macOS, `sudo scro setup laptop` currently refuses port 443 and `--tailnet-ip`
+(use non-privileged loopback ports until launchd multi-socket activation is
+added). Both approval surfaces keep the amber same-address notice.

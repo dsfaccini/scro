@@ -236,11 +236,16 @@ yourself.
    scro forwarder confinement why 127.0.0.1:3000 --kind host --profile whole-agent --namespace sandbox
    ```
 
-   Outside an active sandbox session, `why` prints `Context: prospective`
-   because ephemeral sandbox `HOME`/`TMPDIR` and leased ports are assigned at
-   launch. Inside an active macOS whole-agent session, it reads
-   `SCRO_SANDBOX_TEMP_DIR` (or derives it from relocated `HOME` and `TMPDIR`)
-   and reports `Context: active-session`.
+   Outside an active sandbox session, `why` defaults to `--profile command` and
+   prints `Context: prospective` because ephemeral sandbox `HOME`/`TMPDIR`,
+   runtime launcher binds, and leased ports are assigned at launch. Inside an
+   active whole-agent session, omitting `--profile` automatically evaluates
+   `whole-agent`, reads `SCRO_CONFINEMENT_RO_BINDS` and (on macOS)
+   `SCRO_SANDBOX_TEMP_DIR`, and reports `Context: active-session`. Under Linux
+   whole-agent confinement (`--unshare-net`), host-namespace loopback queries
+   report `Allowed: no` (even on the inner bridge port number); pass
+   `--namespace sandbox` to inspect in-namespace loopback and the active
+   in-sandbox proxy bridge listener.
 
 4. Run passive host checks:
 
@@ -289,15 +294,22 @@ boolean flags `gate_uds_seam` (when `SCRO_GATE_SEAM_SOCKET` is set) and
   On macOS, `sudo scro setup laptop` refuses port `443` and `--tailnet-ip`
   until launchd multi-socket activation is added; use non-privileged loopback
   ports such as `8443` and `8444`.
-- **Full-chain qualification:** `gate/e2e/src/whole-agent-qualification.test.ts`
-  exercises real `scro-proxy` and `scro-gate` connected over mode-`0600` Unix
-  domain sockets (`gate.sock` and `fetch.sock`), an enrolled local token
-  forwarder, and real whole-agent confinement through allow, deny refusal,
-  approval hold and passkey approval, nested home-only `scro`, local `scro mcp`
-  stdio tool call (`whoami`), workspace edit and `.git/hooks` / `.envrc` /
-  `.claude/settings.json` write protection, skill discovery, and escape probes.
-  Resource acquisition uses `Effect.acquireRelease` so fiber interruption
-  cleans up leases, temp dirs, skill dirs, and bridge sockets
+- **Automated non-root qualification scope:**
+  `gate/e2e/src/whole-agent-qualification.test.ts` exercises real `scro-proxy`
+  and `scro-gate` connected over mode-`0600` Unix domain sockets (`gate.sock`
+  and `fetch.sock`), `setupLaptop` staging, unit rendering, atomic TLS symlink
+  activation, live UDS readiness, and `scro doctor` checks in a non-root
+  harness, an enrolled local token forwarder, and real whole-agent confinement
+  through allow, deny refusal, approval hold and passkey approval, home-only
+  and nested npm-packaged `scro`, active-session `scro forwarder confinement
+  why`, local `scro mcp` stdio tool call (`whoami`), workspace edit and
+  `.git/hooks` / `.envrc` / `.claude/settings.json` write protection, skill
+  discovery, PTY `SIGINT` (`130`), and escape probes. Live privileged
+  `systemd`/`launchd` host daemon installation, live `tailscale cert` renewal,
+  and third-party interactive harness runs (such as Claude Code or Codex) are
+  outside the non-root CI harness. Resource acquisition uses
+  `Effect.acquireRelease` so fiber interruption cleans up leases, temp dirs,
+  skill dirs, and bridge sockets
   (`gate/apps/cli/src/confinement/lifecycle.test.ts`).
 - **Suspend deadlines model:** Vault unlock windows, approval deadlines, and
   held request budgets are modeled in `verification/tla/SuspendDeadline.tla`.

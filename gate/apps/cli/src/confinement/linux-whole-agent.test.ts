@@ -431,19 +431,34 @@ describe("whole-agent Linux policy and bwrap args", () => {
       expect(await evaluatePolicyPath(policy, join(repo, wp), "write"), wp).toMatchObject({ allowed: false })
     }
 
-    // Network: only bridged proxy endpoint allowed
+    // Network: host loopback is never directly reachable from --unshare-net (even on the
+    // bridge port number); in-namespace sandbox loopback allows the active bridge port and dev servers.
     expect(evaluatePolicyHost(policy, "localhost:49050")).toMatchObject({
+      allowed: false,
+      namespace: "host",
+      category: "loopback-port",
+      network_boundary: "isolated-uds-bridge",
+    })
+    expect(evaluatePolicyHost(policy, "localhost:49050", { namespace: "sandbox" })).toMatchObject({
       allowed: true,
+      namespace: "sandbox",
       category: "leased-endpoint",
       network_boundary: "isolated-uds-bridge",
     })
     expect(evaluatePolicyHost(policy, "127.0.0.1:49051")).toMatchObject({
       allowed: false,
+      namespace: "host",
       category: "loopback-port",
       network_boundary: "isolated-uds-bridge",
     })
     expect(evaluatePolicyHost(policy, "http://127.0.0.1:3000")).toMatchObject({
       allowed: false,
+      namespace: "host",
+      category: "loopback-port",
+    })
+    expect(evaluatePolicyHost(policy, "http://127.0.0.1:3000", { namespace: "sandbox" })).toMatchObject({
+      allowed: true,
+      namespace: "sandbox",
       category: "loopback-port",
     })
     expect(evaluatePolicyHost(policy, "https://api.github.com")).toMatchObject({
@@ -1228,9 +1243,18 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
     const skillDir = await makeTempDir("scro-wa-skill-")
     await seedSandboxSkills(skillDir)
 
-    const toolPkg = join(realHome, "tools", "mycli")
+    const npmPrefix = join(realHome, ".npm-global")
+    const npmBin = join(npmPrefix, "bin")
+    const npmLib = join(npmPrefix, "lib")
+    const npmModules = join(npmLib, "node_modules")
+    const toolPkg = join(npmModules, "mycli")
+    const hoistedDepPkg = join(npmModules, "hoisted-dep")
+    await mkdir(npmBin, { recursive: true })
     await mkdir(join(toolPkg, "bin"), { recursive: true })
+    await mkdir(hoistedDepPkg, { recursive: true })
     await writeFile(join(toolPkg, "package.json"), JSON.stringify({ name: "mycli", type: "module" }))
+    await writeFile(join(hoistedDepPkg, "package.json"), JSON.stringify({ name: "hoisted-dep", type: "module", main: "index.mjs" }))
+    await writeFile(join(hoistedDepPkg, "index.mjs"), 'export const hoisted = "LINUX_HOISTED_OK"\n')
     await writeFile(join(toolPkg, "bin", "sibling.mjs"), 'export const loaded = "LINUX_SIBLING_OK"\n')
     const bunBin = typeof Bun !== "undefined" ? process.execPath : (await execFileAsync("which", ["bun"])).stdout.trim()
     const realBunBin = await realpath(bunBin)
@@ -1240,27 +1264,30 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
       [
         `#!${realBunBin}`,
         'import { loaded } from "./sibling.mjs"',
+        'import { hoisted } from "hoisted-dep"',
         'import { readFileSync, writeFileSync } from "node:fs"',
         'import { join } from "node:path"',
         'const agentSkill = readFileSync(join(process.env.HOME, ".agents/skills/scro/SKILL.md"), "utf8").length > 0',
         'const claudeSkill = readFileSync(join(process.env.HOME, ".claude/skills/scro/SKILL.md"), "utf8").length > 0',
         'let skillRo = false',
         'try { writeFileSync(join(process.env.HOME, ".agents/skills/scro/SKILL.md"), "tamper") } catch { skillRo = true }',
-        'process.stdout.write(JSON.stringify({ loaded, agentSkill, claudeSkill, skillRo }))',
+        'process.stdout.write(JSON.stringify({ loaded, hoisted, agentSkill, claudeSkill, skillRo }))',
       ].join("\n"),
       { mode: 0o755 },
     )
+    await symlink("../lib/node_modules/mycli/bin/launcher.mjs", join(npmBin, "mycli"))
 
-    expect(await findSafeHomeToolRoBindRoot(launcherPath, realHome, scroDir, repo)).toBe(toolPkg)
+    expect(await findSafeHomeToolRoBindRoot(launcherPath, realHome, scroDir, repo)).toBe(npmLib)
     const collected = await collectWholeAgentExecAndBinds({
       selfArgv: [realBunBin],
-      command: [launcherPath],
-      sanitizedPath: "/usr/bin:/bin",
+      command: ["mycli"],
+      sanitizedPath: `${npmBin}:/usr/bin:/bin`,
       realHome,
       realScroDir: scroDir,
       checkoutRoot: repo,
     })
-    expect(collected.dirRoBinds).toContain(toolPkg)
+    expect(collected.dirRoBinds).toContain(npmLib)
+    expect(collected.dirRoBinds).toContain(npmBin)
 
     const proxy = await startEchoTcpServer("HOME_TOOL")
     const bridge = await startHostUdsToTcpBridge("127.0.0.1", proxy.port)
@@ -1294,13 +1321,20 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
       Schema.fromJsonString(
         Schema.Struct({
           loaded: Schema.String,
+          hoisted: Schema.String,
           agentSkill: Schema.Boolean,
           claudeSkill: Schema.Boolean,
           skillRo: Schema.Boolean,
         }),
       ),
     )(out.stdout)
-    expect(report).toEqual({ loaded: "LINUX_SIBLING_OK", agentSkill: true, claudeSkill: true, skillRo: true })
+    expect(report).toEqual({
+      loaded: "LINUX_SIBLING_OK",
+      hoisted: "LINUX_HOISTED_OK",
+      agentSkill: true,
+      claudeSkill: true,
+      skillRo: true,
+    })
 
     // Interactive PTY Ctrl-C (SIGINT) via spawnInherited({ signalPipe: true }) through the inner
     // bridge forwards SIGINT to the child process group while keeping fd 3 masked to /dev/null.
@@ -1360,22 +1394,23 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
       bridgeSocketDir: bridge.socketDir,
       extraRoBinds: ptyExtraBinds,
     })
-    // Run the real exported spawnInherited(..., { signalPipe: true }) inside a PTY session.
-    const spawnRunner = join(repo, "pty_spawn_runner.ts")
-    const runTsPath = join(import.meta.dirname, "..", "run.ts")
+    // Run the real exported spawnInherited(..., { signalPipe: true }) inside a PTY session
+    // via the in-repo helper (keeps module resolution inside the workspace with zero network access).
+    const ptyRunnerConfigPath = join(repo, "pty_spawn_config.json")
+    const ptyRunnerScript = join(import.meta.dirname, "pty-spawn-runner.ts")
     await writeFile(
-      spawnRunner,
-      [
-        'import { Effect } from "effect"',
-        `import { spawnInherited } from ${JSON.stringify(runTsPath)}`,
-        `const args = ${JSON.stringify([...ptyBwrapArgs])}`,
-        `const code = await Effect.runPromise(spawnInherited(${JSON.stringify(bwrap)}, args, { HOME: ${JSON.stringify(realHome)}, PATH: "/usr/bin:/bin" }, { signalPipe: true, cwd: ${JSON.stringify(repo)} }))`,
-        "process.exit(code)",
-      ].join("\n"),
+      ptyRunnerConfigPath,
+      JSON.stringify({
+        command: bwrap,
+        args: [...ptyBwrapArgs],
+        env: { HOME: realHome, PATH: "/usr/bin:/bin" },
+        cwd: repo,
+        signalPipe: true,
+      }),
     )
     const ptyDriver = [
       "import os, pty, select, signal, sys, time",
-      `cmd = [${JSON.stringify(realBunBin)}, "--config=/dev/null", "--no-env-file", ${JSON.stringify(spawnRunner)}]`,
+      `cmd = [${JSON.stringify(realBunBin)}, "--config=/dev/null", "--no-env-file", ${JSON.stringify(ptyRunnerScript)}, ${JSON.stringify(ptyRunnerConfigPath)}]`,
       "pid, fd = pty.fork()",
       "if pid == 0:",
       `    os.chdir(${JSON.stringify(repo)})`,
@@ -1400,9 +1435,25 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
       "        break",
       "if wpid != pid:",
       "    try:",
+      "        os.kill(pid, signal.SIGKILL)",
+      "    except OSError:",
+      "        pass",
+      "    try:",
       "        wpid, status = os.waitpid(pid, 0)",
       "    except ChildProcessError:",
       "        pass",
+      "while True:",
+      "    r, _, _ = select.select([fd], [], [], 0.05)",
+      "    if not r:",
+      "        break",
+      "    try:",
+      "        chunk = os.read(fd, 4096)",
+      "    except OSError:",
+      "        break",
+      "    if not chunk:",
+      "        break",
+      "    buf += chunk",
+      "os.close(fd)",
       "code = os.waitstatus_to_exitcode(status) if hasattr(os, 'waitstatus_to_exitcode') else (status >> 8)",
       "print(f'CODE={code}')",
       "print(buf.decode('utf-8', 'replace'))",

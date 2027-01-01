@@ -17,6 +17,7 @@ import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
   buildConfinementPolicy,
   CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_PROFILE_ENV,
   confinementConfigDisplayPath,
   defaultDarwinLeasePoolEnd,
   defaultDarwinLeasePoolStart,
@@ -25,6 +26,7 @@ import {
   detectNetworkBoundary,
   evaluatePolicyHost,
   evaluatePolicyPath,
+  parseConfinementRoBindsFromEnv,
   type PolicyContext,
   readConfinementConfig,
   resolveEnvFileForPreflight,
@@ -3449,8 +3451,10 @@ const forwarderConfinementWhyCommand = Command.make(
       Flag.optional,
     ),
     profile: Flag.Literals("profile", ["command", "whole-agent"]).pipe(
-      Flag.withDescription("Confinement profile to evaluate (command or whole-agent; default: command)"),
-      Flag.withDefault("command"),
+      Flag.withDescription(
+        "Confinement profile to evaluate (command or whole-agent; defaults to the active session profile inside confinement, or command outside a session)",
+      ),
+      Flag.optional,
     ),
     namespace: Flag.Literals("namespace", ["host", "sandbox"]).pipe(
       Flag.withDescription("Loopback namespace for host targets under Linux whole-agent (host or sandbox; default: host)"),
@@ -3478,17 +3482,33 @@ const forwarderConfinementWhyCommand = Command.make(
         const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find(
           (v) => v !== undefined && v !== "",
         )
+        const rawActiveProfile = machine.env[CONFINEMENT_PROFILE_ENV]?.trim()
+        const activeProfile: "command" | "whole-agent" | undefined =
+          rawActiveProfile === "whole-agent"
+            ? "whole-agent"
+            : rawActiveProfile === "command"
+              ? "command"
+              : undefined
         const inActiveSession =
           machine.env[CONFINEMENT_ACTIVE_ENV]?.trim() === "1" ||
+          activeProfile !== undefined ||
           (inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy))
-        const context: PolicyContext = inActiveSession ? "active-session" : "prospective"
+        const inferredActiveProfile: "command" | "whole-agent" | undefined = inActiveSession
+          ? (activeProfile ?? "command")
+          : undefined
+        const explicitProfile = Option.getOrUndefined(profile)
+        const effectiveProfile: "command" | "whole-agent" =
+          explicitProfile ?? inferredActiveProfile ?? "command"
+        const matchesActiveSession =
+          inferredActiveProfile !== undefined && effectiveProfile === inferredActiveProfile
+        const context: PolicyContext = matchesActiveSession ? "active-session" : "prospective"
         const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, agentId))
         const envText = yield* readEnvFile(envPath)
         const endpoint =
           parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText)) ??
           (agentId === undefined ? parseForwarderProxyUrl(inheritedProxy) : undefined)
         const managementPort =
-          endpoint !== undefined && !endpoint.isSession && !inActiveSession ? endpoint.port : undefined
+          endpoint !== undefined && !endpoint.isSession && !matchesActiveSession ? endpoint.port : undefined
         const status =
           backend === "darwin-seatbelt"
             ? yield* readForwarderStatus(forwarderSys.paths.statusPath)
@@ -3498,22 +3518,29 @@ const forwarderConfinementWhyCommand = Command.make(
             ? (status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd })
             : undefined
         const bridgePort =
-          profile === "whole-agent" && inActiveSession && endpoint !== undefined ? endpoint.port : undefined
+          effectiveProfile === "whole-agent" && matchesActiveSession && endpoint !== undefined
+            ? endpoint.port
+            : undefined
         const sandboxTempDir =
-          backend === "darwin-seatbelt" && profile === "whole-agent" && inActiveSession
+          backend === "darwin-seatbelt" && effectiveProfile === "whole-agent" && matchesActiveSession
             ? deriveSandboxTempDirFromEnv(machine.env)
             : undefined
+        const extraRoBinds =
+          effectiveProfile === "whole-agent" && matchesActiveSession
+            ? parseConfinementRoBindsFromEnv(machine.env)
+            : []
         const policy = yield* Effect.tryPromise({
           try: () =>
             buildConfinementPolicy({
               home: machine.home,
               cwd: effectiveCwd,
               backend,
-              profile,
+              profile: effectiveProfile,
               ...(bridgePort === undefined ? {} : { bridgePort }),
               ...(managementPort === undefined ? {} : { managementPort }),
               ...(leasePool === undefined ? {} : { leasePool }),
               ...(sandboxTempDir === undefined ? {} : { sandboxTempDir }),
+              ...(extraRoBinds.length === 0 ? {} : { extraRoBinds }),
             }),
           catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
         })
@@ -3521,17 +3548,18 @@ const forwarderConfinementWhyCommand = Command.make(
           resolvedKind === "path"
             ? yield* Effect.promise(() => evaluatePolicyPath(policy, target, op))
             : evaluatePolicyHost(policy, target, { namespace })
-        const result = { ...rawResult, context }
+        const result = { ...rawResult, profile: effectiveProfile, context }
         yield* output(result, (r) => [
           `Allowed: ${r.allowed ? "yes" : "no"}`,
           `Kind: ${r.kind}`,
+          `Profile: ${r.profile}`,
           `Target: ${escapeTerminal(r.target)}`,
           `Resolved: ${escapeTerminal(r.resolved)}`,
           ...(r.op === undefined ? [] : [`Operation: ${r.op}`]),
           ...(r.namespace === undefined ? [] : [`Namespace: ${r.namespace}`]),
           r.context === "active-session"
             ? "Context: active-session"
-            : "Context: prospective (no active sandbox session; ephemeral sandbox HOME/TMPDIR and leased port are assigned at launch)",
+            : "Context: prospective (no matching active sandbox session; ephemeral sandbox HOME/TMPDIR, runtime launcher binds, and leased port are assigned at launch)",
           `Backend: ${r.backend}`,
           `Network boundary: ${r.network_boundary}`,
           `Category: ${r.category}`,

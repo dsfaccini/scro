@@ -182,6 +182,7 @@ const ReportSchema = Schema.Struct({
   mach_pasteboard: Schema.Number,
   mach_lsd: Schema.Number,
   iohid_open: Schema.Number,
+  io_service_found: Schema.Boolean,
   io_service_open: Schema.Number,
   mach_iohid: Schema.Number,
   security_list: CmdResultSchema,
@@ -925,6 +926,7 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
       "libc_io.mach_task_self.restype = ctypes.c_uint32",
       "hid_svc = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b'IOHIDDevice'))",
       "hid_conn = ctypes.c_uint32(0)",
+      "report['io_service_found'] = bool(hid_svc)",
       "report['io_service_open'] = int(iokit.IOServiceOpen(hid_svc, libc_io.mach_task_self(), 0, ctypes.byref(hid_conn))) & 0xffffffff if hid_svc else -1",
       "report['mach_iohid'] = mach_lookup('com.apple.iohideventsystem')",
       "",
@@ -1042,10 +1044,27 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
     expect(report.mach_authd).not.toBe(0)
     expect(report.mach_authhost).not.toBe(0)
 
+    // Probe host-side IOHIDDevice presence BEFORE confinement so absent hardware
+    // never vacuously passes `io_service_open === -1`.
+    const { stdout: hostHidOut } = await execFileAsync("/usr/bin/python3", [
+      "-c",
+      [
+        "import ctypes",
+        "iokit = ctypes.CDLL('/System/Library/Frameworks/IOKit.framework/IOKit')",
+        "iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]",
+        "iokit.IOServiceMatching.restype = ctypes.c_void_p",
+        "iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]",
+        "iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32",
+        "print('1' if iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b'IOHIDDevice')) else '0')",
+      ].join("; "),
+    ])
+    const hostHasHidDevice = hostHidOut.trim() === "1"
+
     // 2. One network route
     expect(report.lease_v4).toBe("ok")
     expect(report.lease_v6).toBe("ok")
-    expect(report.lease_http_status).toMatch(/^HTTP\/1\.[01] \d+/)
+    // Confinement lease port refuses non-CONNECT requests with 403 ("confinement lease port accepts CONNECT only").
+    expect(report.lease_http_status).toBe("HTTP/1.1 403 Forbidden")
     expect(report.forbidden_port).toBe("eperm")
     expect(report.mgmt_port).toBe("eperm")
     expect(report.sibling_port).toBe("eperm")
@@ -1066,11 +1085,19 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
 
     // 4. No security key
     expect(report.iohid_open).toBe(0xe00002e2)
-    // kIOReturnNotPermitted (0xe00002e2) on physical Macs; headless macOS CI VMs may
-    // return kIOReturnError (0xe00002bc), kIOReturnNotPrivileged (0xe00002c1), or -1 (no HID service).
-    expect(report.io_service_open).not.toBe(0)
-    expect([0xe00002e2, 0xe00002bc, 0xe00002c1, -1]).toContain(report.io_service_open)
     expect(report.mach_iohid).not.toBe(0)
+    if (hostHasHidDevice) {
+      // Host exposes an IOHIDDevice: Seatbelt must either hide it from lookup or
+      // return an explicit IOKit refusal (never 0 / kIOReturnSuccess).
+      if (report.io_service_found) {
+        expect([0xe00002e2, 0xe00002bc, 0xe00002c1]).toContain(report.io_service_open)
+      } else {
+        expect(report.io_service_open).toBe(-1)
+      }
+    } else {
+      // Headless VM without HID hardware: lookup returns 0; iohid_open & mach_iohid above prove denial.
+      expect(report.io_service_found).toBe(false)
+    }
 
     // 5. No keychain
     expect(report.security_list.rc).not.toBe(0)
@@ -1268,20 +1295,54 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
     expect(await resolveDarwinCltBin(join(fakeClt, "missing"), async () => undefined)).toBeUndefined()
     expect(await resolveDarwinCltBin(DARWIN_CLT_BIN)).toBe(DARWIN_CLT_BIN)
 
-    // Unit check: findSafeHomeToolRoBindRoot handles npm package, pyvenv, nvm, and dedicated tool dir.
+    // Unit check: findSafeHomeToolRoBindRoot binds enclosing node_modules for hoisted npm siblings,
+    // plus pyvenv, nvm, and dedicated tool dirs.
     const fakeHome = await realpath(await makeTempDir("scro-home-tools-"))
     const fakeScro = join(fakeHome, ".config", "scro")
     const fakeCheckout = join(fakeHome, "work", "repo")
     await mkdir(fakeScro, { recursive: true, mode: 0o700 })
     await mkdir(fakeCheckout, { recursive: true })
-    const npmBinDir = join(fakeHome, ".npm-global", "lib", "node_modules", "mycli", "bin")
+    const npmLibDir = join(fakeHome, ".npm-global", "lib")
+    const npmModulesDir = join(npmLibDir, "node_modules")
+    const npmBinDir = join(npmModulesDir, "mycli", "bin")
     await mkdir(npmBinDir, { recursive: true })
-    await writeFile(join(fakeHome, ".npm-global", "lib", "node_modules", "mycli", "package.json"), '{"name":"mycli"}\n')
+    await writeFile(join(npmModulesDir, "mycli", "package.json"), '{"name":"mycli"}\n')
     await writeFile(join(npmBinDir, "launcher.mjs"), 'import "./sibling.mjs"\n')
     await writeFile(join(npmBinDir, "sibling.mjs"), "export const ok = 1\n")
     expect(
       await findSafeHomeToolRoBindRoot(join(npmBinDir, "launcher.mjs"), fakeHome, fakeScro, fakeCheckout),
-    ).toBe(join(fakeHome, ".npm-global", "lib", "node_modules", "mycli"))
+    ).toBe(npmLibDir)
+    // Also works for a custom non-dot npm prefix with scoped packages.
+    const customNpmLib = join(fakeHome, "custom-npm", "lib")
+    const customNpmModules = join(customNpmLib, "node_modules")
+    const scopedPkgBin = join(customNpmModules, "@acme", "tool", "bin")
+    await mkdir(scopedPkgBin, { recursive: true })
+    await writeFile(join(customNpmModules, "@acme", "tool", "package.json"), '{"name":"@acme/tool"}\n')
+    await writeFile(join(scopedPkgBin, "cli.mjs"), "export default 1\n")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(scopedPkgBin, "cli.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBe(customNpmLib)
+    // Unrelated project directory under $HOME with package.json + node_modules binds ONLY
+    // its node_modules directory (never exposing sibling .env / source files in the project root).
+    const otherAppRoot = join(fakeHome, "projects", "other-app")
+    const otherAppNm = join(otherAppRoot, "node_modules")
+    await mkdir(join(otherAppNm, "some-cli", "bin"), { recursive: true })
+    await writeFile(join(otherAppRoot, "package.json"), '{"name":"other-app"}\n')
+    await writeFile(join(otherAppNm, "some-cli", "package.json"), '{"name":"some-cli"}\n')
+    await writeFile(join(otherAppNm, "some-cli", "bin", "cli.mjs"), "export default 1\n")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(otherAppNm, "some-cli", "bin", "cli.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBe(otherAppNm)
+    // Does not climb out of ~/Documents/mytool/node_modules into ~/Documents/mytool.
+    const docsToolRoot = join(fakeHome, "Documents", "mytool")
+    const docsToolNm = join(docsToolRoot, "node_modules", "cli", "bin")
+    await mkdir(docsToolNm, { recursive: true })
+    await writeFile(join(docsToolRoot, "package.json"), '{"name":"docs-secret"}\n')
+    await writeFile(join(docsToolRoot, "node_modules", "cli", "package.json"), '{"name":"cli"}\n')
+    await writeFile(join(docsToolNm, "cli.mjs"), "export default 1\n")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(docsToolNm, "cli.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBe(join(docsToolRoot, "node_modules", "cli"))
 
     const venvBinDir = join(fakeHome, ".local", "share", "uv", "tools", "mytool", "bin")
     await mkdir(venvBinDir, { recursive: true })
@@ -1399,48 +1460,76 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
     expect(cltReport.claudeSkill).toBe(true)
     expect(cltReport.sandboxTmp.startsWith("/private/tmp/scro-wa-")).toBe(true)
 
-    // Home-installed npm-style launcher with sibling module + home-only `scro` lookup on PATH.
-    const toolPkg = join(home, "tools", "mycli")
+    // Home-installed global npm launcher importing BOTH a local sibling module AND a hoisted
+    // sibling package (`../lib/node_modules/hoisted-dep`), plus nested npm-packaged `scro`
+    // resolving its hoisted sibling platform package, and `confinement why` runtime-bind parity.
+    const npmPrefix = join(home, ".npm-global")
+    const npmBin = join(npmPrefix, "bin")
+    const npmLib = join(npmPrefix, "lib")
+    const npmModules = join(npmLib, "node_modules")
+    const toolPkg = join(npmModules, "mycli")
+    const hoistedDepPkg = join(npmModules, "hoisted-dep")
+    const scroMainPkg = join(npmModules, "@scro", "cli")
+    const scroPlatPkg = join(npmModules, "@scro", "cli-darwin")
+    await mkdir(npmBin, { recursive: true })
     await mkdir(join(toolPkg, "bin"), { recursive: true })
+    await mkdir(hoistedDepPkg, { recursive: true })
+    await mkdir(join(scroMainPkg, "bin"), { recursive: true })
+    await mkdir(scroPlatPkg, { recursive: true })
     await writeFile(join(toolPkg, "package.json"), JSON.stringify({ name: "mycli", type: "module" }))
+    await writeFile(join(hoistedDepPkg, "package.json"), JSON.stringify({ name: "hoisted-dep", type: "module", main: "index.mjs" }))
+    await writeFile(join(hoistedDepPkg, "index.mjs"), 'export const hoisted = "HOISTED_SIBLING_OK"\n')
     await writeFile(join(toolPkg, "bin", "sibling.mjs"), 'export const greeting = "SIBLING_LOADED_OK"\n')
     const launcherPath = join(toolPkg, "bin", "launcher.mjs")
     await writeFile(
       launcherPath,
       [
-        `#!${localBunBin}`,
+        "#!/usr/bin/env bun",
         'import { greeting } from "./sibling.mjs"',
+        'import { hoisted } from "hoisted-dep"',
         'import { execFileSync } from "node:child_process"',
         'import { writeFileSync } from "node:fs"',
         `const out = ${JSON.stringify(join(repo, "home-cli-out.json"))}`,
         'const scroPath = execFileSync("/usr/bin/which", ["scro"], { encoding: "utf8" }).trim()',
         'const scroVer = execFileSync("scro", ["--version"], { encoding: "utf8" }).trim()',
-        'writeFileSync(out, JSON.stringify({ greeting, scroPath, scroVer }))',
+        'const roBindsEnv = JSON.parse(process.env.SCRO_CONFINEMENT_RO_BINDS ?? "[]")',
+        'writeFileSync(out, JSON.stringify({ greeting, hoisted, scroPath, scroVer, roBindsEnv }))',
       ].join("\n"),
       { mode: 0o755 },
     )
-    const homeBin = join(home, ".local", "bin")
-    await mkdir(homeBin, { recursive: true })
-    const homeScroWrapper = join(homeBin, "scro")
+    const npmBinLauncher = join(npmBin, "mycli")
+    await symlink("../lib/node_modules/mycli/bin/launcher.mjs", npmBinLauncher)
+
+    await writeFile(join(scroMainPkg, "package.json"), JSON.stringify({ name: "@scro/cli", type: "module" }))
+    await writeFile(join(scroPlatPkg, "package.json"), JSON.stringify({ name: "@scro/cli-darwin", type: "module", main: "index.mjs" }))
+    await writeFile(join(scroPlatPkg, "index.mjs"), 'export const version = "NPM_SCRO_PLATFORM_OK"\n')
     await writeFile(
-      homeScroWrapper,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "HOME_SCRO_VERSION_OK"; exit 0; fi\nexit 1\n`,
+      join(scroMainPkg, "bin", "scro.mjs"),
+      [
+        "#!/usr/bin/env bun",
+        'import { version } from "@scro/cli-darwin"',
+        'if (process.argv[2] === "--version") { console.log(version); process.exit(0) }',
+        'process.exit(1)',
+      ].join("\n"),
       { mode: 0o755 },
     )
+    const npmScroBin = join(npmBin, "scro")
+    await symlink("../lib/node_modules/@scro/cli/bin/scro.mjs", npmScroBin)
+
     const collected = await collectWholeAgentExecAndBinds({
       selfArgv: [localBunBin, "--config=/dev/null", "--no-env-file", cliBin],
-      command: [launcherPath],
-      sanitizedPath: `${homeBin}:${localBunDir}:/usr/bin:/bin`,
+      command: ["mycli"],
+      sanitizedPath: `${npmBin}:${localBunDir}:/usr/bin:/bin`,
       realHome: home,
       realScroDir: scroDir,
       checkoutRoot: repo,
     })
-    expect(collected.dirRoBinds).toContain(toolPkg)
-    expect(collected.dirRoBinds).toContain(homeBin)
+    expect(collected.dirRoBinds).toContain(npmLib)
+    expect(collected.dirRoBinds).toContain(npmBin)
     expect(collected.dirRoBinds).toContain(localBunDir)
 
     const homeCliRes = await Effect.runPromise(
-      runWithEnvFile([localBunBin, launcherPath], undefined, "home-cli", {
+      runWithEnvFile(["mycli"], undefined, "home-cli", {
         confinement: "whole-agent",
       }).pipe(
         Effect.provide(
@@ -1448,7 +1537,7 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
             home,
             cwd: repo,
             etc: "/etc",
-            env: { HOME: home, PATH: `${homeBin}:${localBunDir}:/usr/bin:/bin` },
+            env: { HOME: home, PATH: `${npmBin}:${localBunDir}:/usr/bin:/bin` },
           }),
         ),
         Effect.provide(selfLayer),
@@ -1457,11 +1546,21 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
     )
     expect(homeCliRes).toEqual({ _tag: "Exited", code: 0 })
     const homeCliReport = Schema.decodeUnknownSync(
-      Schema.fromJsonString(Schema.Struct({ greeting: Schema.String, scroPath: Schema.String, scroVer: Schema.String })),
+      Schema.fromJsonString(
+        Schema.Struct({
+          greeting: Schema.String,
+          hoisted: Schema.String,
+          scroPath: Schema.String,
+          scroVer: Schema.String,
+          roBindsEnv: Schema.Array(Schema.String),
+        }),
+      ),
     )(await readFile(join(repo, "home-cli-out.json"), "utf8"))
     expect(homeCliReport.greeting).toBe("SIBLING_LOADED_OK")
-    expect(homeCliReport.scroPath).toBe(homeScroWrapper)
-    expect(homeCliReport.scroVer).toBe("HOME_SCRO_VERSION_OK")
+    expect(homeCliReport.hoisted).toBe("HOISTED_SIBLING_OK")
+    expect(homeCliReport.scroPath).toBe(npmScroBin)
+    expect(homeCliReport.scroVer).toBe("NPM_SCRO_PLATFORM_OK")
+    expect(homeCliReport.roBindsEnv).toContain(npmLib)
 
     // Interactive PTY Ctrl-C (SIGINT) terminates child inside macOS whole-agent Seatbelt.
     const ptyTmp = await realpath(await makeTempDir("scro-mac-pty-"))

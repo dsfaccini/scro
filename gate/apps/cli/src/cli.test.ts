@@ -1504,6 +1504,7 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       const WhyReply = Schema.Struct({
         allowed: Schema.Boolean,
         kind: Schema.Literals(["path", "host"]),
+        profile: Schema.optionalKey(Schema.Literals(["command", "whole-agent"])),
         target: Schema.String,
         resolved: Schema.String,
         op: Schema.optionalKey(Schema.Literals(["read", "write"])),
@@ -1649,14 +1650,21 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       assert.strictEqual(prospectivePlain.code, 0, prospectivePlain.err.join("\n"))
       assert.include(prospectivePlain.out.join("\n"), "Context: prospective")
 
-      // Active-session relocated HOME and TMPDIR on macOS whole-agent are reported allowed.
+      // Active-session relocated HOME, TMPDIR, omitted --profile default, runtime-bound launcher,
+      // and Linux host-vs-sandbox bridge port namespace parity.
       const activeRoot = mkdtempSync(join(tmpdir(), "scro-why-active-"))
+      const hostToolsRoot = mkdtempSync(join(tmpdir(), "scro-why-host-tools-"))
       const activeHome = join(activeRoot, "home")
       const activeTmp = join(activeRoot, "tmp")
       const activeRepo = join(activeRoot, "repo")
+      const boundLauncherDir = join(hostToolsRoot, "node_modules", "mycli", "bin")
+      const boundLauncherFile = join(boundLauncherDir, "launcher.mjs")
       mkdirSync(activeHome, { recursive: true, mode: 0o700 })
       mkdirSync(activeTmp, { recursive: true, mode: 0o700 })
       mkdirSync(activeRepo, { recursive: true, mode: 0o700 })
+      mkdirSync(boundLauncherDir, { recursive: true, mode: 0o755 })
+      writeFileSync(boundLauncherFile, "export {}\n", { mode: 0o755 })
+      const roBindRoot = join(hostToolsRoot, "node_modules")
       const activeLayer = Layer.succeed(
         AgentMachine,
         AgentMachine.of({
@@ -1669,10 +1677,79 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
             SCRO_CONFINEMENT_ACTIVE: "1",
             SCRO_CONFINEMENT_PROFILE: "whole-agent",
             SCRO_SANDBOX_TEMP_DIR: activeRoot,
+            SCRO_CONFINEMENT_RO_BINDS: JSON.stringify([roBindRoot]),
             HTTPS_PROXY: "http://laptop:scrofw_s_tok@localhost:49101",
             PATH: "/usr/bin:/bin",
           },
         }),
+      )
+      // 1. Omitting --profile inside active whole-agent session defaults to whole-agent + active-session.
+      const omittedProfileHost = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--kind",
+        "host",
+        "--json",
+      )
+      // 2. Explicitly requesting --profile command inside active whole-agent session is prospective.
+      const explicitCommandProfile = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--kind",
+        "host",
+        "--profile",
+        "command",
+        "--json",
+      )
+      // 3. Rewritten bridge port queried in host vs sandbox namespace.
+      const activeBridgeHostNs = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
+        "--json",
+      )
+      const activeBridgeSandboxNs = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
+        "--namespace",
+        "sandbox",
+        "--json",
+      )
+      // 4. Runtime-bound launcher reported allowed (read) and denied (write) without --profile.
+      const activeLauncherRead = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        boundLauncherFile,
+        "--op",
+        "read",
+        "--json",
+      )
+      const activeLauncherWrite = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        boundLauncherFile,
+        "--op",
+        "write",
+        "--json",
       )
       const activeHomeCheck = yield* runCli(
         { url, machine: activeLayer },
@@ -1682,8 +1759,6 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
         join(activeHome, ".cache", "tool"),
         "--op",
         "write",
-        "--profile",
-        "whole-agent",
         "--json",
       )
       const activeTmpCheck = yield* runCli(
@@ -1694,8 +1769,6 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
         join(activeTmp, "scratch.txt"),
         "--op",
         "write",
-        "--profile",
-        "whole-agent",
         "--json",
       )
       const activeSkillCheck = yield* runCli(
@@ -1706,17 +1779,93 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
         join(activeHome, ".claude", "skills", "scro", "SKILL.md"),
         "--op",
         "read",
+        "--json",
+      )
+      rmSync(activeRoot, { recursive: true, force: true })
+      rmSync(hostToolsRoot, { recursive: true, force: true })
+      for (const r of [
+        omittedProfileHost,
+        explicitCommandProfile,
+        activeBridgeHostNs,
+        activeBridgeSandboxNs,
+        activeLauncherRead,
+        activeLauncherWrite,
+        activeHomeCheck,
+        activeTmpCheck,
+        activeSkillCheck,
+      ]) {
+        assert.strictEqual(r.code, 0, r.err.join("\n"))
+      }
+      const parsedOmitted = yield* json(WhyReply)(omittedProfileHost)
+      assert.strictEqual(parsedOmitted.profile, "whole-agent")
+      assert.strictEqual(parsedOmitted.context, "active-session")
+      assert.strictEqual(parsedOmitted.allowed, false)
+
+      const parsedExplicitCmd = yield* json(WhyReply)(explicitCommandProfile)
+      assert.strictEqual(parsedExplicitCmd.profile, "command")
+      assert.strictEqual(parsedExplicitCmd.context, "prospective")
+
+      // Inside a command-mode active session (SCRO_CONFINEMENT_ACTIVE=1 without SCRO_CONFINEMENT_PROFILE),
+      // querying --profile whole-agent must report prospective rather than active-session.
+      const cmdActiveLayer = Layer.succeed(
+        AgentMachine,
+        AgentMachine.of({
+          home: activeHome,
+          cwd: activeRepo,
+          etc: "/etc",
+          env: {
+            HOME: activeHome,
+            SCRO_CONFINEMENT_ACTIVE: "1",
+            HTTPS_PROXY: "http://laptop:scrofw_s_tok@localhost:49101",
+            PATH: "/usr/bin:/bin",
+          },
+        }),
+      )
+      const cmdAskingWa = yield* runCli(
+        { url, machine: cmdActiveLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
         "--profile",
         "whole-agent",
         "--json",
       )
-      rmSync(activeRoot, { recursive: true, force: true })
-      assert.strictEqual(activeHomeCheck.code, 0, activeHomeCheck.err.join("\n"))
-      assert.strictEqual(activeTmpCheck.code, 0, activeTmpCheck.err.join("\n"))
-      assert.strictEqual(activeSkillCheck.code, 0, activeSkillCheck.err.join("\n"))
+      assert.strictEqual(cmdAskingWa.code, 0, cmdAskingWa.err.join("\n"))
+      const parsedCmdAskingWa = yield* json(WhyReply)(cmdAskingWa)
+      assert.strictEqual(parsedCmdAskingWa.profile, "whole-agent")
+      assert.strictEqual(parsedCmdAskingWa.context, "prospective")
+
+      const parsedBridgeHost = yield* json(WhyReply)(activeBridgeHostNs)
+      const parsedBridgeSandbox = yield* json(WhyReply)(activeBridgeSandboxNs)
+      assert.strictEqual(parsedBridgeHost.profile, "whole-agent")
+      assert.strictEqual(parsedBridgeHost.context, "active-session")
+      if (parsedBridgeHost.backend === "linux-bwrap") {
+        // Under --unshare-net, host loopback port 49101 is NOT host-namespace reachable;
+        // sandbox namespace owns the active inner bridge listener.
+        assert.strictEqual(parsedBridgeHost.allowed, false)
+        assert.strictEqual(parsedBridgeHost.namespace, "host")
+        assert.strictEqual(parsedBridgeSandbox.allowed, true)
+        assert.strictEqual(parsedBridgeSandbox.namespace, "sandbox")
+        assert.strictEqual(parsedBridgeSandbox.category, "leased-endpoint")
+      } else if (parsedBridgeHost.backend === "darwin-seatbelt") {
+        assert.strictEqual(parsedBridgeHost.allowed, true)
+        assert.strictEqual(parsedBridgeHost.category, "leased-endpoint")
+      }
+
+      const parsedLauncherRead = yield* json(WhyReply)(activeLauncherRead)
+      const parsedLauncherWrite = yield* json(WhyReply)(activeLauncherWrite)
+      assert.strictEqual(parsedLauncherRead.profile, "whole-agent")
+      assert.strictEqual(parsedLauncherRead.context, "active-session")
+      assert.strictEqual(parsedLauncherRead.allowed, true)
+      assert.strictEqual(parsedLauncherWrite.allowed, false)
+
       const parsedActiveHome = yield* json(WhyReply)(activeHomeCheck)
       const parsedActiveTmp = yield* json(WhyReply)(activeTmpCheck)
       const parsedActiveSkill = yield* json(WhyReply)(activeSkillCheck)
+      assert.strictEqual(parsedActiveHome.profile, "whole-agent")
       assert.strictEqual(parsedActiveHome.context, "active-session")
       assert.strictEqual(parsedActiveTmp.context, "active-session")
       assert.strictEqual(parsedActiveSkill.context, "active-session")

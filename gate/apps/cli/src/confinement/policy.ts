@@ -286,6 +286,7 @@ export type PolicyNamespace = "host" | "sandbox"
 export interface PolicyEvaluationResult {
   readonly allowed: boolean
   readonly kind: "path" | "host"
+  readonly profile?: ConfinementProfile
   readonly target: string
   readonly resolved: string
   readonly op?: PolicyFsOp
@@ -1829,6 +1830,24 @@ export const evaluatePolicyHost = (
       if (!isDarwin) {
         const namespace: PolicyNamespace = options?.namespace ?? "host"
         if (namespace === "sandbox") {
+          if (
+            parsed.port !== undefined &&
+            policy.network.allowedPort !== undefined &&
+            parsed.port === policy.network.allowedPort
+          ) {
+            return {
+              allowed: true,
+              kind: "host",
+              target: rawTarget,
+              resolved: parsed.resolved,
+              namespace: "sandbox",
+              backend: policy.backend,
+              network_boundary: policy.networkBoundary,
+              category: "leased-endpoint",
+              reason:
+                "this is the active in-sandbox proxy bridge listener forwarding to /run/scro-bridge/proxy.sock",
+            }
+          }
           return {
             allowed: true,
             kind: "host",
@@ -1848,15 +1867,16 @@ export const evaluatePolicyHost = (
           parsed.port === policy.network.allowedPort
         ) {
           return {
-            allowed: true,
+            allowed: false,
             kind: "host",
             target: rawTarget,
             resolved: parsed.resolved,
             namespace: "host",
             backend: policy.backend,
             network_boundary: policy.networkBoundary,
-            category: "leased-endpoint",
-            reason: "this is the bridged proxy endpoint reachable via /run/scro-bridge/proxy.sock",
+            category: "loopback-port",
+            reason:
+              `Linux whole-agent confinement isolates the network namespace (--unshare-net); host loopback port ${parsed.port} is not directly reachable from the sandbox (the active proxy bridge listens on port ${parsed.port} inside the sandbox namespace via /run/scro-bridge/proxy.sock; pass --namespace sandbox to inspect in-namespace loopback)`,
           }
         }
         return {

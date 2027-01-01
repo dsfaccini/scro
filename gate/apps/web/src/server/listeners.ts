@@ -810,6 +810,7 @@ export interface SeamActivatedListener {
 
 export interface SeamActivatedListenerOptions {
   readonly expectedUnixPath?: string
+  readonly onPendingRequest?: (() => void) | undefined
 }
 
 const tokensMatch = (received: string | ReadonlyArray<string> | undefined, expected: string): boolean => {
@@ -912,6 +913,9 @@ export const startSeamActivatedListener = async (
       })
       res.end()
       return
+    }
+    if (activeProbe !== undefined) {
+      options?.onPendingRequest?.()
     }
     ready.then(
       () => {

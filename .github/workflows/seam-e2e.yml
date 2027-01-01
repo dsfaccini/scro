@@ -76,7 +76,11 @@ on:
       - gate/apps/web/src/server/proxy-token-expiries.ts
       - gate/apps/web/src/server/proxy-request-records.ts
       - gate/apps/web/src/server/runtime.ts
+      - gate/apps/web/src/server/listeners.ts
       - gate/apps/web/src/server/signin.ts
+      - gate/apps/cli/src/laptop/**
+      - gate/apps/cli/src/doctor.ts
+      - gate/apps/cli/src/system-services.ts
       - gate/deploy/run-local.sh
       - gate/apps/web/test/next-second.ts
       - gate/e2e/**

@@ -16,6 +16,7 @@ export {
 export {
   CONFINEMENT_ACTIVE_ENV,
   CONFINEMENT_PROFILE_ENV,
+  CONFINEMENT_RO_BINDS_ENV,
   SANDBOX_TEMP_DIR_ENV,
   STRIPPED_CHILD_ENV_NAMES,
   STRIPPED_CHILD_ENV_PREFIXES,
@@ -27,6 +28,7 @@ export {
   gitCredentialResetForProxy,
   isStrippedChildEnvName,
   materializeCaBundle,
+  parseConfinementRoBindsFromEnv,
   sanitizeNoProxyForAgentHost,
   sanitizePathForSandbox,
   validatePwdMatchesCwd,
