@@ -31,6 +31,7 @@ import { Clock, Effect, Option, Schema } from "effect"
 import { actionModes } from "../../lib/policy-view"
 import { waitingId } from "../../lib/waiting-api"
 import { AgentBlocks } from "../approvals/agent-blocks"
+import { readCommsSettings } from "../approvals/comms"
 import { WebConfig } from "../config"
 import { ApiError } from "../http"
 import type { ServedGate } from "../authorize/served-gate"
@@ -145,12 +146,16 @@ export const whoami = (call: AgentCall) =>
       credentials: mapped.map((entry) => ({ owner: entry.owner, credential: entry.credential, held: isHeld(entry.credential) })),
       tokenCredentials,
     }
+    const commsSettings = yield* readCommsSettings
     const me: Whoami = {
       agentId: call.agentId,
       policyVersion: version,
       policyVersions,
       origin,
       github,
+      agentNoteMaxChars: commsSettings.agentNoteMaxChars,
+      defaultReplyTimeoutSeconds: commsSettings.defaultReplyTimeoutSeconds,
+      orgMaxReplyTimeoutSeconds: commsSettings.orgMaxReplyTimeoutSeconds,
       ...Option.match(block, { onNone: () => ({}), onSome: (b) => ({ block: b }) }),
       ...Option.match(instanceBlock, { onNone: () => ({}), onSome: (b) => ({ instanceBlock: b }) }),
     }

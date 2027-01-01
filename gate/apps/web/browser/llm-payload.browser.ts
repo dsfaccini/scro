@@ -186,9 +186,12 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     assert.include(expandedText, "Earlier turns withheld (summary)")
     assert.include(expandedText, "Truncated (first 1,024 chars shown)")
     // Polish #1: pure-agent "What the request carries" drops repetitive "(supplied text)" suffixes;
-    // mixed Request section keeps "(supplied text)" on User agent.
+    // mixed Request section (inside the Payload sheet tab) keeps "(supplied text)" on User agent.
     assert.notInclude(expandedText, "(supplied text)")
+    await page.locator(".comms-orb").click()
+    await page.getByRole("tab", { name: "Payload" }).click()
     assert.include((await page.locator(".ask-more-body").textContent()) ?? "", "(supplied text)")
+    await page.keyboard.press("Escape")
     // Polish #2: one section of unchecked text, with no box inside it.
     assert.strictEqual(await page.locator(".payload-section-body.is-agent").count(), 1)
     assert.strictEqual(await page.locator(".payload-section-body .agent-section-card").count(), 0)

@@ -3,10 +3,12 @@
  * the list for the pages reads every gate's approvals, which import the
  * gates, and the notifier imports `waiting.ts` for every push.
  */
-import { Clock, Effect, Option, Result } from "effect"
+import { Clock, Deferred, Effect, Option, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { orderWaiting, SeenRequest, type WaitingItem, type WaitingReply, waitingId } from "../lib/waiting-api"
 import { expireOverdue } from "./approvals/approvals"
+import { expireTimedOutTurns, purgeExpiredComms } from "./approvals/comms"
+import { ApprovalSignals } from "./approvals/signals"
 import { askedFreezeSummaries, pendingSummaries } from "./approvals/handlers"
 import { AuditExports } from "./audit-exports/store"
 import { GrantBundles } from "./bundles/store"
@@ -31,6 +33,8 @@ export const waitingReply = Effect.gen(function* () {
     yield* syncVaultBlocks(vault.success)
   }
   const now = yield* Clock.currentTimeMillis
+  yield* expireTimedOutTurns(now)
+  yield* purgeExpiredComms(now)
   const proxy = proxyItems(
     { vault: Result.getSuccess(vault), notices: listedNotices(notices), tokens: Result.getSuccess(tokens), unreachableSince: yield* reads.unreachableSince },
     now,
@@ -79,6 +83,8 @@ export const waitingReply = Effect.gen(function* () {
           gates: [...new Set(p.members.map((m) => m.gate))].toSorted(),
           highImpact: p.highImpact,
           displayHint: p.displayHint,
+          ...(p.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: p.replacesApprovalIds }),
+          ...(p.scopeDelta === null ? {} : { scopeDelta: p.scopeDelta }),
         })
       }
     }
@@ -96,6 +102,8 @@ export const waitingReply = Effect.gen(function* () {
           gates: [...new Set(a.members.map((m) => m.gate))].toSorted(),
           highImpact: a.highImpact,
           displayHint: a.displayHint,
+          ...(a.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: a.replacesApprovalIds }),
+          ...(a.scopeDelta === null ? {} : { scopeDelta: a.scopeDelta }),
         })
       }
     }
@@ -150,6 +158,8 @@ export const seeWaiting = (request: Request) =>
       const { body: { ids } } = yield* readAuthenticatedJson(SeenRequest, request)
       const sql = yield* SqlClient.SqlClient
       const now = yield* Clock.currentTimeMillis
+  yield* expireTimedOutTurns(now)
+  yield* purgeExpiredComms(now)
       yield* Effect.forEach(
         ids.filter((id) => isViewedKindId(id) && id.length <= 256),
         (id) => sql`INSERT INTO waiting_seen (id, seen_at) VALUES (${id}, ${now}) ON CONFLICT (id) DO NOTHING`,
@@ -158,4 +168,89 @@ export const seeWaiting = (request: Request) =>
       yield* sql`DELETE FROM waiting_seen WHERE seen_at < ${now - seenKeptMillis}`.pipe(Effect.orDie)
       return Response.json({ ok: true })
     }),
+  )
+
+/** Maximum concurrent bounded waiting-events long-pollers globally and per session. */
+const maxWaitingPollers = 64
+const maxWaitingPollersPerSession = 4
+let activeWaitingPollers = 0
+const sessionWaitingPollers = new Map<string, number>()
+
+/**
+ * GET /api/waiting/events?since=<seq>&wait=<0..25>: R21-compatible bounded
+ * long-poll JSON endpoint returning `{ seq, changed }`.
+ *
+ * Uses `touchSession: false` so passive polling never slides idle session
+ * expiry, enforces atomic per-session (`4`) and global (`64`) waiter caps
+ * inside `Effect.acquireRelease`, and runs inside `protectedRead` so R21
+ * `snapshotSha256`, `globalSignoutEpoch`, and device revocation hold on every poll.
+ */
+export const getWaitingEvents = (request: Request) =>
+  respond(
+    protectedRead(
+      request,
+      (session) =>
+        Effect.gen(function* () {
+          const url = new URL(request.url)
+          const sinceRaw = url.searchParams.get("since")
+          const since = sinceRaw !== null && /^\d{1,12}$/.test(sinceRaw) ? Number(sinceRaw) : null
+          const waitRaw = url.searchParams.get("wait")
+          const requestedWait = waitRaw !== null && /^\d{1,2}$/.test(waitRaw) ? Number(waitRaw) : 25
+          const waitSeconds = Math.max(0, Math.min(25, requestedWait))
+          const signals = yield* ApprovalSignals
+          const currentSeq = yield* signals.waitingSeq
+          if (since === null || currentSeq !== since || waitSeconds === 0 || request.signal.aborted) {
+            return Response.json(
+              { seq: currentSeq, changed: since !== null && currentSeq !== since },
+              { headers: { "cache-control": "no-store" } },
+            )
+          }
+          const changed = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const admitted = yield* Effect.acquireRelease(
+                Effect.sync(() => {
+                  const perSession = sessionWaitingPollers.get(session.tokenHash) ?? 0
+                  if (activeWaitingPollers >= maxWaitingPollers || perSession >= maxWaitingPollersPerSession) {
+                    return false
+                  }
+                  activeWaitingPollers++
+                  sessionWaitingPollers.set(session.tokenHash, perSession + 1)
+                  return true
+                }),
+                (didAdmit) =>
+                  Effect.sync(() => {
+                    if (!didAdmit) return
+                    activeWaitingPollers = Math.max(0, activeWaitingPollers - 1)
+                    const next = (sessionWaitingPollers.get(session.tokenHash) ?? 1) - 1
+                    if (next <= 0) sessionWaitingPollers.delete(session.tokenHash)
+                    else sessionWaitingPollers.set(session.tokenHash, next)
+                  }),
+              )
+              if (!admitted) return false
+              const woken = yield* Effect.sync(() => Deferred.makeUnsafe<boolean>())
+              yield* signals.subscribeWaiting((seq) => {
+                if (seq !== since) Deferred.doneUnsafe(woken, Effect.succeed(true))
+              })
+              const afterSub = yield* signals.waitingSeq
+              if (afterSub !== since) return true
+              const aborted = Effect.callback<boolean>((resume) => {
+                if (request.signal.aborted) {
+                  resume(Effect.succeed(false))
+                  return
+                }
+                const onAbort = () => resume(Effect.succeed(false))
+                request.signal.addEventListener("abort", onAbort, { once: true })
+                return Effect.sync(() => request.signal.removeEventListener("abort", onAbort))
+              })
+              const waited = yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(
+                Effect.timeoutOption(waitSeconds * 1000),
+              )
+              return Option.isSome(waited) && waited.value
+            }),
+          )
+          const latestSeq = yield* signals.waitingSeq
+          return Response.json({ seq: latestSeq, changed }, { headers: { "cache-control": "no-store" } })
+        }),
+      { touchSession: false },
+    ),
   )

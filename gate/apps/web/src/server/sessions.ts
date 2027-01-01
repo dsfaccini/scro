@@ -1,3 +1,4 @@
+import { effectivePrincipalId } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { textSizeOf } from "../lib/text-size-cookie"
@@ -26,6 +27,10 @@ export interface Session {
   readonly tokenHash: string
   /** The credential id, on the proxy process's list, of the passkey that signed in on the vault page. */
   readonly passkeyId: string
+  /** Durable human principal owning this session (defaults to `"owner"`). */
+  readonly principalId?: string
+  /** Principal-scoped sign-out epoch captured when the session started. */
+  readonly principalSignoutEpoch?: number
   readonly expiresAt: number
   /** Known installation id (`B32`), present in enforced R21 sessions. */
   readonly deviceId?: string | null
@@ -41,6 +46,7 @@ export interface Session {
 export interface StagedSessionInput {
   readonly tokenHash: string
   readonly passkeyId: string
+  readonly principalId?: string
   readonly deviceId: string
   readonly uiDeviceId: string
   readonly bindingId: string
@@ -53,6 +59,8 @@ export interface StagedSessionInput {
 const SessionRow = Schema.Struct({
   token_hash: Schema.String,
   passkey_id: Schema.String,
+  principal_id: Schema.String,
+  principal_signout_epoch: Schema.Number,
   expires_at: Schema.Number,
   device_id: Schema.NullOr(Schema.String),
   ui_device_id: Schema.NullOr(Schema.String),
@@ -75,6 +83,8 @@ const GateMetaLightRow = Schema.Struct({
 const rowToSession = (row: typeof SessionRow.Type): Session => ({
   tokenHash: row.token_hash,
   passkeyId: row.passkey_id,
+  principalId: row.principal_id,
+  principalSignoutEpoch: row.principal_signout_epoch,
   expiresAt: row.expires_at,
   deviceId: row.device_id,
   uiDeviceId: row.ui_device_id,
@@ -88,7 +98,7 @@ export class Sessions extends Context.Service<
   Sessions,
   {
     /** Starts a staged-mode (gen 0) session for a passkey that signed in on the vault page. Returns the cookie token. */
-    start(passkeyId: string): Effect.Effect<string>
+    start(passkeyId: string, principalId?: string): Effect.Effect<string>
     /** Inserts an enforced R21 session strictly unpublished (`published = 0`) during Class 2 Tx #2. */
     stageEnforced(input: StagedSessionInput): Effect.Effect<void>
     /** Flips a staged session to `published = 1` during Class 2 Tx #3a; returns `true` iff `changes === 1`. */
@@ -97,8 +107,8 @@ export class Sessions extends Context.Service<
     deleteStaged(stagedRowId: string): Effect.Effect<void>
     /** Whether a published session with `tokenHash` is currently live and unexpired. */
     isPublishedActive(tokenHash: string): Effect.Effect<boolean>
-    /** The live published session of a staged cookie token. Moves its idle end and renews its push subscriptions. */
-    find(token: string): Effect.Effect<Option.Option<Session>>
+    /** The live published session of a staged cookie token; `touch: false` avoids moving push subscription `seen_at`. */
+    find(token: string, options?: { readonly touch?: boolean }): Effect.Effect<Option.Option<Session>>
     /** Read-only lookup of a live published enforced session matching `tokenHash` and its bound tuple (NEVER extends expiry or `seen_at`!). */
     findEnforced(input: {
       readonly tokenHash: string
@@ -112,8 +122,10 @@ export class Sessions extends Context.Service<
     touchEnforced(tokenHash: string): Effect.Effect<void>
     /** Ends one session, live or not. In enforced mode marks push subscriptions ended/ineligible instead of deleting retained security-notice rows. */
     end(tokenHash: string): Effect.Effect<void>
-    /** Ends every session, on every device. Push subscriptions stay, so no session silences another device (C272). */
-    readonly endAll: Effect.Effect<void>
+    /** Ends every session of one principal (default `"owner"`), bumping `principal_signout_epochs` and returning ended sessions for Proxy cleanup. Push subscriptions stay retained (C272). */
+    endAll(principalId?: string): Effect.Effect<ReadonlyArray<{ readonly tokenHash: string; readonly deviceId: string | null }>>
+    /** Ends every session across the entire vault, on every device and principal. Push subscriptions stay retained (C272). */
+    readonly endAllVaultWide: Effect.Effect<void>
     /**
      * Ends the sessions of every passkey not in `credentialIds`, the proxy
      * process's list. Its push subscriptions get lock alerts only, for
@@ -139,14 +151,25 @@ export class Sessions extends Context.Service<
               FROM gate_meta WHERE id = 1`,
       })
 
-      const start = (passkeyId: string) =>
+      const currentPrincipalEpoch = (principalId: string) =>
+        sql`SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${principalId} LIMIT 1`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.Number })))),
+          Effect.map((rows) => rows[0]?.epoch ?? 0),
+          Effect.orDie,
+        )
+
+      const start = (passkeyId: string, principalId?: string) =>
         Effect.gen(function* () {
           const token = yield* randomBase64Url(32)
           const now = yield* Clock.currentTimeMillis
+          const pid = effectivePrincipalId(principalId)
+          const pEpoch = yield* currentPrincipalEpoch(pid)
           yield* sql`DELETE FROM sessions WHERE expires_at <= ${now}`
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: sha256Base64Url(token),
             passkey_id: passkeyId,
+            principal_id: pid,
+            principal_signout_epoch: pEpoch,
             created_at: now,
             expires_at: now + sessionIdleMillis,
             enforcement_generation: 0,
@@ -158,9 +181,13 @@ export class Sessions extends Context.Service<
       const stageEnforced = (input: StagedSessionInput) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
+          const pid = effectivePrincipalId(input.principalId)
+          const pEpoch = yield* currentPrincipalEpoch(pid)
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: input.tokenHash,
             passkey_id: input.passkeyId,
+            principal_id: pid,
+            principal_signout_epoch: pEpoch,
             created_at: now,
             expires_at: now + sessionIdleMillis,
             device_id: input.deviceId,
@@ -326,8 +353,14 @@ export class Sessions extends Context.Service<
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const rows = yield* sql`
-            SELECT 1 FROM sessions
-            WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
+            SELECT 1 FROM sessions s
+            WHERE s.token_hash = ${tokenHash}
+              AND s.published = 1
+              AND s.expires_at > ${now}
+              AND s.principal_signout_epoch = COALESCE(
+                (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = s.principal_id),
+                0
+              )
             LIMIT 1
           `
           return rows.length === 1
@@ -340,8 +373,14 @@ export class Sessions extends Context.Service<
         execute: ({ tokenHash, now }) =>
           sql`UPDATE sessions
               SET expires_at = min(${now + sessionIdleMillis}, created_at + ${sessionMaxMillis})
-              WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
-              RETURNING token_hash, passkey_id, expires_at, device_id, ui_device_id, binding_id,
+              WHERE token_hash = ${tokenHash}
+                AND published = 1
+                AND expires_at > ${now}
+                AND principal_signout_epoch = COALESCE(
+                  (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                  0
+                )
+              RETURNING token_hash, passkey_id, principal_id, principal_signout_epoch, expires_at, device_id, ui_device_id, binding_id,
                         enforcement_generation, device_revocation_version, global_signout_epoch`,
       })
 
@@ -357,7 +396,7 @@ export class Sessions extends Context.Service<
         }),
         Result: SessionRow,
         execute: (p) =>
-          sql`SELECT token_hash, passkey_id, expires_at, device_id, ui_device_id, binding_id,
+          sql`SELECT token_hash, passkey_id, principal_id, principal_signout_epoch, expires_at, device_id, ui_device_id, binding_id,
                      enforcement_generation, device_revocation_version, global_signout_epoch
               FROM sessions
               WHERE token_hash = ${p.tokenHash}
@@ -367,17 +406,23 @@ export class Sessions extends Context.Service<
                 AND binding_id = ${p.bindingId}
                 AND enforcement_generation = ${p.enforcementGeneration}
                 AND device_revocation_version = ${p.deviceRevocationVersion}
-                AND global_signout_epoch = ${p.globalSignoutEpoch}`,
+                AND global_signout_epoch = ${p.globalSignoutEpoch}
+                AND principal_signout_epoch = COALESCE(
+                  (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                  0
+                )`,
       })
 
       // Each signed-in request is a visit: the push subscriptions this session
       // registered live `pushSubscriptionIdleMillis` past it.
-      const find = (token: string) =>
+      const find = (token: string, options?: { readonly touch?: boolean }) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const row = yield* findRow({ tokenHash: sha256Base64Url(token), now })
           if (Option.isNone(row)) return Option.none<Session>()
-          yield* sql`UPDATE push_subscriptions SET seen_at = ${now} WHERE session_hash = ${row.value.token_hash} AND status != 'staged'`
+          if (options?.touch !== false) {
+            yield* sql`UPDATE push_subscriptions SET seen_at = ${now} WHERE session_hash = ${row.value.token_hash} AND status != 'staged'`
+          }
           return Option.some(rowToSession(row.value))
         }).pipe(Effect.orDie)
 
@@ -406,7 +451,13 @@ export class Sessions extends Context.Service<
           const updated = yield* sql`
             UPDATE sessions
             SET expires_at = min(${now + sessionIdleMillis}, created_at + ${sessionMaxMillis})
-            WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
+            WHERE token_hash = ${tokenHash}
+              AND published = 1
+              AND expires_at > ${now}
+              AND principal_signout_epoch = COALESCE(
+                (SELECT e.epoch FROM principal_signout_epochs e WHERE e.principal_id = sessions.principal_id),
+                0
+              )
             RETURNING token_hash
           `
           if (updated.length === 1) {
@@ -430,7 +481,47 @@ export class Sessions extends Context.Service<
           }
         }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
-      const endAll = Effect.gen(function* () {
+      const endAll = (principalId?: string) =>
+        Effect.gen(function* () {
+          const pid = effectivePrincipalId(principalId)
+          const endedSessions = yield* SqlSchema.findAll({
+            Request: Schema.String,
+            Result: Schema.Struct({ token_hash: Schema.String, device_id: Schema.NullOr(Schema.String) }),
+            execute: (p) => sql`SELECT token_hash, device_id FROM sessions WHERE principal_id = ${p}`,
+          })(pid).pipe(Effect.catchCause(() => Effect.succeed([])))
+          yield* sql`
+            INSERT INTO principal_signout_epochs (principal_id, epoch) VALUES (${pid}, 1)
+            ON CONFLICT (principal_id) DO UPDATE SET epoch = epoch + 1
+          `
+          const distinctSessions = yield* SqlSchema.findAll({
+            Request: Schema.String,
+            Result: Schema.Struct({ session_hash: Schema.String }),
+            execute: (p) =>
+              sql`SELECT DISTINCT ps.session_hash
+                  FROM push_subscriptions ps
+                  JOIN sessions s ON s.token_hash = ps.session_hash
+                  WHERE s.principal_id = ${p} AND ps.status != 'staged'`,
+          })(pid).pipe(Effect.catchCause(() => Effect.succeed([])))
+          for (const row of distinctSessions) {
+            yield* retireSessions(row.session_hash)
+          }
+          yield* sql`
+            UPDATE push_subscriptions
+            SET ordinary_eligible = 0, status = 'ended'
+            WHERE session_hash IN (SELECT token_hash FROM sessions WHERE principal_id = ${pid})
+              AND status != 'staged'
+          `
+          yield* sql`
+            DELETE FROM push_subscriptions
+            WHERE session_hash IN (SELECT token_hash FROM sessions WHERE principal_id = ${pid})
+              AND status = 'staged'
+          `
+          yield* sql`DELETE FROM sessions WHERE principal_id = ${pid}`
+          yield* sql`DELETE FROM signins WHERE principal_id = ${pid}`
+          return endedSessions.map((row) => ({ tokenHash: row.token_hash, deviceId: row.device_id }))
+        }).pipe(sql.withTransaction, Effect.orDie)
+
+      const endAllVaultWide = Effect.gen(function* () {
         const distinctSessions = yield* SqlSchema.findAll({
           Request: Schema.Void,
           Result: Schema.Struct({ session_hash: Schema.String }),
@@ -467,6 +558,7 @@ export class Sessions extends Context.Service<
         touchEnforced,
         end,
         endAll,
+        endAllVaultWide,
         keepPasskeys,
       })
     }),
@@ -585,7 +677,7 @@ export const readLocalMeta = Effect.gen(function* () {
 })
 
 /** The session the request's cookie names, if it is live and valid for the active enforcement generation. */
-export const currentSession = (request: Request) =>
+export const currentSession = (request: Request, options?: { readonly touch?: boolean }) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
     const sessions = yield* Sessions
@@ -616,7 +708,7 @@ export const currentSession = (request: Request) =>
         globalSignoutEpoch: meta.globalSignoutEpoch,
       })
     }
-    return yield* sessions.find(raw.value)
+    return yield* sessions.find(raw.value, options)
   })
 
 /** Non-bearer `sessionBinding` view for `GET /api/session` and `POST /api/signin/finish` (§1.5). */
@@ -684,6 +776,7 @@ export const authorizeGateRequest = (
   request: Request,
   purpose: Exclude<HttpV1Purpose, "vault.read" | "gate.signin_finish">,
   rawBodyBytes: Uint8Array = new Uint8Array(),
+  options: { readonly touchSession?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
@@ -701,7 +794,7 @@ export const authorizeGateRequest = (
 
     // Staged (gen === 0): preserve existing cookie-only auth.
     if (meta.enforcementGeneration < 1) {
-      const session = yield* currentSession(request)
+      const session = yield* currentSession(request, { touch: options.touchSession !== false })
       if (Option.isNone(session)) {
         return yield* new ApiError({ status: 401, message: "Sign in on the vault page first" })
       }
@@ -830,8 +923,11 @@ export const authorizeGateRequest = (
       return yield* new ApiError({ status: 401, message: "proof_replayed: request nonce already used." })
     }
 
-    // 7. Renew session idle expiry & push subscription `seen_at` ONLY AFTER proof & authority succeeded (GS-B1).
-    yield* (yield* Sessions).touchEnforced(session.tokenHash)
+    // 7. Renew session idle expiry & push subscription `seen_at` ONLY AFTER proof & authority succeeded (GS-B1),
+    // unless caller marked this a passive read (`touchSession: false`).
+    if (options.touchSession !== false) {
+      yield* (yield* Sessions).touchEnforced(session.tokenHash)
+    }
 
     return {
       session,
@@ -969,7 +1065,7 @@ const assertLocalPublicationLive = (
       return yield* new ApiError({ status: 401, message: "signout_epoch_stale: response withheld after global sign-out." })
     }
     if (!(yield* sessions.isPublishedActive(session.tokenHash))) {
-      return yield* new ApiError({ status: 401, message: "session_ended: response withheld after local logout." })
+      return yield* new ApiError({ status: 401, message: "session_ended: response withheld after logout or principal sign-out." })
     }
     return { meta: { ...meta, vaultId: meta.vaultId }, deviceId, bindingId }
   })
@@ -986,10 +1082,12 @@ const assertLocalPublicationLive = (
 export const protectedRead = <R>(
   request: Request,
   gather: (session: Session) => Effect.Effect<Response, ApiError, R>,
-  options: { readonly rawBodyBytes?: Uint8Array } = {},
+  options: { readonly rawBodyBytes?: Uint8Array; readonly touchSession?: boolean } = {},
 ) =>
   Effect.gen(function* () {
-    const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes)
+    const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes, {
+      touchSession: options.touchSession !== false,
+    })
     yield* countSession(auth.session.tokenHash, textSizeOf(request.headers.get("cookie")))
     if (!auth.enforced || auth.decision === undefined) {
       const response = yield* gather(auth.session)

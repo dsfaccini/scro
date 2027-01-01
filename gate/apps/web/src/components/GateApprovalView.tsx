@@ -295,6 +295,7 @@ export function GateApprovalDeciding({
   desktop = false,
   pick,
   onPick,
+  onApproveGroup,
 }: {
   readonly detail: ApprovalDetail
   readonly busy: boolean
@@ -308,6 +309,8 @@ export function GateApprovalDeciding({
   readonly desktop?: boolean
   readonly pick: ApprovalPick
   readonly onPick: (pick: ApprovalPick) => void
+  /** Approve the same-agent approval group or heterogeneous burst batch in one tap. */
+  readonly onApproveGroup?: () => void
 }) {
   const { blockedUntil } = detail
   const instanceId = detail.instanceId ?? null
@@ -464,6 +467,7 @@ export function GateApprovalDeciding({
       error={error}
       onPick={onPick}
       onApprove={onApprove}
+      {...(onApproveGroup === undefined ? {} : { onApproveGroup })}
       onDeny={onDeny}
       context={askContextLine(detail)}
       warnings={

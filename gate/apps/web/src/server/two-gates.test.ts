@@ -2,10 +2,11 @@
 // agent API and the pages keyed by gate. A GitHub and an AWS approval sit in
 // one queue and each signs on the vault page; the AWS policy is edited,
 // reviewed, proposed and signed beside GitHub's, which stays as it was.
-import { AuthorizeRequest, type AuthorizeResponse, parseCanonicalJson } from "@scro/core"
+import { approvalBatchChallenge, AuthorizeRequest, type AuthorizeResponse, challengeDigest, parseCanonicalJson } from "@scro/core"
 import { AgentProposals, agentPaths, ProposalCreated } from "@scro/core/github"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
 import { TestAgent } from "../../test/agent"
 import { awsAccount, awsCall, awsPolicy, testAws, testAwsGate, withAwsGate } from "../../test/aws-gate"
 import {
@@ -18,6 +19,7 @@ import {
   queue,
   setUp,
   signDraft,
+  tap,
   TestBrowser,
   TestWorld,
   vaultCall,
@@ -294,6 +296,74 @@ describe("two gates", () => {
         Effect.flatMap(decode(Schema.Struct({ gate: Schema.String, version: Schema.Int, policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown) }) }))),
       )
       assert.deepStrictEqual([aws.gate, aws.version, aws.policy.rules.at(-1)], ["aws", 2, rule])
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("approves a cross-gate heterogeneous GitHub + AWS batch atomically with one passkey tap", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      assert.strictEqual((yield* signAws(browser, phone, null, awsPolicy)).status, 200)
+      assert.strictEqual(decision(yield* decideGithub(mergeCall())), "deny")
+      assert.strictEqual(decision(yield* decideAws(yield* awsCall(GetSecret))), "deny")
+
+      const pending = (yield* queue(browser)).agents.flatMap((a) => a.approvals)
+      assert.deepStrictEqual(pending.map((a) => a.gate), ["github", "aws"])
+      const [gh, aws] = pending
+      if (gh === undefined || aws === undefined) return assert.fail("expected two approvals")
+
+      const BatchBegun = Schema.Struct({
+        ceremony_id: Schema.String,
+        batch_kind: Schema.Literal("approval.batch"),
+        heterogeneous: Schema.Literal(true),
+        has_high_impact: Schema.Boolean,
+        auto_return_allowed: Schema.Literal(false),
+        members: Schema.Array(
+          Schema.Struct({
+            approval_id: Schema.String,
+            gate: Schema.String,
+            high_impact: Schema.Boolean,
+            model: Schema.Struct({
+              signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+            }),
+          }),
+        ),
+      })
+
+      const begun = yield* vaultCall("approvals.begin", {
+        approval_ids: [gh.id, aws.id],
+        mode: "batch",
+      }).pipe(Effect.flatMap(decode(BatchBegun)))
+
+      assert.strictEqual(begun.members.length, 2)
+      assert.deepStrictEqual(begun.members.map((m) => m.gate).toSorted(), ["aws", "github"])
+      assert.isFalse(begun.auto_return_allowed)
+      assert.isTrue(begun.has_high_impact)
+
+      const digests = yield* Effect.forEach(begun.members, (m) =>
+        Effect.gen(function* () {
+          const intent = Result.getOrThrow(parseCanonicalJson(m.model.signed.change))
+          const digest = yield* challengeDigest({
+            intent,
+            grantScope: null,
+            nonce: Result.getOrThrow(Base64Url.decode(m.model.signed.nonce)),
+          })
+          return { id: m.approval_id, digest }
+        }),
+      )
+      const challenge = yield* approvalBatchChallenge(digests)
+      const assertion = yield* tap(phone, Base64Url.encode(challenge))
+      const finished = yield* vaultCall("approvals.finish", {
+        ceremony_id: begun.ceremony_id,
+        confirm_high_impact: true,
+        assertion,
+      })
+      assert.strictEqual(finished.status, 200)
+      assert.deepStrictEqual(finished.body, { ok: true })
+
+      const ghStore = yield* githubGate.approvals
+      const awsStore = yield* testAwsGate.approvals
+      assert.strictEqual(Option.getOrThrow(yield* ghStore.find(gh.id)).state._tag, "Approved")
+      assert.strictEqual(Option.getOrThrow(yield* awsStore.find(aws.id)).state._tag, "Approved")
     }).pipe(Effect.provide(layer())),
   )
 })

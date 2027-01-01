@@ -61,8 +61,9 @@
   </div>
   <nav id="nav" class="tabs" aria-label="Vault sections" hidden>
     <a href="#vault"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M7 20v1M17 20v1"/></svg>Vault</a>
-    <a href="#credentials"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Credentials</a>
-    <a href="#tokens"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines</a>
+    <a href="#credentials"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Credentials<span class="tab-badge accent" id="nav-cred-badge" hidden></span></a>
+    <a href="#tokens"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines<span class="tab-badge warn" id="nav-machine-badge" hidden></span></a>
+    <a href="#matrix"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Matrix</a>
     <a href="#passkeys"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="4"/><path d="M3 20a6 6 0 0 1 9.5-4.9M17 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 4v4m0-2h2"/></svg>Passkeys</a>
     <a href="#audit"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Audit</a>
   </nav>
@@ -80,6 +81,7 @@
     <div id="startup-wait" class="banner" role="status" hidden></div>
     <div id="state-warning" class="banner danger" role="alert" hidden></div>
     <div id="notice" class="banner ok" role="status" hidden></div>
+    <div id="sync-toast" class="toast-sync" role="status" aria-live="polite" hidden><span id="sync-toast-text"></span><button type="button" id="sync-toast-close" class="sync-toast-close" aria-label="Dismiss sync notice"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="pending-devices" class="banner warn" role="status" hidden></div>
     <div id="security-changes" class="banner warn" role="status" hidden></div>
     <div id="read-needed" class="banner" role="status" hidden>
@@ -208,9 +210,19 @@
       <ul id="keys-waiting-list" class="rows card"></ul>
     </section>
     <div id="credential-drafts" class="drafts" hidden></div>
-    <div id="credential-filter-bar" class="list-filter needs-read" hidden>
-      <label for="credential-filter" class="sr-only">Search stored credentials</label>
-      <input id="credential-filter" type="search" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="search" placeholder="Search credentials…">
+    <div id="credential-filter-bar" class="list-filter filter-bar needs-read" hidden>
+      <div class="filter-input-wrap">
+        <svg class="field-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <label for="credential-filter" class="sr-only">Search stored credentials</label>
+        <input id="credential-filter" type="search" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="search" placeholder="Search…">
+      </div>
+      <div class="filter-select-wrap">
+        <label for="credential-machine-filter" class="sr-only">Filter by machine</label>
+        <select id="credential-machine-filter">
+          <option value="all">All machines</option>
+        </select>
+        <svg class="sel-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
       <p class="sr-only" id="credential-filter-count" role="status"></p>
     </div>
     <ul id="credential-list" class="needs-read rows card"></ul>
@@ -250,6 +262,19 @@
     <div class="sub" id="cloud-jobs" data-sub="cloud-jobs" hidden>
     <ul id="jwt-trust-list" class="needs-read rows card"></ul>
     </div>
+  </section>
+
+  <section id="matrix" class="view" aria-labelledby="matrix-title" hidden>
+    <div class="title-row">
+      <h1 id="matrix-title">Matrix</h1>
+      <details class="about"><summary aria-label="About the access matrix"><svg class="about-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></summary><div class="about-body">
+        <p>Each cell shows whether a machine may use a credential. Tapping a cell opens a passkey confirmation for that change.</p>
+      </div></details>
+    </div>
+    <div id="matrix-error" class="banner danger" role="alert" tabindex="-1" hidden></div>
+    <p id="matrix-off" class="note" hidden>Edit credentials is off here (<code>SCRO_PROXY_TOKEN_SET_CREDENTIALS=off</code>). The matrix is read-only.</p>
+    <p id="matrix-locked" class="hint needs-unlock" hidden>Unlock the vault to change credential assignments. <a href="#vault">Unlock</a></p>
+    <div id="matrix-body" class="needs-read"></div>
   </section>
 
   <section id="passkeys" class="view" aria-labelledby="passkeys-title" hidden>
@@ -1382,6 +1407,7 @@
       <a href="#credentials" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg><span>Credentials</span></span></a>
       <a href="#tokens" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Machines</span></span></a>
       <a href="#cloud-jobs" class="drawer-item sub"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span>Cloud jobs</span></span></a>
+      <a href="#matrix" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Matrix</span></span></a>
       <a href="#passkeys" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="4"/><path d="M3 20a6 6 0 0 1 9.5-4.9M17 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 4v4m0-2h2"/></svg><span>Passkeys</span></span></a>
       <a href="#audit" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>Audit</span></span></a>
       <div class="drawer-sep" aria-hidden="true"></div>

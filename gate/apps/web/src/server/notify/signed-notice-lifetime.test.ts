@@ -453,8 +453,8 @@ describe("signed iOS v1 lifetime decoupling", () => {
       yield* sql`UPDATE gate_meta SET enforcement_generation = 1 WHERE id = 1`
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 1)
 
-      // 6. Sessions.endAll kills immediately
-      yield* sessions.endAll
+      // 6. Sessions.endAllVaultWide kills immediately
+      yield* sessions.endAllVaultWide
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 0)
       assert.strictEqual(yield* store.recheckAlertRecipientBeforeTransmit(survivor, t0), "retired")
     }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))

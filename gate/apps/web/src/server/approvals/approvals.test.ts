@@ -140,6 +140,9 @@ describe("approval pages API", () => {
       assert.deepStrictEqual((yield* browser.get(getSettings, "/api/settings")).body, {
         afterDecision: "next",
         skipApprovalDone: false,
+        agentNoteMaxChars: 500,
+        defaultReplyTimeoutSeconds: 45,
+        orgMaxReplyTimeoutSeconds: 300,
       })
       assert.strictEqual((yield* new TestBrowser().get(getSettings, "/api/settings")).status, 401)
       // Empty update is rejected; skipApprovalDone saves on every device via both /api/settings and the vault relay.
@@ -148,6 +151,9 @@ describe("approval pages API", () => {
       assert.deepStrictEqual((yield* laptop.get(getSettings, "/api/settings")).body, {
         afterDecision: "next",
         skipApprovalDone: true,
+        agentNoteMaxChars: 500,
+        defaultReplyTimeoutSeconds: 45,
+        orgMaxReplyTimeoutSeconds: 300,
       })
       const relayOff = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: false })
       assert.strictEqual(relayOff.status, 200)
@@ -155,6 +161,9 @@ describe("approval pages API", () => {
       assert.deepStrictEqual((yield* browser.get(getSettings, "/api/settings")).body, {
         afterDecision: "next",
         skipApprovalDone: false,
+        agentNoteMaxChars: 500,
+        defaultReplyTimeoutSeconds: 45,
+        orgMaxReplyTimeoutSeconds: 300,
       })
       // approval.finish omits auto_return when false (byte-identical default) and includes auto_return: true when enabled.
       const finOff = yield* approve(browser, phone, id)

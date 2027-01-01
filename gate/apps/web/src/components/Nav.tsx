@@ -15,6 +15,7 @@ import {
   updateOpenSwipe,
 } from "../lib/sidebar-swipe"
 import { scroVersion } from "../lib/version"
+import { useWaitingEvents } from "../lib/waiting-events"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { Icon, type IconName } from "./icons"
 import { Modal } from "./ui"
@@ -84,12 +85,16 @@ function ViewLink({
  * puts on the app's icon.
  */
 export function Nav() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
   const waiting = useQuery({ ...reads.waiting, refetchInterval: waitingReadEveryMillis })
   const count = waiting.data?.count
   useReads(onReturn, () => waiting.refetch())
   useEffect(() => {
     if (count !== undefined) badgeHere(count)
   }, [count])
+  useWaitingEvents(() => {
+    void waiting.refetch()
+  }, pathname === "/approvals")
   return (
     <nav className="nav" aria-label="Main">
       <ViewLink to="/approvals" icon="inbox" name="Now" count={count ?? 0} />

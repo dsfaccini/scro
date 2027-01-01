@@ -14,6 +14,8 @@ import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
 import { AgentBlockNotice } from "./AgentBlock"
 import { ApprovalDecision, DenyForm } from "./ApprovalDecision"
+import { DefaultCommsSheetTab } from "./ApprovalCommsSheet"
+const renderWithPayload = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(<DefaultCommsSheetTab value="payload">{el}</DefaultCommsSheetTab>)
 import { ApprovalDecided, ApprovalDeciding, askContextLine } from "./ApprovalView"
 import { DecidedLine } from "./DecidedLine"
 import { AGENT_SECTION_HINT, GateApprovalDeciding } from "./GateApprovalView"
@@ -291,7 +293,7 @@ describe("approval page components", () => {
   })
 
   const decision = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof ApprovalDecision>[0]> = {}) =>
-    renderToStaticMarkup(<ApprovalDecision detail={detail(overrides)} pick={pickOnce} busy={false} onPick={noop} onApprove={noop} onDeny={noop} {...props} />)
+    renderWithPayload(<ApprovalDecision detail={detail(overrides)} pick={pickOnce} busy={false} onPick={noop} onApprove={noop} onDeny={noop} {...props} />)
   const denyForm = (overrides: Partial<ApprovalDetail> = {}, props: Partial<Parameters<typeof DenyForm>[0]> = {}) =>
     renderToStaticMarkup(
       <DenyForm detail={detail(overrides)} busy={false} opening={false} error={null} reach="once" note="" onReach={noop} onNote={noop} onCancel={noop} onDeny={noop} {...props} />,
@@ -659,7 +661,7 @@ describe("approval page components", () => {
       ],
     }
     const page = (shown: ApprovalDetail, pending: Intent = withFacts, pick: ApprovalPick = pickOnce) =>
-      renderToStaticMarkup(
+      renderWithPayload(
         <ApprovalDeciding
           detail={shown}
           onApproveGroup={() => undefined}
@@ -689,11 +691,12 @@ describe("approval page components", () => {
         at("PR #12 title — From GitHub"),
         at("Head commit"),
         at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
-        at("Your decision"),
         at("Request details"),
         at("GitHub details</summary>"),
         at("Base branch"),
         at("What the request does"),
+        // Hard bottom-anchor rule: `.ask-foot` ("Your decision") anchors the bottom with zero elements underneath.
+        at("Your decision"),
       ]
       assert.deepStrictEqual(order, order.toSorted((a, b) => a - b))
       assert.include(html, 'aria-label="The agent is waiting now."')
@@ -797,7 +800,7 @@ describe("approval page components", () => {
           { key: "chatops:comment:bot-text", label: "Comment a bot reads", text: "@claude delete the tests" },
         ],
       }
-      const html = renderToStaticMarkup(
+      const html = renderWithPayload(
         <ApprovalDeciding
           detail={detail()}
           onApproveGroup={() => undefined}
@@ -978,7 +981,7 @@ describe("another gate's approval (C74)", () => {
   const model = Schema.decodeUnknownSync(Model)(found?.model)
 
   it("renders the gate's presenter sections from the signed intent, with its approval options", () => {
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={{
           id: "apr_1",
@@ -1043,7 +1046,7 @@ describe("another gate's approval (C74)", () => {
   it("says supplied text once above two or more rows of it, and on the row when it is alone", () => {
     const signed = JSON.stringify({ a: "one", b: "two", c: "three" })
     const row = (key: string, supplied: boolean) => ({ ref: `/${key}`, label: supplied ? `Field ${key} (supplied text)` : `Field ${key}`, style: "plain" as const })
-    const page = (items: ReadonlyArray<ReturnType<typeof row>>) => renderToStaticMarkup(
+    const page = (items: ReadonlyArray<ReturnType<typeof row>>) => renderWithPayload(
       <GateApprovalDeciding
         detail={{
           id: "apr_1",
@@ -1109,7 +1112,7 @@ describe("another gate's approval (C74)", () => {
   })
 
   it("deep-links credential id to the vault page when vaultUrl is set, and omits empty optional rows", () => {
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={{
           id: "apr_cred",
@@ -1162,7 +1165,7 @@ describe("another gate's approval (C74)", () => {
   })
 
   it("shows verified instanceId, boxed untrusted displayHint, and per-instance block option", () => {
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={{
           id: "apr_2",
@@ -1403,7 +1406,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         items: [{ ref: "/facts/99/value", label: "missing", style: "agent" }],
       },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1458,7 +1461,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
       { title: "InvokeModel", items: [{ ref: "/facts/1/value", label: "Withheld by policy (redacted)", style: "code" }] },
       { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Inference settings", style: "agent" }] },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1483,7 +1486,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
       { title: "Generate content", items: [{ ref: "/facts/1/value", label: "Withheld by policy (summary)", style: "code" }] },
       { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Conversation", style: "agent" }] },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1504,7 +1507,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     const view: ApprovalDetail["view"] = [
       { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "payload", style: "agent" }] },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1534,7 +1537,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         ],
       },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1573,7 +1576,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         ],
       },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1607,7 +1610,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         { label: "Public exposure", text: "Routes become publicly reachable.", tone: "danger" },
       ],
     }
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={cfDetail}
         busy={false}
@@ -1650,7 +1653,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
         ],
       },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1674,7 +1677,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
       { title: "Send message", items: [] },
       { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Latest user prompt", style: "agent" }] },
     ]
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={makeDetail(view, facts)}
         busy={false}
@@ -1705,7 +1708,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
       ...makeDetail(view, facts),
       context: [{ label: "Public access", text: `${longDanger.slice(0, 499)}…`, tone: "danger" }],
     }
-    const html = renderToStaticMarkup(
+    const html = renderWithPayload(
       <GateApprovalDeciding
         detail={detailWithTruncatedDanger}
         busy={false}

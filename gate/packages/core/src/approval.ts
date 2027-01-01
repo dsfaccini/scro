@@ -43,7 +43,7 @@ export const approvedTtlMs = 15 * 60_000
 const Millis = Schema.Int
 
 export type ApprovalStateOf<G> =
-  | { readonly _tag: "Pending"; readonly createdAt: number }
+  | { readonly _tag: "Pending"; readonly createdAt: number; readonly extendedUntil?: number }
   | {
       readonly _tag: "Approved"
       readonly createdAt: number
@@ -104,7 +104,10 @@ export type ApprovalEventOf<G> =
 /** The approval state and event schemas for a gate module's grant scope schema. */
 export const approvalSchemas = <S extends Schema.Top>(grantScope: S) => {
   const grant = Schema.NullOr(grantScope)
-  const Pending = Schema.TaggedStruct("Pending", { createdAt: Millis })
+  const Pending = Schema.TaggedStruct("Pending", {
+    createdAt: Millis,
+    extendedUntil: Schema.optionalKey(Millis),
+  })
   const Approved = Schema.TaggedStruct("Approved", {
     createdAt: Millis,
     approvedAt: Millis,
@@ -176,7 +179,7 @@ export const pending = <G>(createdAt: number): ApprovalStateOf<G> => ({ _tag: "P
 export const approvalDeadline = <G>(state: ApprovalStateOf<G>): number | undefined => {
   switch (state._tag) {
     case "Pending":
-      return state.createdAt + pendingTtlMs
+      return state.extendedUntil ?? state.createdAt + pendingTtlMs
     case "Approved":
       return state.extendedUntil ?? state.approvedAt + approvedTtlMs
     default:

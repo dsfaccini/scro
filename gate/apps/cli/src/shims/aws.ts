@@ -25,7 +25,7 @@ import {
 } from "./managed-shim"
 
 export const awsShimHeaderPrefix = shimHeaderPrefix("aws")
-export const awsShimVersion = "v1"
+export const awsShimVersion = "v2"
 
 const errorCode = (error: unknown) => (error instanceof Error && "code" in error ? error.code : undefined)
 
@@ -84,10 +84,8 @@ export const scopeAwsShimLines = (lines: ReadonlyArray<string>): ReadonlyArray<s
       : line,
   )
 
-/** Exact complete bytes of the current shipped managed `aws` shim. */
-export const awsShimScript: string = renderPosixShim({
+const awsShimOptions = {
   command: "aws",
-  version: awsShimVersion,
   headerComment: [
     "Installed by `scro setup aws`.",
     "Runs the real installed AWS CLI (aws) through `scro run`.",
@@ -96,7 +94,13 @@ export const awsShimScript: string = renderPosixShim({
     "scro: real aws CLI not found on PATH; install AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)",
   execRealBlock: `${renderNestedFrameGuard("aws")}
 exec "$_scro" run -- "$_real" "$@"`,
-})
+}
+
+/** Exact complete bytes of the v1 managed `aws` shim retained for exact-byte upgrade. */
+export const awsShimScriptV1: string = renderPosixShim({ ...awsShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `aws` shim. */
+export const awsShimScript: string = renderPosixShim({ ...awsShimOptions, version: awsShimVersion, leadingScroFlags: true })
 
 export const formatAwsManualCommand = (resolvedTargetPath: string | undefined): string =>
   resolvedTargetPath === undefined ? "scro run -- aws" : `scro run -- ${shellArg(resolvedTargetPath)}`
@@ -105,7 +109,7 @@ export const awsShimConfig: ShimConfig = {
   command: "aws",
   setupSubcommand: "scro setup aws",
   script: awsShimScript,
-  previousShipped: [],
+  previousShipped: [awsShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `aws` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatAwsManualCommand,

@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
@@ -767,6 +770,119 @@ func (r route) String() string {
 	return "tunnel"
 }
 
+type requestOptions struct {
+	holdMillis         *int
+	replyTimeoutMillis *int
+	agentNote          string
+}
+
+const (
+	requestOptionsHeader   = "Scro-Request-Options"
+	maxRequestOptionsBytes = 4096
+	maxRequestHoldMillis   = 90_000
+	maxRequestReplyMillis  = 900_000
+	maxRequestAgentNoteLen = 2000
+)
+
+func clampIntPtr(v *int, max int) *int {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	if n < 0 {
+		n = 0
+	}
+	if n > max {
+		n = max
+	}
+	return &n
+}
+
+func validStagedNoteToken(s string) bool {
+	if !strings.HasPrefix(s, "ntk_") || len(s) < 20 || len(s) > 68 {
+		return false
+	}
+	for i := 4; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRequestOptionsSuffix(raw string) requestOptions {
+	var opts requestOptions
+	if raw == "" || len(raw) > 256 {
+		return opts
+	}
+	for _, part := range strings.Split(raw, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || v == "" {
+			continue
+		}
+		switch k {
+		case "h":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				opts.holdMillis = clampIntPtr(&n, maxRequestHoldMillis)
+			}
+		case "r":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				opts.replyTimeoutMillis = clampIntPtr(&n, maxRequestReplyMillis)
+			}
+		case "n":
+			if validStagedNoteToken(v) {
+				opts.agentNote = v
+			}
+		}
+	}
+	return opts
+}
+
+func parseConnectRequestOptions(h http.Header, keyVerified bool) requestOptions {
+	var opts requestOptions
+	vals := h.Values("Proxy-Authorization")
+	if len(vals) == 1 {
+		if scheme, enc, ok := strings.Cut(vals[0], " "); ok && strings.EqualFold(scheme, "Basic") {
+			if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc)); err == nil {
+				if user, _, ok := strings.Cut(string(raw), ":"); ok {
+					if _, rawOpts, hasOpts := strings.Cut(user, "~"); hasOpts {
+						opts = parseRequestOptionsSuffix(rawOpts)
+					}
+				}
+			}
+		}
+	}
+	if !keyVerified {
+		return opts
+	}
+	rawHeader := strings.TrimSpace(h.Get(requestOptionsHeader))
+	if rawHeader == "" || len(rawHeader) > maxRequestOptionsBytes {
+		return opts
+	}
+	var decoded struct {
+		HoldMillis         *int    `json:"hold_millis"`
+		ReplyTimeoutMillis *int    `json:"reply_timeout_millis"`
+		AgentNote          *string `json:"agent_note"`
+	}
+	if err := json.Unmarshal([]byte(rawHeader), &decoded); err != nil {
+		return opts
+	}
+	if decoded.HoldMillis != nil {
+		opts.holdMillis = clampIntPtr(decoded.HoldMillis, maxRequestHoldMillis)
+	}
+	if decoded.ReplyTimeoutMillis != nil {
+		opts.replyTimeoutMillis = clampIntPtr(decoded.ReplyTimeoutMillis, maxRequestReplyMillis)
+	}
+	if decoded.AgentNote != nil {
+		note := *decoded.AgentNote
+		if utf8.ValidString(note) && len(utf16.Encode([]rune(note))) <= maxRequestAgentNoteLen {
+			opts.agentNote = note
+		}
+	}
+	return opts
+}
+
 // caller is who opened a CONNECT.
 type caller struct {
 	tokenID           string
@@ -774,15 +890,26 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	workspaceID       string
+	actor             *gate.Actor
 	trustID           string
 	ancestorInstances []string
 	displayHint       string
+	reqOpts           requestOptions
 	ephemeral         bool
 	isSubsession      bool
 	keyProofVerified  bool
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// effectiveWorkspaceID returns c.workspaceID, or gate.DefaultWorkspaceID ("default") when unset.
+func (c caller) effectiveWorkspaceID() string {
+	if c.workspaceID == "" {
+		return gate.DefaultWorkspaceID
+	}
+	return c.workspaceID
 }
 
 // tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT
@@ -1077,6 +1204,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokenID, s.secret, s.addr, s.agentID, s.displayHint = tokenID, secret, addr, tok.CanonicalAgentID(), sessionHint
+	s.reqOpts = parseConnectRequestOptions(r.Header, keyVerified)
 	s.keyProofVerified = keyVerified
 	if keyVerified {
 		s.keyProofPubKey = bytes.Clone(tok.PublicKey)
@@ -1422,8 +1550,10 @@ func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, strin
 		return refuse(tokenRefusal)
 	}
 	// Local session attribution encodes an untrusted display_hint after '+'
-	// in the proxy username: <agent_id>+<label> (docs/design/jwt-trust.md §4).
-	agentUser, rawLabel, hasLabel := strings.Cut(user, "+")
+	// and optional non-forwarder request options after '~' in the proxy
+	// username: <agent_id>[+<label>][~h=<ms>,r=<ms>,n=<ntk_...>] (docs/design/jwt-trust.md §4).
+	userBase, _, _ := strings.Cut(user, "~")
+	agentUser, rawLabel, hasLabel := strings.Cut(userBase, "+")
 	sessionHint := ""
 	if hasLabel {
 		sessionHint = store.SanitizeDisplayHint(rawLabel)

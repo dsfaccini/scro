@@ -22,6 +22,7 @@ import {
   choiceCapOf,
   type ContextLine,
   contextLine,
+  effectivePrincipalId,
   type GateTypes,
   type GrantOf,
   type GrantOffer,
@@ -54,7 +55,7 @@ import { FenceError, linearizeRelayFinish } from "../fence"
 import { clientCapabilities } from "../health"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
 import { withChosen } from "./grant-offer"
-import { checkedModel, verifiedSigner } from "./verify"
+import { checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const ApprovalCeremony = Schema.fromJsonString(
   Schema.Struct({ approvalId: Schema.String, nonce: Schema.String, intentText: Schema.String, fingerprint: Schema.String }),
@@ -452,7 +453,12 @@ const finish = <T extends GateTypes>(
     const challenge = yield* Effect.orDie(
       challengeDigest({ intent, grantScope, nonce: Result.getOrThrow(Base64Url.decode(input.nonce)) }),
     )
-    const signer = yield* verifiedSigner(input.assertion, challenge)
+    const signer = yield* requireAuthority(
+      yield* verifiedSigner(input.assertion, challenge),
+      "approval.decide",
+      { gate: gate.module.id },
+      "Approving this request",
+    )
     const signals = yield* ApprovalSignals
     const waiting = yield* signals.held(record.id)
     const decidedAt = yield* Clock.currentTimeMillis
@@ -475,7 +481,9 @@ const finish = <T extends GateTypes>(
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
+          ...(signer.roles === undefined ? {} : { roles: signer.roles }),
         },
       }),
     )
@@ -489,6 +497,14 @@ const finish = <T extends GateTypes>(
       signature: signatureText,
       decidedAt,
       policyVersion: effectivePolicy.version,
+      beforeCommitInTx: recordApprovalSignature({
+        targetKind: "approval",
+        targetId: record.id,
+        signer,
+        challenge,
+        signatureJson: signatureText,
+        signedAt: decidedAt,
+      }).pipe(Effect.orDie),
     }).pipe(
       Effect.as({ ok: true as const }),
       Effect.catchTags({
@@ -579,7 +595,7 @@ const finish = <T extends GateTypes>(
       mapFenceError,
     })
     if (waiting) yield* signals.released(record.id).pipe(Effect.timeoutOption(outcomeWaitMillis))
-    const skipDone = yield* (yield* PersonSettings).skipApprovalDone
+    const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
     return skipDone ? { ...res, auto_return: true as const } : res
   })
 

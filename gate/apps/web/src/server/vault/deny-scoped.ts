@@ -18,7 +18,7 @@ import { FenceError, GateFence, RelayAuthContext } from "../fence"
 import { readLocalMeta } from "../sessions"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, verifiedSigner } from "./verify"
+import { changeChallenge, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const ApprovalId = Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$/))
 
@@ -94,7 +94,13 @@ export const approvalDenyScopedFinish = vaultCall(
       const { approvalId, change } = ceremony.value
       if (approvalId !== body.approval_id) return yield* genericNotFound
 
-      const signer = yield* verifiedSigner(body.assertion, changeChallenge(change))
+      const challenge = changeChallenge(change)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, challenge),
+        "approval.decide",
+        undefined,
+        "Denying this request",
+      )
       const meta = yield* readLocalMeta
 
       yield* expireOverdue
@@ -107,7 +113,18 @@ export const approvalDenyScopedFinish = vaultCall(
       if (Option.isNone(pending) || !pending.value) return yield* genericNotFound
 
       const applyDeny = findApprovalOn(approvalId, (gate) =>
-        denyApproval(gate, approvalId, signer.credentialId, { standing: false, decidedAt }).pipe(
+        denyApproval(gate, approvalId, signer.credentialId, {
+          standing: false,
+          decidedAt,
+          afterDenyInTx: recordApprovalSignature({
+            targetKind: "approval",
+            targetId: approvalId,
+            signer,
+            challenge,
+            signatureJson: JSON.stringify(body.assertion),
+            signedAt: decidedAt,
+          }).pipe(Effect.orDie),
+        }).pipe(
           Effect.as({ ok: true as const }),
           Effect.catchTags({
             ApprovalNotFound: () => Effect.fail(genericNotFound),
@@ -144,13 +161,24 @@ export const approvalDenyScopedFinish = vaultCall(
         .consumeRelayAuth(auth.auth_id, auth.purpose, Number(auth.expires_at_s) * 1000)
         .pipe(Effect.mapError(() => vaultError("not_pending", "Scoped deny relay authorization was already used.")))
 
+      const signatureText = JSON.stringify(body.assertion)
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
           approval_id: approvalId,
+          change,
           decided_at: decidedAt,
           decision: "deny",
           passkey_id: signer.credentialId,
           scoped: true,
+          signature: signatureText,
+          signer: {
+            alg: signer.alg,
+            credential_id: signer.credentialId,
+            kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
+            public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
+          },
         }),
       )
       const payloadSha256 = sha256Hex(redoPayloadJson)

@@ -38,7 +38,7 @@ import { fold } from "../fold"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys, isAwsHighImpact } from "./actions"
-import { type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
+import { normalizePayloadVisibility, type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
 import { bedrockBaseModel } from "./bedrock"
 import {
   type AwsFactsAction,
@@ -496,7 +496,8 @@ export const diffAwsCredentials = (before: AwsPolicy, after: AwsPolicy): Readonl
 export const diffAwsPayloadVisibility = (before: AwsPolicy, after: AwsPolicy): AwsPayloadVisibilityChange | undefined => {
   const b = awsPayloadVisibilityOf(before)
   const a = awsPayloadVisibilityOf(after)
-  return b === a ? undefined : { before: b, after: a, loosens: payloadVisibilityLoosens(b, a) }
+  if (normalizePayloadVisibility(b, "aws") === normalizePayloadVisibility(a, "aws")) return undefined
+  return { before: b, after: a, loosens: payloadVisibilityLoosens(b, a, "aws") }
 }
 
 export const awsPolicyDiff = (before: AwsPolicy, after: AwsPolicy, work: number = maxAwsDiffWork): AwsPolicyDiff => {
@@ -564,7 +565,10 @@ export const awsChangeLines = (
           {
             text: diff.payloadVisibility.loosens
               ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — approvers will see less request payload text on approvals and in History`
-              : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
+              : normalizePayloadVisibility(diff.payloadVisibility.before, "aws") === "counts_only" &&
+                  normalizePayloadVisibility(diff.payloadVisibility.after, "aws") === "tool_names"
+                ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — declared tool names will appear on approvals and in History (no prompt previews)`
+                : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
             loosens: diff.payloadVisibility.loosens,
             loopholes: [],
           },

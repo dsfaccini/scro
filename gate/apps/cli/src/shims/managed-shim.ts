@@ -110,6 +110,91 @@ export const preflightShimDir = (dir: string | undefined): Effect.Effect<string 
     return dirProblem
   })
 
+/** Renders a strictly leading POSIX `/bin/sh` loop that parses `--scro-*` metadata flags before the first tool arg. */
+export const renderLeadingScroFlags = (command: string): string => {
+  const safeCmd = command.replaceAll("'", "'\\''")
+  return `while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --scro-note)
+      if [ "$#" -lt 2 ]; then
+        printf 'scro: --scro-note requires a value\\n' >&2
+        exit 2
+      fi
+      SCRO_NOTE=$2
+      export SCRO_NOTE
+      shift 2
+      ;;
+    --scro-note=*)
+      SCRO_NOTE=\${1#--scro-note=}
+      export SCRO_NOTE
+      shift
+      ;;
+    --scro-hold-timeout)
+      if [ "$#" -lt 2 ]; then
+        printf 'scro: --scro-hold-timeout requires a value\\n' >&2
+        exit 2
+      fi
+      SCRO_HOLD_TIMEOUT=$2
+      export SCRO_HOLD_TIMEOUT
+      shift 2
+      ;;
+    --scro-hold-timeout=*)
+      SCRO_HOLD_TIMEOUT=\${1#--scro-hold-timeout=}
+      export SCRO_HOLD_TIMEOUT
+      shift
+      ;;
+    --scro-reply-timeout)
+      if [ "$#" -lt 2 ]; then
+        printf 'scro: --scro-reply-timeout requires a value\\n' >&2
+        exit 2
+      fi
+      SCRO_REPLY_TIMEOUT=$2
+      export SCRO_REPLY_TIMEOUT
+      shift 2
+      ;;
+    --scro-reply-timeout=*)
+      SCRO_REPLY_TIMEOUT=\${1#--scro-reply-timeout=}
+      export SCRO_REPLY_TIMEOUT
+      shift
+      ;;
+    --scro-label)
+      if [ "$#" -lt 2 ]; then
+        printf 'scro: --scro-label requires a value\\n' >&2
+        exit 2
+      fi
+      SCRO_SESSION_LABEL=$2
+      export SCRO_SESSION_LABEL
+      shift 2
+      ;;
+    --scro-label=*)
+      SCRO_SESSION_LABEL=\${1#--scro-label=}
+      export SCRO_SESSION_LABEL
+      shift
+      ;;
+    --scro-help)
+      printf 'Usage: ${safeCmd} [--scro-note TEXT] [--scro-hold-timeout DUR] [--scro-reply-timeout DUR] [--scro-label LABEL] [--scro--] <args...>\\n'
+      printf '  --scro-note TEXT           Attach a creation-time plain-text note (SCRO_NOTE)\\n'
+      printf '  --scro-hold-timeout DUR    Proxy inline hold timeout, 0s..90s or default (SCRO_HOLD_TIMEOUT)\\n'
+      printf '  --scro-reply-timeout DUR   Ask agent reply timeout, 0s..15m (SCRO_REPLY_TIMEOUT)\\n'
+      printf '  --scro-label LABEL         Display-only session label on approvals (SCRO_SESSION_LABEL)\\n'
+      printf '  --scro--                   Stop leading --scro-* parsing (use --help for ${safeCmd} help)\\n'
+      exit 0
+      ;;
+    --scro--)
+      shift
+      break
+      ;;
+    --scro-*)
+      printf 'scro: unknown leading flag %s (valid: --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, --scro--)\\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done`
+}
+
 /**
  * Renders a POSIX `/bin/sh` managed shim with shared recursion guard, `scro`
  * check, and safe `PATH` walk that skips itself and any managed shim for
@@ -120,6 +205,7 @@ export const renderPosixShim = (input: {
   readonly command: string
   readonly version: string
   readonly headerComment: ReadonlyArray<string>
+  readonly leadingScroFlags?: boolean
   readonly preflightBlock?: string
   readonly resolveCommands?: ReadonlyArray<string>
   readonly skipHeaderPrefixes?: ReadonlyArray<string>
@@ -132,6 +218,7 @@ export const renderPosixShim = (input: {
   const skipCasePattern = skipPrefixes.map((p) => `'${p.replaceAll("'", "'\\''")}'*`).join("|")
   const resolveCommands = input.resolveCommands ?? [input.command]
   const comments = input.headerComment.map((line) => `# ${line}`).join("\n")
+  const leadingFlags = input.leadingScroFlags === true ? `\n${renderLeadingScroFlags(input.command)}\n` : ""
   const preflight = input.preflightBlock === undefined ? "" : `\n${input.preflightBlock.trimEnd()}\n`
   const searchBlock =
     resolveCommands.length === 1 && resolveCommands[0] === input.command
@@ -204,7 +291,7 @@ if [ "\${${activeVar}:-}" = "1" ]; then
   printf 'scro: ${input.command} shim recursion detected; check PATH so the real ${input.command} CLI can be found\\n' >&2
   exit 126
 fi
-${preflight}
+${leadingFlags}${preflight}
 _scro=$(command -v scro 2>/dev/null || true)
 if [ -z "$_scro" ] || [ ! -x "$_scro" ]; then
   printf 'scro: scro command not found on PATH; install @scro/cli or add it to PATH\\n' >&2

@@ -1,3 +1,4 @@
+import { ScopeDelta } from "@scro/core"
 import { Schema } from "effect"
 import { ApprovalSummary, FrozenBranchSummary } from "./approval-api"
 import { UpdateNotice } from "./update-check-api"
@@ -83,6 +84,8 @@ export const WaitingItem = Schema.Union([
     gates: Schema.Array(Schema.String),
     highImpact: Schema.Boolean,
     displayHint: Schema.NullOr(Schema.String),
+    replacesApprovalIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    scopeDelta: Schema.optionalKey(ScopeDelta),
   }),
   /** A pending grant bundle activation request (`docs/design/grant-bundles.md`). */
   Schema.Struct({
@@ -95,6 +98,8 @@ export const WaitingItem = Schema.Union([
     gates: Schema.Array(Schema.String),
     highImpact: Schema.Boolean,
     displayHint: Schema.NullOr(Schema.String),
+    replacesApprovalIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    scopeDelta: Schema.optionalKey(ScopeDelta),
   }),
   /** An agent's pending request to remove a bundle template (`docs/design/grant-bundles.md`). */
   Schema.Struct({

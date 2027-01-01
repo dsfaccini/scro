@@ -16,6 +16,7 @@ import { Clock, Context, Effect, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Audit } from "../audit"
 import { GrantBundles } from "../bundles/store"
+import { readAdmissionKeyFile, WebConfig } from "../config"
 import { commitChainGenesis, isD0, isDPlus, isHex64 } from "../device-proof"
 import {
   bumpDurableAuthorityGen,
@@ -2707,6 +2708,8 @@ const isPristineFirstSetupDbInTx = (
           (SELECT count(*) FROM account_checks) +
           (SELECT count(*) FROM workflow_scans) +
           (SELECT count(*) FROM person_settings) +
+          (SELECT count(*) FROM approval_signatures) +
+          (SELECT count(*) FROM principal_signout_epochs) +
           (SELECT count(*) FROM waiting_seen)
         ) AS n
       `.pipe(Effect.orDie),
@@ -3331,7 +3334,12 @@ const readUnfencedAuthorizeBasisInTx = (
   singletons?: DirectSingletons,
 ): Effect.Effect<UnfencedAuthorizeBasis | undefined, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
-    if (process.env.SCRO_GATE_ADMISSION_KEY_FILE) return undefined
+    const configOpt = yield* Effect.serviceOption(WebConfig)
+    const admissionKeyFile =
+      Option.isSome(configOpt) && configOpt.value.admissionKeyFile !== undefined
+        ? configOpt.value.admissionKeyFile
+        : readAdmissionKeyFile()
+    if (admissionKeyFile !== undefined && admissionKeyFile !== "") return undefined
     const local = singletons ?? (yield* readDirectSingletonsInTx(sql))
     if (local === undefined) return undefined
     const { gm, wm } = local

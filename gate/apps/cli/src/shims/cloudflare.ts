@@ -30,12 +30,10 @@ import {
 } from "./managed-shim"
 
 export const wranglerShimHeaderPrefix = shimHeaderPrefix("wrangler")
-export const wranglerShimVersion = "v1"
+export const wranglerShimVersion = "v2"
 
-/** Exact complete bytes of the current shipped managed `wrangler` shim. */
-export const wranglerShimScript: string = renderPosixShim({
+const wranglerShimOptions = {
   command: "wrangler",
-  version: wranglerShimVersion,
   headerComment: [
     "Installed by `scro setup cloudflare`.",
     "Runs the real installed Wrangler CLI (wrangler) through `scro run`.",
@@ -44,6 +42,16 @@ export const wranglerShimScript: string = renderPosixShim({
     "scro: real wrangler CLI not found on PATH; install Wrangler (https://developers.cloudflare.com/workers/wrangler/install-and-update/)",
   execRealBlock: `${renderNestedFrameGuard("wrangler")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `wrangler` shim retained for exact-byte upgrade. */
+export const wranglerShimScriptV1: string = renderPosixShim({ ...wranglerShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `wrangler` shim. */
+export const wranglerShimScript: string = renderPosixShim({
+  ...wranglerShimOptions,
+  version: wranglerShimVersion,
+  leadingScroFlags: true,
 })
 
 export const formatWranglerManualCommand = (resolvedTargetPath: string | undefined): string =>
@@ -53,7 +61,7 @@ export const wranglerShimConfig: ShimConfig = {
   command: "wrangler",
   setupSubcommand: "scro setup cloudflare",
   script: wranglerShimScript,
-  previousShipped: [],
+  previousShipped: [wranglerShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `wrangler` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatWranglerManualCommand,
