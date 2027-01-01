@@ -199,3 +199,148 @@ func TestCustomOfferFields(t *testing.T) {
 		t.Fatal("an offer whose placements name no field was accepted")
 	}
 }
+
+// TestOversizedPlacementTemplatesRejected: credential.put, credential.add,
+// credential.replace, credential.set_rules, CheckCustomOffer, and CheckSetRules
+// reject placement templates exceeding 16 KiB worst-case (or actual rendered
+// length for stored secrets on edit/replace).
+func TestOversizedPlacementTemplatesRejected(t *testing.T) {
+	t.Parallel()
+	overPlace := []store.Placement{{In: store.PlaceHeader, Name: "X-Amp", Value: "{pin}{pin}{pin}{pin}{pin}"}}
+	overInject := []store.Injection{{Host: fieldsHost, Scheme: store.SchemeFields, Place: overPlace}}
+	singleSecretField := []store.Field{{Name: "pin", Kind: store.FieldSecret}}
+	allow := []allowlist.Rule{{Host: fieldsHost, Methods: []string{"GET"}, Path: "/**"}}
+
+	// CheckCustomOffer rejects oversized placement template.
+	if err := admin.CheckCustomOffer(keybox.Offer{
+		Preset: presets.Custom, Hosts: []string{fieldsHost}, Allow: allow,
+		Inject: overInject, Env: []string{}, Fields: singleSecretField,
+	}); err == nil {
+		t.Fatal("CheckCustomOffer accepted oversized placement template")
+	}
+
+	// CheckSetRules rejects oversized placement template.
+	if err := admin.CheckSetRules(store.Credential{
+		ID: "legacy-amp", Allow: allow, Deny: []allowlist.Rule{}, Inject: overInject,
+		Fields: singleSecretField, Env: []string{},
+	}, allow, nil, []allowlist.Rule{}, overInject); err == nil {
+		t.Fatal("CheckSetRules accepted oversized placement template")
+	}
+
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+	pk := e.sealKey()
+
+	// credential.put rejects oversized placement template at challenge time.
+	p := presets.Preset{Allow: allow, Deny: []allowlist.Rule{}, Inject: overInject, Env: []string{}}
+	putItem := presetItem(t, vaultKey, "custom-put-amp", p, `{"pin":"1234"}`, false)
+	putItem.fields["kind"], putItem.fields["fields"], putItem.fields["placeholder"] = admin.KindCredentialPut, singleSecretField, "scro-custom-put-amp"
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": putItem.fields})
+	wantError(t, "credential.put oversized placement", status, resp, 400, "bad_request")
+
+	// credential.add rejects oversized placement template at challenge time.
+	enc, ct, err := vault.SealToKey(pk, vault.AddInfo("custom-add-amp"), []byte(`{"pin":"1234"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	addAction := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": "custom-add-amp", "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": overInject,
+		"fields": singleSecretField, "gate": "", "group": "", "env": []string{},
+		"placeholder": "scro-custom-add-amp",
+	}
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": addAction})
+	wantError(t, "credential.add oversized placement", status, resp, 400, "bad_request")
+
+	// Create a valid credential, then reject credential.set_rules changing to an
+	// oversized placement template at challenge time.
+	goodInject := []store.Injection{{Host: fieldsHost, Scheme: store.SchemeFields, Place: []store.Placement{{In: store.PlaceHeader, Name: "X-Pin", Value: "{pin}"}}}}
+	const validID = "custom-valid-amp"
+	enc2, ct2, err := vault.SealToKey(pk, vault.AddInfo(validID), []byte(`{"pin":"1234"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum2 := vault.SealedSHA256(enc2, ct2)
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialAdd, "id": validID, "sealed_sha256": hex.EncodeToString(sum2[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": goodInject,
+		"fields": singleSecretField, "gate": "", "group": "", "env": []string{},
+		"placeholder": "scro-" + validID,
+	}, first.cred, nil, map[string]any{"sealed": map[string]any{"enc": webauthn.Base64URL(enc2), "ciphertext": webauthn.Base64URL(ct2)}})
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": setRules(validID, allow, []allowlist.Rule{}, overInject)})
+	wantError(t, "credential.set_rules oversized placement", status, resp, 400, "bad_request")
+
+	// Pre-upgrade stored credential with an oversized template: credential.replace
+	// must reject a new secret whose rendered placement exceeds 16 KiB.
+	const legacyID = "custom-legacy-amp"
+	smallCT, err := vault.SealCredential(vaultKey, legacyID, []byte(`{"pin":"small"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCred := store.Credential{
+		ID: legacyID, Ciphertext: smallCT, Allow: allow, Deny: []allowlist.Rule{},
+		Inject: overInject, Fields: singleSecretField, Env: []string{}, Placeholder: "scro-" + legacyID,
+	}
+	msg, err := legacyCred.MACMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCred.MAC, err = e.vault.RecordMAC(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Update(func(st *store.State) error {
+		st.Credentials = append(st.Credentials, legacyCred)
+		return st.Seal(e.vault)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offerID := slices.Repeat([]byte{9}, keybox.IDSize)
+	bigSecret := `{"pin":"` + strings.Repeat("A", store.MaxFieldSecretBytes) + `"}`
+	oEnc, oCT, err := vault.SealToKey(pk, vault.OfferInfo(offerID, presets.Custom), []byte(bigSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oSum := vault.SealedSHA256(oEnc, oCT)
+	if _, err := e.keys.Send(keybox.Offer{ID: offerID, Preset: presets.Custom, Replaces: legacyID, Enc: oEnc, Ciphertext: oCT, SealedSHA256: oSum}, vault.OfferCode); err != nil {
+		t.Fatal(err)
+	}
+	status, resp = e.tryAct(map[string]any{
+		"kind": admin.KindCredentialReplace, "id": legacyID,
+		"sealed_sha256": hex.EncodeToString(oSum[:]), "offer": webauthn.Base64URL(offerID),
+	}, first.cred, nil)
+	wantError(t, "credential.replace oversized rendered placement", status, resp, 400, "bad_request")
+
+	// checkFieldsSecret catches stored-secret incompatibilities during credential.set_rules
+	// (e.g., moving a secret field containing ':' into a PlaceBasic username) without leaking the value.
+	const colonID = "custom-colon-basic"
+	colonFields := []store.Field{
+		{Name: "user_tok", Kind: store.FieldSecret},
+		{Name: "pass_tok", Kind: store.FieldSecret},
+	}
+	colonInitInject := []store.Injection{{Host: fieldsHost, Scheme: store.SchemeFields, Place: []store.Placement{
+		{In: store.PlaceHeader, Name: "X-User", Value: "{user_tok}"},
+		{In: store.PlaceHeader, Name: "X-Pass", Value: "{pass_tok}"},
+	}}}
+	cEnc, cCT, err := vault.SealToKey(pk, vault.AddInfo(colonID), []byte(`{"user_tok":"has:colon:secret","pass_tok":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cSum := vault.SealedSHA256(cEnc, cCT)
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialAdd, "id": colonID, "sealed_sha256": hex.EncodeToString(cSum[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": colonInitInject,
+		"fields": colonFields, "gate": "", "group": "", "env": []string{},
+		"placeholder": "scro-" + colonID,
+	}, first.cred, nil, map[string]any{"sealed": map[string]any{"enc": webauthn.Base64URL(cEnc), "ciphertext": webauthn.Base64URL(cCT)}})
+	basicInject := []store.Injection{{Host: fieldsHost, Scheme: store.SchemeFields, Place: []store.Placement{
+		{In: store.PlaceBasic, Value: "{user_tok}:{pass_tok}"},
+	}}}
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": setRules(colonID, allow, []allowlist.Rule{}, basicInject)})
+	wantError(t, "credential.set_rules basic username with colon", status, resp, 400, "bad_request")
+	if b, _ := json.Marshal(resp); strings.Contains(string(b), "has:colon:secret") {
+		t.Fatal("credential.set_rules refusal leaked secret field value")
+	}
+}

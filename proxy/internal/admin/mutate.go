@@ -1363,12 +1363,35 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 	if err := store.ValidateFields(c); err != nil {
 		return store.Credential{}, badRequest(err.Error())
 	}
+	if err := store.ValidatePlacementBounds(c); err != nil {
+		return store.Credential{}, badRequest(err.Error())
+	}
 	if body.Gate != "" {
 		if err := store.CheckGroups(putCredentials(st.Credentials, c)); err != nil {
 			return store.Credential{}, badRequest(err.Error())
 		}
 	}
 	return c, nil
+}
+
+func (h *Handler) checkFieldsSecret(cred store.Credential) error {
+	if len(cred.Fields) == 0 {
+		return nil
+	}
+	var fieldErr error
+	err := h.o.Vault.CheckCiphertext(cred.ID, cred.Ciphertext, func(secret []byte) error {
+		_, fieldErr = store.FieldValues(cred, secret)
+		return fieldErr
+	})
+	switch {
+	case errors.Is(err, vault.ErrLocked):
+		return conflict("vault_locked", "this action needs an unlocked vault")
+	case fieldErr != nil:
+		return badRequest(fieldErr.Error())
+	case err != nil:
+		return badRequest("ciphertext does not open with the vault key for this credential id")
+	}
+	return nil
 }
 
 // credentialSetRules replaces a stored credential's allow rules, deny rules
@@ -1384,6 +1407,9 @@ func (h *Handler) credentialSetRules(a parsedAction, body *credentialSetRulesAct
 	st := h.o.Store.Snapshot()
 	cred, err := setRules(st, body)
 	if err != nil {
+		return err
+	}
+	if err := h.checkFieldsSecret(cred); err != nil {
 		return err
 	}
 	cred.UpdatedAt = h.o.Now()

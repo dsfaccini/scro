@@ -3,6 +3,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 )
 
 func fieldsCredential(edit func(*Credential)) Credential {
@@ -108,7 +110,7 @@ func TestFieldValues(t *testing.T) {
 		"no ASCII":          `{"app_key":"sensitivé","pin":"1"}`,
 		"text after it":     `{"app_key":"sensitive","pin":"1"} x`,
 		"cut short":         `{"app_key":"sensitive","pin":"1"`,
-		"too long":          `{"app_key":"` + strings.Repeat("s", maxFieldSecret+1) + `","pin":"1"}`,
+		"too long":          `{"app_key":"` + strings.Repeat("s", MaxFieldSecretBytes+1) + `","pin":"1"}`,
 	} {
 		_, err := FieldValues(c, []byte(secret))
 		if err == nil {
@@ -120,6 +122,87 @@ func TestFieldValues(t *testing.T) {
 	c.Inject[1].Place[0].Value = "{app_key}:{pin}"
 	if _, err := FieldValues(c, []byte(`{"app_key":"a:b","pin":"1"}`)); err == nil {
 		t.Error("a basic user name with ':' was accepted")
+	}
+}
+
+// TestPlacementBoundsAndLegacyOpen checks RenderedLen, MaxRenderedLen,
+// ValidatePlacementBounds at the 16 KiB boundary, FieldValues refusing
+// oversized rendered values without leaking secrets, and store.Open still
+// loading pre-upgrade records whose templates exceed worst-case 16 KiB.
+func TestPlacementBoundsAndLegacyOpen(t *testing.T) {
+	t.Parallel()
+	exact := Placement{In: PlaceHeader, Name: "X-Exact", Value: "{s}{s}{s}{s}"}
+	over := Placement{In: PlaceHeader, Name: "X-Over", Value: "x{s}{s}{s}{s}"}
+	byName := map[string]Field{
+		"id": {Name: "id", Kind: FieldIdentifier, Value: "abc"},
+		"s":  {Name: "s", Kind: FieldSecret},
+	}
+
+	if n, err := exact.MaxRenderedLen(byName); err != nil || n != MaxRenderedPlacementBytes {
+		t.Fatalf("exact MaxRenderedLen = (%d, %v), want (%d, nil)", n, err, MaxRenderedPlacementBytes)
+	}
+	if n, err := over.MaxRenderedLen(byName); err != nil || n != MaxRenderedPlacementBytes+1 {
+		t.Fatalf("over MaxRenderedLen = (%d, %v), want (%d, nil)", n, err, MaxRenderedPlacementBytes+1)
+	}
+	idExact := Placement{In: PlaceHeader, Name: "X-ID", Value: "abc{s}{s}{s}{s}"}
+	if n, err := idExact.MaxRenderedLen(byName); err != nil || n != MaxRenderedPlacementBytes+3 {
+		t.Fatalf("idExact MaxRenderedLen = (%d, %v), want (%d, nil)", n, err, MaxRenderedPlacementBytes+3)
+	}
+
+	vals := map[string]string{"id": "abc", "s": strings.Repeat("Z", MaxFieldSecretBytes)}
+	if n, err := exact.RenderedLen(vals); err != nil || n != MaxRenderedPlacementBytes {
+		t.Fatalf("exact RenderedLen = (%d, %v), want (%d, nil)", n, err, MaxRenderedPlacementBytes)
+	}
+	if n, err := over.RenderedLen(vals); err != nil || n != MaxRenderedPlacementBytes+1 {
+		t.Fatalf("over RenderedLen = (%d, %v), want (%d, nil)", n, err, MaxRenderedPlacementBytes+1)
+	}
+	if _, err := exact.RenderedLen(map[string]string{}); err == nil {
+		t.Fatal("RenderedLen accepted missing field")
+	}
+
+	mkCred := func(p Placement) Credential {
+		return Credential{
+			ID:         "legacy-fields",
+			Ciphertext: []byte("ct"),
+			Allow:      []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/**"}},
+			Deny:       []allowlist.Rule{},
+			Fields:     []Field{{Name: "s", Kind: FieldSecret}},
+			Inject:     []Injection{{Host: "api.example.com", Scheme: SchemeFields, Place: []Placement{p}}},
+			MAC:        make([]byte, 32),
+		}
+	}
+
+	if err := ValidatePlacementBounds(mkCred(exact)); err != nil {
+		t.Fatalf("16 KiB boundary rejected: %v", err)
+	}
+	if err := ValidatePlacementBounds(mkCred(over)); err == nil {
+		t.Fatal("16 KiB + 1 placement template accepted")
+	}
+
+	secretVal := "SENSITIVE-" + strings.Repeat("Q", MaxFieldSecretBytes-len("SENSITIVE-"))
+	if _, err := FieldValues(mkCred(over), []byte(`{"s":"`+secretVal+`"}`)); err == nil {
+		t.Fatal("FieldValues accepted rendered placement > 16 KiB")
+	} else if strings.Contains(err.Error(), "SENSITIVE") {
+		t.Fatalf("FieldValues error leaked secret value: %v", err)
+	}
+
+	// Pre-upgrade state.json with a template exceeding worst-case 16 KiB must
+	// still load cleanly via store.Open.
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := mkCred(Placement{In: PlaceHeader, Name: "X-Legacy", Value: "{s}{s}{s}{s}{s}"})
+	if err := s.Update(func(st *State) error {
+		_ = setUp(st)
+		st.Credentials = append(st.Credentials, legacy)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatalf("store.Open rejected pre-upgrade oversized template: %v", err)
 	}
 }
 

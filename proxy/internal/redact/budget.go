@@ -3,6 +3,7 @@ package redact
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime/debug"
 	"sync"
 	"unsafe"
@@ -43,6 +44,7 @@ type Budget struct {
 	freed       chan struct{}
 	waiters     int
 	waitChanged chan struct{}
+	afterNew    func() // test hook invoked right after New returns
 }
 
 // NewBudget returns a Budget holding maxBytes. If maxBytes <= 0,
@@ -122,6 +124,13 @@ func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*R
 		}
 	}()
 	red := New(spec, replacement)
+	if b.afterNew != nil {
+		b.afterNew()
+	}
+	if err := ctx.Err(); err != nil {
+		red.Clear()
+		return nil, nil, fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
+	}
 	held := red.MemoryBytes()
 	b.adjust(est, held)
 	committed = true
@@ -180,19 +189,33 @@ func estimateCompileBytes(spec Spec, replacement []byte) int64 {
 	edgeBytes := edges * int64(unsafe.Sizeof(acEdge{}))
 	replBytes := int64(len(replacement))
 
-	return int64(unsafe.Sizeof(Redactor{})) +
+	retained := int64(unsafe.Sizeof(Redactor{})) +
 		stateBytes + capRoundOverhead(stateBytes) +
 		edgeBytes + capRoundOverhead(edgeBytes) +
 		replBytes + capRoundOverhead(replBytes)
+	buildNodesBytes := states * int64(unsafe.Sizeof(buildNode{}))
+	buildEdgesBytes := states * int64(unsafe.Sizeof(buildEdge{}))
+	patternScratch := (tier1Bytes+derivedCap)*2 + 4096
+
+	return retained +
+		buildNodesBytes + capRoundOverhead(buildNodesBytes) +
+		buildEdgesBytes + capRoundOverhead(buildEdgesBytes) +
+		patternScratch
 }
 
 func (b *Budget) take(ctx context.Context, n int64) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
+	}
 	if n > b.size {
 		return ErrBudgetExceeded
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for b.free < n {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
+		}
 		freed := b.freed
 		b.waiters++
 		close(b.waitChanged)
@@ -204,9 +227,12 @@ func (b *Budget) take(ctx context.Context, n int64) error {
 		}
 		b.mu.Lock()
 		b.waiters--
-		if ctx.Err() != nil {
-			return ErrBudgetExceeded
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
 	}
 	b.free -= n
 	b.high = max(b.high, b.size-b.free)

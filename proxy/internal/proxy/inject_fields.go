@@ -16,10 +16,6 @@ import (
 )
 
 const (
-	// maxRenderedPlacementBytes bounds a single rendered fields placement value
-	// so repeating templates cannot amplify a 4 KiB secret into an oversized header
-	// or redactor pattern.
-	maxRenderedPlacementBytes = 16 << 10
 	// maxInjectDerivedValueBytes skips generating extra language-specific
 	// urlForms/base64Forms expansions for oversized field values; raw values,
 	// exact Basic wire forms, and redact.New's own derived encodings still apply.
@@ -87,7 +83,7 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		if err != nil {
 			return nil, redact.Spec{}, err
 		}
-		if len(value) > maxRenderedPlacementBytes {
+		if len(value) > store.MaxRenderedPlacementBytes {
 			return nil, redact.Spec{}, errors.New("a placement's rendered value is too large")
 		}
 		if !validHeaderValue([]byte(value)) {
@@ -116,6 +112,12 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		case store.PlaceQuery:
 			if query, err = setQuery(query, p.Name, value); err != nil {
 				return nil, redact.Spec{}, err
+			}
+			if secretPlaced {
+				qv := queryValue(value)
+				if qv != value {
+					literals = append(literals, []byte(qv))
+				}
 			}
 		default:
 			return nil, redact.Spec{}, errors.New("unknown placement")
