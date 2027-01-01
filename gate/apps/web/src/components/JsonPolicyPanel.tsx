@@ -334,7 +334,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
   }
 
   const versionTag = inForce.version === null ? "defaults" : `v${inForce.version}`
-  const gateSummaryLabel = `${name} · ${versionTag} (${policy.rules.length})`
+  const gateSummaryLabel = `${name} · ${versionTag}`
   const servedGates = gates ?? [gate]
 
   return (

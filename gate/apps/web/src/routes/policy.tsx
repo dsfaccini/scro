@@ -524,10 +524,10 @@ function PolicyPage() {
           <PolicyToolbar
             gate="github"
             gates={inForce.gates}
-            gateLabel={`GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`} (${shownPolicy.rules.length})`}
+            gateLabel={`GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`}`}
             optionLabel={(id) =>
               id === "github"
-                ? `GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`} (${shownPolicy.rules.length})`
+                ? `GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`}`
                 : gateName(id)
             }
             viewMode={viewMode}

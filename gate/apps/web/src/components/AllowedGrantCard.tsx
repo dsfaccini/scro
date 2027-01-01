@@ -94,11 +94,12 @@ export function AllowedGrantCard({
           <Link
             to="/policy"
             search={promoteSearch}
-            className="rule-ico-act"
+            className="promote-rule-btn"
             aria-label={`Promote ${revealInvisible(yes.action)} to policy rule`}
             title="Promote to policy rule"
           >
             <Icon name="promote" />
+            <span>Policy</span>
           </Link>
           {!ended && (
             <Button
@@ -125,20 +126,21 @@ export function AllowedGrantCard({
         {displayedTargets.length === 0 && (
           <span className="muted small">{yes.reach}</span>
         )}
-      </div>
-
-      <div className="allowed-grant-meta">
-        {ended ? (
-          <span className="now-ended" role="status">
-            Ended. <code>{revealInvisible(yes.agentId)}</code>&apos;s next request like this asks you.
-          </span>
-        ) : (
+        {!ended && (
           <span className="rule-chip cap">
             <Icon name="clock" />
             <span>{remainingTimeLabel(yes.until, yes.used, yes.uses, yes.onHold)}</span>
           </span>
         )}
       </div>
+
+      {ended && (
+        <div className="allowed-grant-meta">
+          <span className="now-ended" role="status">
+            Ended. <code>{revealInvisible(yes.agentId)}</code>&apos;s next request like this asks you.
+          </span>
+        </div>
+      )}
 
       {state._tag === "Failed" && <ErrorBanner>{state.message}</ErrorBanner>}
 

@@ -576,8 +576,8 @@ describe("axe on every page", () => {
     // C217: with Show the list, a decision lands on the list, where the rest still waits. The setting is on
     // the Settings page, which the menu opens (C506).
     await goto("/approvals", "Now")
-    await page.getByRole("button", { name: "Menu" }).click()
-    const menu = page.getByRole("dialog", { name: "Menu" })
+    await page.getByRole("button", { name: "Open menu" }).click()
+    const menu = page.getByRole("dialog", { name: "Navigation menu" })
     await menu.getByRole("link", { name: "History" }).waitFor()
     await menu.getByRole("link", { name: "Passkeys" }).waitFor()
     await menu.getByRole("link", { name: "Settings" }).click()

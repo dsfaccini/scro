@@ -10,6 +10,7 @@ import { Loading } from "../components/Loader"
 import { ErrorBanner } from "../components/ui"
 import { ResolveStatus, useResolve } from "../components/Resolve"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
+import { UpdateNoticeSection } from "../components/UpdateNoticeRow"
 import { afterSearch } from "../lib/after-decision"
 import { Ok } from "../lib/api"
 import { errorMessage, postJson } from "../lib/client"
@@ -177,17 +178,22 @@ function Now() {
         {now !== null && waiting !== null && ready && (
           <>
             {tab === "waiting" && (
-              <WaitingSection
-                items={waitingItems}
-                count={waiting.count}
-                seen={new Set(viewed.map((v) => v.id))}
-                busy={busy}
-                now={Date.now()}
-                viewed={viewedRef}
-                onResolve={resolve.resolve}
-                onUnfreeze={(freeze) => lift.lift({ _tag: "Freeze", ...freeze })}
-                onKeepTemplate={keepTemplate}
-              />
+              <>
+                <WaitingSection
+                  items={waitingItems}
+                  count={waiting.count}
+                  seen={new Set(viewed.map((v) => v.id))}
+                  busy={busy}
+                  now={Date.now()}
+                  viewed={viewedRef}
+                  onResolve={resolve.resolve}
+                  onUnfreeze={(freeze) => lift.lift({ _tag: "Freeze", ...freeze })}
+                  onKeepTemplate={keepTemplate}
+                />
+                {waiting.updateNotice !== undefined && waiting.updateNotice !== null && (
+                  <UpdateNoticeSection notice={waiting.updateNotice} />
+                )}
+              </>
             )}
             {tab === "allowed" && (
               <AllowedSection

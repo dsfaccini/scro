@@ -33,7 +33,7 @@ import {
 import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
-import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import { type ServiceCheck, checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
 import {
   formatActions,
   formatActionsTable,
@@ -144,6 +144,7 @@ import {
   withdrawAuditExport,
   withdrawProposal,
 } from "./operations"
+import { makeDefaultSelfUpgradeDeps, runSelfUpgrade } from "./self-upgrade"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
 
@@ -3572,6 +3573,88 @@ const pgCommand = Command.make("pg", {}).pipe(
   Command.withSubcommands([pgTargetCommand]),
 )
 
+const selfUpgradeCommand = Command.make(
+  "upgrade",
+  {
+    check: Flag.Boolean("check").pipe(
+      Flag.withDescription("Check current vs target version and install method without downloading or modifying files"),
+      Flag.withDefault(false),
+    ),
+    targetVersion: Flag.String("version").pipe(
+      Flag.withDescription("Target a specific version tag (vX.Y.Z, X.Y.Z, vX.Y.Z-rc.N, or X.Y.Z-rc.N); required for prereleases or non-latest versions"),
+      Flag.optional,
+    ),
+    dryRun: Flag.Boolean("dry-run").pipe(
+      Flag.withDescription("Run preflight, install-method detection, version resolution, and standalone checksum fetch without modifying anything"),
+      Flag.withDefault(false),
+    ),
+    yes: Flag.Boolean("yes").pipe(
+      Flag.withDescription("Skip confirmation prompt (required for non-interactive mutating upgrades)"),
+      Flag.withDefault(false),
+    ),
+    allowDowngrade: Flag.Boolean("allow-downgrade").pipe(
+      Flag.withDescription("Permit downgrading to an older release specified with --version"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ check, targetVersion, dryRun, yes, allowDowngrade }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          const { asJson } = yield* validateOutputFlags()
+          const machine = yield* AgentMachine
+          const keyInput = yield* KeyInput
+          const forwarder = yield* ForwarderSystem
+          const deps = makeDefaultSelfUpgradeDeps({
+            currentVersion: version,
+            machine,
+            platform: forwarder.platform,
+            forwarderPaths: forwarder.paths,
+            confirm: (message) => Effect.runPromise(keyInput.confirm(message)).catch(() => false),
+            isTTY: keyInput.isTTY,
+            checkGateway: () =>
+              Effect.runPromise(
+                checkGatewayServices.pipe(
+                  Effect.provideService(AgentMachine, machine),
+                  Effect.orElseSucceed((): ReadonlyArray<ServiceCheck> => []),
+                ),
+              ),
+          })
+          const result = yield* Effect.promise(() =>
+            runSelfUpgrade(
+              {
+                check,
+                version: Option.getOrUndefined(targetVersion),
+                dryRun,
+                yes,
+                allowDowngrade,
+                json: asJson,
+              },
+              deps,
+            ),
+          )
+          if (result.ok) {
+            if (asJson) yield* Console.log(terminalJson(result))
+            else yield* printLines(result.lines.map(escapeTerminal))
+            return result.exitCode
+          }
+          if (asJson) yield* Console.log(terminalJson(result))
+          else yield* Effect.forEach(escapeLines(result.lines.join("\n")), (line) => Console.error(line), { discard: true })
+          return result.exitCode
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Never runs sudo.",
+  ),
+)
+
+const selfCommand = Command.make("self", {}).pipe(
+  Command.withDescription("Manage this scro CLI installation: upgrade checks for and installs newer releases."),
+  Command.withSubcommands([selfUpgradeCommand]),
+)
+
 const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
   Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md with its references"),
   Command.withSubcommands([mcpWrapCommand, mcpAdoptCommand]),
@@ -3607,6 +3690,7 @@ export const scro = Command.make("scro").pipe(
     skillCommand,
     mcpCommand,
     pgCommand,
+    selfCommand,
     attestCommand,
     // Hidden top-level aliases kept for one release
     actionsCommand,

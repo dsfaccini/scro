@@ -287,7 +287,7 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate,
   }
 
   const versionTag = inForce.version === null ? "defaults" : `v${inForce.version}`
-  const gateSummaryLabel = `AWS · ${versionTag} (${policy.rules.length})`
+  const gateSummaryLabel = `AWS · ${versionTag}`
 
   return (
     <div {...root} className="stack policy-view">

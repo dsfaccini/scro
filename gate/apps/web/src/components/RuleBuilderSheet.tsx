@@ -120,10 +120,10 @@ export function RuleBuilderSheet({
   const activePreset = customOpen ? null : capExplicit ? matchingPresetId(cap, presets) : "default"
   const promoteWarnings = initial.promoteWarnings ?? []
 
-  const scopeValues = fields
+  const scopeParts = fields
     .map((f) => (values[f.key] ?? "").trim())
     .filter((v) => v !== "" && v !== "*")
-  const scopeSummary = scopeValues.length > 0 ? scopeValues.map(revealInvisible).join(" · ") : "any target"
+    .map(revealInvisible)
   const modeWord = mode === "allow" ? "Allow" : mode === "deny" ? "Deny" : "Ask"
   const sentenceCap = mode === "ask" && capExplicit && cap !== null ? formatGrantCapShort(cap) : null
 
@@ -244,7 +244,16 @@ export function RuleBuilderSheet({
             className={`sent-word code${step === 2 ? " is-active" : ""}`}
             onClick={() => setStep(2)}
           >
-            {scopeSummary}
+            {scopeParts.length === 0 ? (
+              "any target"
+            ) : (
+              scopeParts.map((part, idx) => (
+                <span key={`${idx}:${part}`} className="sent-scope-part">
+                  {idx > 0 ? "· " : ""}
+                  {part}
+                </span>
+              ))
+            )}
           </button>
           {sentenceCap !== null && <span className="sent-cap"> ({sentenceCap})</span>}
         </p>

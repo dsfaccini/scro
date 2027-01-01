@@ -75,6 +75,7 @@ describe("sqlite", () => {
         "signins",
         "staged_start_over_authorizations",
         "teardown_resources",
+        "update_check_state",
         "vapid_keys",
       ]) {
         assert.include(names, table)

@@ -227,6 +227,9 @@ type Options struct {
 	Sessions func(agentID string) []SessionView
 	// ReadCookieKey MACs the read cookies (LoadOrCreateReadCookieKey).
 	ReadCookieKey []byte
+	// Version is the release version baked into the proxy binary (-X main.version=…);
+	// "" when unset. GET /v1/status reports it.
+	Version string
 	// Build is the build id baked into the proxy binary (-X main.build=…);
 	// "" when unset. GET /v1/status reports it.
 	Build string
@@ -670,6 +673,8 @@ type statusView struct {
 	// UpgradeVersion is the version from planned-restart.json while LockedBy is
 	// "upgrade"; absent otherwise.
 	UpgradeVersion string `json:"upgrade_version,omitempty"`
+	// Version is the proxy binary's version string; absent when unset.
+	Version string `json:"version,omitempty"`
 	// Build is the proxy binary's build id; absent when unset.
 	Build string `json:"build,omitempty"`
 	// StartedAt is when the proxy process started (UTC seconds); absent when zero.
@@ -793,6 +798,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	caHash, caCurve, caSHA256 := h.caInfo()
 	v := statusView{
 		Vault:                 state.String(),
+		Version:               h.o.Version,
 		Build:                 h.o.Build,
 		SetupNeeded:           state == vault.Uninitialized,
 		MaxWindowS:            h.limits.maxWindowS,

@@ -769,9 +769,12 @@ export function AllowedSection({
             <span className="small">
               <strong>{pickedGrants.length} selected</strong>
             </span>
-            <Button variant="primary" onClick={() => setBundleOpen(true)}>
-              Save as bundle…
-            </Button>
+            <div className="actions">
+              <Button onClick={() => setSelectedIds(new Set())}>Clear</Button>
+              <Button variant="primary" onClick={() => setBundleOpen(true)}>
+                Save as bundle…
+              </Button>
+            </div>
           </div>
         </div>
       )}
