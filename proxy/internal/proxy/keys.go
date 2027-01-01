@@ -423,6 +423,9 @@ func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused 
 		return nil, nil, &keysBadBody, "ssh names the key of an offer of the preset ssh, and only of one"
 	}
 	if in.Preset == keybox.SSHPreset {
+		if p.cfg.SSHOffers == nil {
+			return nil, nil, &intakeRefusal{http.StatusServiceUnavailable, "ssh_broker_disabled", sshBrokerOff}, ""
+		}
 		if agents, problem = checkSSHOffer(in); problem == "" {
 			if err := p.cfg.Keys.CheckCustomOffer(in.proposal(agents, nil)); err != nil {
 				problem = err.Error()

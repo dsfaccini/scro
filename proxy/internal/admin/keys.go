@@ -370,6 +370,9 @@ type sealedSecret struct {
 // action names is a host of the offer's preset, so a key sent for one
 // service is only ever attached on its hosts. It returns the offer.
 func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer, error) {
+	if a.SSH != nil && h.sshKeyOffers == nil {
+		return keybox.Offer{}, sshBrokerOff()
+	}
 	if err := h.checkNewCredentials(st, []addFields{a.addFields}, []store.Credential{a.fields().credential()}); err != nil {
 		return keybox.Offer{}, err
 	}

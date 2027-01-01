@@ -129,6 +129,20 @@ removing selected safeguards produces an invariant violation.
   `holdWithOpenConn`, `claimRefusedOnAmbiguousDrop`) exiting 12 and five
   reachability witnesses. Paired with
   [action-commit.test.ts](../gate/apps/web/src/server/pg/action-commit.test.ts).
+- `SshHostboundSign.tla` checks how the proxy process signs SSH logins while the
+  gate process is the adversary: it may answer any login with any assertion the
+  person made, or with any grant id. Two machines, two servers, three logins and
+  one lock or block. It proves `NoCrossHostOrUnboundSignature`,
+  `NoSignatureWithoutVerifiedPhoneProof`, `NoForwardedHopWhenDenied`,
+  `NoSignOrActiveLifelineAfterLockOrBlock` (an open `scro ssh dial` connection
+  outlives a lock or a block by less than its lease), `NoSignatureAfterDeadline`
+  and `NoGrantAfterLockOrBlock`. Eleven weakened configs (`skipBind`,
+  `trustGate`, `anyNonce`, `anyTarget`, `endlessGrant`, `ignoreForward`,
+  `skipRecheck`, `skipEpoch`, `keepOpen`, `timerOnly`, `grantAfterBlock`) exit
+  12, and six witnesses show what the guards still allow. It models no key
+  imported with `--legacy-target`, whose logins may name no host key. Paired with the
+  schedule replay tests in
+  [sign_replay_test.go](../proxy/internal/sshbroker/sign_replay_test.go).
 - `CanaryResponse.tla` checks breach-canary safety and queue isolation across
   two machines (`M1`, `M2`), session groups (`G1`, `G2`, `G3`), token
   generations, decoy states (`prepared`, `active`, `retired`), response

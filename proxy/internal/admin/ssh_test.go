@@ -290,3 +290,25 @@ func TestSSHOffersBoundAndCleared(t *testing.T) {
 		}
 	}
 }
+
+// With the SSH broker off, the vault takes no SSH key and no SSH target.
+func TestSSHBrokerOff(t *testing.T) {
+	t.Parallel()
+	e := fixtureEnv(t, []string{"github"})
+	e.sshOff = true
+	e.open()
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	pub, _ := testSSHKey(t)
+	offerID := webauthn.Base64URL(bytes.Repeat([]byte{1}, keybox.IDSize))
+	for name, action := range map[string]map[string]any{
+		"generate": {"kind": admin.KindSSHKeyGenerate, "id": "box-key", "type": sshkey.DefaultType},
+		"import": {
+			"kind": admin.KindCredentialAdd, "id": "box-key", "sealed_sha256": strings.Repeat("0", 64), "offer": offerID,
+			"allow": []any{}, "deny": []any{}, "inject": []any{}, "env": []any{}, "gate": "ssh", "group": "", "ssh": map[string]any{"public_key": pub.AuthorizedKey("")},
+		},
+	} {
+		status, resp := e.tryAct(action, first.cred, nil)
+		wantError(t, name, status, resp, 503, "ssh_broker_disabled")
+	}
+}

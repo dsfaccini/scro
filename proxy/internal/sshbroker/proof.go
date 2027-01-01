@@ -220,6 +220,8 @@ func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) erro
 	if until := b.o.Now().Add(time.Duration(signed.Limit.Minutes) * time.Minute); ends.IsZero() || until.Before(ends) {
 		ends = until
 	}
+	// Wall-clock time: the monotonic clock can stop while the host sleeps.
+	ends = ends.Round(0)
 	scope := l.scope
 	scope.groupID = signed.GroupID
 	// This login is the grant's first use.

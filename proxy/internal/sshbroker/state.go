@@ -30,10 +30,12 @@ type loginScope struct {
 // pending is one login that waits for the person. Its nonce is good for one
 // assertion.
 type pending struct {
-	nonce  [32]byte
-	scope  loginScope
-	epoch  uint64
-	cancel context.CancelFunc
+	nonce [32]byte
+	scope loginScope
+	epoch uint64
+	// deadline is a wall-clock time: a timer may stand still while the machine sleeps.
+	deadline time.Time
+	cancel   context.CancelFunc
 }
 
 // grant is a timed grant whose passkey assertion the broker verified.
@@ -49,22 +51,24 @@ type grant struct {
 type memory struct {
 	mu  sync.Mutex
 	now func() time.Time
-	// epoch moves each time grants end early, so a login that was being
-	// checked across a lock or a block can neither sign nor leave a grant.
-	epoch   uint64
-	pending map[string]pending
-	grants  map[string]grant
+	// lockEpoch moves at each lock and blockEpochs at each block of a machine,
+	// so a login that was being checked across one can neither sign nor leave a
+	// grant. A block leaves the logins of other machines alone.
+	lockEpoch   uint64
+	blockEpochs map[string]uint64
+	pending     map[string]pending
+	grants      map[string]grant
 }
 
 func newMemory(now func() time.Time) *memory {
-	return &memory{now: now, pending: map[string]pending{}, grants: map[string]grant{}}
+	return &memory{now: now, blockEpochs: map[string]uint64{}, pending: map[string]pending{}, grants: map[string]grant{}}
 }
 
 // clear ends every waiting login and every grant.
 func (m *memory) clear() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.epoch++
+	m.lockEpoch++
 	for _, p := range m.pending {
 		p.cancel()
 	}
@@ -76,7 +80,7 @@ func (m *memory) clear() {
 func (m *memory) clearAgent(agentID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.epoch++
+	m.blockEpochs[agentID]++
 	for id, p := range m.pending {
 		if p.scope.agentID == agentID {
 			p.cancel()
@@ -90,11 +94,17 @@ func (m *memory) clearAgent(agentID string) {
 	}
 }
 
-// current is the epoch a login starts in.
-func (m *memory) current() uint64 {
+// current is the epoch a login of agentID starts in.
+func (m *memory) current(agentID string) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.epoch
+	return m.epochLocked(agentID)
+}
+
+// epochLocked adds the two counters: neither goes down, so the sum moves when
+// either does.
+func (m *memory) epochLocked(agentID string) uint64 {
+	return m.lockEpoch + m.blockEpochs[agentID]
 }
 
 // hold keeps p under requestID, or reports that too many logins wait or that
@@ -102,7 +112,7 @@ func (m *memory) current() uint64 {
 func (m *memory) hold(requestID string, p pending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pending) >= maxPending || p.epoch != m.epoch {
+	if len(m.pending) >= maxPending || p.epoch != m.epochLocked(p.scope.agentID) {
 		return false
 	}
 	m.pending[requestID] = p
@@ -156,7 +166,7 @@ func (m *memory) add(id string, g grant, epoch uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sweepLocked()
-	if _, ok := m.grants[id]; ok || id == "" || epoch != m.epoch || len(m.grants) >= maxGrants {
+	if _, ok := m.grants[id]; ok || id == "" || epoch != m.epochLocked(g.scope.agentID) || len(m.grants) >= maxGrants {
 		return false
 	}
 	if g.remaining > 0 {

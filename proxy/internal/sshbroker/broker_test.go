@@ -47,6 +47,9 @@ type world struct {
 	keys           map[string]webauthn.Passkey
 	// decide plays the gate process; nil taps with the phone for one login.
 	decide func(a gate.ActionV1) (gate.ActionV1Decision, error)
+	// onVerify and onOpen run when the broker checks an assertion and when it
+	// opens a key, with no lock of the world held.
+	onVerify, onOpen func()
 	// tamper edits the intent before the person signs it.
 	tamper func(map[string]any)
 
@@ -74,6 +77,9 @@ func (w *world) Unlocked() bool {
 }
 
 func (w *world) OpenSecret(c store.Credential) ([]byte, error) {
+	if w.onOpen != nil {
+		defer w.onOpen()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.unlocked {
@@ -105,6 +111,9 @@ func (w *world) ReportOutcome(_ context.Context, r gate.ActionOutcomeReport) err
 }
 
 func (w *world) VerifyApproval(challenge []byte, assertion json.RawMessage) (Approver, error) {
+	if w.onVerify != nil {
+		defer w.onVerify()
+	}
 	var a webauthn.Assertion
 	if err := json.Unmarshal(assertion, &a); err != nil {
 		return Approver{}, err
@@ -711,6 +720,7 @@ func TestEndedWhileWaiting(t *testing.T) {
 		"an ended token":    {"no_longer_allowed", func(w *world) { w.mu.Lock(); w.refused = errors.New("expired"); w.mu.Unlock() }},
 		"a new key":         {"key_changed", func(w *world) { w.mu.Lock(); w.creds[0].Ciphertext = []byte("another"); w.mu.Unlock() }},
 		"a target edit":     {"target_changed", func(w *world) { w.mu.Lock(); w.targets[0].Revision++; w.mu.Unlock() }},
+		"its deadline":      {"approval_too_late", func(w *world) { w.advance(HoldTimeout) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)

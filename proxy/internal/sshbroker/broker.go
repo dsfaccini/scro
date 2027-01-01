@@ -573,7 +573,7 @@ func clip(hint string) string {
 // assertion the broker verified covers it.
 func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, error) {
 	started := b.o.Now()
-	epoch := b.memory.current()
+	epoch := b.memory.current(c.AgentID)
 	if !b.o.Vault.Unlocked() {
 		return nil, errLocked
 	}
@@ -601,7 +601,7 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	requestID := action.Operation.RequestID
 	ctx, p.cancel = context.WithTimeout(ctx, HoldTimeout)
 	defer p.cancel()
-	p.scope, p.epoch = l.scope, epoch
+	p.scope, p.epoch, p.deadline = l.scope, epoch, started.Add(HoldTimeout).Round(0)
 	if !b.memory.hold(requestID, p) {
 		return nil, refuse(http.StatusTooManyRequests, "too_many_logins", "too many SSH logins wait for the person; try again once they are decided")
 	}
@@ -699,8 +699,11 @@ func (b *Broker) stillHolds(l login, p pending) error {
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}
-	if p.epoch != b.memory.current() {
+	if p.epoch != b.memory.current(l.scope.agentID) {
 		return b.ended()
+	}
+	if !b.o.Now().Before(p.deadline) {
+		return refuse(http.StatusGatewayTimeout, "approval_too_late", "the approval came after this login timed out; run the command again")
 	}
 	if err := l.caller.CheckStillAllowed(l.scope.credentialID); err != nil {
 		return forbidden("no_longer_allowed", err.Error())

@@ -144,6 +144,14 @@ func TestSSHRefusals(t *testing.T) {
 	if r := h.sshDo("POST", "/v1/sign", emptyLogin); r.status != 500 || strings.Contains(r.body, "detail") {
 		t.Errorf("failure = %d %s", r.status, r.body)
 	}
+	conn, br := h.terminated(sshbroker.VirtualHost + ":443")
+	h.lockVault()
+	if r := raw(t, conn, br, "GET /v1/identities HTTP/1.1\r\nHost: "+sshbroker.VirtualHost+"\r\n\r\n"); r.status != 503 || !strings.Contains(r.body, `"error":"vault_`) || !strings.Contains(r.body, `"message":"scro: vault locked`) {
+		t.Errorf("locked = %d %s", r.status, r.body)
+	}
+	h.state.mu.Lock()
+	h.state.unlocked = true
+	h.state.mu.Unlock()
 	h.proxy.cfg.SSHBroker = nil
 	if r := h.sshDo("GET", "/v1/identities", ""); r.status != 503 || !strings.Contains(r.body, "ssh_broker_disabled") {
 		t.Errorf("off = %d %s", r.status, r.body)
@@ -242,6 +250,10 @@ func TestSSHKeyImportOffer(t *testing.T) {
 		}
 		return h.intakePost("POST", offersPath, string(body))
 	}
+	if r := send('a', nil); r.status != http.StatusServiceUnavailable || !strings.Contains(r.body, "ssh_broker_disabled") {
+		t.Fatalf("off = %d %s", r.status, r.body)
+	}
+	h.proxy.cfg.SSHOffers = &fakeSSHOffers{}
 	if r := send('a', nil); r.status != http.StatusCreated {
 		t.Fatalf("import offer = %d %s", r.status, r.body)
 	}

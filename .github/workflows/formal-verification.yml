@@ -14,6 +14,7 @@ on:
       - gate/apps/cli/src/forwarder/**
       - gate/apps/cli/src/confinement/**
       - gate/apps/cli/src/run.ts
+      - gate/apps/cli/src/ssh/**
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/authorize/**
       - gate/apps/web/src/server/teardown/**
@@ -32,6 +33,7 @@ on:
       - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
+      - gate/apps/web/src/server/ssh/**
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
@@ -53,6 +55,7 @@ on:
       - proxy/internal/oauthcache/**
       - proxy/internal/pgbroker/**
       - proxy/internal/proxy/**
+      - proxy/internal/sshbroker/**
       - proxy/internal/store/**
       - proxy/e2e/**
       - proxy/docs/testdata/request_hash.json
@@ -126,7 +129,8 @@ jobs:
               proxy/internal/proxy/created_test.go \
              proxy/internal/proxy/keyproof_test.go \
               proxy/internal/proxy/proxy_test.go \
-              proxy/internal/proxy/recheck_test.go
+              proxy/internal/proxy/recheck_test.go \
+              proxy/internal/sshbroker/sign_replay_test.go
             do
               if ! cmp -s "baseline/$replay" "candidate/$replay"; then
                 printf 'Review the changed implementation replay in `%s`.\n\n' "$replay"
