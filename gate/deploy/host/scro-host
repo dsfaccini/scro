@@ -803,10 +803,15 @@ record_images() {
   tmp=$(mktemp "${IMAGES%/*}/.images.XXXXXX") || return 1
   while read -r svc img sum; do
     [[ -n $svc ]] || continue
-    img_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || img_id=""
+    img_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+    [[ -n $img_id ]] || { rm -f "$tmp"; return 1; }
     printf '%s %s %s %s\n' "$svc" "$img" "$sum" "$img_id" >>"$tmp" || { rm -f "$tmp"; return 1; }
   done <<<"$inputs"
-  mv -f "$tmp" "$IMAGES" || { rm -f "$tmp"; return 1; }
+  if [[ -d $IMAGES || -L $IMAGES ]]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  __TMP=$tmp __DST=$IMAGES python3 -c 'import os; os.replace(os.environ["__TMP"], os.environ["__DST"])' || { rm -f "$tmp"; return 1; }
 }
 
 # sync_deploy_configs SRC_DEPLOY DST_DEPLOY: mirrors deploy settings (.env, compose.local.yml, and
@@ -4227,7 +4232,7 @@ cmd_upgrade() {
       # Audit watches follow the inode, so the rule on deploy/.env moved with the old tree.
       setup_audit
       finish_images "$SCRO" ||
-        die "could not get the new images; the installed services are still running. Resume with sudo $KIT/scro-host upgrade --finish '${2:-}' $SCRO, or roll back with sudo scro-host upgrade --rollback"
+        die "could not get the new images; the installed services are still running. Resume with sudo $KIT/scro-host upgrade --finish '${finish_notice_image:-}' $SCRO, or roll back with sudo scro-host upgrade --rollback"
       local proxy_id image_refs proxy_image gate_image
       proxy_id=$(compose ps -q proxy)
       image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '

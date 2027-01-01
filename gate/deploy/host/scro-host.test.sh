@@ -3016,6 +3016,49 @@ EOF
   grep -q "^start cid-proxy v0.9.1 sha256:saved-notice-img " "$ni_log" ||
     fail "upgrade-notice.py start did not receive saved notice image: $(cat "$ni_log")"
   echo "ok: fresh pre-retag --finish without positional arg passes saved SCRO_ROLLBACK_NOTICE_IMAGE to notice start"
+
+  # record_images safety checks: (a) directory at $IMAGES fails cleanly without moving temp file
+  # into it; (b) failed or empty docker image inspect fails cleanly and preserves prior $IMAGES.
+  local rd_dir=$fixture/rec-dir-target
+  mkdir -p "$rd_dir/run/images"
+  rc=0
+  bash -s "$kit" "$rd_dir" <<'EOF' || rc=$?
+set -euo pipefail
+source "$1"
+IMAGES=$2/run/images
+build_inputs() { printf 'proxy scro-proxy:local h1\n'; }
+docker() { echo "sha256:ok"; }
+record_images "$2"
+EOF
+  [[ $rc -ne 0 && -d $rd_dir/run/images && -z $(ls -A "$rd_dir/run/images") && -z $(find "$rd_dir/run" -name '.images.*') ]] ||
+    fail "record_images with directory at \$IMAGES did not fail cleanly without leftovers"
+
+  local re_dir=$fixture/rec-empty-inspect
+  mkdir -p "$re_dir/run"
+  printf 'prior-images\n' >"$re_dir/run/images"
+  rc=0
+  bash -s "$kit" "$re_dir" "fail" <<'EOF' || rc=$?
+set -euo pipefail
+source "$1"
+IMAGES=$2/run/images
+build_inputs() { printf 'proxy scro-proxy:local h1\n'; }
+docker() { return 1; }
+record_images "$2"
+EOF
+  [[ $rc -ne 0 && $(cat "$re_dir/run/images") == "prior-images" ]] ||
+    fail "record_images with failed docker inspect did not preserve prior \$IMAGES"
+  rc=0
+  bash -s "$kit" "$re_dir" "empty" <<'EOF' || rc=$?
+set -euo pipefail
+source "$1"
+IMAGES=$2/run/images
+build_inputs() { printf 'proxy scro-proxy:local h1\n'; }
+docker() { printf '\n'; }
+record_images "$2"
+EOF
+  [[ $rc -ne 0 && $(cat "$re_dir/run/images") == "prior-images" ]] ||
+    fail "record_images with empty docker inspect did not preserve prior \$IMAGES"
+  echo "ok: record_images refuses directory targets and failed/empty image inspect while preserving prior images"
 )
 
 if [[ ${1:-} == --rollback-quiescent-only ]]; then
