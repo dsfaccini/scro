@@ -45,6 +45,7 @@ import { ProxyRequestRecords } from "../src/server/proxy-request-records"
 import { ProxyCounters } from "../src/server/telemetry/proxy-counters"
 import { TelemetryEndpoint } from "../src/server/telemetry/service"
 import type { ProxyCounterRead } from "@scro/core/telemetry"
+import { type ProxySshTarget, ProxySshTargets } from "../src/server/proxy-ssh-targets"
 import { ProxyVaultState, type VaultState } from "../src/server/proxy-vault-state"
 import type { AppServices } from "../src/server/runtime"
 import { finishSignIn, startSignIn } from "../src/server/signin"
@@ -103,6 +104,8 @@ export class TestWorld {
   readonly failing = new Map<"pullRequestAutoMerge" | "pullRequestInMergeQueue", ResolverError>()
   /** What the proxy process's credential read answers; `None` fails it, as a locked vault does. */
   proxyCredentials: Option.Option<ReadonlyArray<ProxyCredential>> = Option.none()
+  /** What the proxy process's SSH target read answers; `None` fails it. */
+  sshTargets: () => Option.Option<ReadonlyArray<ProxySshTarget>> = () => Option.some([])
   /** `SCRO_GATE_TELEMETRY`; unset unless a test sets it, as on a fresh deployment. */
   telemetry: TelemetrySetting | undefined = undefined
   /** Where telemetry sends; nowhere unless a test names an address, as in every build. */
@@ -307,6 +310,7 @@ export const worldLayer = (world: TestWorld, brokerFetchUrl?: string, gates?: La
           tokenExpiries: ProxyTokenExpiries.layerFixed(() => state.tokens),
           requestRecords: ProxyRequestRecords.layerFixed((requestId) => Option.map(state.recordsGone, (gone) => !gone.has(requestId))),
           proxyCredentials: ProxyCredentials.layerFixed(() => world.proxyCredentials),
+          proxySshTargets: ProxySshTargets.layerFixed(() => world.sshTargets()),
           proxyCounters: ProxyCounters.layerFixed((since, until) => {
             world.counterReads.push([since, until])
             return world.counters

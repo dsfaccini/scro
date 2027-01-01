@@ -43,6 +43,7 @@ import { knownValues } from "../approvals/observed-values"
 import { containedYeses, replacesLines, staysDenied, staysDeniedLines } from "../approvals/replace"
 import { alsoLetsThrough, waitingLetThrough } from "../approvals/settle"
 import { outcomeWaitMillis } from "../approvals/handlers"
+import { CallerNonces } from "../approvals/caller-nonces"
 import { ApprovalSignals } from "../approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { Ceremonies } from "../ceremonies"
@@ -64,6 +65,7 @@ const ApprovalCeremony = Schema.fromJsonString(
 export const notPending = vaultError("not_pending", "This approval was decided, used or expired. Nothing to approve.")
 const withdrawn = vaultError("not_pending", "The agent withdrew this request. Nothing to approve.")
 const notFound = vaultError("not_found", "No such approval.")
+const callerGone = vaultError("not_pending", "The program that asked stopped waiting. Nothing to approve.")
 export const intentChanged = vaultError(
   "intent_changed",
   "The request changed since this page opened it. Nothing was approved. Open the approval again.",
@@ -86,10 +88,14 @@ const approvalContext = <T extends GateTypes>(
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   policy: T["policy"],
   offer: GrantOffer | null,
+  hint: string | undefined,
 ) =>
   Effect.gen(function* () {
     const store = yield* gate.approvals
-    const lines: Array<ContextLine> = [...gate.pages.approvalContext(policy, record.intent, offer)]
+    const lines: Array<ContextLine> = [
+      ...gate.pages.approvalContext(policy, record.intent, offer),
+      ...(gate.pages.callerNonce?.hintContext(policy, hint) ?? []),
+    ]
     for (const target of yield* gate.pages.firstTargets(record)) {
       lines.push(contextLine("First time", `You have not approved anything in ${target} before.`, "warning"))
     }
@@ -333,9 +339,11 @@ export const approvalModel = <T extends GateTypes>(
       grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
         ? [contextLine("Grant", legacyFallbackText(rawOffer.action, record.chosen.width), "info")]
         : []
-    const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
+    const caller = gate.pages.callerNonce === undefined ? undefined : yield* (yield* CallerNonces).find(record.id)
+    if (caller !== undefined && Option.isNone(caller)) return yield* callerGone
+    const baseContext = yield* approvalContext(gate, record, policy, wireOffer, caller?.value.hint)
     const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)
-    const nonce = yield* randomBase64Url(challengeNonceLength)
+    const nonce = caller === undefined ? yield* randomBase64Url(challengeNonceLength) : caller.value.nonce
     const model: ApprovalModel = {
       v: renderModelVersion,
       gate: gate.module.id,
@@ -459,6 +467,15 @@ const finish = <T extends GateTypes>(
       { gate: gate.module.id },
       "Approving this request",
     )
+    if (gate.pages.callerNonce !== undefined) {
+      const caller = yield* (yield* CallerNonces).find(record.id)
+      if (Option.isNone(caller) || caller.value.nonce !== input.nonce) return yield* callerGone
+      const issue = gate.pages.callerNonce.approverIssue(policy, record.intent, {
+        phone: signer.iphone?.signed === true,
+        phonePaired: signer.iphone?.paired === true,
+      })
+      if (issue !== undefined) return yield* vaultError("assertion_refused", issue)
+    }
     const signals = yield* ApprovalSignals
     const waiting = yield* signals.held(record.id)
     const decidedAt = yield* Clock.currentTimeMillis

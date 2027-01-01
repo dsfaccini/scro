@@ -142,8 +142,8 @@ export const approvalsBegin = vaultCall(
               isIntentRequestHighImpact(gate.module.id, record.intent)
             return {
               gate: gate.module.id,
-              groupKey: gKey === null ? null : `${gate.module.id}\n${gKey}`,
-              batchKey: bKey,
+              groupKey: gKey === null || gate.pages.callerNonce !== undefined ? null : `${gate.module.id}\n${gKey}`,
+              batchKey: gate.pages.callerNonce === undefined ? bKey : null,
               model,
               nonce,
               intentText: record.intentText,

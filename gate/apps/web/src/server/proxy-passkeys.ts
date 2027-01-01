@@ -27,6 +27,10 @@ export const ProxyPasskey = Schema.Struct({
   principal_id: Schema.optionalKey(PrincipalId),
   /** Optional enterprise roles bound to this passkey's principal (defaults to `["owner"]` when omitted). */
   roles: Schema.optionalKey(Schema.Array(PrincipalRole)),
+  /** Whether the scro app on an iPhone holds it; absent for any other passkey. */
+  app: Schema.optionalKey(Schema.Boolean),
+  /** Whether it is paired with, or set up, an iPhone the proxy process knows; absent otherwise. */
+  ios_device_enrolled: Schema.optionalKey(Schema.Boolean),
   created_at: Schema.String,
 })
 export type ProxyPasskey = typeof ProxyPasskey.Type

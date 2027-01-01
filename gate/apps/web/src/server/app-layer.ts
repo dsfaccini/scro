@@ -6,6 +6,7 @@ import { AgentSignatures } from "./agent/signature"
 import { AgentBlocks } from "./approvals/agent-blocks"
 import { GrantStore } from "./approvals/grant-store"
 import { RememberedPicks } from "./approvals/remembered-picks"
+import { CallerNonces } from "./approvals/caller-nonces"
 import { ApprovalSignals } from "./approvals/signals"
 import { ApprovalStore } from "./approvals/store"
 import { AuditExportSignals } from "./audit-exports/signals"
@@ -41,6 +42,7 @@ import { PolicyStore } from "./policy/store"
 import { ReadThrough } from "./github/read-through/resolver"
 import { ProxyCredentials } from "./proxy-credentials"
 import { ProxyPgTargets } from "./proxy-pg-targets"
+import { ProxySshTargets } from "./proxy-ssh-targets"
 import { ProxyDevices } from "./proxy-devices"
 import { ActionExecutions } from "./authorize/action-executions"
 import { ProxyNotices } from "./proxy-notices"
@@ -72,6 +74,8 @@ export interface AppEdges {
   readonly proxyCredentials?: Layer.Layer<ProxyCredentials>
   /** The proxy process's enrolled pg.target.v1 contracts. */
   readonly proxyPgTargets?: Layer.Layer<ProxyPgTargets>
+  /** The proxy process's SSH targets. Default: the SSH target read on its fetch listener. */
+  readonly proxySshTargets?: Layer.Layer<ProxySshTargets>
   /** The vault's state. Default: the vault state read on its fetch listener. */
   readonly vaultState?: Layer.Layer<ProxyVaultState>
   /** The tokens with expiry alerts. Default: the token expiry read on its fetch listener. */
@@ -173,10 +177,12 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
 
   const outside = Layer.mergeAll(
     ApprovalSignals.layer,
+    CallerNonces.layer,
     AuditExportSignals.layer,
     Layer.provide(edges.readThrough ?? ReadThrough.layer, proxyCredentials),
     proxyCredentials,
     proxyPgTargets,
+    edges.proxySshTargets ?? ProxySshTargets.layer,
     outbound,
     edges.passkeys ?? ProxyPasskeys.layer,
     edges.vaultState ?? ProxyVaultState.layer,

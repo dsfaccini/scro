@@ -28,6 +28,7 @@ export type LazyGateId =
   | "llm"
   | "mcp"
   | "pg"
+  | "ssh"
 
 export const lazyGateIds: ReadonlyArray<LazyGateId> = [
   "aws",
@@ -44,6 +45,7 @@ export const lazyGateIds: ReadonlyArray<LazyGateId> = [
   "llm",
   "mcp",
   "pg",
+  "ssh",
 ]
 
 const lazyGateIdSet: ReadonlySet<string> = new Set(lazyGateIds)
@@ -112,6 +114,7 @@ const defaultRegistry = createGatePanelRegistry({
   polar: () => import("../components/PolarPolicyPanel").then((m) => ({ default: m.PolarPolicyPanel })),
   llm: () => import("../components/LlmPolicyPanel").then((m) => ({ default: m.LlmPolicyPanel })),
   mcp: () => import("../components/McpPolicyPanel").then((m) => ({ default: m.McpPolicyPanel })),
+  ssh: () => import("../components/SshPolicyPanel").then((m) => ({ default: m.SshPolicyPanel })),
   pg: () => import("../components/PgPolicyPanel").then((m) => ({ default: m.PgPolicyPanel })),
 })
 

@@ -48,7 +48,7 @@ describe("policy versions", () => {
     Effect.gen(function* () {
       const { browser } = yield* setUpPhone
       const policy = yield* inForce(browser)
-      assert.deepStrictEqual(policy, { gate: "github", gates: ["github", "aws", "gcp", "googleworkspace", "azure", "cloudflare", "railway", "fly", "hetzner", "slack", "ssbroker", "polar", "llm", "mcp", "pg"], version: null, policy: defaultPolicy([]), signedAt: null, signedBy: null, signedByName: null, needsResign: false })
+      assert.deepStrictEqual(policy, { gate: "github", gates: ["github", "aws", "gcp", "googleworkspace", "azure", "cloudflare", "railway", "fly", "hetzner", "slack", "ssbroker", "polar", "llm", "mcp", "pg", "ssh"], version: null, policy: defaultPolicy([]), signedAt: null, signedBy: null, signedByName: null, needsResign: false })
       assert.deepStrictEqual(yield* (yield* PolicySource).current, defaultPolicy([]))
     }).pipe(Effect.provide(testLayer)),
   )

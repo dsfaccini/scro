@@ -31,6 +31,7 @@ import { classifyLlmCall } from "./llm/classify"
 import { evaluateLlm, llmDefaultPolicy } from "./llm/policy"
 import { classifyMcp } from "./mcp/classify"
 import { classifyPgHttp } from "./pg/classify"
+import { classifySshHttp } from "./ssh/classify"
 import { classifyPolar } from "./polar/classify"
 import { PolarResolver, unavailablePolarResolver } from "./polar/items"
 import { classifyRailwayCall } from "./railway/classify"
@@ -352,6 +353,13 @@ const gateHarnesses: ReadonlyArray<GateHarness> = [
     },
   },
   {
+    gate: "ssh",
+    run: async (p, digest) => {
+      const res = Effect.runSync(Effect.result(classifySshHttp(makeCall("ssh", "POST", "https://ssh.scro.agent/v1/sign", "ssh-fuzz", p, digest))))
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
+  },
+  {
     gate: "route",
     run: async (p, digest) => {
       const res = Effect.runSync(
@@ -375,14 +383,15 @@ const strictRefusalGates = new Set([
   "polar",
   "mcp",
   "pg",
+  "ssh",
 ])
 
 const invalidUtf8Labels = new Set(["truncated-utf8", "invalid-utf8-continuation"])
 
-describe("adversarial classifier fuzz harness (16 gates)", () => {
+describe("adversarial classifier fuzz harness (17 gates)", () => {
   const payloads = makePayloads()
 
-  it("covers all 16 served gates", () => {
+  it("covers all 17 served gates", () => {
     const names = gateHarnesses.map((g) => g.gate).toSorted()
     assert.deepStrictEqual(names, [
       "aws",
@@ -401,6 +410,7 @@ describe("adversarial classifier fuzz harness (16 gates)", () => {
       "route",
       "slack",
       "ssbroker",
+      "ssh",
     ])
   })
 

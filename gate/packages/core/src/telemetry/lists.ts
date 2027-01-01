@@ -17,6 +17,7 @@ import { polarActionNames, polarGrantWidths } from "../polar"
 import { railwayActionNames, railwayGrantWidths } from "../railway"
 import { RouteActionName, routeGrantWidths } from "../route"
 import { slackActionNames, slackGrantWidths } from "../slack"
+import { sshActionNames } from "../ssh"
 import { ssbrokerActionNames, ssbrokerGrantWidths } from "../ssbroker"
 
 /** Each counted gate's actions. The `pg` gate is left out while its broker is off by default (§2.6). */
@@ -35,6 +36,7 @@ export const gateActions = {
   polar: polarActionNames,
   llm: llmActionNames,
   mcp: mcpActionNames,
+  ssh: sshActionNames,
   route: [RouteActionName.literal],
 } satisfies Readonly<Record<string, ReadonlyArray<string>>>
 
@@ -179,8 +181,8 @@ export const credentialRequestKinds = ["plain", "secret_page", "named", "change"
 export const batchOfferOutcomes = ["stored", "rejected", "closed"] as const
 export const machineOfferOutcomes = ["accepted", "dismissed"] as const
 export const searchConsoleModes = ["webmasters.readonly", "webmasters", "authorized_user"] as const
-/** `default`, `route` and each gate id: whose body preview limit differs from the built-in one. */
-export const previewOverrideKeys: ReadonlyArray<string> = ["default", ...countedGates]
+/** `default`, `route` and each gate id but `ssh`, which takes no HTTP request: whose body preview limit differs from the built-in one. */
+export const previewOverrideKeys: ReadonlyArray<string> = ["default", ...countedGates.filter((gate) => gate !== "ssh")]
 export const vaultChangeNames = [
   "block.lift",
   "block.start",

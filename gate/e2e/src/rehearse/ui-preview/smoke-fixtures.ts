@@ -93,6 +93,53 @@ const LONG_MCP_ARGS_JSON = JSON.stringify({
   extra_notes: "Includes a very-long-unbroken-identifier-segment-that-must-wrap-cleanly-at-390px-viewport-without-causing-horizontal-overflow-0123456789abcdef",
 })
 
+/** An SSH login's intent with the lines the proxy process writes for it. */
+const sshLoginIntent = (input: {
+  readonly action: "ssh.connect" | "ssh.connect_unknown_host"
+  readonly targetId: string
+  readonly targetLabel: string
+  readonly environment: string
+}) => {
+  const enrolled = input.action === "ssh.connect"
+  const fact = (key: string, label: string, value: string, code: boolean) => ({ key: `ssh:${key}`, label, value, code })
+  const hostKey = `SHA256:${"Zk3w".repeat(10)}Zk3`
+  return {
+    version: 3,
+    gate: "ssh",
+    agentId: "laptop-claude",
+    credential: { id: "deploy-key" },
+    request: { method: "POST", url: "https://ssh.scro.agent/v1/sign", sentUrl: "https://ssh.scro.agent/v1/sign", bodyHmac: HMAC_A, bodyTruncated: false },
+    actions: [
+      {
+        ...input,
+        mode: "ask",
+        remoteUser: "deploy",
+        hostKeyFingerprint: hostKey,
+        keyAlgorithm: "ecdsa-sha2-nistp384",
+        approverRequirement: "ios_if_paired",
+        phonePaired: enrolled,
+        dataSha256: DIGEST_C,
+        requestCommitment: DIGEST_D,
+      },
+    ],
+    facts: [
+      ...(enrolled
+        ? [
+            fact("target", "Target", input.targetLabel, false),
+            fact("target_id", "Target id", input.targetId, true),
+            fact("environment", "Environment", input.environment, false),
+            fact("address", "Address", "build.example.com:22", true),
+          ]
+        : [fact("target", "Target", "Not enrolled", false), fact("address", "Address, as the machine says", "203.0.113.24", true)]),
+      fact("host_key", "Host key", hostKey, true),
+      fact("user", "Remote user", "deploy", true),
+      fact("key", "SSH key", "deploy-key (ecdsa-sha2-nistp384)", true),
+      fact("authority", "Authority", "Full SSH connection", false),
+    ],
+    agentText: [],
+  }
+}
+
 export const SMOKE_FIXTURES: ReadonlyArray<PreviewFixture> = [
   {
     kind: "approval",
@@ -433,6 +480,32 @@ export const SMOKE_FIXTURES: ReadonlyArray<PreviewFixture> = [
       ],
       agentText: [],
     },
+  },
+  {
+    kind: "approval",
+    id: "ssh-login",
+    title: "SSH login to an enrolled target",
+    gate: "ssh",
+    agentId: "laptop-claude",
+    intent: sshLoginIntent({
+      action: "ssh.connect",
+      targetId: "build-box",
+      targetLabel: "Build box",
+      environment: "production",
+    }),
+  },
+  {
+    kind: "approval",
+    id: "ssh-login-unknown-host",
+    title: "SSH login to an unenrolled host key",
+    gate: "ssh",
+    agentId: "laptop-claude",
+    intent: sshLoginIntent({
+      action: "ssh.connect_unknown_host",
+      targetId: "unknown",
+      targetLabel: "Unenrolled host",
+      environment: "unknown",
+    }),
   },
   {
     kind: "credential-offer",

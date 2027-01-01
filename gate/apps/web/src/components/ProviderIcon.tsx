@@ -101,6 +101,7 @@ const lineMarks: Readonly<Record<string, ReactNode>> = {
       <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
     </>
   ),
+  ssh: <path d="m5 7 5 5-5 5M12 17h7" />,
   ssbroker: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

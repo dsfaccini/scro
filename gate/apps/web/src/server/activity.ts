@@ -790,7 +790,7 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
         ref ? `ref ${ref}` : "",
         pv !== undefined ? `policy v${pv}` : "",
         opSha ? `op ${opSha.slice(0, 12)}` : "",
-        sqlRev ? `sql ${sqlRev}` : "",
+        sqlRev ? `${ref.startsWith("ssh_target:") ? "signature" : "sql"} ${sqlRev}` : "",
         rows !== undefined ? `${rows} ${rows === 1 ? "row" : "rows"}` : "",
         dur !== undefined ? `${dur} ms` : "",
         refusal ? `reason ${refusal}` : "",

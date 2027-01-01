@@ -34,6 +34,7 @@ import {
   mcpPolicyDiff,
 } from "./mcp/policy"
 import { PgPolicy, pgDefaultPolicy } from "./pg/policy"
+import { sshDefaultPolicy, SshPolicy } from "./ssh/policy"
 import { PolarPolicy, polarDefaultPolicy } from "./polar/policy"
 import { RailwayPolicy, railwayDefaultPolicy } from "./railway/policy"
 import { RoutePolicy, routeDefaultPolicy } from "./route"
@@ -159,6 +160,13 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
     duplicateOverride: { action: "pg.read", cap: "none" },
   },
   {
+    gate: "ssh",
+    isValid: Schema.is(SshPolicy),
+    base: sshDefaultPolicy,
+    invalidOverride: { action: "ssh.connect", cap: { minutes: 481, uses: 1 } },
+    duplicateOverride: { action: "ssh.connect", cap: "none" },
+  },
+  {
     gate: "route",
     isValid: Schema.is(RoutePolicy),
     base: routeDefaultPolicy,
@@ -167,8 +175,8 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
   },
 ]
 
-describe("policy contract suite (16 gates)", () => {
-  it("covers all 16 served gates", () => {
+describe("policy contract suite (17 gates)", () => {
+  it("covers all 17 served gates", () => {
     assert.deepStrictEqual(
       contracts.map((c) => c.gate).toSorted(),
       [
@@ -188,6 +196,7 @@ describe("policy contract suite (16 gates)", () => {
         "route",
         "slack",
         "ssbroker",
+        "ssh",
       ],
     )
   })

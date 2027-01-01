@@ -39,12 +39,14 @@ import { railwayDefaultPolicy } from "@scro/core/railway"
 import { buildRouteIntent, classifyRoute, routeDefaultPolicy, routeGrantOffer, routePolicyRules } from "@scro/core/route"
 import { slackDefaultPolicy } from "@scro/core/slack"
 import { ssbrokerDefaultPolicy } from "@scro/core/ssbroker"
+import { buildSshIntent, classifySshActionV1, sshDefaultPolicy, sshGrantOffer } from "@scro/core/ssh"
 import { Effect, Fiber, Layer, Result, Schema } from "effect"
 import { utf8 } from "../../../../../packages/core/src/digest"
 import { A } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { M } from "../../../../../packages/core/src/fly/requests.fixture"
 import { ids } from "../../../../../packages/core/src/railway/requests.fixture"
 import { enrollBody, broker as ssbrokerHost, ssbrokerCredentialId } from "../../../../../packages/core/src/ssbroker/requests.fixture"
+import { sshLogin } from "../../../../../packages/core/src/ssh/requests.fixture"
 import { awsAccount, awsCall, awsPolicy, testAws, testAwsGate } from "../../../test/aws-gate"
 import { azureCall, testAzureGate } from "../../../test/azure-gate"
 import { cloudflareCall, testCloudflare, testCloudflareGate } from "../../../test/cloudflare-gate"
@@ -83,6 +85,7 @@ import { pgGate } from "../pg/gate"
 import { createPolicyDraft } from "../policy/handlers"
 import { routeGate } from "../route/gate"
 import { ssbrokerGate } from "../ssbroker/gate"
+import { sshGate } from "../ssh/gate"
 import { resolveClientCapabilities, shapeOfferForLegacyClient, withGrantDurations } from "./approval"
 
 const capSubsets = [
@@ -531,6 +534,14 @@ describe("legacy-compat matrix across all servedGates", () => {
       const routeOffer = routeGrantOffer(routeDefaultPolicy, routeIntent)
       assert.isNotNull(routeOffer, "route: expected non-null GrantOffer")
       if (routeOffer !== null) assertMatrixForOffer({ gate: routeGate, policy: routeDefaultPolicy, intent: routeIntent, offer: routeOffer })
+
+      // 17. ssh
+      mark(sshGate.module.id)
+      const sshAction = Result.getOrThrow(classifySshActionV1(sshLogin()))
+      const sshIntent = buildSshIntent({ agentId: "laptop", instanceId: undefined, bodyHmac: "a".repeat(64), action: sshAction })
+      const sshOffer = sshGrantOffer(sshDefaultPolicy, sshIntent)
+      assert.isNotNull(sshOffer, "ssh: expected non-null GrantOffer")
+      if (sshOffer !== null) assertMatrixForOffer({ gate: sshGate, policy: sshDefaultPolicy, intent: sshIntent, offer: sshOffer })
 
       // Fail if a new gate is added to servedGates without joining the legacy-compat matrix.
       assert.deepStrictEqual(

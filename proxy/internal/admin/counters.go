@@ -16,7 +16,12 @@ import (
 const googleScopePrefix = "https://www.googleapis.com/auth/"
 
 // CounterGates are the gate ids a credential may carry, sorted.
-func CounterGates() []string { return slices.Clone(presetGates.gates) }
+func CounterGates() []string {
+	return slices.Sorted(slices.Values(append(PresetGates(), store.SSHGate)))
+}
+
+// PresetGates are the gates of HTTP requests, sorted. The SSH gate is none of them.
+func PresetGates() []string { return slices.Clone(presetGates.gates) }
 
 // CounterChanges are the change names the counter read counts vault audit log
 // records by, sorted: the signed actions that write a record, the start of a
@@ -38,7 +43,7 @@ func CounterChanges() []string {
 // CounterInventory counts what st holds. A key of its maps is a gate id, a
 // preset name or one of the closed lists of internal/counters.
 func CounterInventory(st store.State) counters.Inventory {
-	gates := presetGates.gates
+	gates := CounterGates()
 	inv := counters.Inventory{
 		Credentials:       uint64(len(st.Credentials)),
 		CredentialsByGate: counters.Counts{}, CredentialsSkippingGate: counters.Counts{}, CredentialsByPreset: counters.Counts{},

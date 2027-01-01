@@ -218,6 +218,7 @@ const verifiedGates = new Set([
   "mcp",
   "llm",
   "pg",
+  "ssh",
   "route",
 ])
 

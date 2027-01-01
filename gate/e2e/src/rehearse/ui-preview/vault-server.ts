@@ -666,7 +666,7 @@ export class VaultPreviewServer {
         setup_needed: false,
         max_window_s: 168 * 3600,
         max_token_ttl_s: 30 * 24 * 3600,
-        gates: ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "pg", "polar", "railway", "route", "slack", "ssbroker"],
+        gates: ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "pg", "polar", "railway", "route", "slack", "ssbroker", "ssh"],
         passkeys: this.state.passkeys.map((p) => ({
           credential_id: p.credential_id,
           name: p.name,

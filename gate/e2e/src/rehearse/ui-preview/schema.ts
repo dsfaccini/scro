@@ -31,6 +31,7 @@ export const ALL_GATE_IDS = [
   "llm",
   "mcp",
   "pg",
+  "ssh",
   "route",
 ] as const
 

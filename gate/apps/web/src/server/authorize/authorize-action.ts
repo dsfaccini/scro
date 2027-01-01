@@ -1,6 +1,7 @@
 /**
  * `POST /v1/authorize-action` and `POST /v1/action-outcome`: non-HTTP `action.v1`
- * seam endpoints for `gate: "pg"`.
+ * seam endpoints. A call with no `gate` member is a PostgreSQL operation, decided
+ * here; `gate: "ssh"` is an SSH login (`authorize-ssh.ts`).
  *
  * Keeps HTTP `POST /v1/authorize` completely untouched.
  */
@@ -48,31 +49,12 @@ import {
   hasDispatchedOrSettledIdempotencyKey,
   insertActionDispatchInTx,
 } from "./action-executions"
+import { consumedState, denyDecision, dispatchWindowMs } from "./action-reply"
 import { bearerMatches } from "./authorize"
+import { authorizeSsh } from "./authorize-ssh"
 import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
-const dispatchWindowMs = 60_000
-
-const denyDecision = (
-  actionId: string,
-  requestId: string,
-  status: number,
-  reason: string,
-  message: string,
-  extra: { readonly pendingApproval?: boolean; readonly approvalId?: string; readonly approvalUrl?: string } = {},
-): ActionV1Decision => ({
-  schema: actionV1DecisionSchema,
-  decision: "deny",
-  action_id: actionId,
-  request_id: requestId,
-  status,
-  reason,
-  message,
-  ...(extra.pendingApproval ? { pending_approval: true } : {}),
-  ...(extra.approvalId === undefined ? {} : { approval_id: extra.approvalId }),
-  ...(extra.approvalUrl === undefined ? {} : { approval_url: extra.approvalUrl }),
-})
 
 const matchesProxyTarget = (
   targets: ReadonlyArray<ProxyPgTargetSummary>,
@@ -200,10 +182,9 @@ const consumeAndDispatchInTx = (input: {
             const out: ConsumeOutcome = { _tag: "BasisChanged", reason: diff.value.what }
             return out
           }
-          const nextState = JSON.stringify({ _tag: "Consumed", consumedAt: now })
           yield* sql`
             UPDATE approvals
-            SET status = 'consumed', state = ${nextState}
+            SET status = 'consumed', state = ${consumedState(sql, now)}
             WHERE id = ${input.approvalId} AND status = 'approved'
           `.pipe(Effect.orDie)
           const changed = yield* sql<{ readonly n: number }>`SELECT changes() AS n`.pipe(Effect.orDie)
@@ -287,6 +268,13 @@ export const authorizeAction = (request: Request) =>
     if (Result.isFailure(canonAction) || new TextEncoder().encode(canonAction.success).byteLength > maxCanonicalActionBytes) {
       return Response.json(
         denyDecision(action.operation.action_id, action.operation.request_id, 400, "malformed", "scro: canonical action.v1 exceeds 64 KiB"),
+        { status: 400 },
+      )
+    }
+    if (action.gate === "ssh") return yield* authorizeSsh(request, action, secretStr)
+    if (action.ssh_nonce !== undefined || action.proxy_verified_grant_ids !== undefined || action.peer_hint !== undefined) {
+      return Response.json(
+        denyDecision(action.operation.action_id, action.operation.request_id, 400, "malformed", "scro: the action carries an SSH member without the ssh gate"),
         { status: 400 },
       )
     }
