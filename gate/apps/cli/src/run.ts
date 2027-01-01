@@ -38,6 +38,7 @@ import {
   SEATBELT_BINARY,
 } from "./confinement"
 import {
+  type CliConfigData,
   maxStoredAgentNoteChars,
   readCliConfig,
   resolveHoldTimeout,
@@ -515,18 +516,24 @@ export const runWithEnvFile = (
       } satisfies RunOutcome
     }
 
+    // Detect active confinement before touching cli.json because macOS Seatbelt denies reads under ~/.config/scro except CA files.
+    const inActiveSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+
     // Resolve and validate per-request options (flag > SCRO_* env > cli.json > default).
-    // Surface invalid/untrusted ~/.config/scro/cli.json errors clearly instead of swallowing them.
-    const cliCfgRes = yield* Effect.result(
-      Effect.tryPromise({
-        try: () => readCliConfig(machine.home),
-        catch: (error) => (error instanceof Error ? error.message : String(error)),
-      }),
-    )
-    if (Result.isFailure(cliCfgRes)) {
-      return { _tag: "Refused", reason: cliCfgRes.failure, exitCode: 2 } satisfies RunOutcome
+    // Surface invalid/untrusted ~/.config/scro/cli.json errors clearly outside confinement.
+    let cliCfg: CliConfigData = { version: 1 }
+    if (!inActiveSandbox) {
+      const cliCfgRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => readCliConfig(machine.home),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(cliCfgRes)) {
+        return { _tag: "Refused", reason: cliCfgRes.failure, exitCode: 2 } satisfies RunOutcome
+      }
+      cliCfg = cliCfgRes.success.config
     }
-    const cliCfg = cliCfgRes.success.config
     const standingFromFile = standingRequestOptionsFromConfig(cliCfg)
     const rawHoldFlag = sessionOptions?.holdTimeout
     const rawHoldEnv = machine.env["SCRO_HOLD_TIMEOUT"]
@@ -602,7 +609,6 @@ export const runWithEnvFile = (
     const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
     const inheritedParsed = parseForwarderProxyUrl(inheritedProxy)
     const inInheritedSession = inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy)
-    const inActiveSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
 
     if (inActiveSandbox) {
       if (sessionOptions?.confinement === "none") {

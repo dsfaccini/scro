@@ -44,19 +44,25 @@ import {
 import { AgentMachine } from "./intake/source"
 import { checkReason } from "./keys/delete-key"
 import { listApprovals, parseDuration, parseTimeBound, UsageError } from "./operations"
+import { detectActiveConfinedSession } from "./run"
 import { escapeLines, escapeTerminal as e } from "./terminal"
 
 const resolveBundleWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
-    const loaded = yield* Effect.tryPromise({
-      try: () => readCliConfig(machine.home),
-      catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
-    })
+    const inSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+    let fileTimeout: string | undefined
+    if (!inSandbox) {
+      const loaded = yield* Effect.tryPromise({
+        try: () => readCliConfig(machine.home),
+        catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+      })
+      fileTimeout = loaded.config.waitTimeout
+    }
     return yield* resolveWaitTimeout({
       flag: Option.getOrUndefined(flagTimeout),
       env: machine.env["SCRO_WAIT_TIMEOUT"],
-      file: loaded.config.waitTimeout,
+      file: fileTimeout,
       defaultMs,
     })
   })

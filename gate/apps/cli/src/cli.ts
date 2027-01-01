@@ -55,7 +55,7 @@ import {
   parseForwarderProxyUrl,
   setForwarderStandingDefaults,
 } from "./forwarder/session-client"
-import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import { detectActiveConfinedSession, envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { type ServiceCheck, checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
@@ -761,14 +761,19 @@ const stillUnanswered = (command: string) => (error: ClientError): Effect.Effect
 const resolveCliWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
-    const loaded = yield* Effect.tryPromise({
-      try: () => readCliConfig(machine.home),
-      catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
-    })
+    const inSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+    let fileTimeout: string | undefined
+    if (!inSandbox) {
+      const loaded = yield* Effect.tryPromise({
+        try: () => readCliConfig(machine.home),
+        catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+      })
+      fileTimeout = loaded.config.waitTimeout
+    }
     return yield* resolveWaitTimeout({
       flag: Option.getOrUndefined(flagTimeout),
       env: machine.env["SCRO_WAIT_TIMEOUT"],
-      file: loaded.config.waitTimeout,
+      file: fileTimeout,
       defaultMs,
     })
   })

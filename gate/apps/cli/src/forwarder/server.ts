@@ -529,13 +529,22 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     readonly expiresAtMs: number
     readonly options: RequestContextOptions
   }
+  interface RootStandingDefaultsEntry {
+    readonly secretSha256Hex: string
+    readonly options: RequestContextOptions
+  }
   // Partitioned strictly by principal (`${agentId}:${secretSha256Hex}`) so one session/agent can never evict another's contexts.
   const requestContextsByPrincipal = new Map<string, Map<string, RequestContextEntry>>()
   const requestContextOwnerById = new Map<string, string>()
-  const standingDefaultsByPrincipal = new Map<string, RequestContextOptions>()
+  // Root standing defaults are isolated by agentId so ephemeral sessions can never evict them.
+  const rootStandingDefaultsByAgent = new Map<string, RootStandingDefaultsEntry>()
+  // Session standing defaults are bounded per agent and globally, returning 429 instead of evicting other principals.
+  const sessionStandingDefaultsByAgent = new Map<string, Map<string, RequestContextOptions>>()
   const maxRequestContextsPerPrincipal = 64
+  const maxRequestContextsPerAgent = 256
   const maxTotalRequestContexts = 1_024
-  const maxStandingPrincipals = 256
+  const maxStandingSessionsPerAgent = 64
+  const maxTotalStandingSessions = 512
   const defaultRequestContextTtlMs = 15 * 60_000
   const maxRequestContextTtlMs = 24 * 60 * 60_000
   const maxSerializedRequestOptionsBytes = 4_096
@@ -545,8 +554,61 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
 
   const principalKeyOf = (agentId: string, secretSha256Hex: string): string => `${agentId.toLowerCase()}:${secretSha256Hex}`
 
-  const sweepRequestContexts = (atMs: number) => {
+  const countAgentRequestContexts = (agentKey: string): number => {
+    const prefix = `${agentKey}:`
+    let count = 0
     for (const [pKey, bucket] of requestContextsByPrincipal) {
+      if (pKey.startsWith(prefix)) count += bucket.size
+    }
+    return count
+  }
+
+  const countTotalStandingSessions = (): number => {
+    let count = 0
+    for (const bucket of sessionStandingDefaultsByAgent.values()) count += bucket.size
+    return count
+  }
+
+  const isLivePrincipal = (agentKey: string, secretHashHex: string, activeHashes: ReadonlySet<string>): boolean => {
+    if (activeHashes.has(secretHashHex)) return true
+    const rec = records.get(agentKey)
+    return rec !== undefined && rec.secret_sha256.toLowerCase() === secretHashHex
+  }
+
+  const purgePrincipal = (agentId: string, secretHashHex: string): void => {
+    const agentKey = agentId.toLowerCase()
+    const pKey = principalKeyOf(agentKey, secretHashHex)
+    const bucket = requestContextsByPrincipal.get(pKey)
+    if (bucket !== undefined) {
+      for (const id of bucket.keys()) requestContextOwnerById.delete(id)
+      requestContextsByPrincipal.delete(pKey)
+    }
+    const standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+    if (standingBucket !== undefined) {
+      standingBucket.delete(secretHashHex)
+      if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+    }
+    const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+    if (rootEntry !== undefined && rootEntry.secretSha256Hex === secretHashHex) {
+      rootStandingDefaultsByAgent.delete(agentKey)
+    }
+  }
+
+  const sweepRequestContexts = (atMs: number, preSweptActiveHashes?: ReadonlySet<string>) => {
+    let activeHashes = preSweptActiveHashes
+    if (activeHashes === undefined) {
+      sessions.sweep(generations)
+      activeHashes = sessions.activeSecretHashes()
+    }
+    for (const [pKey, bucket] of requestContextsByPrincipal) {
+      const colon = pKey.indexOf(":")
+      const agentKey = colon === -1 ? "" : pKey.slice(0, colon)
+      const hashHex = colon === -1 ? "" : pKey.slice(colon + 1)
+      if (!isLivePrincipal(agentKey, hashHex, activeHashes)) {
+        for (const id of bucket.keys()) requestContextOwnerById.delete(id)
+        requestContextsByPrincipal.delete(pKey)
+        continue
+      }
       for (const [id, entry] of bucket) {
         if (entry.expiresAtMs <= atMs) {
           bucket.delete(id)
@@ -554,6 +616,18 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
       }
       if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+    }
+    for (const [agentKey, standingBucket] of sessionStandingDefaultsByAgent) {
+      for (const hashHex of standingBucket.keys()) {
+        if (!activeHashes.has(hashHex)) standingBucket.delete(hashHex)
+      }
+      if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+    }
+    for (const [agentKey, rootEntry] of rootStandingDefaultsByAgent) {
+      const rec = records.get(agentKey)
+      if (rec === undefined || rec.secret_sha256.toLowerCase() !== rootEntry.secretSha256Hex) {
+        rootStandingDefaultsByAgent.delete(agentKey)
+      }
     }
   }
   const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
@@ -588,6 +662,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     if (lease.closePromise !== undefined) return lease.closePromise
     lease.state = "closing"
     leasesBySecretHash.delete(lease.secretHash)
+    purgePrincipal(lease.agentId, lease.secretHash)
     closingPorts.add(lease.port)
     lease.closePromise = (async () => {
       for (const sock of lease.clientSockets) sock.destroy()
@@ -612,6 +687,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const sweepLeases = (): Promise<void> => {
     sessions.sweep(generations)
     const activeHashes = sessions.activeSecretHashes()
+    sweepRequestContexts(nowMs(), activeHashes)
     const nowSec = Math.floor(nowMs() / 1000)
     const toClose: Array<Promise<void>> = []
     for (const lease of leasesByPort.values()) {
@@ -912,6 +988,192 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     endAndDestroySoon(socket, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
   }
 
+  const handleRegisterRequestContext = (
+    client: Socket,
+    agentId: string,
+    secretHashHex: string,
+    obj: Record<string, unknown>,
+    opts: {
+      readonly allowStanding: boolean
+      readonly isSession: boolean
+      readonly maxExpiresAtMs?: number | undefined
+    },
+  ): void => {
+    const agentKey = agentId.toLowerCase()
+    const pKey = principalKeyOf(agentKey, secretHashHex)
+    if (obj["standing"] === true) {
+      if (!opts.allowStanding) {
+        sendJson(client, "HTTP/1.1 403 Forbidden", { error: "standing defaults cannot be mutated on confinement lease ports" })
+        return
+      }
+      if (obj["agent_note"] !== undefined) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot be set as a standing default" })
+        return
+      }
+      sweepRequestContexts(nowMs())
+      const prev = opts.isSession
+        ? sessionStandingDefaultsByAgent.get(agentKey)?.get(secretHashHex)
+        : (() => {
+            const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+            return rootEntry !== undefined && rootEntry.secretSha256Hex === secretHashHex ? rootEntry.options : undefined
+          })()
+      let holdMillis = prev?.hold_millis
+      let replyTimeoutMillis = prev?.reply_timeout_millis
+      if (Object.hasOwn(obj, "hold_millis")) {
+        const rawHold = obj["hold_millis"]
+        if (rawHold === null) {
+          holdMillis = undefined
+        } else if (typeof rawHold === "number" && Number.isInteger(rawHold) && rawHold >= 0 && rawHold <= 90_000) {
+          holdMillis = rawHold
+        } else {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be null or an integer between 0 and 90000" })
+          return
+        }
+      }
+      if (Object.hasOwn(obj, "reply_timeout_millis")) {
+        const rawReply = obj["reply_timeout_millis"]
+        if (rawReply === null) {
+          replyTimeoutMillis = undefined
+        } else if (typeof rawReply === "number" && Number.isInteger(rawReply) && rawReply >= 0 && rawReply <= 900_000) {
+          replyTimeoutMillis = rawReply
+        } else {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be null or an integer between 0 and 900000" })
+          return
+        }
+      }
+      const nextOpts: RequestContextOptions = {
+        ...(holdMillis === undefined ? {} : { hold_millis: holdMillis }),
+        ...(replyTimeoutMillis === undefined ? {} : { reply_timeout_millis: replyTimeoutMillis }),
+      }
+      if (opts.isSession) {
+        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
+          const standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+          if (standingBucket !== undefined) {
+            standingBucket.delete(secretHashHex)
+            if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+          }
+        } else {
+          let standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+          const exists = standingBucket?.has(secretHashHex) === true
+          if (
+            !exists &&
+            ((standingBucket?.size ?? 0) >= maxStandingSessionsPerAgent ||
+              countTotalStandingSessions() >= maxTotalStandingSessions)
+          ) {
+            sendJson(client, "HTTP/1.1 429 Too Many Requests", {
+              error: "forwarder standing-defaults capacity reached; end unused sessions and retry",
+            })
+            return
+          }
+          if (standingBucket === undefined) {
+            standingBucket = new Map<string, RequestContextOptions>()
+            sessionStandingDefaultsByAgent.set(agentKey, standingBucket)
+          }
+          standingBucket.set(secretHashHex, nextOpts)
+        }
+      } else {
+        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
+          rootStandingDefaultsByAgent.delete(agentKey)
+        } else {
+          rootStandingDefaultsByAgent.set(agentKey, {
+            secretSha256Hex: secretHashHex,
+            options: nextOpts,
+          })
+        }
+      }
+      sendJson(client, "HTTP/1.1 200 OK", {
+        standing: true,
+        hold_millis: holdMillis ?? null,
+        reply_timeout_millis: replyTimeoutMillis ?? null,
+      })
+      return
+    }
+
+    const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
+    const rawHold = obj["hold_millis"]
+    if (rawHold !== undefined) {
+      if (typeof rawHold !== "number" || !Number.isInteger(rawHold) || rawHold < 0 || rawHold > 90_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
+        return
+      }
+      ctxOpts.hold_millis = rawHold
+    }
+    const rawReply = obj["reply_timeout_millis"]
+    if (rawReply !== undefined) {
+      if (typeof rawReply !== "number" || !Number.isInteger(rawReply) || rawReply < 0 || rawReply > 900_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
+        return
+      }
+      ctxOpts.reply_timeout_millis = rawReply
+    }
+    const rawNote = obj["agent_note"]
+    if (rawNote !== undefined) {
+      if (typeof rawNote !== "string" || rawNote.length > 2_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
+        return
+      }
+      if (hasBannedPlainTextControlChar(rawNote)) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot contain control or invisible formatting characters" })
+        return
+      }
+      ctxOpts.agent_note = rawNote
+    }
+    const serializedPreview = serializeAsciiJson(ctxOpts)
+    if (Buffer.byteLength(serializedPreview, "utf8") > maxSerializedRequestOptionsBytes) {
+      sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
+      return
+    }
+    const rawTtl = obj["ttl_seconds"]
+    let ttlMs = defaultRequestContextTtlMs
+    if (rawTtl !== undefined) {
+      if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl < 1) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
+        return
+      }
+      ttlMs = Math.min(maxRequestContextTtlMs, Math.round(rawTtl * 1000))
+    }
+    const currentMs = nowMs()
+    sweepRequestContexts(currentMs)
+    const expiresAtMs =
+      opts.maxExpiresAtMs === undefined ? currentMs + ttlMs : Math.min(currentMs + ttlMs, opts.maxExpiresAtMs)
+    if (expiresAtMs <= currentMs) {
+      sendJson(client, "HTTP/1.1 403 Forbidden", { error: "session or lease has expired" })
+      return
+    }
+    let bucket = requestContextsByPrincipal.get(pKey)
+    if (bucket === undefined) {
+      bucket = new Map<string, RequestContextEntry>()
+      requestContextsByPrincipal.set(pKey, bucket)
+    }
+    // Evict strictly within the caller's own bucket; never evict another principal's contexts.
+    while (bucket.size >= maxRequestContextsPerPrincipal) {
+      const oldest = bucket.keys().next().value
+      if (oldest === undefined) break
+      bucket.delete(oldest)
+      requestContextOwnerById.delete(oldest)
+    }
+    if (
+      countAgentRequestContexts(agentKey) >= maxRequestContextsPerAgent ||
+      requestContextOwnerById.size >= maxTotalRequestContexts
+    ) {
+      if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+      sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
+      return
+    }
+    const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
+    bucket.set(ctxId, {
+      agentId: agentKey,
+      secretSha256Hex: secretHashHex,
+      expiresAtMs,
+      options: ctxOpts,
+    })
+    requestContextOwnerById.set(ctxId, pKey)
+    sendJson(client, "HTTP/1.1 201 Created", {
+      ctxId,
+      expires_at: Math.floor(expiresAtMs / 1000),
+    })
+  }
+
   const handleSessionControl = async (
     client: Socket,
     method: string,
@@ -1049,141 +1311,12 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       return
     }
 
-    const handleRegisterRequestContext = (
-      agentId: string,
-      secretHashHex: string,
-      obj: Record<string, unknown>,
-    ): void => {
-      const pKey = principalKeyOf(agentId, secretHashHex)
-      if (obj["standing"] === true) {
-        if (obj["agent_note"] !== undefined) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot be set as a standing default" })
-          return
-        }
-        const prev = standingDefaultsByPrincipal.get(pKey)
-        let holdMillis = prev?.hold_millis
-        let replyTimeoutMillis = prev?.reply_timeout_millis
-        if (Object.hasOwn(obj, "hold_millis")) {
-          const rawHold = obj["hold_millis"]
-          if (rawHold === null) {
-            holdMillis = undefined
-          } else if (typeof rawHold === "number" && Number.isInteger(rawHold) && rawHold >= 0 && rawHold <= 90_000) {
-            holdMillis = rawHold
-          } else {
-            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be null or an integer between 0 and 90000" })
-            return
-          }
-        }
-        if (Object.hasOwn(obj, "reply_timeout_millis")) {
-          const rawReply = obj["reply_timeout_millis"]
-          if (rawReply === null) {
-            replyTimeoutMillis = undefined
-          } else if (typeof rawReply === "number" && Number.isInteger(rawReply) && rawReply >= 0 && rawReply <= 900_000) {
-            replyTimeoutMillis = rawReply
-          } else {
-            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be null or an integer between 0 and 900000" })
-            return
-          }
-        }
-        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
-          standingDefaultsByPrincipal.delete(pKey)
-        } else {
-          if (!standingDefaultsByPrincipal.has(pKey) && standingDefaultsByPrincipal.size >= maxStandingPrincipals) {
-            const oldestKey = standingDefaultsByPrincipal.keys().next().value
-            if (oldestKey !== undefined) standingDefaultsByPrincipal.delete(oldestKey)
-          }
-          standingDefaultsByPrincipal.set(pKey, {
-            ...(holdMillis === undefined ? {} : { hold_millis: holdMillis }),
-            ...(replyTimeoutMillis === undefined ? {} : { reply_timeout_millis: replyTimeoutMillis }),
-          })
-        }
-        sendJson(client, "HTTP/1.1 200 OK", {
-          standing: true,
-          hold_millis: holdMillis ?? null,
-          reply_timeout_millis: replyTimeoutMillis ?? null,
-        })
-        return
-      }
-
-      const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
-      const rawHold = obj["hold_millis"]
-      if (rawHold !== undefined) {
-        if (typeof rawHold !== "number" || !Number.isInteger(rawHold) || rawHold < 0 || rawHold > 90_000) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
-          return
-        }
-        ctxOpts.hold_millis = rawHold
-      }
-      const rawReply = obj["reply_timeout_millis"]
-      if (rawReply !== undefined) {
-        if (typeof rawReply !== "number" || !Number.isInteger(rawReply) || rawReply < 0 || rawReply > 900_000) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
-          return
-        }
-        ctxOpts.reply_timeout_millis = rawReply
-      }
-      const rawNote = obj["agent_note"]
-      if (rawNote !== undefined) {
-        if (typeof rawNote !== "string" || rawNote.length > 2_000) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
-          return
-        }
-        if (hasBannedPlainTextControlChar(rawNote)) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot contain control or invisible formatting characters" })
-          return
-        }
-        ctxOpts.agent_note = rawNote
-      }
-      const serializedPreview = serializeAsciiJson(ctxOpts)
-      if (Buffer.byteLength(serializedPreview, "utf8") > maxSerializedRequestOptionsBytes) {
-        sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
-        return
-      }
-      const rawTtl = obj["ttl_seconds"]
-      let ttlMs = defaultRequestContextTtlMs
-      if (rawTtl !== undefined) {
-        if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl < 1) {
-          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
-          return
-        }
-        ttlMs = Math.min(maxRequestContextTtlMs, Math.round(rawTtl * 1000))
-      }
-      const currentMs = nowMs()
-      sweepRequestContexts(currentMs)
-      let bucket = requestContextsByPrincipal.get(pKey)
-      if (bucket === undefined) {
-        bucket = new Map<string, RequestContextEntry>()
-        requestContextsByPrincipal.set(pKey, bucket)
-      }
-      // Evict strictly within the caller's own bucket; never evict another principal's contexts.
-      while (bucket.size >= maxRequestContextsPerPrincipal) {
-        const oldest = bucket.keys().next().value
-        if (oldest === undefined) break
-        bucket.delete(oldest)
-        requestContextOwnerById.delete(oldest)
-      }
-      if (requestContextOwnerById.size >= maxTotalRequestContexts) {
-        if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
-        sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
-        return
-      }
-      const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
-      const expiresAtMs = currentMs + ttlMs
-      bucket.set(ctxId, {
-        agentId: agentId.toLowerCase(),
-        secretSha256Hex: secretHashHex,
-        expiresAtMs,
-        options: ctxOpts,
-      })
-      requestContextOwnerById.set(ctxId, pKey)
-      sendJson(client, "HTTP/1.1 201 Created", {
-        ctxId,
-        expires_at: Math.floor(expiresAtMs / 1000),
-      })
-    }
-
     if (method === "POST" && target === "/_scro/v1/request-context") {
-      handleRegisterRequestContext(record.agent_id, sha256Hex(auth?.secret ?? ""), obj)
+      handleRegisterRequestContext(client, record.agent_id, sha256Hex(auth?.secret ?? ""), obj, {
+        allowStanding: true,
+        isSession: session !== undefined,
+        ...(session !== undefined && session.expiresAt > 0 ? { maxExpiresAtMs: session.expiresAt * 1000 } : {}),
+      })
       return
     }
 
@@ -1225,7 +1358,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     // Resolve hop-by-hop Scro-Request-Options before dialing upstream so invalid/cross-session ctxIds fail closed.
     let requestOptions: RequestContextOptions | undefined
     const callerHashHex = sha256Hex(callerSecret)
-    const callerPrincipalKey = principalKeyOf(agentKey, callerHashHex)
     if (ctxId !== "") {
       const currentMs = nowMs()
       sweepRequestContexts(currentMs)
@@ -1254,8 +1386,11 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       ) {
         requestOptions = entry.options
       }
+    } else if (activeSession !== undefined) {
+      requestOptions = sessionStandingDefaultsByAgent.get(agentKey)?.get(callerHashHex)
     } else {
-      requestOptions = standingDefaultsByPrincipal.get(callerPrincipalKey)
+      const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+      requestOptions = rootEntry !== undefined && rootEntry.secretSha256Hex === callerHashHex ? rootEntry.options : undefined
     }
     const currentForAgent = agentTunnels.get(agentKey) ?? 0
     if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
@@ -1585,75 +1720,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           }
           const obj: Record<string, unknown> = {}
           for (const [k, v] of Object.entries(parsed)) obj[k] = v
-          const pKey = principalKeyOf(leaseRecord.agent_id, sha256Hex(leaseAuth?.secret ?? ""))
-          if (obj["standing"] === true) {
-            sendJson(client, "HTTP/1.1 403 Forbidden", { error: "standing defaults cannot be mutated on confinement lease ports" })
-            return
-          }
-          const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
-          if (obj["hold_millis"] !== undefined) {
-            if (typeof obj["hold_millis"] !== "number" || !Number.isInteger(obj["hold_millis"]) || obj["hold_millis"] < 0 || obj["hold_millis"] > 90_000) {
-              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
-              return
-            }
-            ctxOpts.hold_millis = obj["hold_millis"]
-          }
-          if (obj["reply_timeout_millis"] !== undefined) {
-            if (typeof obj["reply_timeout_millis"] !== "number" || !Number.isInteger(obj["reply_timeout_millis"]) || obj["reply_timeout_millis"] < 0 || obj["reply_timeout_millis"] > 900_000) {
-              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
-              return
-            }
-            ctxOpts.reply_timeout_millis = obj["reply_timeout_millis"]
-          }
-          if (obj["agent_note"] !== undefined) {
-            if (typeof obj["agent_note"] !== "string" || obj["agent_note"].length > 2_000 || hasBannedPlainTextControlChar(obj["agent_note"])) {
-              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a plain-text string up to 2000 characters" })
-              return
-            }
-            ctxOpts.agent_note = obj["agent_note"]
-          }
-          if (Buffer.byteLength(serializeAsciiJson(ctxOpts), "utf8") > maxSerializedRequestOptionsBytes) {
-            sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
-            return
-          }
-          let ttlMs = defaultRequestContextTtlMs
-          if (obj["ttl_seconds"] !== undefined) {
-            if (typeof obj["ttl_seconds"] !== "number" || !Number.isFinite(obj["ttl_seconds"]) || obj["ttl_seconds"] < 1) {
-              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
-              return
-            }
-            ttlMs = Math.min(maxRequestContextTtlMs, Math.round(obj["ttl_seconds"] * 1000))
-          }
-          const currentMs = nowMs()
-          sweepRequestContexts(currentMs)
-          let bucket = requestContextsByPrincipal.get(pKey)
-          if (bucket === undefined) {
-            bucket = new Map<string, RequestContextEntry>()
-            requestContextsByPrincipal.set(pKey, bucket)
-          }
-          while (bucket.size >= maxRequestContextsPerPrincipal) {
-            const oldest = bucket.keys().next().value
-            if (oldest === undefined) break
-            bucket.delete(oldest)
-            requestContextOwnerById.delete(oldest)
-          }
-          if (requestContextOwnerById.size >= maxTotalRequestContexts) {
-            if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
-            sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
-            return
-          }
-          const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
-          const expiresAtMs = currentMs + ttlMs
-          bucket.set(ctxId, {
-            agentId: leaseRecord.agent_id.toLowerCase(),
-            secretSha256Hex: sha256Hex(leaseAuth?.secret ?? ""),
-            expiresAtMs,
-            options: ctxOpts,
-          })
-          requestContextOwnerById.set(ctxId, pKey)
-          sendJson(client, "HTTP/1.1 201 Created", {
-            ctxId,
-            expires_at: Math.floor(expiresAtMs / 1000),
+          const leaseMaxExpSec =
+            leaseSession.expiresAt > 0 && lease.expiresAt > 0
+              ? Math.min(leaseSession.expiresAt, lease.expiresAt)
+              : leaseSession.expiresAt > 0
+                ? leaseSession.expiresAt
+                : lease.expiresAt
+          handleRegisterRequestContext(client, leaseRecord.agent_id, sha256Hex(leaseAuth?.secret ?? ""), obj, {
+            allowStanding: false,
+            isSession: true,
+            ...(leaseMaxExpSec > 0 ? { maxExpiresAtMs: leaseMaxExpSec * 1000 } : {}),
           })
           return
         }

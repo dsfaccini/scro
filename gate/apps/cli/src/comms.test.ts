@@ -1,6 +1,8 @@
+import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer as createHttpServer, request as httpRequest } from "node:http"
+import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer as createTlsServer, TLSSocket } from "node:tls"
@@ -29,17 +31,20 @@ import {
 import { applyLabelToProxyUrl } from "./confinement/env-extract"
 import { secretShape } from "./doctor"
 import { formatApprovals, formatApprovalsTable } from "./format"
+import { createMachineKey, writeMachineKeyFile } from "./forwarder/keys"
 import { startForwarderServer } from "./forwarder/server"
 import {
   applyUsernameSuffixToProxyUrl,
   encodeDirectRequestOptionsSuffix,
+  endForwarderSession,
   isForwarderSessionUrl,
+  mintForwarderSession,
   parseForwarderProxyUrl,
   registerForwarderRequestContext,
   setForwarderStandingDefaults,
   stripUsernameSuffixFromProxyUrl,
 } from "./forwarder/session-client"
-import { hashForwarderSecret } from "./forwarder/store"
+import { hashForwarderSecret, newForwarderSecret, writeJsonAtomically } from "./forwarder/store"
 import { AgentMachine } from "./intake/source"
 import { isCapabilityTokenUrl, isForwarderUrl, proxyAgentId } from "./keys/env-file"
 import { testProxyCA } from "./keys/test-proxy-listener"
@@ -1003,4 +1008,500 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
       assert.include(said[0] ?? "", "scro vault wait waits for it")
     }),
   )
+
+  it("enforces per-agent request-context cap, clamps TTL to session expiry, purges ended sessions, and isolates root standing defaults", async () => {
+    await withTempDir(async (dir) => {
+      const storeDir = join(dir, "store")
+      mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+
+      const seenConnectHeaders: Array<Record<string, string>> = []
+      const upstreamCa = testProxyCA(["IP:127.0.0.1"])
+      const leaf = upstreamCa.leaves[0]
+      if (leaf === undefined) throw new Error("missing test CA leaf")
+      const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
+        let buf = ""
+        sock.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("latin1")
+          const end = buf.indexOf("\r\n\r\n")
+          if (end < 0) return
+          const headers: Record<string, string> = {}
+          for (const line of buf.slice(0, end).split("\r\n").slice(1)) {
+            const idx = line.indexOf(":")
+            if (idx > 0) headers[line.slice(0, idx).toLowerCase().trim()] = line.slice(idx + 1).trim()
+          }
+          seenConnectHeaders.push(headers)
+          sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          sock.end()
+        })
+      })
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+      const upstreamAddr = upstream.address()
+      if (upstreamAddr === null || typeof upstreamAddr === "string") throw new Error("upstream failed")
+
+      const created = await createMachineKey({ forceSoftware: true })
+      await Effect.runPromise(writeMachineKeyFile(storeDir, "box1", created.file))
+      const rootSecret = newForwarderSecret()
+      const tokenId = createHash("sha256").update("tok1").digest("base64url").slice(0, 11)
+      await Effect.runPromise(
+        writeJsonAtomically(
+          join(storeDir, "box1.json"),
+          {
+            agent_id: "box1",
+            proxy_host: "127.0.0.1",
+            proxy_port: upstreamAddr.port,
+            token: `scro_${tokenId}_${randomBytes(32).toString("base64url")}`,
+            ca_pem: upstreamCa.pem,
+            secret_sha256: hashForwarderSecret(rootSecret),
+            user: "agent",
+            key_tier: "forwarder",
+            key_file: "box1.key",
+            public_key: created.signer.publicKeyB64Url,
+            token_id: tokenId,
+          },
+          0o600,
+        ),
+      )
+
+      const nowMs = Date.now()
+      const fw = await startForwarderServer({
+        port: 0,
+        storeDir,
+        ipv4Only: true,
+        now: () => nowMs,
+        lookupPeerUid: async () => undefined,
+      })
+
+      const rawControl = (
+        port: number,
+        method: string,
+        path: string,
+        agentId: string,
+        secret: string,
+        body?: unknown,
+      ): Promise<{ readonly status: number; readonly text: string }> =>
+        new Promise((resolve, reject) => {
+          const payload = body === undefined ? "" : JSON.stringify(body)
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port,
+              method,
+              path,
+              headers: {
+                "X-Scro-Forwarder-Control": "1",
+                "Proxy-Authorization": `Basic ${Buffer.from(`${agentId}:${secret}`).toString("base64")}`,
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(payload)),
+              },
+            },
+            (res) => {
+              const chunks: Array<Buffer> = []
+              res.on("data", (c: Buffer) => chunks.push(c))
+              res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+            },
+          )
+          req.on("error", reject)
+          if (payload !== "") req.write(payload)
+          req.end()
+        })
+
+      const sendConnect = (port: number, user: string, pass: string): Promise<string> =>
+        new Promise((resolve, reject) => {
+          const req = httpRequest({
+            host: "127.0.0.1",
+            port,
+            method: "CONNECT",
+            path: "api.github.com:443",
+            headers: {
+              Host: "api.github.com:443",
+              "Proxy-Authorization": `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`,
+            },
+          })
+          req.on("connect", (res, socket) => {
+            socket.destroy()
+            resolve(String(res.statusCode))
+          })
+          req.on("response", (res) => {
+            res.resume()
+            resolve(String(res.statusCode))
+          })
+          req.on("error", reject)
+          req.end()
+        })
+
+      try {
+        const rootEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: rootSecret, isSession: false }
+        await setForwarderStandingDefaults(rootEndpoint, { hold_millis: 45_000 })
+
+        // Mint 4 sessions x 64 contexts = 256 per-agent contexts; TTL 86400s must clamp to session expiry (300s).
+        const sessions: Array<{ readonly secret: string; readonly suffix: string; readonly expiresAt: number }> = []
+        for (let s = 0; s < 4; s += 1) {
+          const minted = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+          sessions.push({ secret: minted.secret, suffix: minted.session.instance_suffix, expiresAt: minted.session.expires_at })
+          const ep = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: minted.secret, isSession: true }
+          for (let i = 0; i < 64; i += 1) {
+            const ctx = await registerForwarderRequestContext(ep, { hold_millis: i, ttl_seconds: 86_400 })
+            assert.isDefined(ctx.expires_at)
+            assert.isAtMost(ctx.expires_at ?? Number.POSITIVE_INFINITY, minted.session.expires_at)
+          }
+        }
+
+        // 5th session hits the 256 per-agent context cap (429), without evicting earlier sessions.
+        const s5 = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+        const capRes = await rawControl(fw.port, "POST", "/_scro/v1/request-context", "box1", s5.secret, { hold_millis: 100 })
+        assert.strictEqual(capRes.status, 429)
+
+        // Ending s0 purges its 64 contexts immediately so s5 can register again.
+        const firstSession = sessions[0]
+        if (firstSession === undefined) throw new Error("missing first session")
+        const ended = await endForwarderSession(
+          { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: firstSession.secret, isSession: true },
+          {},
+        )
+        assert.strictEqual(ended, 1)
+        const afterEndRes = await rawControl(fw.port, "POST", "/_scro/v1/request-context", "box1", s5.secret, { hold_millis: 100 })
+        assert.strictEqual(afterEndRes.status, 201)
+
+        // Clean up the remaining 5 sessions before running the 260 ephemeral-session standing-default test.
+        await endForwarderSession(rootEndpoint, { all: true })
+
+        // Verify 260 ephemeral sessions setting standing defaults never evict root standing defaults.
+        for (let i = 0; i < 260; i += 1) {
+          const ephem = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+          const stRes = await rawControl(fw.port, "POST", "/_scro/v1/request-context", "box1", ephem.secret, {
+            standing: true,
+            hold_millis: 1000,
+          })
+          assert.strictEqual(stRes.status, 200)
+          await endForwarderSession(
+            { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: ephem.secret, isSession: true },
+            {},
+          )
+        }
+
+        // Also verify 64 live sessions fill the per-agent session standing-defaults cap (65th gets 429, no eviction).
+        for (let i = 0; i < 64; i += 1) {
+          const live = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+          const stRes = await rawControl(fw.port, "POST", "/_scro/v1/request-context", "box1", live.secret, {
+            standing: true,
+            hold_millis: 2000,
+          })
+          assert.strictEqual(stRes.status, 200)
+        }
+        const live65 = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+        const stCapRes = await rawControl(fw.port, "POST", "/_scro/v1/request-context", "box1", live65.secret, {
+          standing: true,
+          hold_millis: 3000,
+        })
+        assert.strictEqual(stCapRes.status, 429)
+
+        // Root standing default { hold_millis: 45000 } survived all 260 ephemeral + 65 live sessions.
+        const status = await sendConnect(fw.port, "box1", rootSecret)
+        assert.strictEqual(status, "200")
+        const lastHeaders = seenConnectHeaders[seenConnectHeaders.length - 1]
+        assert.deepStrictEqual(JSON.parse(lastHeaders?.["scro-request-options"] ?? "{}"), { hold_millis: 45_000 })
+      } finally {
+        await fw.close()
+        await new Promise<void>((resolve) => upstream.close(() => resolve()))
+      }
+    })
+  })
+
+  it("clamps lease-port request contexts to lease expiry and refuses standing defaults and other control routes on lease ports", async () => {
+    await withTempDir(async (dir) => {
+      const storeDir = join(dir, "store")
+      mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+
+      const upstreamCa = testProxyCA(["IP:127.0.0.1"])
+      const leaf = upstreamCa.leaves[0]
+      if (leaf === undefined) throw new Error("missing test CA leaf")
+      const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
+        sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+        sock.end()
+      })
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+      const upstreamAddr = upstream.address()
+      if (upstreamAddr === null || typeof upstreamAddr === "string") throw new Error("upstream failed")
+
+      const findFreePort = async (): Promise<number> => {
+        const srv = createNetServer()
+        await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve))
+        const addr = srv.address()
+        const port = addr !== null && typeof addr !== "string" ? addr.port : 0
+        await new Promise<void>((resolve) => srv.close(() => resolve()))
+        return port
+      }
+      const leasePort = await findFreePort()
+
+      const created = await createMachineKey({ forceSoftware: true })
+      await Effect.runPromise(writeMachineKeyFile(storeDir, "box1", created.file))
+      const rootSecret = newForwarderSecret()
+      const tokenId = createHash("sha256").update("tok_lease").digest("base64url").slice(0, 11)
+      await Effect.runPromise(
+        writeJsonAtomically(
+          join(storeDir, "box1.json"),
+          {
+            agent_id: "box1",
+            proxy_host: "127.0.0.1",
+            proxy_port: upstreamAddr.port,
+            token: `scro_${tokenId}_${randomBytes(32).toString("base64url")}`,
+            ca_pem: upstreamCa.pem,
+            secret_sha256: hashForwarderSecret(rootSecret),
+            user: "agent",
+            key_tier: "forwarder",
+            key_file: "box1.key",
+            public_key: created.signer.publicKeyB64Url,
+            token_id: tokenId,
+          },
+          0o600,
+        ),
+      )
+
+      const fw = await startForwarderServer({
+        port: 0,
+        storeDir,
+        ipv4Only: true,
+        leasePool: { start: leasePort, end: leasePort },
+        lookupPeerUid: async () => undefined,
+      })
+
+      const leaseControl = (method: string, path: string, secret: string, body?: unknown): Promise<{ readonly status: number; readonly text: string }> =>
+        new Promise((resolve, reject) => {
+          const payload = body === undefined ? "" : JSON.stringify(body)
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port: leasePort,
+              method,
+              path,
+              headers: {
+                "X-Scro-Forwarder-Control": "1",
+                "Proxy-Authorization": `Basic ${Buffer.from(`box1:${secret}`).toString("base64")}`,
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(payload)),
+              },
+            },
+            (res) => {
+              const chunks: Array<Buffer> = []
+              res.on("data", (c: Buffer) => chunks.push(c))
+              res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+            },
+          )
+          req.on("error", reject)
+          if (payload !== "") req.write(payload)
+          req.end()
+        })
+
+      try {
+        const rootEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: rootSecret, isSession: false }
+        const minted = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 180, lease: true })
+        assert.strictEqual(minted.lease?.port, leasePort)
+
+        // standing: true forbidden on lease port
+        const standRes = await leaseControl("POST", "/_scro/v1/request-context", minted.secret, {
+          standing: true,
+          hold_millis: 5000,
+        })
+        assert.strictEqual(standRes.status, 403)
+
+        // other control routes forbidden on lease port
+        assert.strictEqual((await leaseControl("GET", "/_scro/v1/sessions", minted.secret)).status, 403)
+        assert.strictEqual((await leaseControl("POST", "/_scro/v1/sessions/end", minted.secret, {})).status, 403)
+
+        // request-context succeeds on lease port and clamps TTL to lease expiry
+        const okRes = await leaseControl("POST", "/_scro/v1/request-context", minted.secret, {
+          hold_millis: 5000,
+          ttl_seconds: 86_400,
+        })
+        assert.strictEqual(okRes.status, 201)
+        const okJson = JSON.parse(okRes.text)
+        assert.isAtMost(Number(Reflect.get(okJson, "expires_at")), minted.session.expires_at)
+      } finally {
+        await fw.close()
+        await new Promise<void>((resolve) => upstream.close(() => resolve()))
+      }
+    })
+  })
+
+  it("skips cli.json inside active sandbox while failing closed outside confinement", async () => {
+    await withTempDir(async (dir) => {
+      const home = join(dir, "home")
+      const scroDir = join(home, ".config", "scro")
+      mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+      const cfgPath = cliConfigPath(home)
+      writeFileSync(cfgPath, "{not-json", { mode: 0o600 })
+      chmodSync(cfgPath, 0o000)
+
+      const selfStub = join(home, "scro-stub")
+      writeFileSync(selfStub, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: [selfStub] }))
+      const sessionProxy = "http://box1:scrofw_s_sandboxsecret@127.0.0.1:49100"
+
+      try {
+        // Inside active sandbox: runWithEnvFile skips unreadable cli.json and succeeds.
+        const sandboxMachine = makeMachine(home, {
+          HTTPS_PROXY: sessionProxy,
+          SCRO_CONFINEMENT_ACTIVE: "1",
+        })
+        const sandboxRes = await Effect.runPromise(
+          Effect.gen(function* () {
+            const { runWithEnvFile } = yield* Effect.promise(() => import("./run"))
+            return yield* runWithEnvFile(["true"])
+          }).pipe(Effect.provide(sandboxMachine), Effect.provide(selfLayer)),
+        )
+        assert.deepStrictEqual(sandboxRes, { _tag: "Exited", code: 0 })
+
+        // Inside active sandbox: scro approval wait skips unreadable cli.json and uses flag/default timeout.
+        const mockGate = createHttpServer((req, res) => {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              id: "apr_sbx1",
+              gate: "github",
+              status: "approved",
+              summary: "ok",
+              actions: [],
+              createdAt: 0,
+              deadline: 3_600_000,
+              grant: null,
+              url: "https://scro.test/approvals/apr_sbx1",
+              message: "approved",
+            }),
+          )
+          void req
+        })
+        await new Promise<void>((resolve) => mockGate.listen(0, "127.0.0.1", resolve))
+        const gateAddr = mockGate.address()
+        if (gateAddr === null || typeof gateAddr === "string") throw new Error("mock gate failed")
+        try {
+          const waitRes = await execCli(
+            { url: `http://127.0.0.1:${gateAddr.port}`, machine: sandboxMachine, keys: scriptedKeys({ isTTY: false }).layer },
+            "approval",
+            "wait",
+            "apr_sbx1",
+            "--timeout",
+            "5s",
+          )
+          assert.strictEqual(waitRes.code, 0, waitRes.stderr)
+        } finally {
+          await new Promise<void>((resolve) => mockGate.close(() => resolve()))
+        }
+
+        // Outside confinement: unreadable cli.json fails closed with exit 2.
+        const unconfinedMachine = makeMachine(home, {
+          HTTPS_PROXY: "http://box1:scrofw_rootsecret@127.0.0.1:47200",
+        })
+        const failRes = await Effect.runPromise(
+          Effect.gen(function* () {
+            const { runWithEnvFile } = yield* Effect.promise(() => import("./run"))
+            return yield* runWithEnvFile(["true"])
+          }).pipe(Effect.provide(unconfinedMachine), Effect.provide(selfLayer)),
+        )
+        assert.strictEqual(failRes._tag, "Refused")
+        if (failRes._tag === "Refused") assert.strictEqual(failRes.exitCode, 2)
+      } finally {
+        chmodSync(cfgPath, 0o600)
+      }
+    })
+  })
+
+  it("attenuates nested scro run --session when inherited HTTPS_PROXY carries ~ctx_... without +label", async () => {
+    await withTempDir(async (dir) => {
+      const storeDir = join(dir, "store")
+      const home = join(dir, "home")
+      mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+      mkdirSync(join(home, ".config", "scro"), { recursive: true, mode: 0o700 })
+
+      const upstreamCa = testProxyCA(["IP:127.0.0.1"])
+      const leaf = upstreamCa.leaves[0]
+      if (leaf === undefined) throw new Error("missing test CA leaf")
+      const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
+        sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+        sock.end()
+      })
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+      const upstreamAddr = upstream.address()
+      if (upstreamAddr === null || typeof upstreamAddr === "string") throw new Error("upstream failed")
+
+      const created = await createMachineKey({ forceSoftware: true })
+      await Effect.runPromise(writeMachineKeyFile(storeDir, "box1", created.file))
+      const rootSecret = newForwarderSecret()
+      const tokenId = createHash("sha256").update("tok_nest").digest("base64url").slice(0, 11)
+      await Effect.runPromise(
+        writeJsonAtomically(
+          join(storeDir, "box1.json"),
+          {
+            agent_id: "box1",
+            proxy_host: "127.0.0.1",
+            proxy_port: upstreamAddr.port,
+            token: `scro_${tokenId}_${randomBytes(32).toString("base64url")}`,
+            ca_pem: upstreamCa.pem,
+            secret_sha256: hashForwarderSecret(rootSecret),
+            user: "agent",
+            key_tier: "forwarder",
+            key_file: "box1.key",
+            public_key: created.signer.publicKeyB64Url,
+            token_id: tokenId,
+          },
+          0o600,
+        ),
+      )
+
+      const fw = await startForwarderServer({
+        port: 0,
+        storeDir,
+        ipv4Only: true,
+        lookupPeerUid: async () => undefined,
+      })
+      try {
+        const rootEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: rootSecret, isSession: false }
+        const parent = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 300 })
+        const parentEp = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: parent.secret, isSession: true }
+        const parentCtx = await registerForwarderRequestContext(parentEp, { hold_millis: 5000 })
+        const parentProxyWithCtx = applyUsernameSuffixToProxyUrl(
+          `http://box1:${parent.secret}@127.0.0.1:${fw.port}`,
+          parentCtx.ctxId,
+        )
+        assert.notInclude(parentProxyWithCtx, "+")
+        assert.include(parentProxyWithCtx, "~ctx_")
+
+        const envFile = join(home, ".config", "scro", "env")
+        writeFileSync(envFile, `export HTTPS_PROXY=http://box1:${rootSecret}@127.0.0.1:${fw.port}\n`, { mode: 0o600 })
+
+        const selfStub = join(home, "scro-stub")
+        writeFileSync(selfStub, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: [selfStub] }))
+        const outFile = join(home, "nested.json")
+        const machine = makeMachine(home, {
+          HTTPS_PROXY: parentProxyWithCtx,
+          https_proxy: parentProxyWithCtx,
+        })
+        const res = await Effect.runPromise(
+          Effect.gen(function* () {
+            const { runWithEnvFile } = yield* Effect.promise(() => import("./run"))
+            return yield* runWithEnvFile(
+              [
+                process.execPath,
+                "-e",
+                `require("node:fs").writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ proxy: process.env.HTTPS_PROXY }))`,
+              ],
+              undefined,
+              undefined,
+              { session: true, confinement: "none", note: "nested child" },
+            )
+          }).pipe(Effect.provide(machine), Effect.provide(selfLayer)),
+        )
+        assert.deepStrictEqual(res, { _tag: "Exited", code: 0 })
+        const nestedProxy = String(Reflect.get(JSON.parse(readFileSync(outFile, "utf8")), "proxy"))
+        const parsedChild = parseForwarderProxyUrl(nestedProxy)
+        assert.isDefined(parsedChild)
+        assert.strictEqual(parsedChild?.isSession, true)
+        assert.notStrictEqual(parsedChild?.secret, parent.secret)
+        assert.include(nestedProxy, "~ctx_")
+      } finally {
+        await fw.close()
+        await new Promise<void>((resolve) => upstream.close(() => resolve()))
+      }
+    })
+  })
 })
