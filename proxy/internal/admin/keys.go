@@ -71,6 +71,9 @@ type credentialAddAction struct {
 	Offer webauthn.Base64URL `json:"offer,omitempty"`
 	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable enrollment target.
 	MCPOAuth *store.MCPOAuth `json:"mcp_oauth,omitempty"`
+	// SSH names the public half of an SSH key, which the sealed secret must
+	// match; absent for any other key.
+	SSH *sshKeyMember `json:"ssh,omitempty"`
 }
 
 // addFields are the members credential.add and each credential.add_many item
@@ -105,10 +108,19 @@ func (a addFields) fields() credentialFields {
 func (a *credentialAddAction) fields() credentialFields {
 	f := a.addFields.fields()
 	f.MCPOAuth = a.MCPOAuth
+	if a.SSH != nil {
+		// check refuses a member meta does not take.
+		f.SSH, _ = a.SSH.meta()
+	}
 	return f
 }
 
 func (a *credentialAddAction) check(limits) error {
+	if a.SSH != nil {
+		if _, err := a.SSH.meta(); err != nil {
+			return err
+		}
+	}
 	if err := a.addFields.check(a.fields()); err != nil {
 		return err
 	}
@@ -130,11 +142,15 @@ func (a addFields) check(f credentialFields) error {
 	if err := store.ValidateLabel(a.Label); err != nil {
 		return err
 	}
-	for i, id := range a.Tokens {
+	return checkTokenIDs(a.Tokens)
+}
+
+func checkTokenIDs(ids []string) error {
+	for i, id := range ids {
 		if !tokenIDPattern.MatchString(id) {
 			return errors.New("tokens holds an invalid token id")
 		}
-		if i > 0 && a.Tokens[i-1] >= id {
+		if i > 0 && ids[i-1] >= id {
 			return errors.New("tokens must be sorted and unique")
 		}
 	}
@@ -369,6 +385,9 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 	if err := checkOfferReach(o, a.addFields); err != nil {
 		return keybox.Offer{}, err
 	}
+	if (o.SSH != nil) != (a.SSH != nil) || o.SSH != nil && !sameSSHOffer(*o.SSH, *a.SSH) {
+		return keybox.Offer{}, badRequest("the action's SSH key is not the offer's")
+	}
 	if o.MCPOAuth != nil {
 		if a.MCPOAuth == nil ||
 			a.MCPOAuth.ResourceOrigin != o.MCPOAuth.ResourceOrigin ||
@@ -436,6 +455,8 @@ func checkOfferReach(o keybox.Offer, a addFields) error {
 				hosts = append(hosts, h)
 			}
 		}
+	} else if o.SSH != nil {
+		// An SSH key reaches no HTTP host: hosts stays empty.
 	} else if p, ok := presets.Named(o.Preset); ok {
 		hosts = p.ForRegions(o.Regions).Hosts()
 	} else {
@@ -480,6 +501,14 @@ type addedToToken struct {
 	AgentID string `json:"agent_id"`
 }
 
+func addedTokens(toks []store.Token) []addedToToken {
+	out := []addedToToken{}
+	for _, tok := range toks {
+		out = append(out, addedToToken{tok.ID, tok.CanonicalAgentID()})
+	}
+	return out
+}
+
 // credentialAdd opens the sealed secret with the seal key, checks it as the
 // intake checks a value, and for a sigv4 credential as an AWS key pair, seals
 // it under the vault key for the new id, and stores it with one commit: the
@@ -520,10 +549,9 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err != nil {
 		return nil, err
 	}
-	resp := addResponse{ID: cred.ID, Tokens: []addedToToken{}}
+	resp := addResponse{ID: cred.ID, Tokens: addedTokens(toks)}
 	var agents []string
 	for _, tok := range toks {
-		resp.Tokens = append(resp.Tokens, addedToToken{tok.ID, tok.CanonicalAgentID()})
 		agents = append(agents, tok.CanonicalAgentID())
 	}
 	if len(body.Offer) > 0 {
@@ -629,6 +657,9 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		return store.Credential{}, keybox.Offer{}, &apiError{http.StatusNotFound, "not_found", "no credential with this id is stored"}
 	}
 	stored := st.Credentials[i]
+	if err := checkNotSSH(st, a.ID, "takes no replacement"); err != nil {
+		return store.Credential{}, keybox.Offer{}, err
+	}
 	if len(a.Offer) == 0 {
 		return stored, keybox.Offer{}, nil
 	}
@@ -863,6 +894,7 @@ type credentialOfferView struct {
 	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
 	AzureRoot    *keybox.AzureRoot     `json:"azure_root"`
 	Gate         string                `json:"gate,omitempty"`
+	SSH          *keybox.SSHOffer      `json:"ssh,omitempty"`
 	MCPOAuth     *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
 	Replaces     string                `json:"replaces,omitempty"`
 	AgentID      string                `json:"agent_id"`
@@ -883,6 +915,8 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	title := o.Preset
 	if o.Batch != nil {
 		title = o.Batch.Title()
+	} else if o.SSH != nil {
+		title = "SSH key"
 	} else if p, ok := presets.Named(o.Preset); ok {
 		title = p.Title
 	} else if o.MCPOAuth != nil && len(o.Hosts) > 0 {
@@ -897,7 +931,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces, Fields: o.Fields,
+		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, SSH: o.SSH, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces, Fields: o.Fields,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

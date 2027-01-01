@@ -171,6 +171,10 @@ func (r *hintReader) get(ctx context.Context, c store.Credential, host, path str
 // keyHint is the key hint of c's secret: localHint, and the provider id a
 // read finds when the secret holds none, before readBy on the wall clock.
 func (h *Handler) keyHint(c store.Credential, secret []byte, readBy time.Time) store.KeyHint {
+	if c.SSH != nil {
+		// The fingerprint names the key; the last characters of its file say nothing.
+		return store.KeyHint{}
+	}
 	if len(c.Fields) > 0 {
 		// The secret is one JSON object: its last characters say nothing.
 		return store.KeyHint{}

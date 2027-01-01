@@ -18,7 +18,7 @@ import {
 
 // LINKED_VIEW names the view a link leaves in the address bar in place of its
 // fragment; a refused one and a setup link leave none.
-const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials", "pg-target": "#vault" };
+const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials", "pg-target": "#vault", "ssh-key": "#credentials", "ssh-target": "#credentials" };
 
 // takeLink takes a fragment that fills a form, #setup=…, a mint request's
 // #mint=… or an expiry alert's #renew=…, or names a machine (vault.js
@@ -168,7 +168,7 @@ function isProtectedVaultPath(method, path) {
   if (pathname === "/v1/passkey-offers" || pathname.startsWith("/v1/passkey-offers/")) {
     return upper === "GET" && pathname === "/v1/passkey-offers";
   }
-  return /^\/v1\/(?:credentials|tokens|jwt-trusts|blocks|audit|intakes|credential-offers|credential-requests|requests\/|devices(?:$|\/)|verify-assertion|check-key|canaries|machine-offers|pg-targets|pg-target-offers)/.test(pathname);
+  return /^\/v1\/(?:credentials|tokens|jwt-trusts|blocks|audit|intakes|credential-offers|credential-requests|requests\/|devices(?:$|\/)|verify-assertion|check-key|canaries|machine-offers|pg-targets|pg-target-offers|ssh-targets|ssh-key-offers|ssh-target-offers)/.test(pathname);
 }
 
 function typedWireVal(val) {
@@ -978,6 +978,9 @@ const KIND_TITLES = {
   "security.finish": "Finish a passkey change",
   "jwt_trust.put": "Save a cloud job",
   "jwt_trust.remove": "Remove a cloud job",
+  "ssh_key.generate": "Make an SSH key",
+  "ssh_target.put": "Save an SSH target",
+  "ssh_target.delete": "Delete an SSH target",
   "block.lift": "Lift a block",
 };
 
@@ -1018,6 +1021,9 @@ const KIND_INTROS = {
   "intake.cancel": "Closes the intake. What it holds is dropped, and its code no longer works.",
   "jwt_trust.put": "Lets a job exchange a JWT that this issuer signed, and that matches the pinned claims below, for an ephemeral token.",
   "jwt_trust.remove": "Deletes this cloud job for good: the proxy process refuses its JWTs, and every ephemeral token it got stops working at once.",
+  "ssh_key.generate": "scro makes the key inside the vault. No machine ever holds its private half.",
+  "ssh_target.put": "scro recognizes this server by its host keys. Each login to it still needs an approval.",
+  "ssh_target.delete": "Logins to this server then count as logins to an unknown host.",
   "block.lift": "Its requests go through to your policy again.",
   "security.cancel": "Stops the passkey change below. The passkey that started it can start another after 24 h.",
   "security.finish": "Applies the passkey change below, now that its 24 h wait is over.",
@@ -1066,6 +1072,10 @@ const FIELD_LABELS = {
   mcp_oauth: "OAuth 2.1 binding",
   name: "Passkey name",
   offer: "Passkey offer",
+  offer_id: "Offer",
+  ssh: "SSH key",
+  target: "SSH target",
+  type: "Key type",
   placeholder: "Placeholder",
   prf_salt: "PRF salt",
   unwrap_key: "Unwrap key",
@@ -1153,7 +1163,14 @@ async function describeField(key, value, action) {
     case "remove":
       // Each token's stamp only ties the change to the token as the page read it.
       return list(value.map((t) => tokenNodes(t.id)));
+    case "ssh":
+      return factList(await sshKeyFacts(value));
+    case "target":
+      return factList(sshTargetFacts(value));
+    case "type":
+      return mono(value);
     case "offer":
+    case "offer_id":
     case "stamp":
       return mono(value);
     case "name":
@@ -1961,6 +1978,9 @@ const WIDENING = {
   "jwt_trust.remove": "remove a cloud job",
   "pg_target.put": "add or change a PostgreSQL target",
   "pg_target.remove": "remove a PostgreSQL target",
+  "ssh_key.generate": "make an SSH key",
+  "ssh_target.put": "add or change an SSH target",
+  "ssh_target.delete": "delete an SSH target",
   "block.lift": "lift a block",
 };
 
@@ -2017,11 +2037,14 @@ const TAP_VERBS = {
   "intake.cancel": "Close the intake with passkey",
   "jwt_trust.put": "Save with passkey",
   "jwt_trust.remove": "Remove with passkey",
+  "ssh_key.generate": "Make with passkey",
+  "ssh_target.put": "Save with passkey",
+  "ssh_target.delete": "Delete with passkey",
   "block.lift": "Lift with passkey",
 };
 
 // DELETES are the kinds that delete for good: their approve button is red.
-const DELETES = new Set(["token.revoke", "jwt_trust.remove", "credential.delete", "passkey.remove"]);
+const DELETES = new Set(["token.revoke", "jwt_trust.remove", "credential.delete", "passkey.remove", "ssh_target.delete"]);
 
 // signed runs the common case: show the action, one assertion by any passkey,
 // post. The action's mint note warnings stay in view; title and intro replace
@@ -6441,7 +6464,7 @@ function openLinked() {
   if (!status.setup_needed && !hasReadStatus(status) && !["offer", "request"].includes(l.kind)) return;
   if (l.refused) {
     linked = null;
-    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer", credential: "this link's credential id", "pg-target": "this link's PostgreSQL target offer" }[l.kind];
+    const what = { setup: "this link's setup code", mint: "this link's request", renew: "this link's token id", offer: "this link's key", request: "this link's request", machine: "this link's machine", "machine-offer": "this link's machine offer", credential: "this link's credential id", "pg-target": "this link's PostgreSQL target offer", "ssh-key": "this link's SSH key offer", "ssh-target": "this link's SSH target offer" }[l.kind];
     showError(new PageError("link_refused", `${what} was refused, and nothing was filled: ${l.refused}`));
   } else if (l.kind === "pg-target") {
     if (status.vault !== "unlocked" && !status.setup_needed) {
@@ -6456,6 +6479,12 @@ function openLinked() {
       showView();
       openPGTargetOffer(id).catch(showError);
     }
+  } else if (l.kind === "ssh-key" || l.kind === "ssh-target") {
+    // A lock drops the offer, so while locked it reads as gone.
+    linked = null;
+    history.replaceState(null, "", "#credentials");
+    showView();
+    (l.kind === "ssh-key" ? openSSHKeyOffer : openSSHTargetOffer)(l.offerId).catch(showError);
   } else if (l.kind === "machine-offer") {
     if (status.vault !== "unlocked" && !status.setup_needed) {
       history.replaceState(null, "", "#vault");
@@ -9393,6 +9422,146 @@ async function openPGTargetOffer(offerId) {
   showDialog(dlg);
 }
 
+// ---- SSH keys and targets (docs/design/ssh-keys.md) ----
+
+const SSH_APPROVERS = {
+  ios_if_paired: "The scro app, once one is paired",
+  ios_required: "The scro app only",
+  any_passkey: "Any passkey",
+};
+
+// sshTargets are the servers GET /v1/ssh-targets lists.
+let sshTargets = [];
+
+// sshKeyFacts are the details of an SSH key's public half: the fingerprint is
+// computed here, from the key the tap signs.
+async function sshKeyFacts(ssh) {
+  const [type, blob] = ssh.public_key.split(" ");
+  const bytes = Uint8Array.from(atob(blob), (ch) => ch.charCodeAt(0));
+  const digest = btoa(String.fromCharCode(...await v.sha256(bytes))).replace(/=+$/, "");
+  return [
+    ["Type", mono(rm.reveal(type))],
+    ["Fingerprint", h("code", { class: "hash" }, `SHA256:${digest}`)],
+    ssh.deprecated_after ? ["Replace it by", ssh.deprecated_after] : null,
+    ssh.allow_legacy_unbound ? ["Older servers", h("span", { class: "warn-text" }, `signs logins that name no host key, shown as ${rm.reveal(ssh.pinned_target_id)}`)] : null,
+  ].filter(Boolean);
+}
+
+function sshTargetFacts(t) {
+  return [
+    ["Id", mono(rm.reveal(t.id))],
+    t.label !== t.id ? ["Label", rm.reveal(t.label)] : null,
+    ["Environment", t.env],
+    ["Address", t.dial_host ? mono(rm.reveal(`${t.dial_host}:${t.port}`)) : `any, port ${t.port}`],
+    ["Host keys", list(t.host_keys.map((k) => h("span", null, mono(k.algorithm), " ", h("code", { class: "hash" }, k.fingerprint_sha256))))],
+    ["Log in as", list(t.allowed_users.map((u) => mono(rm.reveal(u))))],
+    ["SSH keys", (t.allowed_credential_ids || []).length ? list(t.allowed_credential_ids.map(mono)) : "any SSH key the machine may use"],
+    ["Who approves", SSH_APPROVERS[t.approver_requirement]],
+  ].filter(Boolean);
+}
+
+// sshTargetChanges lists what an offer changes of the stored target.
+function sshTargetChanges(before, after) {
+  const show = (val) => (val === undefined || val === "" || (Array.isArray(val) && !val.length) ? "none" : Array.isArray(val) ? val.map((x) => x.fingerprint_sha256 || x).join(", ") : String(val));
+  return [["label", "Label"], ["env", "Environment"], ["dial_host", "Address"], ["port", "Port"], ["host_keys", "Host keys"], ["allowed_users", "Log in as"], ["allowed_credential_ids", "SSH keys"], ["approver_requirement", "Who approves"]]
+    .filter(([key]) => show(before[key]) !== show(after[key]))
+    .map(([key, label]) => [label, h("span", { class: "warn-text" }, rm.reveal(`${show(before[key])} → ${show(after[key])}`))]);
+}
+
+// sshReview shows one SSH offer a machine sent. Its button opens the tap.
+function sshReview({ title, offer, about, parts, button, approve }) {
+  $("ssh-offer-dialog")?.remove();
+  const close = () => { dlg.close(); dlg.remove(); };
+  const dlg = h("dialog", { id: "ssh-offer-dialog", class: "form-dialog", "data-presentation": "view", "aria-labelledby": "ssh-offer-title" },
+    h("header", { class: "dialog-head" }, h("h2", { id: "ssh-offer-title" }, title), about),
+    h("div", { class: "dialog-body" },
+      h("p", { class: "meta" }, "From ", mono(offer.agent_id), " · code ", h("strong", { class: "offer-code mono", translate: "no" }, offer.code), ` · waits until ${clock(offer.expires_at)}`),
+      ...parts),
+    h("footer", { class: "dialog-foot" },
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "secondary", onclick: close }, "Cancel"),
+        h("button", { type: "button", id: "ssh-offer-approve", onclick: run(async () => { await approve(); close(); }) }, button))));
+  document.body.appendChild(dlg);
+  showDialog(dlg);
+}
+
+const sshCodeHint = () => aboutHint("About the code", h("p", null, "Go on only when the terminal that asked shows this code."));
+
+// sshGive is the checkbox that gives the key to the machine that asked. With
+// no stored token to change, it says where to do it later.
+function sshGive(offer) {
+  const token = setCredentialsOn() ? tokens.find((t) => t.id === offer.token_id) : null;
+  if (!token) return { node: h("p", { class: "hint" }, "Then give it to a machine with Machines that use it."), ids: () => ({}) };
+  const box = h("input", { type: "checkbox", id: "ssh-offer-give", checked: true });
+  return { node: h("label", { class: "check" }, box, h("span", null, "Let ", mono(token.agent_id), " ask to use it")), ids: () => (box.checked ? { tokens: [token.id] } : {}) };
+}
+
+async function openSSHKeyOffer(offerId) {
+  const offer = await api("GET", `/v1/ssh-key-offers/${encodeURIComponent(offerId)}`);
+  if (offer.state !== "waiting") throw new PageError("not_found", "this SSH key is already stored");
+  const { id, type, label } = offer.key;
+  const give = sshGive(offer);
+  sshReview({
+    title: "Make an SSH key", offer, about: sshCodeHint(), button: "Make key",
+    parts: [factList([["Id", mono(id)], ["Type", mono(type)], label ? ["Label", rm.reveal(label)] : null].filter(Boolean)), give.node],
+    approve: async () => {
+      await signed({ kind: "ssh_key.generate", id, type, offer_id: offer.offer_id, ...(label ? { label } : {}), ...give.ids() });
+      notice(`Made the SSH key ${id}. Open it in the list to copy its public key.`);
+      keepNotice();
+    },
+  });
+}
+
+async function openSSHImport(o) {
+  const give = sshGive(o);
+  const facts = await sshKeyFacts(o.ssh);
+  sshReview({
+    title: "Store an SSH key", offer: o, about: sshCodeHint(), button: "Store key",
+    parts: [factList([["Id", mono(o.ssh.credential_id)], ...facts, o.label ? ["Label", rm.reveal(o.label)] : null].filter(Boolean)), give.node],
+    approve: async () => {
+      const { public_key, allow_legacy_unbound, pinned_target_id } = o.ssh;
+      await signed({
+        kind: "credential.add", id: o.ssh.credential_id, sealed_sha256: o.sealed_sha256, offer: o.offer_id,
+        allow: [], deny: [], inject: [], env: [], gate: "ssh", group: "",
+        ssh: { public_key, ...(allow_legacy_unbound ? { allow_legacy_unbound, pinned_target_id } : {}) },
+        ...(o.label ? { label: o.label } : {}), ...give.ids(),
+      });
+      notice(`Stored the SSH key ${o.ssh.credential_id}. Delete the key file on the machine.`);
+      keepNotice();
+    },
+  });
+}
+
+async function openSSHTargetOffer(offerId) {
+  const offer = await api("GET", `/v1/ssh-target-offers/${encodeURIComponent(offerId)}`);
+  if (offer.state !== "waiting") throw new PageError("not_found", "this SSH target is already saved");
+  const changes = offer.replaces ? sshTargetChanges(offer.replaces, offer.target) : [];
+  sshReview({
+    title: offer.replaces ? `Change SSH target ${offer.target.id}` : "Add an SSH target", offer, button: offer.replaces ? "Change target" : "Add target",
+    about: aboutHint("About the host keys", h("p", null, "Compare each fingerprint with the one the server shows: run ssh-keygen -lf on its host key file, or read your provider's console. A server that holds this host key gets the login.")),
+    parts: [changes.length ? h("section", { "aria-label": "Changes" }, h("h3", null, "Changes"), factList(changes)) : null, factList(sshTargetFacts(offer.target))].filter(Boolean),
+    approve: async () => {
+      await signed({ kind: "ssh_target.put", offer_id: offer.offer_id, target: offer.target }, { contextRows: changes });
+      notice(`Saved the SSH target ${offer.target.id}.`);
+      keepNotice();
+    },
+  });
+}
+
+function renderSSHTargets() {
+  $("ssh-targets").hidden = !sshTargets.length;
+  const locked = status.vault !== "unlocked";
+  fill($("ssh-target-list"), ...sshTargets.map((t) => h("li", null,
+    h("div", { class: "card-row-1" },
+      h("button", { type: "button", class: "item-main row-open", onclick: () => openInfo(t.id, factList([...sshTargetFacts(t), ["Revision", String(t.revision)], ["Updated", fmtTime(t.updated_at)]])) },
+        h("span", { class: "card-id" }, gateMarkFor("ssh"), h("span", { class: "item-title mono", translate: "no" }, t.id))),
+      h("div", { class: "item-actions icon-actions" },
+        iconButton("icon-trash", `Delete ${t.id}`, "Delete", run(async () => {
+          await signed({ kind: "ssh_target.delete", id: t.id });
+          notice(`Deleted the SSH target ${t.id}.`);
+        }), { disabled: locked }))))));
+}
+
 async function dismissMachineOffer(o) {
   await api("DELETE", `/v1/machine-offers/${o.offer_id}`);
   machineOffers = machineOffers.filter((x) => x.offer_id !== o.offer_id);
@@ -9418,7 +9587,7 @@ async function offerCodeOf(o) {
 }
 
 // offerNoun names what an offer holds: "OpenAI key", or a batch's "3 credentials".
-const offerNoun = (o) => (o.batch ? o.title : `${o.title} key`);
+const offerNoun = (o) => (o.batch || o.ssh ? o.title : `${o.title} key`);
 
 // loadKeys reads the waiting offers. A proxy process with no agent host takes
 // none, and a locked vault holds none.
@@ -9657,6 +9826,12 @@ async function readKey(flow) {
   }
   if (!live()) return;
   if (!presetCache) await loadPresets();
+  if (o && o.ssh) {
+    const code = await offerCodeOf(o);
+    if (!live()) return;
+    closeKeyView({ dismiss: false });
+    return openSSHImport({ ...o, code });
+  }
   if (o && o.batch) {
     if (!takeBatch(k, o)) return sendKey("gone");
     k.offer = { ...o, code: await offerCodeOf(o) };
@@ -13575,6 +13750,7 @@ const GATE_SURFACE_LABELS = {
   llm: "Direct LLM",
   mcp: "MCP",
   pg: "PostgreSQL",
+  ssh: "SSH",
   route: "API key",
 };
 const GATE_SURFACE_ICONS = {
@@ -13591,6 +13767,7 @@ const GATE_SURFACE_ICONS = {
   ssbroker: "icon-gate-ssbroker",
   polar: "icon-gate-polar",
   pg: "icon-gate-pg",
+  ssh: "icon-gate-ssh",
 };
 const LLM_HOST_PROVIDERS = {
   "api.openai.com": "OpenAI",
@@ -15866,6 +16043,10 @@ function renderMatrix() {
 }
 
 function credentialInfo(c) {
+  if (c.ssh) {
+    sshCredentialInfo(c).catch(showError);
+    return;
+  }
   const llmProvider = !c.gate ? llmProviderOfAllow(c.allow, c.ask || []) : null;
   const wsWarn = llmProvider ? llmWsWarning(llmProvider) : null;
   const upgradeRow = llmProvider
@@ -15900,6 +16081,23 @@ function credentialInfo(c) {
     h("h3", null, "Deny"), list(c.deny.map(ruleText)),
     c.fields && c.fields.length ? [h("h3", null, "Fields"), list(c.fields.map((f) => mono(v.fieldText(f))))] : null,
     h("h3", null, "Injections"), list(c.inject.map(injectText)));
+}
+
+async function sshCredentialInfo(c) {
+  const [copy, copyState] = copyButton("Copy the public key", () => c.ssh.public_key, { tip: "Copy public key", failed: "Not copied: select the key below." });
+  openInfo(c.id,
+    factList([
+      ["Service", "SSH"],
+      ...await sshKeyFacts(c.ssh),
+      ["Machines that use it", list(agentsOf(c))],
+      c.label ? ["Label", c.label] : null,
+      c.folder ? ["Folder", c.folder] : null,
+      ["Updated", fmtTime(c.updated_at)],
+    ].filter(Boolean)),
+    h("h3", null, "Public key"),
+    h("p", { class: "hint" }, "Add this line to the server's authorized_keys file."),
+    h("div", { class: "row" }, h("code", { class: "hash" }, c.ssh.public_key), copy),
+    copyState);
 }
 
 function openCredentialLink() {
@@ -15958,9 +16156,9 @@ function renderCredentialList({ announce = false } = {}) {
           rowMenu(`Edit ${c.id}`, [
             ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
             [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
-            ["Edit rules", () => openRulesDialog(c)],
-            ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
-            ["Edit secret", () => openCredentialDialog(c)],
+            ...(c.ssh ? [] : [["Edit rules", () => openRulesDialog(c)]]),
+            ...(c.ssh || (c.fields && c.fields.length) ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
+            ...(c.ssh ? [] : [["Edit secret", () => openCredentialDialog(c)]]),
             ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
           ]),
           h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder")))),
@@ -16453,6 +16651,7 @@ async function refresh() {
     readList("/v1/jwt-trusts"),
     readList("/v1/blocks"),
     breachCanariesEnabled() ? readList("/v1/canaries") : { incidents: [], policies: [], decoys: [], diagnostics: {} },
+    readList("/v1/ssh-targets"),
   ]);
   const [lists] = await readCurrent(() => Promise.all([readLists(), loadPresets(), loadOffers(), loadMachineOffers()]));
   if (isDedicatedR21OrCeremonyView()) {
@@ -16466,7 +16665,7 @@ async function refresh() {
     clearStartupWait();
     return true;
   }
-  const [{ credentials: loadedCredentials, retired_credential_ids: retired }, { tokens: loadedTokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
+  const [{ credentials: loadedCredentials, retired_credential_ids: retired }, { tokens: loadedTokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow, { ssh_targets: sshTargetsNow }] = lists;
   retiredIds = retired || [];
   jwtTrusts = trusts || [];
   jwtTrustPresets = trustPresets || [];
@@ -16475,6 +16674,8 @@ async function refresh() {
   renderSecurityIncidents();
   tokens = loadedTokens;
   keepListFocus("credential-list", () => renderCredentials(loadedCredentials));
+  sshTargets = sshTargetsNow;
+  renderSSHTargets();
   keepListFocus("token-list", () => renderTokens(loadedTokens));
   keepListFocus("jwt-trust-list", renderJwtTrusts);
   lastSyncSnapshot = buildSyncSnapshot(loadedCredentials, loadedTokens);
@@ -16750,6 +16951,7 @@ function openInfo(title, ...nodes) {
 
 // serviceOf names what a credential is for: its preset, else its first host.
 function serviceOf(c) {
+  if (c.ssh) return "SSH";
   const p = presetsOf(c)[0];
   return p ? presetTitle(p) : (allowAndAsk(c)[0] || { host: "" }).host;
 }

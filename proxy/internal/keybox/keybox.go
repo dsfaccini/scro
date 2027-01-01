@@ -157,6 +157,9 @@ type Offer struct {
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer
+	// SSH names the SSH key an offer of the preset ssh seals, nil for any
+	// other offer.
+	SSH *SSHOffer
 	// Replaces is the stored credential id this offer rotates in place
 	// (scro key replace), "" for a new credential.
 	Replaces string
@@ -281,6 +284,21 @@ type MCPOAuthOffer struct {
 	ClientID               string   `json:"client_id"`
 	Scopes                 []string `json:"scopes,omitempty"`
 	CrossSiteTokenEndpoint bool     `json:"cross_site_token_endpoint,omitempty"`
+}
+
+// SSHPreset is the preset name of an offer that seals an SSH key.
+const SSHPreset = "ssh"
+
+// SSHOffer is what a credential offer names of the SSH private key it seals,
+// for the vault page to show before the tap. credential.add stores the
+// offer's key only when it is the private half of PublicKey.
+type SSHOffer struct {
+	// CredentialID is the id the offer proposes.
+	CredentialID string `json:"credential_id"`
+	// PublicKey is the key's authorized_keys line without a comment.
+	PublicKey          string `json:"public_key"`
+	AllowLegacyUnbound bool   `json:"allow_legacy_unbound,omitempty"`
+	PinnedTargetID     string `json:"pinned_target_id,omitempty"`
 }
 
 // StoredResult is what credential.add stored from an offer.
@@ -412,6 +430,10 @@ func copyOffer(o *Offer) Offer {
 	if o.AzureRoot != nil {
 		r := *o.AzureRoot
 		c.AzureRoot = &r
+	}
+	if o.SSH != nil {
+		s := *o.SSH
+		c.SSH = &s
 	}
 	if o.MCPOAuth != nil {
 		m := *o.MCPOAuth

@@ -768,6 +768,10 @@ export class VaultPreviewServer {
       writeJson(res, 200, { targets: [] })
       return
     }
+    if (method === "GET" && pathname === "/v1/ssh-targets") {
+      writeJson(res, 200, { ssh_targets: [] })
+      return
+    }
     if (method === "GET" && pathname === "/v1/canaries") {
       writeJson(res, 200, { enabled: false, incidents: [], decoys: [] })
       return

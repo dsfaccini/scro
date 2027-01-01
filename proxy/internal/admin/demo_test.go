@@ -64,7 +64,7 @@ func TestDemoVault(t *testing.T) {
 		reads[key] = map[string]any{"status": status, "body": body}
 	}
 	readAll := func(at string) {
-		for _, path := range []string{"/v1/status", "/v1/tokens", "/v1/jwt-trusts", "/v1/blocks", "/v1/credentials", "/v1/credential-requests", "/v1/credential-offers", "/v1/machine-offers", "/v1/audit?limit=50&fetch=exclude"} {
+		for _, path := range []string{"/v1/status", "/v1/tokens", "/v1/jwt-trusts", "/v1/blocks", "/v1/credentials", "/v1/credential-requests", "/v1/credential-offers", "/v1/machine-offers", "/v1/ssh-targets", "/v1/audit?limit=50&fetch=exclude"} {
 			read(at+" "+path, path, 200)
 		}
 		read(at+" /v1/passkey-offers", "/v1/passkey-offers", 200)
@@ -127,6 +127,8 @@ func checkPageReads(t *testing.T, reads map[string]any) {
 		"/v1/intakes/{id}":           true,
 		"/v1/credential-offers/{id}": true,
 		"/v1/pg-target-offers/{id}":  true,
+		"/v1/ssh-key-offers/{id}":    true,
+		"/v1/ssh-target-offers/{id}": true,
 		"/v1/canaries":               true,
 	}
 	for key := range reads {
