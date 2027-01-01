@@ -139,15 +139,15 @@ describe("the broker gate on a phone", () => {
 
   it("lists the policy's rules, and reviews a rule for one test machine name", async () => {
     await page.goto(`${origin}/policy?gate=ssbroker`)
-    await page.getByRole("button", { name: "Edit the Session Syncer broker policy" }).waitFor()
+    await page.getByRole("button", { name: "Advanced JSON" }).waitFor()
     await check("ssbroker-policy-390")
-    await page.getByRole("button", { name: "Edit the Session Syncer broker policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(PolicyJson)(await json.inputValue())
     const rule = { action: "broker.machine.enroll", host: "ci-*", tier: "ephemeral", mode: "allow" }
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, rule] }, null, 2))
     await check("ssbroker-policy-draft-390")
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("button", { name: "Sign on the vault page" }).waitFor()
     assert.include(await page.locator("main").innerText(), "ci-*")
     await check("ssbroker-policy-review-390")

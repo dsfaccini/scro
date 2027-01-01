@@ -565,7 +565,7 @@ function PolicyPage() {
             addLabel="Add GitHub rule"
           />
         )}
-        <div className="policy-bar">
+        <div className="policy-subbar">
           {reviewing === null && viewMode === "builder" && (
             <label className="policy-filter">
               <span className="visually-hidden">Find in the policy</span>

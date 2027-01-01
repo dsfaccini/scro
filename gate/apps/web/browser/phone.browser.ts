@@ -931,26 +931,20 @@ describe("phone layout", () => {
     const title = await page.getByRole("heading", { name: "Policy", level: 1 }).boundingBox()
     assert.isAtMost(title?.height ?? 0, 1)
     const search = page.getByRole("searchbox", { name: "Find in the policy" })
-    const middle = (box: { y: number; height: number } | null) => (box?.y ?? 0) + (box?.height ?? 0) / 2
-    assert.approximately(middle(await search.boundingBox()), middle(await page.locator(".gate-pick").boundingBox()), 2)
-    // The gate shows in small type; the select itself keeps 16 px, so opening it does not zoom a phone in.
+    assert.isTrue(await page.locator(".gate-picker").isVisible())
+    // The gate select keeps 16 px so opening it on a phone does not zoom in; the toolbar stays single-row with no overlap.
     assert.strictEqual(await pick.evaluate((select) => getComputedStyle(select).fontSize), "16px")
-    // While the search has focus it grows over the gate and the hint, so a long find shows; the Edit FAB stays visible,
-    // and pressing Tab from Search reaches Gate select and Hint cleanly (G3).
-    const narrow = (await search.boundingBox())?.width ?? 0
-    await search.focus()
-    assert.isFalse(await page.locator(".gate-pick").isVisible())
-    assert.isAtLeast((await search.boundingBox())?.width ?? 0, narrow + 100)
+    assert.isTrue(await page.getByRole("button", { name: "Add GitHub rule" }).isVisible())
     assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible())
-    await page.keyboard.press("Tab")
-    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Gate")
-    assert.isTrue(await page.locator(".gate-pick").isVisible())
-    await page.keyboard.press("Tab")
-    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "About Policy")
+    await search.focus()
+    assert.isTrue(await page.locator(".gate-picker").isVisible())
     await page.keyboard.press("Escape")
     await pick.waitFor()
     // C506: a pick opens that gate's policy.
-    assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    const options = await pick.locator("option").allTextContents()
+    for (const name of ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"]) {
+      assert.isTrue(options.some((t) => t.startsWith(name)), `missing option starting with ${name} in ${options.join(", ")}`)
+    }
     // Header stability: scrollbar-gutter: stable keeps nav width constant between short and tall views.
     assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter), "stable")
     // #173: Copy policy button copies the in-force policy JSON and shows immediate feedback.
@@ -1011,7 +1005,7 @@ describe("phone layout", () => {
         assert.strictEqual(await page.locator(".policy-panel-pending").count(), 0, "switching from GitHub must not flash pending fallback")
         assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible(), "previous GitHub panel stays visible while AWS chunk loads")
         releaseAwsChunk.resolve()
-        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        await page.getByRole("button", { name: "Add AWS rule" }).waitFor()
         assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
         assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
       } finally {
@@ -1040,7 +1034,7 @@ describe("phone layout", () => {
         // Re-enable Fly and switch back without clicking Retry: onReset must have evicted the failed entry.
         failFly = false
         await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
-        await page.getByRole("button", { name: "Edit the Fly.io policy" }).waitFor()
+        await page.getByRole("button", { name: "Add Fly.io rule" }).waitFor()
         // Also verify direct in-place Retry recovery on a failed chunk.
         const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
         let failGcp = true
@@ -1056,12 +1050,12 @@ describe("phone layout", () => {
           await page.getByText("Could not load this policy panel.").waitFor()
           failGcp = false
           await page.getByRole("button", { name: "Retry" }).click()
-          await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
+          await page.getByRole("button", { name: "Add Google Cloud rule" }).waitFor()
         } finally {
           await clearRoute(page, gcpChunkRoute)
         }
         await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
-        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        await page.getByRole("button", { name: "Add AWS rule" }).waitFor()
       } finally {
         await clearRoute(page, flyChunkRoute)
       }
@@ -1105,7 +1099,7 @@ describe("phone layout", () => {
       ),
     )(copiedAws)
     assert.strictEqual(parsedAws.gate, "aws")
-    await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1124,7 +1118,7 @@ describe("phone layout", () => {
     })
     try {
       await page.goto(`${origin}/policy?gate=aws`)
-      await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+      await page.getByRole("button", { name: "Advanced JSON" }).click()
       const editor = page.locator("textarea.policy-json")
       const current = Schema.decodeUnknownSync(JsonRecord)(await editor.inputValue())
       await editor.fill(
@@ -1140,7 +1134,7 @@ describe("phone layout", () => {
           2,
         ),
       )
-      await page.getByRole("button", { name: "Review changes" }).click()
+      await page.getByRole("button", { name: "Review & sign" }).click()
       const euRegion = page.getByLabel("Region to check aws-eu in")
       assert.strictEqual(await euRegion.evaluate((el) => el.tagName), "SELECT")
       assert.strictEqual(await euRegion.inputValue(), "us-east-2")
@@ -1194,7 +1188,7 @@ describe("phone layout", () => {
 
   it("the Google Cloud policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=gcp`)
-    await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1249,7 +1243,7 @@ describe("phone layout", () => {
     await domains.getByRole("button", { name: "Remove internal domain example.com" }).waitFor()
     assert.strictEqual(await field.inputValue(), "")
     await checkTargets("the Google Workspace policy with an internal domain")
-    await page.getByRole("button", { name: "Edit the Google Workspace policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the Google Workspace policy editor")
@@ -1290,7 +1284,7 @@ describe("phone layout", () => {
 
   it("the Cloudflare policy editor and the five gate tabs fit the phone", async () => {
     await page.goto(`${origin}/policy?gate=cloudflare`)
-    await page.getByRole("button", { name: "Edit the Cloudflare policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1300,7 +1294,7 @@ describe("phone layout", () => {
 
   it("the Railway policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=railway`)
-    await page.getByRole("button", { name: "Edit the Railway policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1308,51 +1302,51 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
-  it("the Hetzner Cloud policy editor edits rules with a form, keeps raw JSON behind a disclosure, and shows review failures in the draft bar", async () => {
+  it("the Hetzner Cloud policy editor edits rules with the 3-step builder, supports Advanced JSON, and shows review failures in the draft bar", async () => {
     await page.goto(`${origin}/policy?gate=hetzner`)
-    await page.getByRole("button", { name: "Edit the Hetzner Cloud policy" }).click()
-    await fitsWidth("the Hetzner policy rule form")
-    await checkTargets("the Hetzner policy rule form")
+    await page.getByRole("button", { name: "Add Hetzner Cloud rule" }).waitFor()
+    await fitsWidth("the Hetzner policy rule list")
+    await checkTargets("the Hetzner policy rule list")
 
-    // Add a bltest-* rule via the form (no JSON required on a phone).
-    await page.getByRole("button", { name: "Add rule" }).click()
-    await page.getByLabel("Action").selectOption("server.delete")
-    await page.getByLabel("Server name or prefix").fill("bltest-*")
-    await page.getByLabel("Machine", { exact: true }).selectOption("specific")
-    await page.getByLabel("Machine name", { exact: true }).fill("laptop-claude")
-    await page.getByLabel("Mode").selectOption("allow")
-    await page.locator(".hz-rule-actions").getByRole("button", { name: "Add rule" }).click()
-    await page.getByText("server.delete on server bltest-*, machine laptop-claude").waitFor()
-    await fitsWidth("the Hetzner policy rule form with added rule")
-    await checkTargets("the Hetzner policy rule form with added rule")
+    // Add a bltest-* rule via the 3-step progressive sentence builder sheet.
+    await page.getByRole("button", { name: "Add Hetzner Cloud rule" }).click()
+    const sheet = page.getByRole("dialog", { name: "New rule" })
+    await sheet.waitFor()
+    await sheet.getByRole("button", { name: /server\.delete/ }).click()
+    await sheet.getByLabel("Server name / prefix").fill("bltest-*")
+    await sheet.getByLabel("Machine").fill("laptop-claude")
+    await sheet.getByRole("button", { name: "Next →" }).click()
+    await sheet.getByRole("button", { name: /Allow/ }).click()
+    await sheet.getByRole("button", { name: "Save to draft" }).click()
+    await page.locator(".rule-card", { hasText: "bltest-*" }).waitFor()
+    await fitsWidth("the Hetzner policy rule builder with added rule")
+    await checkTargets("the Hetzner policy rule builder with added rule")
 
-    // Check 320px narrow width and dark color scheme on the form editor.
+    // Check 320px narrow width and dark color scheme on the structured editor.
     await page.emulateMedia({ colorScheme: "dark" })
     await page.setViewportSize({ width: 320, height: 568 })
-    await fitsWidth("the Hetzner policy rule form at 320px dark")
+    await fitsWidth("the Hetzner policy rule builder at 320px dark")
     await page.setViewportSize(phone)
     await page.emulateMedia({ colorScheme: "light" })
 
     // Edit the added rule.
-    await page.getByRole("button", { name: /Edit rule allow server\.delete on server bltest-\*/ }).click()
-    await page.getByLabel("Server name or prefix").fill("scro-ci")
-    await page.getByLabel("Machine", { exact: true }).selectOption("every")
-    await page.getByRole("button", { name: "Save rule" }).click()
-    await page.getByText("server.delete on server scro-ci").waitFor()
+    await page.locator(".rule-card", { hasText: "bltest-*" }).getByRole("button", { name: "Edit server.delete" }).click()
+    const editSheet = page.getByRole("dialog", { name: "Edit rule" })
+    await editSheet.getByRole("button", { name: "2 Scope" }).click()
+    await editSheet.getByLabel("Server name / prefix").fill("scro-ci")
+    await editSheet.getByLabel("Machine").fill("")
+    await editSheet.getByRole("button", { name: "3 Decision" }).click()
+    await editSheet.getByRole("button", { name: "Save to draft" }).click()
+    await page.locator(".rule-card", { hasText: "scro-ci" }).waitFor()
 
-    // Remove and Undo.
-    await page.getByRole("button", { name: /Remove rule allow server\.delete on server scro-ci/ }).click()
-    await page.getByRole("button", { name: "Undo" }).click()
-    await page.getByText("server.delete on server scro-ci").waitFor()
-
-    // Review changes from the form edit.
-    const review = page.getByRole("button", { name: "Review changes" })
+    // Review changes from the structured edit.
+    const review = page.getByRole("button", { name: "Review & sign" })
     await review.click()
     await page.getByText("server.delete on server scro-ci: ask → allow").waitFor()
     await page.getByRole("button", { name: "Back to the draft" }).click()
 
-    // Open raw JSON secondary disclosure and verify failure UX stays in the draft bar.
-    await page.getByText("Edit raw JSON").click()
+    // Switch to Advanced JSON and verify failure UX stays in the draft bar.
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = page.locator("textarea.policy-json")
     const text = await json.inputValue()
 
@@ -1397,7 +1391,7 @@ describe("phone layout", () => {
     await page.locator(".field-error").getByText("The draft is not JSON.").waitFor()
     assert.strictEqual(await invalid(), "true")
     assert.strictEqual(await barFailure.count(), 0)
-    await page.getByRole("button", { name: "Discard draft" }).click()
+    await page.getByRole("button", { name: "Discard" }).click()
     assert.deepStrictEqual(errors, [])
   })
 

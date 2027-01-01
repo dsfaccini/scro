@@ -262,7 +262,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     await shot(page, "gcp-policy-visibility-390.png")
 
     // Sign a GCP policy with vertex.invoke -> ask (keeping absent/default redacted visibility).
-    await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const jsonBox = page.getByLabel("The Google Cloud policy as JSON")
     const rawPolicy = Schema.decodeUnknownSync(
       Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })),
@@ -277,7 +277,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
         2,
       ),
     )
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("button", { name: "Sign on the vault page" }).click()
     await vault.complete(page, "/policy?gate=gcp")
     await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()

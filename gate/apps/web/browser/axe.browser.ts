@@ -621,9 +621,9 @@ describe("axe on every page", () => {
 
   it("AWS: policy, approval and proposal", async () => {
     await goto("/policy?gate=aws")
-    await button("Edit the AWS policy").waitFor()
+    await button("Add AWS rule").waitFor()
     await audit("AWS policy")
-    await button("Edit the AWS policy").click()
+    await button("Advanced JSON").click()
     const json = page.locator("textarea.policy-json")
     const policy = AwsPolicyJson(await json.inputValue())
     // The credential map entry lets an ask open an approval; the review asks for the region its account check reads in.
@@ -639,7 +639,7 @@ describe("axe on every page", () => {
       ),
     )
     await audit("AWS policy, draft")
-    await button("Review changes").click()
+    await button("Review & sign").click()
     await button("Sign on the vault page").waitFor()
     await page.getByLabel("Region to check aws-main in").fill("us-east-1")
     await audit("AWS policy, review")
@@ -678,16 +678,16 @@ describe("axe on every page", () => {
 
   it("Google Cloud: policy, draft and review", async () => {
     await goto("/policy?gate=gcp")
-    await button("Edit the Google Cloud policy").waitFor()
+    await button("Add Google Cloud rule").waitFor()
     await audit("Google Cloud policy")
-    await button("Edit the Google Cloud policy").click()
+    await button("Advanced JSON").click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })))(
       await json.inputValue(),
     )
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, { action: "object.read", resource: "gs://cassettes/*", mode: "allow" }] }, null, 2))
     await audit("Google Cloud policy, draft")
-    await button("Review changes").click()
+    await button("Review & sign").click()
     await button("Sign on the vault page").waitFor()
     await audit("Google Cloud policy, review")
     assert.deepStrictEqual(found(), [])
@@ -715,16 +715,16 @@ describe("axe on every page", () => {
 
   it("Cloudflare: policy, draft and review", async () => {
     await goto("/policy?gate=cloudflare")
-    await button("Edit the Cloudflare policy").waitFor()
+    await button("Add Cloudflare rule").waitFor()
     await audit("Cloudflare policy")
-    await button("Edit the Cloudflare policy").click()
+    await button("Advanced JSON").click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })))(
       await json.inputValue(),
     )
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, { action: "dns.record_write", zone: "example.com", resource: "record/dev-*", mode: "allow" }] }, null, 2))
     await audit("Cloudflare policy, draft")
-    await button("Review changes").click()
+    await button("Review & sign").click()
     await button("Sign on the vault page").waitFor()
     await audit("Cloudflare policy, review")
     assert.deepStrictEqual(found(), [])
@@ -732,16 +732,16 @@ describe("axe on every page", () => {
 
   it("Railway: policy, draft and review", async () => {
     await goto("/policy?gate=railway")
-    await button("Edit the Railway policy").waitFor()
+    await button("Add Railway rule").waitFor()
     await audit("Railway policy")
-    await button("Edit the Railway policy").click()
+    await button("Advanced JSON").click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) })))(
       await json.inputValue(),
     )
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, { action: "service.deploy", project: "0b1c2d3e-0000-4000-8000-00000000b001", mode: "allow" }] }, null, 2))
     await audit("Railway policy, draft")
-    await button("Review changes").click()
+    await button("Review & sign").click()
     await button("Sign on the vault page").waitFor()
     await audit("Railway policy, review")
     assert.deepStrictEqual(found(), [])
@@ -772,12 +772,9 @@ describe("axe on every page", () => {
   it("Now's rows, End, History and the overview", async () => {
     // C509: what is allowed for now is under the Allowed sub-tab.
     await goto("/approvals?section=allowed", "Now")
-    // The grant the approvals test made; the approval it let through once went through.
-    const end = page.locator(".now-row", { hasNotText: ", once" }).getByRole("button", { name: /^End: / }).first()
+    // The grant the approvals test made; rendered as a rigid 2-row allowed-grant-card.
+    const end = page.locator(".allowed-grant-card").getByRole("button", { name: /^End: / }).first()
     await end.waitFor()
-    // A row's sentence opens its details (in-force-now §3.1).
-    await page.locator(".now-details summary").first().click()
-    await page.locator(".now-details[open] .now-more").first().waitFor()
     await audit("now, allowed for now, details open")
     await end.click()
     await page.getByText(/^Ended\. .*'s next request like this asks you\.$/).first().waitFor()
