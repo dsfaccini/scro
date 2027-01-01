@@ -7367,54 +7367,115 @@ await page.click('#nav a[href="#vault"]');
     await page.setViewportSize({ width: 390, height: 844 });
     await nextPaint();
     const filterRow = await page.evaluate(() => {
-      const inp = document.getElementById("credential-filter")?.getBoundingClientRect();
-      const sel = document.getElementById("credential-machine-filter")?.getBoundingClientRect();
+      const inpEl = document.getElementById("credential-filter");
+      const selEl = document.getElementById("credential-machine-filter");
+      const inp = inpEl?.getBoundingClientRect();
+      const sel = selEl?.getBoundingClientRect();
       const bar = document.getElementById("credential-filter-bar")?.getBoundingClientRect();
+      const selStyle = selEl ? getComputedStyle(selEl) : null;
+      const canvas = document.createElement("canvas").getContext("2d");
+      let textW = 0;
+      if (canvas && selStyle) {
+        canvas.font = `${selStyle.fontWeight} ${selStyle.fontSize} ${selStyle.fontFamily}`;
+        textW = canvas.measureText("All machines").width;
+      }
+      const availTextW = sel && selStyle ? sel.width - parseFloat(selStyle.paddingLeft) - parseFloat(selStyle.paddingRight) : 0;
+      const chipBtns = [...document.querySelectorAll("#credential-list button.chip-btn")];
+      const chipsUnclipped = chipBtns.length > 0 && chipBtns.every((b) => getComputedStyle(b).overflow === "visible" && Boolean(b.querySelector(".chip-label")));
       return {
-        ok: Boolean(inp && sel && bar && Math.abs(inp.top - sel.top) <= 2 && inp.right <= sel.left + 1 && sel.right <= bar.right + 1 && inp.height >= 43.5 && sel.height >= 43.5),
+        ok: Boolean(inp && sel && bar && Math.abs(inp.top - sel.top) <= 2 && inp.right <= sel.left + 1 && sel.right <= bar.right + 1 && inp.height >= 43.5 && sel.height >= 43.5 && availTextW >= textW),
+        availTextW: Math.round(availTextW),
+        textW: Math.round(textW),
+        chipsUnclipped,
         inp: inp && { top: Math.round(inp.top), right: Math.round(inp.right), width: Math.round(inp.width), height: Math.round(inp.height) },
         sel: sel && { top: Math.round(sel.top), left: Math.round(sel.left), right: Math.round(sel.right), width: Math.round(sel.width), height: Math.round(sel.height) },
       };
     });
-    expect("credentials filter bar: single rigid row at 390px with >=44px controls", filterRow.ok, filterRow);
+    expect("credentials filter bar: single rigid row at 390px with >=44px controls and untruncated 'All machines'", filterRow.ok && filterRow.chipsUnclipped, filterRow);
     await checkMobile("vault-credentials-matrix");
     await captureMatrix("vault-matrix-credentials");
 
-    // Machine filter <select> narrows credentials and Clear filters resets.
-    const machineOpts = await page.evaluate(() => [...document.querySelectorAll("#credential-machine-filter option")].map((o) => ({ value: o.value, text: o.textContent })));
-    const firstMachine = machineOpts.find((o) => o.value !== "all");
-    if (firstMachine) {
-      await page.selectOption("#credential-machine-filter", firstMachine.value);
-      await nextPaint();
-      const filteredCredCount = await page.locator("#credential-list li:not(.folder-row):not(.empty)").count();
-      expect("credentials machine filter: selecting a machine updates the list", filteredCredCount >= 0, { firstMachine, filteredCredCount });
-      await page.selectOption("#credential-machine-filter", "all");
-      await nextPaint();
-    }
+    // Machine filter <select> narrows credentials accurately and Clear filters restores the full list.
+    const allCredsBefore = (await vaultRead("/v1/credentials")).credentials;
+    const allTokensBefore = (await vaultRead("/v1/tokens")).tokens;
+    const filterTarget = allTokensBefore.find((t) => t.credentials.length > 0 && t.credentials.length < allCredsBefore.length);
+    expect("credentials machine filter fixture: at least one partial token exists", Boolean(filterTarget), allTokensBefore.map((t) => [t.agent_id, t.credentials.length]));
+    const totalCredRows = await page.locator("#credential-list li:not(.folder-row):not(.empty)").count();
+    await page.selectOption("#credential-machine-filter", filterTarget.id);
+    await nextPaint();
+    const filteredCredIds = await page.evaluate(() => [...document.querySelectorAll("#credential-list li:not(.folder-row):not(.empty) .credential-id")].map((el) => el.textContent));
+    expect("credentials machine filter: narrows strictly to selected machine's credentials",
+      filteredCredIds.length > 0 && filteredCredIds.length < totalCredRows && filteredCredIds.every((id) => filterTarget.credentials.includes(id)),
+      { agent: filterTarget.agent_id, filteredCredIds, totalCredRows });
+    await page.fill("#credential-filter", "no-such-cred-filter-zzz");
+    await nextPaint();
+    await page.click("#credential-list li.empty button:has-text('Clear filters')");
+    await nextPaint();
+    const restoredAfterClear = await page.evaluate(() => ({
+      sel: document.getElementById("credential-machine-filter").value,
+      inp: document.getElementById("credential-filter").value,
+      rows: document.querySelectorAll("#credential-list li:not(.folder-row):not(.empty)").length,
+    }));
+    expect("credentials Clear filters: resets machine select, search input, and full list",
+      restoredAfterClear.sel === "all" && restoredAfterClear.inp === "" && restoredAfterClear.rows === totalCredRows,
+      restoredAfterClear);
 
-    // 2. Machines tab: rigid 2-row cards + expiry pill + clickable credential chip jumping to filtered Credentials.
-    await page.click('#nav a[href="#tokens"]');
-    await page.waitForSelector("#tokens:not([hidden]) #token-list li.token-card", { timeout: 15000 });
+    // Credentials -> Machines chip jump highlights target machine card.
+    const firstMachineChip = page.locator("#credential-list > li:not(.folder-row) button.chip-btn.machine").first();
+    expect("credentials cards: expose clickable machine chips", (await firstMachineChip.count()) === 1, await firstMachineChip.count());
+    const targetMachineName = await firstMachineChip.textContent();
+    await firstMachineChip.click();
+    await page.waitForSelector("#tokens:not([hidden]) #token-list li.token-card.linked", { timeout: 10000 });
+    const linkedMachine = await page.evaluate(() => document.querySelector("#token-list li.token-card.linked .item-title")?.textContent || "");
+    expect("credentials chip jump: tapping machine chip opens Machines and highlights that machine",
+      Boolean(linkedMachine && targetMachineName.startsWith(linkedMachine)), { targetMachineName, linkedMachine });
+
+    // 2. Machines tab: rigid 2-row cards + expiry pill + pinned right action icons + clickable credential chip jumping to filtered Credentials.
     await checkMobile("vault-machines-matrix");
     await captureMatrix("vault-matrix-machines");
 
-    const hasCredChip = await page.locator("#token-list button.chip-btn.cred").count();
-    if (hasCredChip > 0) {
-      await page.locator("#token-list button.chip-btn.cred").first().click();
-      await page.waitForSelector("#credentials:not([hidden])", { timeout: 10000 });
-      const jumpedFilter = await page.inputValue("#credential-machine-filter");
-      expect("machines chip jump: tapping credential chip opens Credentials filtered to that machine", jumpedFilter !== "all", jumpedFilter);
-      await page.selectOption("#credential-machine-filter", "all");
-    }
+    const row2Pinned = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll("#token-list li.token-card")];
+      return cards.length > 0 && cards.every((card) => {
+        const r2 = card.querySelector(".card-row-2");
+        const act = card.querySelector(".card-row-2 > .item-actions");
+        if (!r2 || !act) return false;
+        const rr = r2.getBoundingClientRect();
+        const ar = act.getBoundingClientRect();
+        return getComputedStyle(r2).display === "grid" && Math.abs(ar.right - rr.right) <= 2 && Math.abs(ar.top - rr.top) <= 4;
+      });
+    });
+    expect("machines cards: Row 2 action icons stay pinned top-right on every card", row2Pinned, row2Pinned);
 
-    // 3. Matrix tab: reachable from top nav & drawer, sticky column, >=44px .cell-toggle, real passkey tap (cancel + approve + revert).
+    const firstCredChip = page.locator("#token-list button.chip-btn.cred").first();
+    expect("machines cards: expose clickable credential chips", (await firstCredChip.count()) === 1, await firstCredChip.count());
+    await firstCredChip.click();
+    await page.waitForSelector("#credentials:not([hidden])", { timeout: 10000 });
+    const jumpedFilter = await page.inputValue("#credential-machine-filter");
+    expect("machines chip jump: tapping credential chip opens Credentials filtered to that machine", jumpedFilter !== "all", jumpedFilter);
+    await page.selectOption("#credential-machine-filter", "all");
+
+    // 3. Matrix tab: reachable from top nav & drawer, sticky column, scroll cue at 390px, >=44px .cell-toggle, real passkey tap (cancel + approve + revert).
     await page.click('#nav a[href="#matrix"]');
     await page.waitForSelector("#matrix:not([hidden]) table.matrix", { timeout: 15000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextPaint();
+    const matrixScrollCue = await page.evaluate(() => {
+      const wrap = document.querySelector("#matrix-body .matrix-wrap");
+      const cue = document.querySelector("#matrix-body .matrix-scroll-cue");
+      return {
+        overflowing: Boolean(wrap && wrap.scrollWidth > wrap.clientWidth + 1),
+        cueVisible: Boolean(cue && !cue.hidden && cue.textContent.includes("Swipe")),
+      };
+    });
+    expect("matrix tab 390px: displays scroll cue when table overflows horizontally",
+      !matrixScrollCue.overflowing || matrixScrollCue.cueVisible, matrixScrollCue);
     await checkMobile("vault-matrix-grid");
     await captureMatrix("vault-matrix-grid");
 
     const matrixCells = await page.evaluate(() => {
       const btns = [...document.querySelectorAll("#matrix button.cell-toggle")];
+      const ths = [...document.querySelectorAll("#matrix table.matrix thead th")].slice(1);
       return {
         count: btns.length,
         allLabeled: btns.every((b) => {
@@ -7422,49 +7483,49 @@ await page.click('#nav a[href="#vault"]');
           const l = b.getAttribute("aria-label") || "";
           return (p === "true" || p === "false") && l.includes(" on ");
         }),
+        allHeadersSrText: ths.length > 0 && ths.every((th) => Boolean(th.querySelector(".sr-only")?.textContent?.trim())),
         allEnabled: btns.every((b) => !b.disabled),
         firstLabel: btns[0]?.getAttribute("aria-label") || "",
         firstPressed: btns[0]?.getAttribute("aria-pressed") || "",
       };
     });
-    expect("matrix tab: renders accessible interactive toggle grid while unlocked", matrixCells.count > 0 && matrixCells.allLabeled, matrixCells);
+    expect("matrix tab: renders accessible enabled interactive toggle grid with sr-only headers while unlocked",
+      matrixCells.count > 0 && matrixCells.allLabeled && matrixCells.allHeadersSrText && matrixCells.allEnabled, matrixCells);
 
-    if (matrixCells.count > 0 && matrixCells.allEnabled) {
-      const firstToggle = page.locator("#matrix button.cell-toggle").first();
-      const origPressed = await firstToggle.getAttribute("aria-pressed");
-      const targetLabel = await firstToggle.getAttribute("aria-label");
+    const firstToggle = page.locator("#matrix button.cell-toggle").first();
+    const origPressed = await firstToggle.getAttribute("aria-pressed");
+    const targetLabel = await firstToggle.getAttribute("aria-label");
 
-      // Cancel passkey prompt: state unchanged, no error banner.
-      await firstToggle.click();
+    // Cancel passkey prompt: state unchanged, no error banner.
+    await firstToggle.click();
+    await page.waitForSelector("#tap[open]", { timeout: 15000 });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 10000 });
+    const afterCancel = await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed");
+    const errHidden = await page.evaluate(() => document.getElementById("matrix-error").hidden);
+    expect("matrix toggle cancel: leaves assignment unchanged without error banner", afterCancel === origPressed && errHidden, { origPressed, afterCancel, errHidden });
+
+    // Approve real passkey mutation, then restore original assignment so subsequent checks see clean state.
+    const toggleAndApprove = async () => {
+      await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).click();
       await page.waitForSelector("#tap[open]", { timeout: 15000 });
-      await page.keyboard.press("Escape");
-      await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 10000 });
-      const afterCancel = await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed");
-      const errHidden = await page.evaluate(() => document.getElementById("matrix-error").hidden);
-      expect("matrix toggle cancel: leaves assignment unchanged without error banner", afterCancel === origPressed && errHidden, { origPressed, afterCancel, errHidden });
-
-      // Approve real passkey mutation, then restore original assignment so subsequent checks see clean state.
-      const toggleAndApprove = async () => {
-        await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).click();
-        await page.waitForSelector("#tap[open]", { timeout: 15000 });
-        const hasConfirm = await page.locator("#tap label.confirm input").count();
-        if (hasConfirm > 0) await page.check("#tap label.confirm input");
-        await page.click("#tap-approve");
-        await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 15000 });
-      };
-      await toggleAndApprove();
-      const expectedNext = origPressed === "true" ? "false" : "true";
-      const flipped = await settle(
-        () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
-        (val) => val === expectedNext,
-      );
-      expect("matrix toggle approve: commits credential.set_tokens and flips aria-pressed", flipped.ok, { origPressed, expectedNext, flipped });
-      await toggleAndApprove();
-      await settle(
-        () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
-        (val) => val === origPressed,
-      );
-    }
+      const hasConfirm = await page.locator("#tap label.confirm input").count();
+      if (hasConfirm > 0) await page.check("#tap label.confirm input");
+      await page.click("#tap-approve");
+      await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 15000 });
+    };
+    await toggleAndApprove();
+    const expectedNext = origPressed === "true" ? "false" : "true";
+    const flipped = await settle(
+      () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+      (val) => val === expectedNext,
+    );
+    expect("matrix toggle approve: commits credential.set_tokens and flips aria-pressed", flipped.ok, { origPressed, expectedNext, flipped });
+    await toggleAndApprove();
+    await settle(
+      () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+      (val) => val === origPressed,
+    );
 
     // Drawer navigation also reaches #matrix.
     await page.click("#menu-trigger");

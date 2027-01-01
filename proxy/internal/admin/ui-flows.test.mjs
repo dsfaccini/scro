@@ -557,3 +557,66 @@ test("parseRuleLines accepts intra-segment * globs and refuses invalid **, dot s
     assert.throws(() => parseRuleLines("allow", "Allow rules", line), pattern, line);
   }
 });
+
+test("matrixColumnLabel resolves cross-prefix and twin collisions uniquely", () => {
+  const fnMatch = /function matrixColumnLabel\(t, allTokens\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(fnMatch, "matrixColumnLabel must exist in app.js");
+  const matrixColumnLabel = new Function(`${fnMatch[0]}; return matrixColumnLabel;`)();
+
+  const crossPrefix = [
+    { id: "1111aaaa", agent_id: "ci-runner" },
+    { id: "2222bbbb", agent_id: "prod-ci" },
+    { id: "3333cccc", agent_id: "prod-web" },
+  ];
+  const labels = crossPrefix.map((t) => matrixColumnLabel(t, crossPrefix));
+  assert.deepEqual(labels, ["ci (1111)", "ci (2222)", "web"]);
+  assert.equal(new Set(labels).size, labels.length);
+
+  const twins = [
+    { id: "FDulSK2D8CE", agent_id: "laptop-aws" },
+    { id: "sTho2poLZpE", agent_id: "laptop-aws" },
+    { id: "9999zzzz", agent_id: "laptop-claude" },
+  ];
+  assert.deepEqual(twins.map((t) => matrixColumnLabel(t, twins)), ["aws (FDul)", "aws (sTho)", "claude"]);
+});
+
+test("diffSyncSnapshot detects credential and machine changes without noise on unchanged snapshots", () => {
+  const buildMatch = /function buildSyncSnapshot\(creds, toks\) \{[\s\S]*?\n\}/.exec(app);
+  const diffMatch = /function diffSyncSnapshot\(prev, creds, toks\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(buildMatch && diffMatch, "buildSyncSnapshot and diffSyncSnapshot must exist in app.js");
+  const { buildSyncSnapshot, diffSyncSnapshot } = new Function(
+    `${buildMatch[0]}\n${diffMatch[0]}\nreturn { buildSyncSnapshot, diffSyncSnapshot };`,
+  )();
+
+  const creds = [{ id: "github-1", updated_at: "t1", label: "a" }];
+  const toks = [{ id: "tok1", agent_id: "laptop", expires_at: "e1", credentials: ["github-1"] }];
+  const snap = buildSyncSnapshot(creds, toks);
+  assert.equal(diffSyncSnapshot(null, creds, toks), "");
+  assert.equal(diffSyncSnapshot(snap, creds, toks), "");
+  assert.equal(diffSyncSnapshot(snap, [...creds, { id: "aws-2", updated_at: "t2", label: "" }], toks), "Live sync: aws-2 added");
+  assert.equal(diffSyncSnapshot(snap, [], toks), "Live sync: github-1 removed");
+  assert.equal(diffSyncSnapshot(snap, [{ id: "github-1", updated_at: "t2", label: "a" }], toks), "Live sync: github-1 updated");
+  assert.equal(diffSyncSnapshot(snap, creds, [...toks, { id: "tok2", agent_id: "ci", expires_at: "e2", credentials: [] }]), "Live sync: ci added");
+  assert.equal(diffSyncSnapshot(snap, creds, []), "Live sync: machine list updated");
+  assert.equal(diffSyncSnapshot(snap, creds, [{ id: "tok1", agent_id: "laptop", expires_at: "e2", credentials: ["github-1"] }]), "Live sync: laptop updated");
+  assert.equal(diffSyncSnapshot(snap, creds, [{ id: "tok1", agent_id: "laptop", expires_at: "e1", credentials: [] }]), "Live sync: laptop assignments updated");
+});
+
+test("Vault matrix security, concurrency, and a11y guards hold in app.js and style.css", () => {
+  const style = readFileSync(new URL("./assets/style.css", import.meta.url), "utf8");
+  const toggleFn = /async function toggleMatrixCell\(c, t\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(toggleFn.includes("if (busy || matrixPendingKey"), "toggleMatrixCell must guard global busy lock");
+  assert.ok(toggleFn.includes("busy = true;") && toggleFn.includes("busy = false;"), "toggleMatrixCell must hold busy lock across ceremony");
+  assert.ok(toggleFn.includes('err?.name === "AbortError"') && toggleFn.includes('err?.name === "NotAllowedError"'), "toggleMatrixCell must handle AbortError and NotAllowedError quietly");
+  assert.ok(toggleFn.includes('err.code === "vault_locked"'), "toggleMatrixCell must refresh status on vault_locked");
+
+  const renderStatusFn = /function renderStatus\(\) \{[\s\S]*?if \(!showReadState\) \{[\s\S]*?\n  \}/.exec(app)?.[0] || "";
+  assert.ok(renderStatusFn.includes("clearSyncToast();") && renderStatusFn.includes("lastSyncSnapshot = null;"), "renderStatus must clear sync toast and snapshot when signed out");
+
+  const badgesFn = /function renderTabBadges\(\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(!badgesFn.includes("` ${label}`"), "renderTabBadges must not duplicate count inside sr-only label");
+
+  assert.ok(app.includes('status?.vault === "unlocked"') && app.includes('!document.querySelector("dialog[open]")') && app.includes("syncGen !== vaultReadGeneration"), "syncTask must gate on unlocked vault, no open dialogs, and read generation");
+  assert.ok(/button\.chip-btn\s*\{[^}]*overflow:\s*visible;/.test(style), "button.chip-btn must keep overflow: visible so ::after 44px target is not clipped");
+  assert.ok(style.includes("button.chip-btn > .chip-label"), "inner .chip-label handles ellipsis truncation");
+});
