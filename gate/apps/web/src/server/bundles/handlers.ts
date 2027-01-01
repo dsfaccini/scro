@@ -9,9 +9,21 @@
  * - `POST /api/bundles/activations/deny` — deny a pending activation request
  * - `POST /api/bundles/removals/reject` — keep a template an agent asks to remove
  */
-import { Clock, Effect, Option, Schema } from "effect"
-import { BundleName, BundleActivationId, BundleProposalId, BundleRemovalId } from "@scro/core"
+import {
+  type BundleFloorViolation,
+  type BundleTemplateMember,
+  BundleActivationId,
+  BundleName,
+  BundleProposalId,
+  BundleRemovalId,
+  canonicalizeBundleMembers,
+  normalizeAllowedAgents,
+} from "@scro/core"
+import { Clock, Effect, Option, Result, Schema } from "effect"
+import { checkTemplateChangeSize, validateTemplateMember } from "./floor"
 import { GrantBundles } from "./store"
+import { WebConfig } from "../config"
+import { everyGate, Gates, type AnyGate } from "../gate-registry"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
 
@@ -31,6 +43,182 @@ const RejectProposalRequest = Schema.Struct({
 const RejectRemovalRequest = Schema.Struct({
   removalId: BundleRemovalId,
 })
+
+const CreateProposalFromGrantsRequest = Schema.Struct({
+  name: BundleName,
+  grantIds: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  description: Schema.optionalKey(Schema.String),
+})
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+
+const toPlainRecord = (v: unknown): Record<string, unknown> => {
+  const out: Record<string, unknown> = {}
+  if (!isRecord(v)) return out
+  for (const [k, val] of Object.entries(v)) out[k] = val
+  return out
+}
+
+const floorResponse = (status: number, message: string, violations: ReadonlyArray<BundleFloorViolation>) =>
+  Response.json({ error: message, violations }, { status })
+
+/**
+ * `POST /api/bundles/proposals`: creates a pending bundle template proposal
+ * from one or more live grants selected on the Allowed view, validating every
+ * member against each gate's real policy floor and bundle invariants.
+ */
+export const createBundleProposalFromGrants = (request: Request) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(CreateProposalFromGrantsRequest, request)
+      const bundles = yield* GrantBundles
+      yield* bundles.expireOverdue
+      const existing = yield* bundles.findActiveTemplate(body.name)
+      if (Option.isSome(existing)) {
+        return yield* new ApiError({
+          status: 409,
+          message: `Bundle template "${body.name}" already exists (v${existing.value.version}). Pick a different name.`,
+        })
+      }
+      const now = yield* Clock.currentTimeMillis
+      const uniqueIds = [...new Set(body.grantIds.map((id) => id.trim()).filter((id) => id !== ""))]
+      if (uniqueIds.length === 0) {
+        return yield* new ApiError({ status: 400, message: "Select at least one active grant." })
+      }
+      const foundById = new Map<
+        string,
+        {
+          readonly gateId: string
+          readonly agentId: string
+          readonly scope: Record<string, unknown>
+          readonly minutes: number
+          readonly uses: number
+          readonly bundled: boolean
+        }
+      >()
+      yield* everyGate((gate) =>
+        Effect.gen(function* () {
+          const rows = yield* (yield* gate.grants).live(now)
+          for (const row of rows) {
+            if (!uniqueIds.includes(row.grant.id)) continue
+            foundById.set(row.grant.id, {
+              gateId: gate.module.id,
+              agentId: row.grant.scope.agentId.toLowerCase(),
+              scope: toPlainRecord(row.grant.scope),
+              minutes: row.grant.scope.limit.minutes,
+              uses: row.grant.scope.limit.uses,
+              bundled: row.bundleActivationId !== null && row.bundleActivationId !== undefined,
+            })
+          }
+        }),
+      )
+      const gateList = yield* Gates
+      const gateById = new Map<string, AnyGate>(gateList.map((g) => [g.id, g]))
+      const violations: Array<BundleFloorViolation> = []
+      const validated: Array<Omit<BundleTemplateMember, "memberKey">> = []
+      const agents: Array<string> = []
+      for (const id of uniqueIds) {
+        const entry = foundById.get(id)
+        if (entry === undefined) {
+          violations.push({
+            gate: "grant",
+            action: id,
+            code: "grant_not_live",
+            message: "This grant is no longer active (expired, revoked, or missing).",
+          })
+          continue
+        }
+        if (entry.bundled) {
+          violations.push({
+            gate: entry.gateId,
+            action: typeof entry.scope["action"] === "string" ? entry.scope["action"] : id,
+            code: "already_bundled",
+            message: "This grant already belongs to an active bundle.",
+          })
+          continue
+        }
+        const gateRef = gateById.get(entry.gateId)
+        if (gateRef === undefined) {
+          violations.push({
+            gate: entry.gateId,
+            action: typeof entry.scope["action"] === "string" ? entry.scope["action"] : id,
+            code: "unknown_gate",
+            message: `Gate ${entry.gateId} is not served by this gate process.`,
+          })
+          continue
+        }
+        agents.push(entry.agentId)
+        const limit = { minutes: entry.minutes, uses: entry.uses }
+        const checked = yield* validateTemplateMember({
+          gate: gateRef,
+          scope: entry.scope,
+          defaultLimit: limit,
+          maxLimit: limit,
+          agentId: entry.agentId,
+          allowSensitive: false,
+          phase: "propose",
+        })
+        if (Result.isFailure(checked)) {
+          violations.push(checked.failure)
+          continue
+        }
+        validated.push(checked.success)
+      }
+      if (violations.length > 0) {
+        return floorResponse(
+          409,
+          violations.map((v) => `${v.gate} ${v.action}: ${v.message}`).join(" · "),
+          violations,
+        )
+      }
+      const normalizedAgents = normalizeAllowedAgents([...new Set(agents)])
+      if (Result.isFailure(normalizedAgents)) {
+        return yield* new ApiError({ status: 400, message: normalizedAgents.failure })
+      }
+      const canonical = canonicalizeBundleMembers(validated)
+      if (Result.isFailure(canonical)) {
+        return yield* new ApiError({ status: 400, message: canonical.failure })
+      }
+      const members: ReadonlyArray<BundleTemplateMember> = canonical.success
+      const highImpact = members.some((m) => m.highImpact)
+      const sizeCheck = checkTemplateChangeSize({
+        name: body.name,
+        version: 1,
+        baseVersion: null,
+        proposalId: `bdp_${"A".repeat(22)}`,
+        description: body.description ?? null,
+        allowedAgents: normalizedAgents.success,
+        members,
+        highImpact,
+      })
+      if (Result.isFailure(sizeCheck)) {
+        return yield* new ApiError({ status: 400, message: sizeCheck.failure })
+      }
+      const prop = yield* bundles.createProposal({
+        name: body.name,
+        baseVersion: null,
+        agentId: normalizedAgents.success[0] ?? "person",
+        instanceId: null,
+        displayHint: null,
+        description: body.description ?? null,
+        allowedAgents: normalizedAgents.success,
+        members,
+        highImpact,
+      })
+      const { vaultUrl } = yield* WebConfig
+      return Response.json(
+        {
+          proposalId: prop.id,
+          vaultUrl: vaultUrl ?? null,
+          name: prop.name,
+          memberCount: members.length,
+          gates: [...new Set(members.map((m) => m.gate))].toSorted(),
+          highImpact,
+        },
+        { status: 201 },
+      )
+    }),
+  )
 
 /** `GET /api/bundles/templates`. */
 export const listSavedTemplates = (request: Request) =>

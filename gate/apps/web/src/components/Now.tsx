@@ -1,6 +1,6 @@
 import { formatInstanceScope, offerNoun, revealInvisible, withArticle } from "@scro/core"
 import { Link } from "@tanstack/react-router"
-import { type ReactNode, useCallback, useEffect, useId, useRef } from "react"
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { errorMessage, postJson } from "../lib/client"
 import { Ok } from "../lib/api"
@@ -12,6 +12,7 @@ import type { ResolveTarget } from "../ui-flows/resolve"
 import { endFlow, endStart } from "../ui-flows/end"
 import { type FlowRoot, useUiFlow } from "../ui-flows/flow"
 import { DisplayHint } from "./AgentBlock"
+import { AllowedGrantCard, BundleDraftModal } from "./AllowedGrantCard"
 import { Icon } from "./icons"
 import { QueueItem } from "./QueueItem"
 import { Button, ErrorBanner } from "./ui"
@@ -667,12 +668,29 @@ export function AllowedSection({
   readonly count: number
   readonly onEnded: (yes: NowAllowed) => void
 }) {
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [bundleOpen, setBundleOpen] = useState(false)
+
+  const toggleGrant = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const selectableGrants = allowed.filter(
+    (item): item is NowYes => item.kind === "until",
+  )
+  const pickedGrants = selectableGrants.filter((g) => selectedIds.has(g.id))
+
   return (
     <NowSection title={counted("Allowed for now", count)}>
       {allowed.length === 0 ? (
         <p className="muted">Nothing beyond your policy is allowed.</p>
       ) : (
-        <ul className="list">
+        <ul className="allowed-cards-list">
           {allowed.map((item) => {
             if (item.kind === "bundle") {
               const scope = item.groupId === undefined ? undefined : formatInstanceScope(item.groupId)
@@ -702,33 +720,67 @@ export function AllowedSection({
                 />
               )
             }
+            if (item.kind === "until") {
+              return (
+                <AllowedGrantCard
+                  key={item.id}
+                  yes={item}
+                  selected={selectedIds.has(item.id)}
+                  onToggle={() => toggleGrant(item.id)}
+                  onEnded={(ended) => {
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev)
+                      next.delete(ended.id)
+                      return next
+                    })
+                    onEnded(ended)
+                  }}
+                />
+              )
+            }
             const yes = item
-            const once = yes.kind === "once"
             const scope = yes.groupId === undefined ? undefined : formatInstanceScope(yes.groupId)
             const scopeNote = scope === undefined ? "" : `${scope.kind} ${revealInvisible(scope.short)} · `
-            const meta = yes.onHold ?? (once ? `not sent yet · until ${clockTime(yes.until)}` : `${scopeNote}until ${clockTime(yes.until)}`)
+            const meta = yes.onHold ?? `not sent yet · until ${clockTime(yes.until)}`
             return (
               <EndingRow
                 key={yes.id}
                 sentence={
                   <>
-                    {agent(yes.agentId)} may {yes.reach}
-                    {once && ", once"}
+                    {agent(yes.agentId)} may {yes.reach}, once
                   </>
                 }
                 details={yesDetails(yes)}
-                meta={meta}
+                meta={`${scopeNote}${meta}`}
                 label="End"
                 name={`End: ${revealInvisible(yes.agentId)} may ${yes.reach}`}
-                path={once ? "/api/approvals/end" : "/api/grants/revoke"}
-                body={once ? { approvalId: yes.id } : { grantId: yes.id }}
-                endedWords={<>Ended. {agent(yes.agentId)}'s next request like this asks you.</>}
+                path="/api/approvals/end"
+                body={{ approvalId: yes.id }}
+                endedWords={<>Ended. {agent(yes.agentId)}&apos;s next request like this asks you.</>}
                 onEnded={() => onEnded(yes)}
               />
             )
           })}
         </ul>
       )}
+      {pickedGrants.length > 0 && (
+        <div className="draft-bar selection-bar">
+          <div className="selection-bar-inner row row-between">
+            <span className="small">
+              <strong>{pickedGrants.length} selected</strong>
+            </span>
+            <Button variant="primary" onClick={() => setBundleOpen(true)}>
+              Save as bundle…
+            </Button>
+          </div>
+        </div>
+      )}
+      <BundleDraftModal
+        open={bundleOpen}
+        grants={pickedGrants}
+        onClose={() => setBundleOpen(false)}
+        onCreated={() => setSelectedIds(new Set())}
+      />
     </NowSection>
   )
 }

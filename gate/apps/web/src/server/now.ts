@@ -33,6 +33,65 @@ import { protectedRead } from "./sessions"
 
 const githubScope = Schema.decodeUnknownOption(GrantScope)
 
+const scopeTargetKeys: ReadonlyArray<string> = [
+  "repo",
+  "account",
+  "zone",
+  "resource",
+  "project",
+  "location",
+  "region",
+  "subscription",
+  "resourceGroup",
+  "vault",
+  "workspace",
+  "environment",
+  "service",
+  "org",
+  "app",
+  "server",
+  "conversation",
+  "broker",
+  "host",
+  "tier",
+  "customer",
+  "product",
+  "benefit",
+  "provider",
+  "model",
+  "credential",
+  "tool",
+  "uri",
+  "prompt",
+]
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+
+/**
+ * Extracts string target fields from a grant's decoded scope so the Active
+ * Grants bridge can display structured chips and prefill the Policy Rule
+ * Builder without parsing freeform prose.
+ */
+export const extractGrantTargets = (scope: unknown): Readonly<Record<string, string>> => {
+  if (!isRecord(scope)) return {}
+  const out: Record<string, string> = {}
+  for (const key of scopeTargetKeys) {
+    const val = scope[key]
+    if (typeof val === "string" && val.trim() !== "") {
+      out[key] = val.trim()
+    }
+  }
+  const nested = scope["targets"]
+  if (isRecord(nested)) {
+    for (const [key, val] of Object.entries(nested)) {
+      if (typeof val === "string" && val.trim() !== "" && !Object.hasOwn(out, key)) {
+        out[key] = val.trim()
+      }
+    }
+  }
+  return out
+}
+
 /** The freeze that holds a GitHub push grant back: its branch frozen in its repo. */
 const holdOf = (scope: Option.Option<GrantScope>, frozen: ReadonlyArray<FrozenBranchSummary>): string | null => {
   if (Option.isNone(scope) || scope.value.action !== "git.push") return null
@@ -74,6 +133,7 @@ export const getNow = (request: Request) =>
             .filter(({ bundleActivationId }) => bundleActivationId === null || bundleActivationId === undefined)
             .map(({ grant, approvalId }): NowYes => {
             const github = gate.module.id === "github" ? githubScope(grant.scope) : Option.none()
+            const extractedTargets = extractGrantTargets(grant.scope)
             return {
               kind: "until",
               id: grant.id,
@@ -95,6 +155,7 @@ export const getNow = (request: Request) =>
                 },
               }),
               onHold: holdOf(github, frozen),
+              ...(Object.keys(extractedTargets).length === 0 ? {} : { targets: extractedTargets }),
             }
           })
           const once = (yield* (yield* gate.approvals).listApproved(now)).map(

@@ -1,23 +1,30 @@
 import {
+  type ActionName,
+  actionNames,
+  actions,
   type ChatopsFinding,
+  type GrantCap,
   missingPolicyCredentials,
-  type Policy,
+  Policy,
+  targetConditionKeys,
 } from "@scro/core/github"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
-import { Result } from "effect"
-import { startTransition, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
+import { Result, Schema } from "effect"
+import { startTransition, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { ChatopsDiscovery } from "../components/ChatopsDiscovery"
 import { CopyPolicyButton } from "../components/CopyPolicyButton"
 import { GatePanelErrorBoundary } from "../components/GatePanelErrorBoundary"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
+import { PolicyToolbar } from "../components/PolicyToolbar"
 import { policyChanges, policyMatches, type PolicyTab, PolicyView, policyTabs, RuleNoteView } from "../components/PolicyView"
+import { RuleBuilderSheet } from "../components/RuleBuilderSheet"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { ReviewAndSign, SignerName } from "../components/ReviewAndSign"
 import { Loading } from "../components/Loader"
-import { Banner, Button, Card, ErrorBanner, Hint, OutcomeBanner } from "../components/ui"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, OutcomeBanner } from "../components/ui"
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { addChatopsWordRepo, applyDiscoveryFinding, botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
@@ -25,17 +32,101 @@ import { gateName } from "../lib/gate-name"
 import { getLazyGatePanel, isLazyGateId, preloadGatePanel, resetGatePanel } from "../lib/policy-panels"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
+import {
+  buildRuleObject,
+  ceilingForAction,
+  fieldsForRuleAction,
+  makeRuleBuilderSchema,
+  parsePolicyPromoteSearch,
+  type RuleBuilderSaveResult,
+  type RuleDraftInput,
+  type RuleFieldSpec,
+  upsertGrantCapOverride,
+  valuesFromGrantTargets,
+} from "../lib/rule-builder-schema"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff, useOpening } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
 
+const githubBaseFields: ReadonlyArray<RuleFieldSpec> = [
+  { key: "repo", label: "Repository", placeholder: "owner/repo, owner/*, or *", dimensions: ["repo"], requiredDefault: "*" },
+  { key: "when.agent", label: "Machine", placeholder: "any machine" },
+]
+
+const githubConditionLabels: Readonly<Record<string, string>> = {
+  base: "Base branch",
+  branch: "Branch",
+  ref: "Ref",
+  tag: "Tag",
+  label: "Label",
+  environment: "Environment",
+  workflow: "Workflow",
+  event: "Event",
+  context: "Status context",
+  secret: "Secret name",
+  variable: "Variable name",
+  bot: "Bot",
+  command: "Command",
+  author: "Author",
+  kind: "Kind",
+}
+
+const githubAllFields: ReadonlyArray<RuleFieldSpec> = [
+  ...githubBaseFields,
+  ...targetConditionKeys.map((key): RuleFieldSpec => ({
+    key: `when.${key}`,
+    label: githubConditionLabels[key] ?? key,
+    placeholder: key === "branch" || key === "base" || key === "ref" ? "e.g. main or ~DEFAULT_BRANCH" : `any ${key}`,
+    dimensions: [key],
+  })),
+]
+
+const githubBuilderSchema = makeRuleBuilderSchema({
+  gate: "github",
+  name: "GitHub",
+  actionNames,
+  meta: (action) => actions[action],
+  fields: githubAllFields,
+  fieldsForAction: (actionId) => {
+    const matched = actionNames.find((a): a is ActionName => a === actionId)
+    if (matched === undefined) return githubBaseFields
+    const conds = actions[matched].conditions
+    return [
+      ...githubBaseFields,
+      ...targetConditionKeys
+        .filter((key) => conds.includes(key))
+        .map((key): RuleFieldSpec => ({
+          key: `when.${key}`,
+          label: githubConditionLabels[key] ?? key,
+          placeholder: key === "branch" || key === "base" || key === "ref" ? "e.g. main or ~DEFAULT_BRANCH" : `any ${key}`,
+          dimensions: [key],
+        })),
+    ]
+  },
+})
+
 const policySection = sectionSearch(policyTabs.map((t) => t.id))
 
-const gateSearch = (search: Record<string, unknown>): { readonly gate?: string } => {
+const gateSearch = (
+  search: Record<string, unknown>,
+): {
+  readonly gate?: string
+  readonly promote?: string
+  readonly action?: string
+  readonly targets?: string
+} => {
   const g = search["gate"]
-  return typeof g === "string" && g !== "" && g !== "github" ? { gate: g } : {}
+  const promote = search["promote"] === "1" || search["promote"] === 1 ? "1" : undefined
+  const action = typeof search["action"] === "string" && search["action"] !== "" ? search["action"] : undefined
+  const targets = typeof search["targets"] === "string" && search["targets"] !== "" ? search["targets"] : undefined
+  return {
+    ...(typeof g === "string" && g !== "" && g !== "github" ? { gate: g } : {}),
+    ...(promote === undefined ? {} : { promote }),
+    ...(action === undefined ? {} : { action }),
+    ...(targets === undefined ? {} : { targets }),
+  }
 }
 
 export const Route = createFileRoute("/policy")({
@@ -57,12 +148,32 @@ const policyFlow = policySignFlow<Policy, Review>("policy-sign")
 const emptyKnown: KnownCredentials = { known: [], labels: {} }
 
 function PolicyPage() {
-  const { section, gate: searchedGate } = Route.useSearch()
+  const search = Route.useSearch()
+  const { section, gate: searchedGate } = search
   const tab: PolicyTab = section ?? "actions"
   const gate = searchedGate ?? "github"
+  const promotePrefill = useMemo(
+    () =>
+      parsePolicyPromoteSearch({
+        gate: search.gate ?? "github",
+        promote: search.promote,
+        action: search.action,
+        targets: search.targets,
+      }),
+    [search.gate, search.promote, search.action, search.targets],
+  )
   // Defer switching to a lazy gate panel so React keeps the previous panel visible until the new chunk resolves (zero blank flash).
   const renderedGate = useDeferredValue(gate)
   const navigate = useNavigate({ from: Route.fullPath })
+  const clearPromote = useCallback(() => {
+    void navigate({
+      search: (prev) => ({
+        ...(prev.section === undefined ? {} : { section: prev.section }),
+        ...(prev.gate === undefined ? {} : { gate: prev.gate }),
+      }),
+      replace: true,
+    })
+  }, [navigate])
 
   useEffect(() => {
     preloadGatePanel(gate)
@@ -75,6 +186,10 @@ function PolicyPage() {
   const known = credentialsRead.data ?? emptyKnown
   const [checks, setChecks] = useState<Readonly<Record<string, CheckState>>>({})
   const { state: step, send, peek, root } = useUiFlow(policyFlow, { _tag: "Viewing" })
+  const [viewMode, setViewMode] = useState<"builder" | "json">("builder")
+  const [jsonText, setJsonText] = useState<string>("")
+  const [jsonError, setJsonError] = useState<string | null>(null)
+  const [sheetDraft, setSheetDraft] = useState<RuleDraftInput | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -83,7 +198,30 @@ function PolicyPage() {
   /** "Always allow this bot command on this repo", from an approval page (persona-03 §4). */
   const [wanted, setWanted] = useState<string | null>(null)
   const handledWanted = useRef(false)
+  const consumedPromote = useRef<string | null>(null)
   const flushPendingRef = useRef<(() => Policy | null) | null>(null)
+
+  // Open the 3-step RuleBuilderSheet directly on Step 3 when promoted from Active Grants.
+  useEffect(() => {
+    if (inForce === null || gate !== "github" || promotePrefill === null || promotePrefill.gate !== "github") return
+    const key = `github:${promotePrefill.action}:${JSON.stringify(promotePrefill.targets)}`
+    if (consumedPromote.current === key) return
+    consumedPromote.current = key
+    const fields = fieldsForRuleAction(githubBuilderSchema, promotePrefill.action)
+    const values = valuesFromGrantTargets(fields, promotePrefill.targets)
+    const existingCap = inForce.policy.grantCaps.find((c) => c.action === promotePrefill.action)?.cap
+    setViewMode("builder")
+    setSheetDraft({
+      index: null,
+      initialStep: 3,
+      action: promotePrefill.action,
+      mode: "allow",
+      values: { repo: "*", ...values },
+      cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
+      capConfigured: existingCap !== undefined,
+    })
+    clearPromote()
+  }, [inForce, gate, promotePrefill, clearPromote])
 
   useEffect(() => {
     if (inForce === null || gate !== "github" || window.location.hash !== "#read-credential") return
@@ -180,6 +318,16 @@ function PolicyPage() {
     edit(addChatopsWordRepo(policy, "/deploy", repo))
   }
 
+  const selectGate = useCallback(
+    (id: string) => {
+      preloadGatePanel(id)
+      startTransition(() => {
+        void navigate({ search: id === "github" ? {} : { gate: id } })
+      })
+    },
+    [navigate],
+  )
+
   // The Policy tab names the page, so its title is for a screen reader only (C508).
   const title = <h1 className="visually-hidden">Policy</h1>
   const loadError = inForce === null && policyRead.error !== null ? errorMessage(policyRead.error) : null
@@ -206,13 +354,7 @@ function PolicyPage() {
       <select
         aria-label="Gate"
         value={gate}
-        onChange={(event) => {
-          const id = event.currentTarget.value
-          preloadGatePanel(id)
-          startTransition(() => {
-            void navigate({ search: id === "github" ? {} : { gate: id } })
-          })
-        }}
+        onChange={(event) => selectGate(event.currentTarget.value)}
       >
         {inForce.gates.map((id) => (
           <option key={id} value={id}>
@@ -222,6 +364,40 @@ function PolicyPage() {
       </select>
     </span>
   )
+
+  const handleSaveGithubRule = (result: RuleBuilderSaveResult): string | null => {
+    const basePolicy = step._tag === "Editing" ? step.draft : inForce.policy
+    const baseRule = result.index === null ? undefined : basePolicy.rules[result.index]
+    const fields = fieldsForRuleAction(githubBuilderSchema, result.action)
+    const candidateRule = buildRuleObject({
+      baseRule,
+      fields,
+      action: result.action,
+      mode: result.mode,
+      values: result.values,
+    })
+    const nextRules =
+      result.index === null
+        ? [candidateRule, ...basePolicy.rules]
+        : basePolicy.rules.map((r, i) => (i === result.index ? candidateRule : r))
+    const ceiling = ceilingForAction(githubBuilderSchema, result.action)
+    const nextGrantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }> =
+      result.capExplicit && result.capUpdate !== undefined
+        ? upsertGrantCapOverride(basePolicy.grantCaps, result.action, ceiling, result.capUpdate)
+        : basePolicy.grantCaps
+    const decoded = Schema.decodeUnknownResult(Policy)({
+      ...basePolicy,
+      rules: nextRules,
+      grantCaps: nextGrantCaps,
+    })
+    if (Result.isFailure(decoded)) {
+      return `Invalid rule: ${decoded.failure.message}`
+    }
+    setError(null)
+    send({ _tag: "Edit", draft: decoded.success })
+    setSheetDraft(null)
+    return null
+  }
 
   const LazyPanel =
     renderedGate !== "github" && isLazyGateId(renderedGate) && inForce.gates.includes(renderedGate)
@@ -322,7 +498,15 @@ function PolicyPage() {
           {renderedGate !== "github" ? (
             <div className="stack">
               {LazyPanel !== null ? (
-                <LazyPanel key={`${renderedGate}:${retryKey}`} gatePick={gatePick} vaultUrl={vaultUrl} />
+                <LazyPanel
+                  key={`${renderedGate}:${retryKey}`}
+                  gatePick={gatePick}
+                  vaultUrl={vaultUrl}
+                  gates={inForce.gates}
+                  onSelectGate={selectGate}
+                  promotePrefill={promotePrefill}
+                  onPromoteConsumed={clearPromote}
+                />
               ) : (
                 <>
                   {gatePick && <div className="policy-bar">{gatePick}</div>}
@@ -332,9 +516,57 @@ function PolicyPage() {
             </div>
           ) : (
             <div {...root} className="stack policy-view">
-        {/* Search, gate switcher and policy version info share one non-wrapping row (C508); Edit sits in the bottom-right FAB. */}
+        {/* Compact single-row Policy toolbar (zero stagger/wrap at 390px) + quiet filter/info subbar. */}
+        {reviewing === null && (
+          <PolicyToolbar
+            gate="github"
+            gates={inForce.gates}
+            gateLabel={`GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`} (${shownPolicy.rules.length})`}
+            optionLabel={(id) =>
+              id === "github"
+                ? `GitHub · ${inForce.version === null ? "defaults" : `v${inForce.version}`} (${shownPolicy.rules.length})`
+                : gateName(id)
+            }
+            viewMode={viewMode}
+            onSelectGate={selectGate}
+            onViewMode={(nextMode) => {
+              if (nextMode === "builder" && viewMode === "json") {
+                try {
+                  const parsed: unknown = JSON.parse(jsonText)
+                  const decoded = Schema.decodeUnknownResult(Policy)(parsed)
+                  if (Result.isFailure(decoded)) {
+                    setJsonError(`Invalid policy: ${decoded.failure.message}`)
+                    return
+                  }
+                  setJsonError(null)
+                  send({ _tag: "Edit", draft: decoded.success })
+                } catch {
+                  setJsonError("The draft is not JSON.")
+                  return
+                }
+              } else if (nextMode === "json") {
+                setJsonText(JSON.stringify(shownPolicy, null, 2))
+                setJsonError(null)
+              }
+              setViewMode(nextMode)
+            }}
+            onAddRule={() => {
+              setError(null)
+              setSheetDraft({
+                index: null,
+                initialStep: 1,
+                action: githubBuilderSchema.actions[0]?.id ?? "read",
+                mode: "ask",
+                values: { repo: "*" },
+                cap: null,
+                capConfigured: false,
+              })
+            }}
+            addLabel="Add GitHub rule"
+          />
+        )}
         <div className="policy-bar">
-          {reviewing === null && (
+          {reviewing === null && viewMode === "builder" && (
             <label className="policy-filter">
               <span className="visually-hidden">Find in the policy</span>
               <input
@@ -350,7 +582,6 @@ function PolicyPage() {
               />
             </label>
           )}
-          {gatePick}
           <Hint label="About Policy">What every agent may do with your GitHub tokens. {signed}</Hint>
           <CopyPolicyButton inForce={inForce} />
         </div>
@@ -423,7 +654,7 @@ function PolicyPage() {
         )}
         {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
 
-        {viewing && (
+        {viewing && viewMode === "builder" && (
           <>
             {tabs}
             <PolicyView policy={inForce.policy} filter={filter} tab={tab} credentials={known} vaultUrl={vaultUrl} />
@@ -449,7 +680,87 @@ function PolicyPage() {
           </>
         )}
 
-        {step._tag === "Editing" && (
+        {(viewing || step._tag === "Editing") && viewMode === "json" && (
+          <>
+            <Field
+              label="The GitHub policy as JSON"
+              hint="Rules, owners, labels, chatops commands and grant caps, as scro stores them."
+              error={jsonError ?? undefined}
+            >
+              {(control) => (
+                <textarea
+                  {...control}
+                  className="policy-json"
+                  rows={20}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={jsonText}
+                  onChange={(event) => {
+                    const nextText = event.currentTarget.value
+                    setJsonText(nextText)
+                    setJsonError(null)
+                    try {
+                      const parsed: unknown = JSON.parse(nextText)
+                      const decoded = Schema.decodeUnknownResult(Policy)(parsed)
+                      if (Result.isSuccess(decoded)) {
+                        send({ _tag: "Edit", draft: decoded.success })
+                      }
+                    } catch {
+                      // Wait for review or switch back to report parse errors.
+                    }
+                  }}
+                />
+              )}
+            </Field>
+            {dirty && step._tag === "Editing" && (
+              <div className="draft-bar stack stack-sm">
+                {error && <ErrorBanner>{error}</ErrorBanner>}
+                <div className="row row-between">
+                  <span className="muted small">
+                    <strong>Unsaved draft</strong> · GitHub
+                  </span>
+                  <div className="actions">
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        setError(null)
+                        setJsonError(null)
+                        setJsonText(JSON.stringify(inForce.policy, null, 2))
+                        send({ _tag: "Discard" })
+                      }}
+                    >
+                      Discard
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => {
+                        try {
+                          const parsed: unknown = JSON.parse(jsonText)
+                          const decoded = Schema.decodeUnknownResult(Policy)(parsed)
+                          if (Result.isFailure(decoded)) {
+                            setJsonError(`Invalid policy: ${decoded.failure.message}`)
+                            return
+                          }
+                          setJsonError(null)
+                          void review(decoded.success)
+                        } catch {
+                          setJsonError("The draft is not JSON.")
+                        }
+                      }}
+                    >
+                      Review &amp; sign
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {step._tag === "Editing" && viewMode === "builder" && (
           <>
             {tabs}
             <PolicyView
@@ -572,6 +883,16 @@ function PolicyPage() {
           )}
         </Suspense>
       </GatePanelErrorBoundary>
+      {gate === "github" && (
+        <RuleBuilderSheet
+          open={sheetDraft !== null}
+          schema={githubBuilderSchema}
+          observed={inForce.observed ?? []}
+          initial={sheetDraft}
+          onSave={handleSaveGithubRule}
+          onClose={() => setSheetDraft(null)}
+        />
+      )}
     </Page>
   )
 }
