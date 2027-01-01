@@ -15,6 +15,7 @@ import { syncVaultBlocks } from "./approvals/vault-blocks"
 import { respond } from "./http"
 import { listedNotices, ProxyReads } from "./proxy-reads"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
+import { UpdateCheck } from "./update-check"
 import { isViewedKindId, openProposals, proposalItem, proxyItems, seenIds, seenKeptMillis } from "./waiting"
 
 /** The list for the pages: every source read now, the proxy process's too. */
@@ -116,7 +117,15 @@ export const waitingReply = Effect.gen(function* () {
     }
   }
   const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes, ...exports, ...bundleWaiting], yield* seenIds)
-  const reply: WaitingReply = { count: items.length, items, unread: proxy.unread, holding: proxy.holding }
+  const updateOpt = yield* Effect.serviceOption(UpdateCheck)
+  const updateNotice = Option.isSome(updateOpt) ? yield* updateOpt.value.waitingNotice : null
+  const reply: WaitingReply = {
+    count: items.length,
+    items,
+    unread: proxy.unread,
+    holding: proxy.holding,
+    ...(updateNotice === null ? {} : { updateNotice }),
+  }
   return reply
 })
 

@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { ApprovalSummary, FrozenBranchSummary } from "./approval-api"
+import { UpdateNotice } from "./update-check-api"
 
 // The waiting list (docs/reviews/waiting-items-audit-2026-11-27.md §4, C253):
 // every item that waits for the person, of every kind. The app badge, the
@@ -147,6 +148,12 @@ export const WaitingReply = Schema.Struct({
    * until they pass: a lock the person made (C253).
    */
   holding: Schema.Array(Schema.String),
+  /**
+   * Active self-hosted update notice, carried outside `items` so older native
+   * apps never render an unknown waiting kind. Omitted or `null` when no
+   * update is available, checks are disabled, or a routine update was dismissed.
+   */
+  updateNotice: Schema.optionalKey(Schema.NullOr(UpdateNotice)),
 })
 export type WaitingReply = typeof WaitingReply.Type
 

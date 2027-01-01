@@ -15,6 +15,7 @@ import { ApprovalDetail, PushDeviceList, SettingsResponse } from "./approval-api
 import { getJson, RequestFailed } from "./client"
 import { signInAgain } from "./landing"
 import { NowReply } from "./now-api"
+import { UpdateStatusResponse } from "./update-check-api"
 import { WaitingReply, waitingId } from "./waiting-api"
 
 // The pages' reads, each with its key in the one query cache (C238). A view
@@ -73,6 +74,7 @@ export const reads = {
   waiting: queryOptions({ queryKey: ["waiting"], queryFn: signedIn(() => getJson("/api/waiting", WaitingReply)) }),
   session: queryOptions({ queryKey: ["session"], queryFn: () => getJson("/api/session", SessionStatus) }),
   settings: queryOptions({ queryKey: ["settings"], queryFn: signedIn(() => getJson("/api/settings", SettingsResponse)) }),
+  update: queryOptions({ queryKey: ["update"], queryFn: signedIn(() => getJson("/api/update", UpdateStatusResponse)) }),
   approval: (id: string) =>
     queryOptions({
       queryKey: ["approval", id],
