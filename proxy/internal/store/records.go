@@ -51,6 +51,9 @@ const (
 	// SchemePGPassword marks a vaulted PostgreSQL password credential opened
 	// only by pgbroker after action.v1 authorization. It never attaches to HTTP.
 	SchemePGPassword Scheme = "pg_password"
+	// SchemeSSHPrivateKey names an SSH private key, which only sshbroker opens,
+	// to sign one login the person approved. It never attaches to HTTP.
+	SchemeSSHPrivateKey Scheme = "ssh_private_key"
 	// SchemeFields attaches the named fields of a credential with several by
 	// the injection's placements (fields.go).
 	SchemeFields Scheme = "fields"
@@ -160,7 +163,10 @@ type Credential struct {
 	// PGPrincipal binds a vaulted pg_password credential to one PostgreSQL user
 	// and role kind ("read" | "exec"). Nil is absent so older records keep their MAC.
 	PGPrincipal *PGPrincipal `json:"pg_principal,omitempty"`
-	UpdatedAt   time.Time    `json:"updated_at"`
+	// SSH is the public half of an SSH key credential, which carries gate
+	// "ssh". Nil is absent so every other record keeps its MAC.
+	SSH       *SSHKeyMeta `json:"ssh,omitempty"`
+	UpdatedAt time.Time   `json:"updated_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC").
 	MAC []byte `json:"mac"`
 }

@@ -18,6 +18,7 @@ const (
 	passkeyMACDomain    = "egress-broker/v1/passkey"
 	jwtTrustMACDomain   = "scro/v1/jwt-trust"
 	pgTargetMACDomain   = "scro/v1/pg-target"
+	sshTargetMACDomain  = "scro/v1/ssh-target"
 	stateMACDomain      = "egress-broker/v1/state"
 )
 
@@ -101,6 +102,9 @@ func (st State) MACMessage() ([]byte, error) {
 	}
 	if len(st.PGTargets) > 0 {
 		canonical["pg_targets"] = macs(len(st.PGTargets), func(i int) []byte { return st.PGTargets[i].MAC })
+	}
+	if len(st.SSHTargets) > 0 {
+		canonical["ssh_targets"] = macs(len(st.SSHTargets), func(i int) []byte { return st.SSHTargets[i].MAC })
 	}
 	if st.ReviewDemo {
 		canonical["review_demo"] = true
@@ -191,6 +195,11 @@ func (st State) CheckRecords(m RecordMACer) error {
 	}
 	for _, pt := range st.PGTargets {
 		if err := check("pg target "+pt.TargetID, pt.MACMessage, pt.MAC); err != nil {
+			return err
+		}
+	}
+	for _, t := range st.SSHTargets {
+		if err := check("ssh target "+t.ID, t.MACMessage, t.MAC); err != nil {
 			return err
 		}
 	}
