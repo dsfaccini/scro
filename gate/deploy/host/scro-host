@@ -795,15 +795,36 @@ for name, svc in sorted(c["services"].items()):
     print(name, svc.get("image") or c["name"] + "-" + name, h.hexdigest())'
 }
 
-# record_images ROOT: records the images now tagged as the ones built from the tree at ROOT.
+# record_images ROOT: atomically records the images now tagged as the ones built from ROOT.
 record_images() {
-  local inputs svc img sum
+  local inputs svc img sum tmp img_id
   inputs=$(build_inputs "$1") || return 1
   install -d -m 700 "${IMAGES%/*}" || return 1
+  tmp=$(mktemp "${IMAGES%/*}/.images.XXXXXX") || return 1
   while read -r svc img sum; do
     [[ -n $svc ]] || continue
-    echo "$svc $img $sum $(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null)"
-  done <<<"$inputs" >"$IMAGES" || return 1
+    img_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || img_id=""
+    printf '%s %s %s %s\n' "$svc" "$img" "$sum" "$img_id" >>"$tmp" || { rm -f "$tmp"; return 1; }
+  done <<<"$inputs"
+  mv -f "$tmp" "$IMAGES" || { rm -f "$tmp"; return 1; }
+}
+
+# sync_deploy_configs SRC_DEPLOY DST_DEPLOY: mirrors deploy settings (.env, compose.local.yml, and
+# versions.json) from SRC_DEPLOY to DST_DEPLOY, removing absent optional files so stale copies in
+# DST_DEPLOY are never resurrected across rollback or abort.
+sync_deploy_configs() {
+  local src=$1 dst=$2
+  install -m 600 "$src/.env" "$dst/.env" || return 1
+  if [[ -f $src/compose.local.yml ]]; then
+    install -m 600 "$src/compose.local.yml" "$dst/compose.local.yml" || return 1
+  else
+    rm -f "$dst/compose.local.yml" || return 1
+  fi
+  if [[ -f $src/versions.json ]]; then
+    install -m 644 "$src/versions.json" "$dst/versions.json" || return 1
+  else
+    rm -f "$dst/versions.json" || return 1
+  fi
 }
 
 # image_recorded SVC IMG SUM: the kit built the image now tagged IMG from build inputs with hash SUM.
@@ -2310,6 +2331,13 @@ print(json.dumps({"migrations": migrations, "state": state, "base_state": base_s
 write_pending_rollback() {
   local rolled=$1 saved_images=$2 target=${3:-$SCRO} schema_dir=${4:-$SCRO} pre_swap_old=${5:-$SCRO.old}
   local target_images=${6:-} phase=${7:-swapping} target_max_override=${8:-} notice_image=${9:-} target_facts target_max dir
+  local has_overlay=${SCRO_ROLLBACK_HAS_OVERLAY:-} has_versions=${SCRO_ROLLBACK_HAS_VERSIONS:-}
+  if [[ -z $has_overlay ]]; then
+    if [[ -f $DEPLOY/compose.local.yml ]]; then has_overlay=true; else has_overlay=false; fi
+  fi
+  if [[ -z $has_versions ]]; then
+    if [[ -f $DEPLOY/versions.json ]]; then has_versions=true; else has_versions=false; fi
+  fi
   if [[ -n $target_max_override ]]; then
     target_max=$target_max_override
   else
@@ -2321,7 +2349,7 @@ write_pending_rollback() {
   chmod 700 "$dir" || return 1
   __PATH=$PENDING_ROLLBACK __FROM=$rolled __TARGET=$target __PRE_SWAP_OLD=$pre_swap_old \
     __TARGET_MAX=$target_max __SAVED=$saved_images __TARGET_IMAGES=$target_images __PHASE=$phase \
-    __NOTICE_IMAGE=$notice_image python3 -c '
+    __NOTICE_IMAGE=$notice_image __HAS_OVERLAY=$has_overlay __HAS_VERSIONS=$has_versions python3 -c '
 import json, os, sys, tempfile
 path = os.environ["__PATH"]
 def parse_pairs(raw):
@@ -2341,6 +2369,8 @@ payload = {
     "pre_swap_old": os.environ["__PRE_SWAP_OLD"],
     "target_max_state": int(os.environ["__TARGET_MAX"]),
     "notice_image": os.environ.get("__NOTICE_IMAGE", ""),
+    "has_overlay": os.environ["__HAS_OVERLAY"] == "true",
+    "has_versions": os.environ["__HAS_VERSIONS"] == "true",
     "saved_images": parse_pairs(os.environ.get("__SAVED", "")),
     "target_images": parse_pairs(os.environ.get("__TARGET_IMAGES", "")),
 }
@@ -2422,6 +2452,8 @@ src = obj.get("from")
 tgt = obj.get("target")
 pre_swap_old = obj.get("pre_swap_old")
 notice_img = obj.get("notice_image", "")
+has_overlay = obj.get("has_overlay")
+has_versions = obj.get("has_versions")
 max_state = obj.get("target_max_state")
 saved = obj.get("saved_images")
 target_imgs = obj.get("target_images", [])
@@ -2431,6 +2463,8 @@ if (
     or not isinstance(tgt, str) or tgt != target
     or not isinstance(pre_swap_old, str) or not pre_swap_old or "\n" in pre_swap_old
     or not isinstance(notice_img, str) or "\n" in notice_img
+    or (has_overlay is not None and type(has_overlay) is not bool)
+    or (has_versions is not None and type(has_versions) is not bool)
     or type(max_state) is not int or max_state < 1
     or not isinstance(saved, list)
     or not isinstance(target_imgs, list)
@@ -2450,6 +2484,8 @@ print(src)
 print(max_state)
 print(pre_swap_old)
 print(notice_img)
+print("" if has_overlay is None else ("true" if has_overlay else "false"))
+print("" if has_versions is None else ("true" if has_versions else "false"))
 for line in saved_lines:
     print("S " + line)
 for line in target_lines:
@@ -2467,6 +2503,10 @@ for line in target_lines:
       SCRO_ROLLBACK_PRE_SWAP_OLD=$line
     elif (( idx == 4 )); then
       SCRO_ROLLBACK_NOTICE_IMAGE=$line
+    elif (( idx == 5 )); then
+      SCRO_ROLLBACK_HAS_OVERLAY=$line
+    elif (( idx == 6 )); then
+      SCRO_ROLLBACK_HAS_VERSIONS=$line
     elif [[ $line == "S "* ]]; then
       line=${line#S }
       saved+="${saved:+$'\n'}$line"
@@ -2499,20 +2539,8 @@ advance_pending_rollback_swap() {
     done <<<"$SCRO_ROLLBACK_TARGET_IMAGES"
   fi
   if [[ ! -e $rolled && -d $SCRO && -d $pre_old ]]; then
-    # Interrupted before the first mv: overwrite configs unconditionally to match --rollback.
-    if [[ -f $DEPLOY/.env ]]; then
-      install -m 600 "$DEPLOY/.env" "$pre_old/gate/deploy/.env" || return 1
-    fi
-    if [[ -f $DEPLOY/compose.local.yml ]]; then
-      install -m 600 "$DEPLOY/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml" || return 1
-    else
-      rm -f "$pre_old/gate/deploy/compose.local.yml" || return 1
-    fi
-    if [[ -f $DEPLOY/versions.json ]]; then
-      install -m 644 "$DEPLOY/versions.json" "$pre_old/gate/deploy/versions.json" || return 1
-    else
-      rm -f "$pre_old/gate/deploy/versions.json" || return 1
-    fi
+    # Interrupted before the first mv: sync configs unconditionally to match --rollback.
+    sync_deploy_configs "$DEPLOY" "$pre_old/gate/deploy" || return 1
     [[ ! -e $rolled ]] || return 1
     mv "$SCRO" "$rolled" || return 1
     [[ ! -e $SCRO ]] || return 1
@@ -2520,23 +2548,19 @@ advance_pending_rollback_swap() {
   elif [[ -d $rolled && ! -e $SCRO && -d $pre_old ]]; then
     # Interrupted between first mv and second mv: sync configs if still present in $rolled.
     if [[ -f $rolled/gate/deploy/.env ]]; then
-      install -m 600 "$rolled/gate/deploy/.env" "$pre_old/gate/deploy/.env" || return 1
-      if [[ -f $rolled/gate/deploy/compose.local.yml ]]; then
-        install -m 600 "$rolled/gate/deploy/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml" || return 1
-      else
-        rm -f "$pre_old/gate/deploy/compose.local.yml" || return 1
-      fi
-      if [[ -f $rolled/gate/deploy/versions.json ]]; then
-        install -m 644 "$rolled/gate/deploy/versions.json" "$pre_old/gate/deploy/versions.json" || return 1
-      else
-        rm -f "$pre_old/gate/deploy/versions.json" || return 1
-      fi
+      sync_deploy_configs "$rolled/gate/deploy" "$pre_old/gate/deploy" || return 1
     fi
     [[ ! -e $SCRO ]] || return 1
     mv "$pre_old" "$SCRO" || return 1
   elif [[ ! -d $SCRO ]]; then
     echo "scro-host: cannot resume rollback: missing both $SCRO and $pre_old" >&2
     return 1
+  fi
+  if [[ ${SCRO_ROLLBACK_HAS_OVERLAY:-} == false ]]; then
+    rm -f "$DEPLOY/compose.local.yml" || return 1
+  fi
+  if [[ ${SCRO_ROLLBACK_HAS_VERSIONS:-} == false ]]; then
+    rm -f "$DEPLOY/versions.json" || return 1
   fi
   chmod 700 "$SCRO" || return 1
   rm -f "$rolled/gate/deploy/.env" "$rolled/gate/deploy/compose.local.yml" "$SELF_UPGRADE_RECEIPT" || return 1
@@ -2688,15 +2712,7 @@ rollback_abort_restore() {
   # Always restore deploy settings from $old into $DEPLOY before removing $old's copy, so an
   # abort interrupted after mv "$SCRO" "$old" or mv "$rolled" "$SCRO" never discards the last copy.
   if [[ -f $old/gate/deploy/.env ]]; then
-    install -m 600 "$old/gate/deploy/.env" "$DEPLOY/.env" || die "rollback aborted, and could not restore deploy/.env"
-    if [[ -f $old/gate/deploy/compose.local.yml ]]; then
-      install -m 600 "$old/gate/deploy/compose.local.yml" "$DEPLOY/compose.local.yml" || die "rollback aborted, and could not restore compose.local.yml"
-    else
-      rm -f "$DEPLOY/compose.local.yml" || die "rollback aborted, and could not clear stale compose.local.yml"
-    fi
-    if [[ -f $old/gate/deploy/versions.json ]]; then
-      install -m 644 "$old/gate/deploy/versions.json" "$DEPLOY/versions.json" || die "rollback aborted, and could not restore versions.json"
-    fi
+    sync_deploy_configs "$old/gate/deploy" "$DEPLOY" || die "rollback aborted, and could not restore deploy settings"
     [[ -s $DEPLOY/.env ]] || die "rollback aborted, and restored deploy/.env is missing or empty"
     rm -f "$old/gate/deploy/.env" "$old/gate/deploy/compose.local.yml" || die "rollback aborted, and could not clear parked settings in $old"
   fi
@@ -2704,7 +2720,7 @@ rollback_abort_restore() {
   chmod 700 "$SCRO" || die "rollback aborted, and could not chmod $SCRO"
   setup_audit
   sync_gates_file "$SCRO"
-  record_images "$SCRO"
+  record_images "$SCRO" || die "rollback aborted, and could not record restored images"
   if r21_tree; then
     restored_r21=1
     r21_prepare_ingress
@@ -4170,17 +4186,19 @@ cmd_upgrade() {
       # Write-ahead log: persist rollback context (including target_images and phase=swapping)
       # BEFORE any docker tag or tree swap. If this fails (e.g. ENOSPC), the live installation and
       # tags remain untouched.
-      write_pending_rollback "$rolled" "$saved_images" "$SCRO" "$old" "$old" "$target_images" "swapping" "" "$notice_image" ||
+      local rb_has_overlay=false rb_has_versions=false
+      [[ ! -f $DEPLOY/compose.local.yml ]] || rb_has_overlay=true
+      [[ ! -f $DEPLOY/versions.json ]] || rb_has_versions=true
+      SCRO_ROLLBACK_HAS_OVERLAY=$rb_has_overlay SCRO_ROLLBACK_HAS_VERSIONS=$rb_has_versions \
+        write_pending_rollback "$rolled" "$saved_images" "$SCRO" "$old" "$old" "$target_images" "swapping" "" "$notice_image" ||
         die "cannot roll back: could not persist pending rollback context; nothing changed"
       while read -r svc img _; do
         [[ -n $svc ]] || continue
         prev=$(rollback_image "$cur_built" "$svc" "$img")
         [[ $prev == "$img" ]] || docker tag "$prev" "$img" || die "cannot roll back: could not tag $img to $prev"
       done <<<"$inputs"
-      record_images "$old"
-      install -m 600 "$DEPLOY/.env" "$old/gate/deploy/.env"
-      [[ ! -f $DEPLOY/compose.local.yml ]] || install -m 600 "$DEPLOY/compose.local.yml" "$old/gate/deploy/compose.local.yml"
-      [[ ! -f $DEPLOY/versions.json ]] || install -m 644 "$DEPLOY/versions.json" "$old/gate/deploy/versions.json"
+      record_images "$old" || die "cannot roll back: could not record images for $old"
+      sync_deploy_configs "$DEPLOY" "$old/gate/deploy" || die "cannot roll back: could not sync deploy configs to $old"
       if r21_tree && ! r21_tree "$old/gate/deploy"; then
         r21_stop_for_rollback
       fi
@@ -4194,12 +4212,14 @@ cmd_upgrade() {
       log "rolling back to $(tree_version "$SCRO"); the rolled-back tree, without its deploy/.env, is in $rolled"
       # Keep the notice-capable kit when the previous tree predates the notice.
       exec env SCRO_ROLLBACK_FROM="$rolled" SCRO_ROLLBACK_PHASE="swapping" SCRO_ROLLBACK_PRE_SWAP_OLD="$old" \
+        SCRO_ROLLBACK_HAS_OVERLAY="$rb_has_overlay" SCRO_ROLLBACK_HAS_VERSIONS="$rb_has_versions" \
         SCRO_ROLLBACK_NOTICE_IMAGE="$notice_image" SCRO_ROLLBACK_SAVED_IMAGES="$saved_images" SCRO_ROLLBACK_TARGET_IMAGES="$target_images" \
         "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
       ;;
     --finish)
       load_pending_rollback || die "could not load pending rollback context; inspect $PENDING_ROLLBACK"
-      FINISH_PROXY_IMAGE=${2:-${SCRO_ROLLBACK_NOTICE_IMAGE:-}}
+      local finish_notice_image=${2:-${SCRO_ROLLBACK_NOTICE_IMAGE:-}}
+      FINISH_PROXY_IMAGE=$finish_notice_image
       if [[ ${SCRO_ROLLBACK_PHASE:-} == aborting ]]; then
         rollback_abort_restore "$SCRO_ROLLBACK_FROM" 1
       fi
@@ -4223,10 +4243,10 @@ print(s["proxy"]["image"], s["gate"]["image"])
       fi
       if [[ ! -e $SELF_UPGRADE_NOTICE && -n $proxy_id ]] &&
         { service_needs_recreate proxy >/dev/null || service_needs_recreate gate >/dev/null; }; then
-        python3 "$KIT/upgrade-notice.py" start "$proxy_id" "$(tree_version "$SCRO")" "${2:-$proxy_image}" "$(network)" ||
+        python3 "$KIT/upgrade-notice.py" start "$proxy_id" "$(tree_version "$SCRO")" "${finish_notice_image:-$proxy_image}" "$(network)" ||
           die "the installed services are still running. Fix the agent update notice, then run sudo scro-host upgrade --finish"
       fi
-      trap 'printf "scro-host: upgrade interrupted. Resume with sudo %q upgrade --finish %q %q, or roll back with sudo scro-host upgrade --rollback\n" "$KIT/scro-host" "${2:-}" "$SCRO" >&2' EXIT
+      trap 'printf "scro-host: upgrade interrupted. Resume with sudo %q upgrade --finish %q %q, or roll back with sudo scro-host upgrade --rollback\n" "$KIT/scro-host" "${finish_notice_image:-}" "$SCRO" >&2' EXIT
       FINISH_PROXY_IMAGE=$proxy_image FINISH_GATE_IMAGE=$gate_image
       apply_restart
       clear_pending_rollback
