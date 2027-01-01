@@ -759,6 +759,10 @@ let probeDoneResolve
 const probeDone = new Promise((resolve) => {
   probeDoneResolve = resolve
 })
+let pendingReqSeenResolve
+const pendingReqSeen = new Promise((resolve) => {
+  pendingReqSeenResolve = resolve
+})
 const decoyB = createServer((req, res) => {
   const probeReq = httpRequest(
     { socketPath: ${JSON.stringify(barrierSockA)}, host: "localhost", path: "/api/health", method: "GET" },
@@ -773,19 +777,12 @@ const decoyB = createServer((req, res) => {
   probeReq.on("error", () => {
     probeDoneResolve()
   })
-  // Close the decoy probe with 404 only after GET /api/health has been written
-  // to sockA so sockA receives it while verification is still pending.
-  probeReq.on("socket", (sock) => {
-    const failProbe = () => {
-      if (!res.writableEnded && !res.destroyed) {
-        res.writeHead(404, { connection: "close" })
-        res.end("wrong-socket")
-      }
-    }
-    if (sock.connecting) {
-      sock.once("connect", () => setTimeout(failProbe, 30).unref())
-    } else {
-      setTimeout(failProbe, 30).unref()
+  // Fail the decoy probe with 404 deterministically only after sockA's HTTP
+  // server actually receives the queued GET /api/health behind the barrier.
+  void pendingReqSeen.then(() => {
+    if (!res.writableEnded && !res.destroyed) {
+      res.writeHead(404, { connection: "close" })
+      res.end("wrong-socket")
     }
   })
   probeReq.end()
@@ -801,7 +798,12 @@ try {
       calls.push(req.method + " " + new URL(req.url).pathname)
       return new Response("should-not-invoke")
     },
-    { expectedUnixPath: ${JSON.stringify(barrierSockB)} },
+    {
+      expectedUnixPath: ${JSON.stringify(barrierSockB)},
+      onPendingRequest: () => {
+        pendingReqSeenResolve()
+      },
+    },
   )
 } catch (err) {
   threw = err instanceof Error ? err.message : String(err)

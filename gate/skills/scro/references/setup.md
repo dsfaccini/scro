@@ -111,11 +111,15 @@ https://scro.dev/docs/llms.txt lists every page.
   and `--tailnet-ip` (use non-privileged loopback ports such as `8443` and
   `8444`).
 - Diagnose confinement rules with
-  `scro forwarder confinement why <target> --profile whole-agent` (add
-  `--kind host` for hosts/ports, and `--namespace sandbox` on Linux to inspect
-  in-namespace loopback ports). `scro doctor` passively checks laptop
-  directory permissions, unit files, macOS Time Machine exclusions, and
-  confinement binary readiness.
+  `scro forwarder confinement why <target>` (omitting `--profile` inside an
+  active session automatically evaluates the active profile, reads
+  `SCRO_CONFINEMENT_RO_BINDS`, and reports `Context: active-session`; outside a
+  session pass `--profile whole-agent`, add `--kind host` for hosts/ports, and
+  pass `--namespace sandbox` on Linux to inspect in-namespace loopback and the
+  active in-sandbox proxy bridge listener — host-namespace loopback queries
+  return `Allowed: no` under Linux `--unshare-net`). `scro doctor` passively
+  checks laptop directory permissions, unit files, macOS Time Machine
+  exclusions, and confinement binary readiness.
 
 ## Managed CLI shims in detail
 

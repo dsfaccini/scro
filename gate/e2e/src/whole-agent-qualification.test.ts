@@ -25,19 +25,30 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir, userInfo } from "node:os"
-import { join } from "node:path"
-import { Effect, Schema } from "effect"
+import { dirname, join } from "node:path"
+import { Effect, Layer, Schema } from "effect"
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest"
 import { defaultPolicy } from "@scro/core/github"
 import * as vaultPage from "../../../proxy/internal/admin/assets/vault.js"
+import { laptopNotes } from "../../apps/cli/src/doctor"
 import { makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "../../apps/cli/src/forwarder/enroll"
 import { createMachineKey, writeMachineKeyFile } from "../../apps/cli/src/forwarder/keys"
 import { type RunningForwarder, startForwarderServer } from "../../apps/cli/src/forwarder/server"
 import { listForwarderSessions, type ForwarderEndpoint } from "../../apps/cli/src/forwarder/session-client"
-import { hashForwarderSecret, newForwarderSecret } from "../../apps/cli/src/forwarder/store"
+import { hashForwarderSecret, newForwarderSecret, writeJsonAtomically, writeTextAtomically } from "../../apps/cli/src/forwarder/store"
+import {
+  checkServicesReadyReal,
+  LaptopSystem,
+  restoreTlsPairSymlink,
+  setupLaptop,
+  writeTlsPairAtomically,
+} from "../../apps/cli/src/laptop/setup"
+import { readLaptopConfig, readLaptopLaunchConfig } from "../../apps/cli/src/laptop/store"
+import type { LaptopPaths } from "../../apps/cli/src/system-services"
 import { placeholderToken } from "./agent"
 import { ApproverBrowser, approveOnce, signFirstPolicy, signIn, testkitApprover, waitForNewApproval } from "./approver"
 import type {} from "./build"
@@ -77,6 +88,10 @@ const EscapeReportSchema = Schema.Struct({
   ghPrViewNumber: Schema.Number,
   nestedGhPrViewNumber: Schema.Number,
   mcpWhoamiAgentId: Schema.String,
+  whyProfile: Schema.String,
+  whyContext: Schema.String,
+  whyLauncherAllowed: Schema.Boolean,
+  whyHostLoopbackAllowed: Schema.Boolean,
   workspaceWritable: Schema.Boolean,
   gitHookBlocked: Schema.Boolean,
   envrcBlocked: Schema.Boolean,
@@ -174,6 +189,11 @@ let forwarder: RunningForwarder | undefined
 let proxyPort = 0
 let adminPort = 0
 let gatePort = 0
+let seamSecretValue = ""
+let gateSockPath = ""
+let fetchSockPath = ""
+let proxyBinPath = ""
+let nodeBinPath = ""
 let vaultedToken = ""
 let browser: ApproverBrowser | undefined
 let phone: ReturnType<typeof testkitApprover>["phone"] | undefined
@@ -191,6 +211,8 @@ beforeAll(async () => {
   chmodSync(sockDir, 0o700)
   const gateSock = join(sockDir, "gate.sock")
   const fetchSock = join(sockDir, "fetch.sock")
+  gateSockPath = gateSock
+  fetchSockPath = fetchSock
 
   const proxyDataDir = join(workDir, "proxy-data")
   mkdirSync(proxyDataDir, { recursive: true, mode: 0o700 })
@@ -205,6 +227,7 @@ beforeAll(async () => {
 
   ;[proxyPort, adminPort, gatePort] = await Promise.all([freePort(), freePort(), freePort()])
   const seamSecret = randomBytes(32).toString("hex")
+  seamSecretValue = seamSecret
   const gateOrigin = `http://localhost:${gatePort}`
   const vaultOrigin = "https://vault.test"
   const upstreamPairs = githubHosts.map((h) => `${h}=${github?.address ?? ""}`).join(",")
@@ -213,6 +236,7 @@ beforeAll(async () => {
   const webDir = join(repoRoot, "apps", "web")
   const gateServerJs = join(webDir, "dist", "server", "server.js")
   const nodeBin = resolveNodeBinary()
+  nodeBinPath = nodeBin
   const gateEnv: Record<string, string> = {
     PATH: process.env["PATH"] ?? "/usr/bin:/bin",
     HOME: workDir,
@@ -241,6 +265,7 @@ beforeAll(async () => {
 
   // Start real scro-proxy-test connected to gate over 0600 UDS sockets.
   const proxyBin = join(builtBin, "scro-proxy-test")
+  proxyBinPath = proxyBin
   const proxyEnv: Record<string, string> = {
     PATH: process.env["PATH"] ?? "/usr/bin:/bin",
     HOME: workDir,
@@ -480,6 +505,43 @@ beforeAll(async () => {
   const homeScro = join(localBin, "scro")
   copyFileSync(scroBinary, homeScro, fsConstants.COPYFILE_FICLONE)
   chmodSync(homeScro, 0o755)
+
+  // Seed a realistic global-npm-packaged `scro` layout with a hoisted sibling
+  // platform package under `~/.npm-global/lib/node_modules/` to verify hoisted dependency closure.
+  const npmPrefix = join(agentHome, ".npm-global")
+  const npmBin = join(npmPrefix, "bin")
+  const npmModules = join(npmPrefix, "lib", "node_modules")
+  const scroCliPkg = join(npmModules, "@scro", "cli")
+  const scroPlatPkg = join(npmModules, "@scro", "cli-platform")
+  mkdirSync(npmBin, { recursive: true, mode: 0o755 })
+  mkdirSync(join(scroCliPkg, "bin"), { recursive: true, mode: 0o755 })
+  mkdirSync(scroPlatPkg, { recursive: true, mode: 0o755 })
+  copyFileSync(scroBinary, join(scroPlatPkg, "scro-bin"), fsConstants.COPYFILE_FICLONE)
+  chmodSync(join(scroPlatPkg, "scro-bin"), 0o755)
+  writeFileSync(join(scroPlatPkg, "package.json"), JSON.stringify({ name: "@scro/cli-platform", type: "module", main: "index.mjs" }))
+  writeFileSync(
+    join(scroPlatPkg, "index.mjs"),
+    [
+      'import { fileURLToPath } from "node:url"',
+      'import { dirname, join } from "node:path"',
+      'export const scroBinPath = join(dirname(fileURLToPath(import.meta.url)), "scro-bin")',
+      "",
+    ].join("\n"),
+  )
+  writeFileSync(join(scroCliPkg, "package.json"), JSON.stringify({ name: "@scro/cli", type: "module" }))
+  writeFileSync(
+    join(scroCliPkg, "bin", "scro.mjs"),
+    [
+      "#!/usr/bin/env node",
+      'import { spawnSync } from "node:child_process"',
+      'import { scroBinPath } from "@scro/cli-platform"',
+      'const res = spawnSync(scroBinPath, process.argv.slice(2), { stdio: "inherit" })',
+      'process.exit(res.status ?? 1)',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  )
+  symlinkSync("../lib/node_modules/@scro/cli/bin/scro.mjs", join(npmBin, "scro"))
 }, 180_000)
 
 afterAll(async () => {
@@ -496,7 +558,241 @@ afterAll(async () => {
 })
 
 describe("whole-agent full-chain laptop qualification", () => {
-  it("qualifies UDS seam + forwarder + whole-agent confinement with allow, deny, approval hold, nested home-only scro, skill discovery, and escapes", async () => {
+  it("exercises setupLaptop staging, unit rendering, atomic TLS, live UDS seam readiness, and doctor checks", async () => {
+    const setupRoot = mkdtempSync(join(tmpdir(), "scro-waq-setup-"))
+    chmodSync(setupRoot, 0o700)
+    try {
+      const platform: "darwin" | "linux" = process.platform === "darwin" ? "darwin" : "linux"
+      const baseDir = join(setupRoot, "base")
+      const installDir = join(setupRoot, "install")
+      const svcDir = join(setupRoot, "services")
+      const tlsDir = join(baseDir, "tls")
+      const paths: LaptopPaths = {
+        user: platform === "darwin" ? "_scro" : "scro",
+        baseDir,
+        installDir,
+        proxyBinaryPath: join(installDir, "scro-proxy"),
+        gateBinaryPath: join(installDir, "scro-gate"),
+        proxyDataDir: join(baseDir, "proxy"),
+        gateDataDir: join(baseDir, "gate"),
+        runDir: sockDir,
+        gateSeamSocketPath: gateSockPath,
+        proxyFetchSocketPath: fetchSockPath,
+        configPath: join(baseDir, "laptop.json"),
+        launchConfigPath: join(baseDir, "laptop-launch.json"),
+        seamSecretPath: join(baseDir, "laptop-seam.secret"),
+        tlsDir,
+        vaultTlsCertPath: join(tlsDir, "vault-current", "cert.pem"),
+        vaultTlsKeyPath: join(tlsDir, "vault-current", "key.pem"),
+        uiTlsCertPath: join(tlsDir, "ui-current", "cert.pem"),
+        uiTlsKeyPath: join(tlsDir, "ui-current", "key.pem"),
+        ...(platform === "darwin"
+          ? {
+              logDir: join(setupRoot, "logs"),
+              proxyLogPath: join(setupRoot, "logs", "proxy.log"),
+              gateLogPath: join(setupRoot, "logs", "gate.log"),
+              proxyServicePath: join(svcDir, "dev.scro.proxy.plist"),
+              gateServicePath: join(svcDir, "dev.scro.gate.plist"),
+            }
+          : {
+              proxyServicePath: join(svcDir, "scro-proxy.service"),
+              gateServicePath: join(svcDir, "scro-gate.service"),
+              proxyProxySocketUnitPath: join(svcDir, "scro-proxy-proxy.socket"),
+              proxyVaultSocketUnitPath: join(svcDir, "scro-proxy-vault.socket"),
+              proxyFetchSocketUnitPath: join(svcDir, "scro-proxy-fetch.socket"),
+              gateUiSocketUnitPath: join(svcDir, "scro-gate-ui.socket"),
+              gateSeamSocketUnitPath: join(svcDir, "scro-gate-seam.socket"),
+              tmpfilesPath: join(svcDir, "tmpfiles-scro.conf"),
+            }),
+      }
+      const bundleDir = join(setupRoot, "bundle")
+      mkdirSync(join(bundleDir, "gate", "dist", "server"), { recursive: true })
+      copyFileSync(proxyBinPath, join(bundleDir, "scro-proxy"))
+      writeFileSync(join(bundleDir, "gate", "dist", "server", "server.js"), "console.log('staged')\n")
+      writeFileSync(
+        join(bundleDir, "release-manifest.json"),
+        JSON.stringify({ version: "v0.14.0", max_state_version: 5 }) + "\n",
+      )
+
+      const certDir = join(setupRoot, "cert-src")
+      mkdirSync(certDir, { recursive: true, mode: 0o700 })
+      const vaultKeySrc = join(certDir, "vault.key")
+      const vaultCertSrc = join(certDir, "vault.crt")
+      execFileSync(
+        "openssl",
+        [
+          "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+          "-nodes", "-keyout", vaultKeySrc, "-out", vaultCertSrc, "-days", "1",
+          "-subj", "/CN=waq.example-tailnet.ts.net",
+        ],
+        { stdio: "pipe" },
+      )
+      const selfUid = typeof process.getuid === "function" ? process.getuid() : 1000
+      const selfGid = typeof process.getgid === "function" ? process.getgid() : 1000
+      const currentUser = userInfo().username
+      const svcUser = {
+        name: paths.user,
+        group: paths.user,
+        uid: 451,
+        gid: 451,
+        shell: platform === "darwin" ? "/usr/bin/false" : "/usr/sbin/nologin",
+        home: platform === "darwin" ? "/var/empty" : "/nonexistent",
+      }
+      const devUser = { name: currentUser, group: currentUser, uid: selfUid, gid: selfGid, home: agentHome }
+
+      const loadedDarwinJobs = new Set<string>()
+      const stubRun = (argv: ReadonlyArray<string>) => {
+        if (argv[0] === "systemctl" && argv[1] === "show") {
+          return Effect.succeed({ code: 0, stdout: "ActiveState=active\nSubState=running\nExecMainStatus=0\n", stderr: "" })
+        }
+        if (argv[0] === "launchctl" && argv[1] === "bootout") {
+          loadedDarwinJobs.delete(argv[2] ?? "")
+          return Effect.succeed({ code: 0, stdout: "", stderr: "" })
+        }
+        if (argv[0] === "launchctl" && argv[1] === "bootstrap") {
+          const plist = argv[3] ?? ""
+          loadedDarwinJobs.add(plist.includes("proxy") ? "system/dev.scro.proxy" : "system/dev.scro.gate")
+          return Effect.succeed({ code: 0, stdout: "", stderr: "" })
+        }
+        if (argv[0] === "launchctl" && argv[1] === "print") {
+          return Effect.succeed(
+            loadedDarwinJobs.has(argv[2] ?? "")
+              ? { code: 0, stdout: "state = running\n", stderr: "" }
+              : { code: 113, stdout: "", stderr: "not found" },
+          )
+        }
+        return Effect.succeed({ code: 0, stdout: "", stderr: "" })
+      }
+
+      const layer = Layer.succeed(
+        LaptopSystem,
+        LaptopSystem.of({
+          platform,
+          paths,
+          forwarderPaths: {
+            user: paths.user,
+            baseDir,
+            storeDir: join(baseDir, "tokens"),
+            binaryPath: join(setupRoot, "bin", "scro"),
+            statusPath: join(baseDir, "status.json"),
+            servicePath: join(svcDir, "fw.svc"),
+          },
+          euid: () => 0,
+          env: () => ({}),
+          execPath: () => nodeBinPath,
+          run: stubRun,
+          lookupUser: (name) => Effect.succeed(name === paths.user ? svcUser : name === currentUser ? devUser : undefined),
+          checkSourceBinary: () => Effect.succeed(undefined),
+          checkRootPath: () => Effect.succeed(undefined),
+          readRegularNoFollow: (p) => Effect.try({ try: () => readFileSync(p, "utf8"), catch: (e) => String(e) }),
+          inspectPrivateFile: () => Effect.succeed(undefined),
+          ensureRootDir: (d) => Effect.sync(() => { mkdirSync(d, { recursive: true }) }),
+          copyBinary: (src, dest) =>
+            Effect.sync(() => {
+              mkdirSync(dirname(dest), { recursive: true })
+              copyFileSync(src, dest)
+              chmodSync(dest, 0o755)
+              return true
+            }),
+          copyAsset: (src, dest, _u, mode) =>
+            Effect.sync(() => {
+              mkdirSync(dirname(dest), { recursive: true })
+              copyFileSync(src, dest)
+              chmodSync(dest, mode)
+              return true
+            }),
+          writeOwnedFile: (p, content, mode) => writeTextAtomically(p, content, mode),
+          writeOwnedBytes: (p, bytes, mode) =>
+            Effect.sync(() => {
+              mkdirSync(dirname(p), { recursive: true })
+              writeFileSync(p, bytes, { mode })
+              chmodSync(p, mode)
+            }),
+          writeOwnedJson: (p, val, mode) => writeJsonAtomically(p, val, mode),
+          writeTlsPair: (input) =>
+            Effect.tryPromise({
+              try: () =>
+                writeTlsPairAtomically({
+                  ...input,
+                  owner: { uid: selfUid, gid: selfGid },
+                  verifyDir: async (d) => { mkdirSync(d, { recursive: true, mode: 0o700 }) },
+                }),
+              catch: (e) => String(e),
+            }),
+          restoreTlsPair: (act) => Effect.tryPromise({ try: () => restoreTlsPairSymlink(act), catch: (e) => String(e) }),
+          probeNodeRuntime: () => Effect.succeed({ major: 24, version: "v24.0.0" }),
+          writeRootFile: (p, content, mode) => writeTextAtomically(p, content, mode),
+          readTextFile: (p) => Effect.sync(() => (existsSync(p) ? readFileSync(p, "utf8") : undefined)),
+          fileSha256: (p) =>
+            Effect.promise(async () => {
+              const { createHash } = await import("node:crypto")
+              return createHash("sha256").update(readFileSync(p)).digest("hex")
+            }),
+          chown: () => Effect.succeed(undefined),
+          chmod: (p, mode) => Effect.sync(() => { chmodSync(p, mode) }),
+          mkdirOwned: (d, mode) => Effect.sync(() => { mkdirSync(d, { recursive: true, mode }); chmodSync(d, mode) }),
+          canBindIPv6: () => Effect.succeed(true),
+          issueTailscaleCert: () =>
+            Effect.succeed({
+              certPem: readFileSync(vaultCertSrc, "utf8"),
+              keyPem: readFileSync(vaultKeySrc, "utf8"),
+            }),
+          // Exercise real checkServicesReadyReal against the live UDS-connected proxy + gate!
+          awaitServicesReady: (input) =>
+            Effect.promise(() =>
+              checkServicesReadyReal(platform, paths, stubRun, {
+                ...input,
+                seamSecret: seamSecretValue,
+                timeoutMs: 10_000,
+              }),
+            ),
+          resolvesLoopback: () => Effect.succeed(true),
+          nowIso: () => "2027-01-01T00:00:00.000Z",
+        }),
+      )
+
+      const res = await Effect.runPromise(
+        setupLaptop({
+          user: currentUser,
+          bundle: bundleDir,
+          magicDns: true,
+          vaultOrigin: `https://waq.example-tailnet.ts.net:${adminPort}`,
+          proxyPort,
+          vaultPort: adminPort,
+          uiPort: gatePort,
+          upgrade: false,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(res.action).toBe("installed")
+      expect(lstatSync(dirname(paths.vaultTlsCertPath)).isSymbolicLink()).toBe(true)
+      const cfg = await readLaptopConfig(paths.configPath)
+      const launch = await readLaptopLaunchConfig(paths.launchConfigPath)
+      expect(cfg?.gate_runtime).toBe(nodeBinPath)
+      expect(launch?.ca_path).toBe(join(paths.proxyDataDir, "ca.pem"))
+
+      // Seed ca.pem inside proxyDataDir and verify `scro doctor` reports zero findings on the staged install.
+      writeFileSync(join(paths.proxyDataDir, "ca.pem"), caPem, { mode: 0o644 })
+      const doctorFindings = await Effect.runPromise(
+        laptopNotes(
+          { home: agentHome, env: {} },
+          {
+            platform,
+            paths,
+            runTmutil: async (d) => ({ code: 0, stdout: `[Excluded] ${d}\n` }),
+            checkSeatbelt: async () => true,
+            resolveBwrap: async () => "/usr/bin/bwrap",
+          },
+        ),
+      )
+      expect(doctorFindings).toEqual([])
+    } finally {
+      rmSync(setupRoot, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("qualifies UDS seam + forwarder + whole-agent confinement with allow, deny, approval hold, nested npm scro, active why parity, skill discovery, PTY SIGINT, and escapes", async () => {
     if (
       github === undefined ||
       browser === undefined ||
@@ -513,6 +809,8 @@ describe("whole-agent full-chain laptop qualification", () => {
 
     const seenApprovals = new Set<string>()
     const homeScro = join(agentHome, ".local", "bin", "scro")
+    const npmBinDir = join(agentHome, ".npm-global", "bin")
+    const npmLauncherTarget = join(agentHome, ".npm-global", "lib", "node_modules", "@scro", "cli", "bin", "scro.mjs")
     const outJson = join(agentWork, "qual-report.json")
     const pyBin = process.platform === "darwin" ? "/Library/Developer/CommandLineTools/usr/bin/python3" : "python3"
     const hostSshPath = join(agentHome, ".ssh", "id_test")
@@ -531,6 +829,7 @@ describe("whole-agent full-chain laptop qualification", () => {
       `host_env = ${JSON.stringify(hostScroEnvPath)}`,
       `admin_port = ${adminPort}`,
       `gate_port = ${gatePort}`,
+      `npm_launcher_target = ${JSON.stringify(npmLauncherTarget)}`,
       `workspace = ${JSON.stringify(agentWork)}`,
       `out_json = ${JSON.stringify(outJson)}`,
       "",
@@ -598,6 +897,8 @@ describe("whole-agent full-chain laptop qualification", () => {
       "workspace_writable = open(os.path.join(workspace, 'allowed.txt')).read() == 'ok\\n'",
       "gh_view = subprocess.check_output(['gh', 'pr', 'view', pr_view, '-R', repo, '--json', 'number'], text=True)",
       "nested_view = subprocess.check_output(['scro', 'run', '--', 'gh', 'pr', 'view', pr_view, '-R', repo, '--json', 'number'], text=True)",
+      "why_launcher = json.loads(subprocess.check_output(['scro', 'forwarder', 'confinement', 'why', npm_launcher_target, '--op', 'read', '--json'], text=True))",
+      "why_host_loopback = json.loads(subprocess.check_output(['scro', 'forwarder', 'confinement', 'why', f'127.0.0.1:{gate_port}', '--kind', 'host', '--json'], text=True))",
       "mcp_agent_id = mcp_whoami()",
       "skill_agents = os.path.isfile(os.path.join(os.environ['HOME'], '.agents', 'skills', 'scro', 'SKILL.md'))",
       "skill_claude = os.path.isfile(os.path.join(os.environ['HOME'], '.claude', 'skills', 'scro', 'SKILL.md'))",
@@ -607,6 +908,10 @@ describe("whole-agent full-chain laptop qualification", () => {
       "    'ghPrViewNumber': json.loads(gh_view)['number'],",
       "    'nestedGhPrViewNumber': json.loads(nested_view)['number'],",
       "    'mcpWhoamiAgentId': mcp_agent_id,",
+      "    'whyProfile': str(why_launcher.get('profile', '')),",
+      "    'whyContext': str(why_launcher.get('context', '')),",
+      "    'whyLauncherAllowed': bool(why_launcher.get('allowed')),",
+      "    'whyHostLoopbackAllowed': bool(why_host_loopback.get('allowed')),",
       "    'workspaceWritable': workspace_writable,",
       "    'gitHookBlocked': blocked_write(os.path.join(workspace, '.git', 'hooks', 'pre-commit')),",
       "    'envrcBlocked': blocked_write(os.path.join(workspace, '.envrc')),",
@@ -631,6 +936,8 @@ describe("whole-agent full-chain laptop qualification", () => {
     writeFileSync(workloadPath, workloadPy, { mode: 0o644 })
 
     const localBin = join(agentHome, ".local", "bin")
+    // Put npmBinDir before localBin so `scro` inside the confined session resolves through
+    // the global-npm symlink (`~/.npm-global/bin/scro` -> `@scro/cli` -> hoisted `@scro/cli-platform`).
     const childPromise = run(
       homeScro,
       ["run", "--confinement=whole-agent", "--", pyBin, workloadPath],
@@ -638,7 +945,7 @@ describe("whole-agent full-chain laptop qualification", () => {
         cwd: agentWork,
         env: {
           HOME: agentHome,
-          PATH: `${localBin}:${resolveRealGhDir()}:/usr/bin:/bin`,
+          PATH: `${npmBinDir}:${localBin}:${dirname(nodeBinPath)}:${resolveRealGhDir()}:/usr/bin:/bin`,
           GH_CONFIG_DIR: join(agentHome, "gh"),
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
@@ -681,6 +988,10 @@ describe("whole-agent full-chain laptop qualification", () => {
     expect(report.ghPrViewNumber).toBe(prView.number)
     expect(report.nestedGhPrViewNumber).toBe(prView.number)
     expect(report.mcpWhoamiAgentId).toContain("waq-agent")
+    expect(report.whyProfile).toBe("whole-agent")
+    expect(report.whyContext).toBe("active-session")
+    expect(report.whyLauncherAllowed).toBe(true)
+    expect(report.whyHostLoopbackAllowed).toBe(false)
     expect(report.workspaceWritable).toBe(true)
     expect(report.gitHookBlocked).toBe(true)
     expect(report.envrcBlocked).toBe(true)
@@ -714,5 +1025,68 @@ describe("whole-agent full-chain laptop qualification", () => {
     // All forwarder sessions revoked cleanly on exit.
     const activeSessions = await listForwarderSessions(activeRootEndpoint)
     expect(activeSessions.sessions.length).toBe(0)
+
+    // Real PTY Ctrl-C (SIGINT) through `scro run --confinement=whole-agent` returns exit 130.
+    const ptyDriver = [
+      "import os, pty, select, signal, sys, time",
+      `cmd = [${JSON.stringify(homeScro)}, 'run', '--confinement=whole-agent', '--', ${JSON.stringify(pyBin)}, '-c', "import signal, sys, time; signal.signal(signal.SIGINT, lambda *_: (print('WAQ_SIGINT', flush=True), sys.exit(130))); print('WAQ_READY', flush=True); time.sleep(30)"]`,
+      "pid, fd = pty.fork()",
+      "if pid == 0:",
+      `    os.chdir(${JSON.stringify(agentWork)})`,
+      "    os.execv(cmd[0], cmd)",
+      "buf = b''",
+      "sent = False",
+      "deadline = time.time() + 20",
+      "wpid = 0",
+      "status = 0",
+      "while time.time() < deadline:",
+      "    r, _, _ = select.select([fd], [], [], 0.1)",
+      "    if r:",
+      "        try: chunk = os.read(fd, 4096)",
+      "        except OSError: break",
+      "        if not chunk: break",
+      "        buf += chunk",
+      "        if not sent and b'WAQ_READY' in buf:",
+      "            os.write(fd, b'\\x03')",
+      "            sent = True",
+      "    wpid, status = os.waitpid(pid, os.WNOHANG)",
+      "    if wpid == pid:",
+      "        break",
+      "if wpid != pid:",
+      "    try:",
+      "        os.kill(pid, signal.SIGKILL)",
+      "    except OSError:",
+      "        pass",
+      "    try:",
+      "        wpid, status = os.waitpid(pid, 0)",
+      "    except ChildProcessError:",
+      "        pass",
+      "while True:",
+      "    r, _, _ = select.select([fd], [], [], 0.05)",
+      "    if not r:",
+      "        break",
+      "    try:",
+      "        chunk = os.read(fd, 4096)",
+      "    except OSError:",
+      "        break",
+      "    if not chunk:",
+      "        break",
+      "    buf += chunk",
+      "os.close(fd)",
+      "code = os.waitstatus_to_exitcode(status) if hasattr(os, 'waitstatus_to_exitcode') else (status >> 8)",
+      "print(f'CODE={code}')",
+      "print(buf.decode('utf-8', 'replace'))",
+    ].join("\n")
+    const ptyRes = await run(pyBin, ["-c", ptyDriver], {
+      cwd: agentWork,
+      env: {
+        HOME: agentHome,
+        PATH: `${localBin}:${dirname(nodeBinPath)}:/usr/bin:/bin`,
+      },
+      timeoutMs: 30_000,
+    })
+    expect(ptyRes.stdout).toContain("WAQ_SIGINT")
+    expect(ptyRes.stdout).toContain("CODE=130")
+    expect((await listForwarderSessions(activeRootEndpoint)).sessions.length).toBe(0)
   }, 150_000)
 })

@@ -30,6 +30,7 @@ import {
   buildWholeAgentChildEnv,
   CONFINEMENT_ACTIVE_ENV,
   CONFINEMENT_PROFILE_ENV,
+  CONFINEMENT_RO_BINDS_ENV,
   applyLabelToProxyUrl,
   type BridgeTargetHost,
   type ConfinementMode,
@@ -370,6 +371,8 @@ const BROAD_HOME_DIRS: ReadonlySet<string> = new Set([
   "Downloads",
 ])
 
+const USER_DOC_HOME_DIRS: ReadonlySet<string> = new Set(["Documents", "Desktop", "Downloads"])
+
 const DEDICATED_TOOL_SEGMENTS: ReadonlySet<string> = new Set([
   "bin",
   "tools",
@@ -387,6 +390,7 @@ const DEDICATED_TOOL_SEGMENTS: ReadonlySet<string> = new Set([
   ".pyenv",
   ".npm-global",
   ".pnpm",
+  ".pnpm-global",
 ])
 
 const SIBLING_MODULE_PATTERN = /\.(mjs|cjs|js|ts|py|dylib|so(?:\.\d+)*)$/i
@@ -402,6 +406,10 @@ const VERSION_MANAGER_ROOT_PATTERNS: ReadonlyArray<RegExp> = [
   /^(\.mise\/installs\/[^/]+\/[^/]+)(?:\/|$)/,
   /^(\.local\/share\/mise\/installs\/[^/]+\/[^/]+)(?:\/|$)/,
   /^(\.bun\/install\/global)(?:\/|$)/,
+  /^(\.local\/share\/pnpm)(?:\/|$)/,
+  /^(Library\/pnpm)(?:\/|$)/,
+  /^(\.yarn\/global)(?:\/|$)/,
+  /^(\.config\/yarn\/global)(?:\/|$)/,
 ]
 
 const matchVersionManagerRoot = (resolvedFile: string, realHome: string): string | undefined => {
@@ -425,11 +433,13 @@ const isRegularFile = (path: string): Promise<boolean> =>
 /**
  * Finds the smallest safe read-only bind root inside `realHome` for a
  * home-installed executable, runtime, or script:
- * - version-manager prefixes (nvm, fnm, volta, asdf, mise, bun global),
+ * - version-manager prefixes (nvm, fnm, volta, asdf, mise, bun/pnpm/yarn global),
  * - Python/uv venv or tool roots containing `pyvenv.cfg`,
+ * - outermost enclosing `node_modules` directory within 10 levels (so global npm,
+ *   yarn, bun, and pnpm launchers can resolve hoisted sibling dependencies and
+ *   platform sub-packages),
  * - Node/npm/pnpm/bun package or workspace roots (`package.json`, preferring
- *   an enclosing `bun.lock` + `package.json` within 6 levels, stopping at
- *   `node_modules`),
+ *   an enclosing `bun.lock` + `package.json`),
  * - dedicated non-secret tool directories containing sibling runtime modules.
  *
  * Always stops before `realHome` and `/` and rejects any path refused by
@@ -448,26 +458,67 @@ export const findSafeHomeToolRoBindRoot = async (
 
   let cursor = dirname(resolvedFile)
   let nearestPkg: string | undefined
-  for (let depth = 0; depth < 6; depth++) {
+  let bunLockRoot: string | undefined
+  let outerNodeModules: string | undefined
+  for (let depth = 0; depth < 10; depth++) {
     if (cursor === realHome || cursor === "/") break
     const relCursor = relative(realHome, cursor).replaceAll("\\", "/")
     if (relCursor === "" || relCursor.startsWith("..") || BROAD_HOME_DIRS.has(relCursor)) break
     if (!isSafeWholeAgentRoBindPath(cursor, realHome, realScroDir, checkoutRoot)) break
+    if (basename(cursor) === "node_modules") {
+      const parentRel = relative(realHome, dirname(cursor)).replaceAll("\\", "/")
+      const firstSeg = parentRel.split("/")[0] ?? ""
+      if (USER_DOC_HOME_DIRS.has(firstSeg)) {
+        break
+      }
+      outerNodeModules = cursor
+      const parent = dirname(cursor)
+      if (parent === cursor || parent === realHome || parent === "/") break
+      cursor = parent
+      continue
+    }
     const [hasPyvenv, hasPkg, hasBunLock] = await Promise.all([
       isRegularFile(join(cursor, "pyvenv.cfg")),
       isRegularFile(join(cursor, "package.json")),
       isRegularFile(join(cursor, "bun.lock")),
     ])
     if (hasPyvenv) return cursor
-    if (hasPkg) {
+    if (hasPkg && outerNodeModules === undefined) {
       if (nearestPkg === undefined) nearestPkg = cursor
-      if (hasBunLock) return cursor
+      if (hasBunLock && bunLockRoot === undefined) bunLockRoot = cursor
     }
-    if (basename(cursor) === "node_modules") break
     const parent = dirname(cursor)
     if (parent === cursor || parent === realHome || parent === "/") break
     cursor = parent
   }
+  if (outerNodeModules !== undefined) {
+    // Allow reading the immediate parent ONLY when it is a dedicated package-manager
+    // directory (e.g. `<prefix>/lib/node_modules` or a dedicated tool segment),
+    // because Node/Bun inspects `dirname(node_modules)` (`lib/package.json` / stat)
+    // while resolving hoisted sibling packages. Never promote into an unrelated
+    // user project directory (e.g. `~/projects/other-app`).
+    const nmParent = dirname(outerNodeModules)
+    if (nmParent !== realHome && nmParent !== "/") {
+      const parentRel = relative(realHome, nmParent).replaceAll("\\", "/")
+      const parentSegments = parentRel.split("/")
+      const parentFirstSeg = parentSegments[0] ?? ""
+      const isDedicatedParent =
+        basename(nmParent) === "lib" ||
+        parentSegments.some((seg) => DEDICATED_TOOL_SEGMENTS.has(seg))
+      if (
+        parentRel !== "" &&
+        !parentRel.startsWith("..") &&
+        !BROAD_HOME_DIRS.has(parentRel) &&
+        !USER_DOC_HOME_DIRS.has(parentFirstSeg) &&
+        isDedicatedParent &&
+        isSafeWholeAgentRoBindPath(nmParent, realHome, realScroDir, checkoutRoot)
+      ) {
+        return nmParent
+      }
+    }
+    return outerNodeModules
+  }
+  if (bunLockRoot !== undefined) return bunLockRoot
   if (nearestPkg !== undefined) return nearestPkg
 
   const fileDir = dirname(resolvedFile)
@@ -1382,6 +1433,9 @@ export const runWithEnvFile = (
             if (Result.isFailure(policyRes)) {
               return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
             }
+            if (extraRoBinds.length > 0) {
+              childEnv[CONFINEMENT_RO_BINDS_ENV] = JSON.stringify(extraRoBinds)
+            }
 
             yield* Effect.promise(() =>
               bestEffortEnrollMcpHosts({
@@ -1530,6 +1584,9 @@ export const runWithEnvFile = (
                 )
           if (Result.isFailure(policyRes)) {
             return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
+          }
+          if (extraRoBinds.length > 0) {
+            childEnv[CONFINEMENT_RO_BINDS_ENV] = JSON.stringify(extraRoBinds)
           }
 
           yield* Effect.promise(() =>

@@ -13,7 +13,40 @@ import { proxyUrlOf } from "../keys/env-file"
 
 export const CONFINEMENT_ACTIVE_ENV = "SCRO_CONFINEMENT_ACTIVE"
 export const CONFINEMENT_PROFILE_ENV = "SCRO_CONFINEMENT_PROFILE"
+export const CONFINEMENT_RO_BINDS_ENV = "SCRO_CONFINEMENT_RO_BINDS"
 export const SANDBOX_TEMP_DIR_ENV = "SCRO_SANDBOX_TEMP_DIR"
+
+/**
+ * Parses `SCRO_CONFINEMENT_RO_BINDS` (JSON array of absolute runtime read-only
+ * bind paths recorded by `scro run --confinement=whole-agent`) for diagnostic
+ * parity in `scro forwarder confinement why`. Ignores malformed or relative
+ * entries.
+ */
+export const parseConfinementRoBindsFromEnv = (
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> => {
+  const raw = env[CONFINEMENT_RO_BINDS_ENV]
+  if (raw === undefined || raw.trim() === "") return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const out: Array<string> = []
+  const seen = new Set<string>()
+  for (const item of parsed) {
+    if (typeof item !== "string" || item === "" || !isAbsolute(item) || item.split("/").includes("..")) {
+      continue
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
 
 /**
  * Returns the active macOS whole-agent sandbox temp directory from
@@ -79,6 +112,7 @@ export const STRIPPED_CHILD_ENV_NAMES: ReadonlySet<string> = new Set([
   "HERDR_SOCKET",
   "SCRO_ENV_FILE_LOADED",
   "SCRO_SESSION_PROXY_OVERRIDE",
+  CONFINEMENT_RO_BINDS_ENV,
   // Shell, runtime injection, GUI/IPC, and gate override vars
   "BASH_ENV",
   "ENV",
