@@ -952,4 +952,55 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
       }
     })
   })
+
+  it.effect("waitForApprovalComms uses shared outage reporting text", () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const said: string[] = []
+      const clientLayer = Layer.succeed(
+        ScroClient,
+        ScroClient.of({
+          url: "https://scro.agent",
+          call: <A>(_method: "GET" | "POST", _path: string, schema: Schema.Decoder<A>) =>
+            Effect.suspend(() => {
+              calls += 1
+              if (calls === 1) {
+                return Effect.fail(new ClientError({ status: 503, message: "scro: the proxy process is restarting" }))
+              }
+              if (calls === 2) {
+                return Effect.fail(new ClientError({ status: 503, message: "scro: still restarting" }))
+              }
+              return Schema.decodeUnknownEffect(schema)({
+                id: "apr_restart1",
+                gate: "github",
+                status: "expired",
+                expiredBy: "restart",
+                summary: "merge PR",
+                actions: [],
+                createdAt: 0,
+                deadline: 3_600_000,
+                grant: null,
+                url: "https://scro.test/approvals/apr_restart1",
+                message: "expired: scro restarted before the person decided",
+              }).pipe(Effect.orDie)
+            }),
+        }),
+      )
+      const fiber = yield* Effect.forkChild(
+        waitForApprovalComms("apr_restart1", 60_000, (line) =>
+          Effect.sync(() => {
+            said.push(line)
+          }),
+        ).pipe(Effect.provide(clientLayer)),
+      )
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("5 seconds")
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("5 seconds")
+      const res = yield* Fiber.join(fiber)
+      assert.strictEqual(res.expiredBy, "restart")
+      assert.strictEqual(said.length, 1)
+      assert.include(said[0] ?? "", "scro vault wait waits for it")
+    }),
+  )
 })

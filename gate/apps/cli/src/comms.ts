@@ -12,8 +12,8 @@
  */
 import { randomUUID } from "node:crypto"
 import { AgentApproval, agentPaths, maxApprovalWaitSeconds } from "@scro/core/github"
-import { Clock, Effect, Result, Schema } from "effect"
-import { type ClientError, outage, ScroClient } from "./client"
+import { Clock, Effect, Schema } from "effect"
+import { ScroClient } from "./client"
 import {
   defaultPostReplyWaitTimeoutMs,
   defaultWaitTimeoutMs,
@@ -21,7 +21,7 @@ import {
   validateAgentNote,
   validateReplyMessage,
 } from "./cli-config"
-import { maxWaitMillis, outagePollMillis, type Say, UsageError } from "./operations"
+import { maxWaitMillis, outagePollMillis, reportOutage, type Say, throughOutages, UsageError } from "./operations"
 import { escapeLines, escapeTerminal as e } from "./terminal"
 
 export const TurnStateSchema = Schema.Literals(["waiting_for_person", "waiting_for_agent", "replied", "timed_out"])
@@ -162,32 +162,6 @@ export const bundleReplyExitCode = (kind: BundleCommsKind, res: BundleCommsRespo
 const idPattern = /^[A-Za-z0-9_-]{1,64}$/
 const noSay: Say = () => Effect.void
 
-const reportCommsOutage = (say: Say) => {
-  let said = false
-  return (error: ClientError) =>
-    Effect.suspend(() => {
-      if (said) return Effect.void
-      said = true
-      return say(`scro does not answer now, reconnecting:\n${error.message}`)
-    })
-}
-
-const callThroughOutages = <A>(
-  deadline: number,
-  report: (error: ClientError) => Effect.Effect<void>,
-  call: Effect.Effect<A, ClientError, ScroClient>,
-) =>
-  Effect.gen(function* () {
-    while (true) {
-      const result = yield* Effect.result(call)
-      if (Result.isSuccess(result)) return result.success
-      const left = deadline - (yield* Clock.currentTimeMillis)
-      if (!outage(result.failure) || left <= 0) return yield* Effect.fail(result.failure)
-      yield* report(result.failure)
-      yield* Effect.sleep(Math.min(outagePollMillis, left))
-    }
-  })
-
 /** Reads the calling agent's approvals including optional communication metadata. */
 export const listApprovalsComms = (options: {
   readonly pending?: boolean | undefined
@@ -225,7 +199,7 @@ export const waitForApprovalComms = (id: string, timeoutMillis: number = default
   Effect.gen(function* () {
     if (!idPattern.test(id)) return yield* new UsageError({ message: `Not an approval id: ${id}` })
     const deadline = (yield* Clock.currentTimeMillis) + Math.min(timeoutMillis, maxWaitMillis)
-    const report = reportCommsOutage(say)
+    const report = reportOutage(say)
     const read = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis
       const seconds = Math.min(Math.max(0, Math.ceil((deadline - started) / 1000)), maxApprovalWaitSeconds)
@@ -233,7 +207,7 @@ export const waitForApprovalComms = (id: string, timeoutMillis: number = default
       return { approval, early: (yield* Clock.currentTimeMillis) - started < seconds * 1000 }
     })
     while (true) {
-      const { approval, early } = yield* callThroughOutages(deadline, report, read)
+      const { approval, early } = yield* throughOutages(deadline, report, read)
       const left = deadline - (yield* Clock.currentTimeMillis)
       if (approval.status !== "pending" || isQuestionPending(approval) || left <= 0) return approval
       if (early) yield* Effect.sleep(Math.min(outagePollMillis, left))
@@ -259,7 +233,7 @@ export const waitForApprovalsComms = (
       if (!idPattern.test(id)) return yield* new UsageError({ message: `Not an approval id: ${id}` })
     }
     const deadline = (yield* Clock.currentTimeMillis) + Math.min(timeoutMillis, maxWaitMillis)
-    const report = reportCommsOutage(say)
+    const report = reportOutage(say)
     const latest = new Map<string, CommsApproval>()
     while (true) {
       const pendingIds = uniqueIds.filter((id) => {
@@ -272,7 +246,7 @@ export const waitForApprovalsComms = (
       if (left <= 0 && latest.size === uniqueIds.length) break
       const seconds = Math.min(Math.max(0, Math.ceil(Math.max(0, left) / 1000)), maxApprovalWaitSeconds)
       const fetched = yield* Effect.all(
-        pendingIds.map((id) => callThroughOutages(deadline, report, readApprovalComms(id, seconds))),
+        pendingIds.map((id) => throughOutages(deadline, report, readApprovalComms(id, seconds))),
         { concurrency: "unbounded" },
       )
       for (const approval of fetched) {
@@ -323,9 +297,9 @@ export const replyToApproval = (input: {
     const now = yield* Clock.currentTimeMillis
     const deadline = now + timeoutMs
     const firstWaitSeconds = wait ? Math.min(Math.max(0, Math.ceil(timeoutMs / 1000)), maxApprovalWaitSeconds) : 0
-    const report = reportCommsOutage(input.say ?? noSay)
+    const report = reportOutage(input.say ?? noSay)
 
-    const initial = yield* callThroughOutages(
+    const initial = yield* throughOutages(
       wait ? deadline : now + 30_000,
       report,
       ScroClient.use((c) =>
@@ -348,7 +322,7 @@ export const replyToApproval = (input: {
       if (left <= 0) return last
       const started = yield* Clock.currentTimeMillis
       const seconds = Math.min(Math.max(0, Math.ceil(left / 1000)), maxApprovalWaitSeconds)
-      const polled = yield* callThroughOutages(
+      const polled = yield* throughOutages(
         deadline,
         report,
         ScroClient.use((c) =>
@@ -433,11 +407,11 @@ export const waitForBundleComms = (input: {
     if (!idPattern.test(input.id)) return yield* new UsageError({ message: `Not a bundle id: ${input.id}` })
     const timeoutMs = Math.min(input.timeoutMillis ?? defaultWaitTimeoutMs, maxWaitMillis)
     const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
-    const report = reportCommsOutage(input.say ?? noSay)
+    const report = reportOutage(input.say ?? noSay)
     while (true) {
       const started = yield* Clock.currentTimeMillis
       const seconds = Math.min(Math.max(0, Math.ceil((deadline - started) / 1000)), maxApprovalWaitSeconds)
-      const polled = yield* callThroughOutages(
+      const polled = yield* throughOutages(
         deadline,
         report,
         ScroClient.use((c) =>
@@ -477,9 +451,9 @@ export const replyToBundle = (input: {
     const now = yield* Clock.currentTimeMillis
     const deadline = now + timeoutMs
     const firstWaitSeconds = wait ? Math.min(Math.max(0, Math.ceil(timeoutMs / 1000)), maxApprovalWaitSeconds) : 0
-    const report = reportCommsOutage(input.say ?? noSay)
+    const report = reportOutage(input.say ?? noSay)
 
-    const initial = yield* callThroughOutages(
+    const initial = yield* throughOutages(
       wait ? deadline : now + 30_000,
       report,
       ScroClient.use((c) =>
@@ -501,7 +475,7 @@ export const replyToBundle = (input: {
       if (left <= 0) return last
       const started = yield* Clock.currentTimeMillis
       const seconds = Math.min(Math.max(0, Math.ceil(left / 1000)), maxApprovalWaitSeconds)
-      const polled = yield* callThroughOutages(
+      const polled = yield* throughOutages(
         deadline,
         report,
         ScroClient.use((c) =>
