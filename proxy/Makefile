@@ -9,6 +9,7 @@ SCRODEMO_PKGS := $(addprefix ./,$(sort $(dir $(shell grep -rlE '^//go:build .*sc
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "gofmt: files above need formatting"; exit 1; }
 	go vet ./...
+	go test -count=1 ./internal/pureimports
 	@deps=$$(go list -deps ./cmd/scro-proxy) && ! echo "$$deps" | grep -q '/internal/testing/' || { echo "cmd/scro-proxy depends on internal/testing"; exit 1; }
 	@files=$$(go list -tags= -deps -f '{{if not .Standard}}{{$$d := .Dir}}{{range .GoFiles}}{{$$d}}/{{.}} {{end}}{{end}}' ./cmd/scro-proxy) && ! grep -lE '^//go:build (.*[^!])?proxytest' $$files || { echo "the default build of cmd/scro-proxy compiles a proxytest file (D96)"; exit 1; }
 	@go list -tags=proxytest -deps -f '{{range .GoFiles}}{{.}} {{end}}' ./cmd/scro-proxy | grep -q 'testupstream_on.go' || { echo "the proxytest guard is stale: the test build lacks testupstream_on.go"; exit 1; }
