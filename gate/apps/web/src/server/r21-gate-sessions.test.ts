@@ -48,8 +48,9 @@ import { ProxyPasskeys } from "./proxy-passkeys"
 import { ProxyVaultState } from "./proxy-vault-state"
 import { RevocationPoller } from "./revocation-poller"
 import { createGateStartupCallbacks, listPasskeys, logout, logoutEverywhere, sessionStatus } from "./session-routes"
-import { authenticatedPostRoute, protectedRead, Sessions } from "./sessions"
+import { authenticatedPostRoute, protectedRead, readAuthenticatedJson, Sessions } from "./sessions"
 import { finishSignIn, signInBegin, signInFinish, SignIns, startSignIn } from "./signin"
+import { postUpdateCheck, UpdateCheck } from "./update-check"
 import { approvalBegin, approvalFinish } from "./vault/approval"
 import { approvalDenyScopedBegin, approvalDenyScopedFinish } from "./vault/deny-scoped"
 import { SoftwareAuthenticator } from "../../test/software-authenticator"
@@ -2829,6 +2830,96 @@ describe("R21 Gate sessions & proof enforcement", () => {
         assert.strictEqual(postEpochPostRes.status, 401)
         const postEpochPostText = yield* Effect.promise(() => postEpochPostRes.text())
         assert.isFalse(postEpochPostText.includes("must-not-flush"))
+
+        // 5d. authenticatedPostRoute(postUpdateCheck) & readAuthenticatedJson honor PreAuthorizedRequest without double-consuming request_nonce!
+        yield* fence.setMeta({ enforcementGeneration: 1, globalSignoutEpoch: 1 })
+        onCheckLive = () => Effect.void
+        const stubStatus = {
+          runningVersion: "v0.14.0",
+          autoCheck: true,
+          lockedByEnv: false,
+          checkedAt: null,
+          lastError: null,
+          dismissedVersion: null,
+          latest: null,
+          updateAvailable: false,
+          noticeVisible: false,
+        }
+        const sUpdate = yield* seedSess()
+        const updateBody = "{}"
+        const updateRes = yield* authenticatedPostRoute(postUpdateCheck, { protectedResponse: true })(
+          new Request(`${uiOrigin}/api/update/check`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${sUpdate.cv}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: browserUiKey,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/update/check`,
+                rawBody: updateBody,
+                deviceId: browserVaultKey.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: sUpdate.bid,
+                timestampS: String(nowS()),
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: updateBody,
+          }),
+        ).pipe(
+          Effect.provideService(
+            UpdateCheck,
+            UpdateCheck.of({
+              status: Effect.succeed(stubStatus),
+              waitingNotice: Effect.succeed(null),
+              setAutoCheck: () => Effect.succeed(stubStatus),
+              checkNow: Effect.succeed(stubStatus),
+              dismiss: () => Effect.succeed(stubStatus),
+              tick: Effect.void,
+            }),
+          ),
+        )
+        assert.strictEqual(updateRes.status, 200)
+
+        const sReadAuth = yield* seedSess()
+        const readAuthRes = yield* authenticatedPostRoute(
+          (req) =>
+            readAuthenticatedJson(Schema.Struct({}), req).pipe(
+              Effect.as(Response.json({ ok: true })),
+              Effect.orDie,
+            ),
+          { protectedResponse: true },
+        )(
+          new Request(`${uiOrigin}/api/update/check`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${sReadAuth.cv}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: browserUiKey,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/update/check`,
+                rawBody: updateBody,
+                deviceId: browserVaultKey.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: sReadAuth.bid,
+                timestampS: String(nowS()),
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: updateBody,
+          }),
+        )
+        assert.strictEqual(readAuthRes.status, 200)
       }).pipe(Effect.provide(postCheckLayer))
     }),
   )
