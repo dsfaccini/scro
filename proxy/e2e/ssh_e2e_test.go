@@ -1,3 +1,5 @@
+//go:build e2e
+
 package e2e
 
 import (
@@ -49,16 +51,13 @@ const (
 	agentExtension         = 27
 )
 
-// TestSSHE2EBridgeHelper acts as a zero-dependency ProxyCommand for real ssh
-// when invoked with SCRO_E2E_TCP_BRIDGE=127.0.0.1:<port>.
-func TestSSHE2EBridgeHelper(t *testing.T) {
-	addr := os.Getenv("SCRO_E2E_TCP_BRIDGE")
-	if addr == "" {
-		return
-	}
+// runSSHE2EBridge acts as a zero-dependency ProxyCommand for real ssh when
+// TestMain sees SCRO_E2E_TCP_BRIDGE=127.0.0.1:<port>, bypassing the binary
+// build and test runner so no output leaks onto the SSH byte stream.
+func runSSHE2EBridge(addr string) int {
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
-		os.Exit(2)
+		return 2
 	}
 	defer conn.Close()
 	done := make(chan struct{}, 2)
@@ -74,7 +73,7 @@ func TestSSHE2EBridgeHelper(t *testing.T) {
 		done <- struct{}{}
 	}()
 	<-done
-	os.Exit(0)
+	return 0
 }
 
 func findSSHBinary(name string, fallbacks ...string) (string, bool) {
@@ -1116,7 +1115,7 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 	t.Run("lifeline_disconnects_on_block_and_vault_lock", func(t *testing.T) {
 		h.setTargets(h.makeTarget("srv1", "127.0.0.1", sshd1.port, sshd1.hostPub, store.ApproverIOSIfPaired, "deploy-p384"))
 		lifelineAddr, _ := h.startLifelineListener(sshd1.port)
-		proxyCmd := fmt.Sprintf("SCRO_E2E_TCP_BRIDGE=%s %s -test.run=^TestSSHE2EBridgeHelper$", lifelineAddr, os.Args[0])
+		proxyCmd := fmt.Sprintf("SCRO_E2E_TCP_BRIDGE=%s %s", lifelineAddr, os.Args[0])
 		cfg := h.writeSSHConfig("ssh_lifeline",
 			"    IdentityFile "+pubFile,
 			"    ProxyCommand /bin/sh -c '"+proxyCmd+"'",
