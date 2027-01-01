@@ -2019,7 +2019,7 @@ const setupSshCommand = Command.make(
     [
       "Send this machine's SSH logins to the vault's keys: write ~/.config/scro/ssh_config and include it first in ~/.ssh/config.",
       "It names scro's SSH agent for every host, in place of another agent, and turns off agent forwarding and shared connections, which would carry a login nobody approved. Key files that ~/.ssh/config names still work.",
-      "Under scro run --session or --confine, SSH uses an agent of that session.",
+      "Under scro run --session or --confinement sandbox, SSH uses an agent of that session.",
     ].join(" "),
   ),
 )
@@ -4150,13 +4150,13 @@ const sshTargetListCommand = Command.make("list", {}, () =>
           ? ["No SSH target. Enroll a server with scro ssh target add."]
           : targets.map((t) =>
               escapeTerminal(
-                `${t.id}  ${t.env}  ${t.allowed_users.join(",")}@${t.dial_host === "" ? "?" : t.dial_host}:${t.port}  ${t.host_keys.map((k) => k.fingerprint_sha256).join(" ")}`,
+                `${t.id}  ${t.env}  ${t.allowed_users.join(",")}@${t.dial_host === "" ? "?" : t.dial_host}:${t.port}  ${t.approver_requirement}  keys ${t.allowed_credential_ids.join(",") || "any"}  ${t.host_keys.map((k) => k.fingerprint_sha256).join(" ")}`,
               ),
             ),
       )
     }),
   ),
-).pipe(Command.withDescription("List the SSH targets: id, environment, users, address and host key fingerprints"))
+).pipe(Command.withDescription("List the SSH targets: id, environment, users, address, approver, allowed keys and host key fingerprints"))
 
 const sshTargetCommand = Command.make("target", {}).pipe(
   Command.withDescription("The SSH targets: the servers scro knows by their host keys"),

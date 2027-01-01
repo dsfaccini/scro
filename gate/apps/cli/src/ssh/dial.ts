@@ -96,6 +96,8 @@ export const dialSsh = async (options: DialOptions): Promise<number> => {
     const expire = () => settle(1, "scro: the proxy process stopped answering, so scro closed this SSH connection")
     let expiry = setTimeout(expire, until - Date.now())
     const recheck = setInterval(() => {
+      // A timer stands still while the machine sleeps, and the lease does not.
+      if (Date.now() >= until) return expire()
       if (asking) return
       asking = true
       void askLease(options)

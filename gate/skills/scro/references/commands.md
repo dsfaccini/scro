@@ -70,7 +70,7 @@
 | `scro ssh key import ID [--file FILE] [--for AGENT]... [--label LABEL] [--legacy-target TARGET]` | Seals an existing SSH private key for the vault and asks the person to store it. Without `--file` it reads stdin. `--legacy-target` also lets the key sign logins that name no host key, to that one SSH target. |
 | `scro ssh key list` | Lists the vault's SSH keys this machine may use. |
 | `scro ssh key pubkey ID` | Prints one key's public half, as `authorized_keys` takes it. |
-| `scro ssh target add ID --host HOST --user USER... --hostkey-file FILE [--port PORT] [--env production\|staging\|development] [--key ID]... [--approver ios_if_paired\|ios_required\|any_passkey] [--label LABEL]` | Asks the person to store an SSH target, or a change to one. |
+| `scro ssh target add ID --host HOST --user USER... --hostkey-file FILE [--port PORT] [--env production\|staging\|development] [--key ID]... [--approver ios_if_paired\|ios_required\|any_passkey] [--label LABEL]` | Asks the person to store an SSH target. It replaces all of a stored target with that id. |
 | `scro ssh target put --file FILE` | The same, from an `ssh.target.v1` JSON file. |
 | `scro ssh target list` | Lists the SSH targets with their host key fingerprints. |
 | `scro ssh dial --host HOST [--port PORT]` | Carries one SSH connection, as a `ProxyCommand`. `scro setup ssh --lifeline` configures it. |

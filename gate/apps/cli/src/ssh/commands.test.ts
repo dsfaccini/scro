@@ -119,11 +119,18 @@ describe("scro ssh target add", () => {
         runCli({ url: fake.url, machine: machine.layer }, "ssh", "target", "add", "build-box", "--host", "build.example.com", "--user", "deploy", "--hostkey-file", known),
       )
       assert.strictEqual(r.code, 0, printed(r))
-      assert.deepInclude(fake.world.routed[0], {
+      // The route refuses a body that lacks a member or has another.
+      assert.deepStrictEqual(fake.world.routed[0], {
+        schema: "ssh.target.v1",
         id: "build-box",
+        label: "",
+        env: "production",
         dial_host: "build.example.com",
+        port: 22,
+        host_keys: [{ algorithm: "", public_key_b64: key.blob.toString("base64"), fingerprint_sha256: "" }],
         allowed_users: ["deploy"],
-        host_keys: [{ public_key_b64: key.blob.toString("base64") }],
+        approver_requirement: "",
+        revision: 0,
       })
     }),
   )

@@ -15,6 +15,7 @@ import { UsageError } from "../operations"
 import { envFileOf } from "../run"
 import { escapeTerminal as e } from "../terminal"
 import { publicKeyLine, publicKeyOf, sshFingerprint } from "./public-key"
+import { type SshTargetFile, sshTargetBody } from "./targets"
 
 export const sshKeyTypes = ["p384", "mldsa44-ed25519", "p521", "rsa3072"] as const
 export type SshKeyType = (typeof sshKeyTypes)[number]
@@ -84,8 +85,8 @@ export const createSshKey = (input: { readonly id: string; readonly type: SshKey
   )
 
 /** `scro ssh target put` and `add`: proposes an SSH target. */
-export const offerSshTarget = (target: unknown, command: string) =>
-  offerAndWait(paths.targets, target, command, (stored) => say(`Stored the SSH target ${e(stored.stored ?? "")}.`))
+export const offerSshTarget = (target: SshTargetFile, command: string) =>
+  offerAndWait(paths.targets, sshTargetBody(target), command, (stored) => say(`Stored the SSH target ${e(stored.stored ?? "")}.`))
 
 /** What `scro ssh key import` reads: the file, or stdin. */
 const readPrivateKey = (file: string | undefined) =>

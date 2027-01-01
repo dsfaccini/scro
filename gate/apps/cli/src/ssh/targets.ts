@@ -15,14 +15,14 @@ export const SshTargetFile = Schema.Struct({
   env: Schema.Literals(sshEnvironments),
   dial_host: Schema.optionalKey(Schema.NonEmptyString),
   port: Schema.optionalKey(Schema.Int),
-  host_keys: Schema.NonEmptyArray(
+  host_keys: Schema.Array(
     Schema.Struct({
       algorithm: Schema.optionalKey(Schema.String),
       public_key_b64: Schema.NonEmptyString,
       fingerprint_sha256: Schema.optionalKey(Schema.String),
     }),
-  ),
-  allowed_users: Schema.NonEmptyArray(Schema.NonEmptyString),
+  ).check(Schema.isMinLength(1)),
+  allowed_users: Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1)),
   allowed_credential_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   approver_requirement: Schema.optionalKey(Schema.Literals(sshApprovers)),
   revision: Schema.optionalKey(Schema.Int),
@@ -34,6 +34,32 @@ export const parseSshTargetFile = (text: string): SshTargetFile | string => {
   if (hasDuplicateJsonKeys(text)) return "the file names a member twice"
   const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(SshTargetFile), { onExcessProperty: "error" })(text)
   return Result.isSuccess(decoded) ? decoded.success : `the file is no ssh.target.v1 target: ${String(decoded.failure).replace(/\s+/g, " ").slice(0, 300)}`
+}
+
+/**
+ * The offer's body. The route takes exactly these members, and the proxy
+ * process fills in an empty one; `dial_host` and `allowed_credential_ids` are
+ * absent when empty.
+ */
+export const sshTargetBody = (target: SshTargetFile) => {
+  const keys = target.allowed_credential_ids ?? []
+  return {
+    schema: target.schema ?? "ssh.target.v1",
+    id: target.id,
+    label: target.label ?? "",
+    env: target.env,
+    ...(target.dial_host === undefined ? {} : { dial_host: target.dial_host }),
+    port: target.port ?? 0,
+    host_keys: target.host_keys.map((key) => ({
+      algorithm: key.algorithm ?? "",
+      public_key_b64: key.public_key_b64,
+      fingerprint_sha256: key.fingerprint_sha256 ?? "",
+    })),
+    allowed_users: target.allowed_users,
+    ...(keys.length === 0 ? {} : { allowed_credential_ids: keys }),
+    approver_requirement: target.approver_requirement ?? "",
+    revision: target.revision ?? 0,
+  }
 }
 
 /** Whether a `known_hosts` host list names `host` at `port`, in the clear or hashed (`|1|salt|hash`). */
@@ -86,7 +112,7 @@ export const sshTargetOf = (input: {
   readonly keys: ReadonlyArray<string>
   readonly approver: (typeof sshApprovers)[number] | undefined
   readonly hostKeys: ReadonlyArray<string>
-}) => ({
+}): SshTargetFile => ({
   id: input.id,
   ...(input.label === undefined ? {} : { label: input.label }),
   env: input.env,

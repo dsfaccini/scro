@@ -244,9 +244,9 @@ describe("scro ssh dial", () => {
   it("closes an open connection once the vault locks", async () => {
     const d = dial()
     await d.open
-    broker.answers.set("/v1/dial-check", () => ({ status: 503, body: { error: "vault_locked", message: "scro: the vault is locked" } }))
+    broker.answers.set("/v1/dial-check", () => ({ status: 503, body: { error: "vault_person_locked", message: "scro: vault locked: the person locked the vault" } }))
     assert.strictEqual(await d.exit, 1)
-    assert.include(d.said.join("\n"), "scro: the vault is locked")
+    assert.include(d.said.join("\n"), "scro: vault locked: the person locked the vault")
     await expectSoon(() => opened[0]?.destroyed === true)
   })
 

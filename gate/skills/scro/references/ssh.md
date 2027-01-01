@@ -4,6 +4,9 @@ After `scro setup ssh`, `ssh`, `scp`, `sftp`, `rsync` and git over SSH ask
 scro's SSH agent for keys. The private keys stay in the vault. The person
 approves each login on their phone, and the proxy signs that one login.
 
+Keep HTTPS remotes for GitHub. Its gate does not see git over SSH, so the
+person could not tell one push from another.
+
 ## Before the first login
 
 1. Run `scro ssh status`. When it says that SSH does not go through scro, ask
@@ -19,6 +22,12 @@ approves each login on their phone, and the proxy signs that one login.
    whose line for that host the person trusts. Use no key you just fetched with
    `ssh-keyscan` without telling the person: whoever answered that scan chose
    the key.
+
+`scro ssh target add` with the id of a stored target replaces all of it. Run
+`scro ssh target list` first, and repeat every user, key, host key, the
+environment and the approver you do not mean to change.
+
+`scro ssh key import` takes a file without a passphrase.
 
 ## Each login
 
@@ -50,7 +59,9 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
 | `the server does not support host-bound logins` | The server or the client is older than OpenSSH 8.9. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
-| `scro signs no login to the machine it runs on` | No approval allows it. Hand the step to the person. |
+| `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
+| `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |
+| `vault locked` | Do what the rest of the message says. |
 | `a lock or a block ended this login` | Tell the person. Try again once the vault is unlocked and the block is over. |
 | `SSH does not go through scro's tunnel` | A program sent SSH through `HTTPS_PROXY`. Run plain `ssh` after `scro setup ssh`. |
 

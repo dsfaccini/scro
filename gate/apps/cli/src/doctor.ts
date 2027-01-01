@@ -1947,7 +1947,7 @@ const publicFingerprint = async (path: string): Promise<string | undefined> => {
   return blob === undefined ? undefined : sshFingerprint(Buffer.from(blob, "base64"))
 }
 
-const sshSetupFix = "Run scro setup ssh again."
+const sshSetupFix = "Run scro setup ssh again, with --lifeline if this machine used it."
 
 /**
  * Notes on SSH: keys that log in with no approval, what undoes `scro setup
