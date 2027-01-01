@@ -2225,7 +2225,12 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           })
         if (sys.platform === "darwin") {
           yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
-          yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
+          if (rollbackFailures.length === 0) {
+            yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
+          }
+          if (rollbackFailures.length > 0) {
+            rollbackFailures.push(...(yield* quiesceAllServices("after failed rollback service restart")))
+          }
         } else {
           yield* checkRollbackCmd(["systemctl", "daemon-reload"])
           if (rollbackFailures.length > 0) return rollbackFailures
@@ -2237,10 +2242,18 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             "scro-gate-seam.socket",
           ]) {
             yield* checkRollbackCmd(["systemctl", "start", socketUnit])
+            if (rollbackFailures.length > 0) {
+              rollbackFailures.push(...(yield* quiesceAllServices("after failed rollback socket restore")))
+              return rollbackFailures
+            }
           }
-          if (rollbackFailures.length > 0) return rollbackFailures
           yield* checkRollbackCmd(["systemctl", "restart", "scro-gate.service"])
-          yield* checkRollbackCmd(["systemctl", "restart", "scro-proxy.service"])
+          if (rollbackFailures.length === 0) {
+            yield* checkRollbackCmd(["systemctl", "restart", "scro-proxy.service"])
+          }
+          if (rollbackFailures.length > 0) {
+            rollbackFailures.push(...(yield* quiesceAllServices("after failed rollback service restart")))
+          }
         }
         return rollbackFailures
       })
