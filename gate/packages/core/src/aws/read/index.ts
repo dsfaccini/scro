@@ -310,11 +310,102 @@ const declaredOf = (models: ReadonlyArray<AwsServiceModel>): Declared => {
 
 const headerTokenPattern = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
 
-const hasCborMediaType = (value: string): boolean =>
-  value.split(",").some((part) => {
-    const media = (part.split(";", 1)[0] ?? "").trim().toLowerCase()
-    return media === "application/cbor" || media.endsWith("+cbor")
-  })
+const isOws = (c: number): boolean => c === 0x20 || c === 0x09
+
+/** RFC 9110 §5.6.2 `tchar`. */
+const isTokenChar = (c: number): boolean =>
+  (c >= 0x30 && c <= 0x39) ||
+  (c >= 0x41 && c <= 0x5a) ||
+  (c >= 0x61 && c <= 0x7a) ||
+  c === 0x21 || // !
+  c === 0x23 || // #
+  c === 0x24 || // $
+  c === 0x25 || // %
+  c === 0x26 || // &
+  c === 0x27 || // '
+  c === 0x2a || // *
+  c === 0x2b || // +
+  c === 0x2d || // -
+  c === 0x2e || // .
+  c === 0x5e || // ^
+  c === 0x5f || // _
+  c === 0x60 || // `
+  c === 0x7c || // |
+  c === 0x7e    // ~
+
+/**
+ * Parses a media-range header value per RFC 9110 §12.5.1, §5.6.6, §5.6.4, and
+ * §5.6.2 in one pass. Returns `true` if any media type equals
+ * `application/cbor` or ends with `+cbor` (case-insensitive), or if syntax is
+ * malformed (fail closed).
+ */
+const hasCborMediaType = (value: string): boolean => {
+  const n = value.length
+  let i = 0
+  while (i < n) {
+    while (i < n && isOws(value.charCodeAt(i))) i++
+    if (i === n) return false
+    if (value.charCodeAt(i) === 0x2c /* , */) {
+      i++
+      continue
+    }
+    const start = i
+    while (i < n) {
+      const c = value.charCodeAt(i)
+      if (c === 0x3b /* ; */ || c === 0x2c /* , */) break
+      if (c === 0x22 /* " */ || c === 0x5c /* \ */) return true
+      i++
+    }
+    let end = i
+    while (end > start && isOws(value.charCodeAt(end - 1))) end--
+    if (end === start) return true
+    const media = value.slice(start, end).toLowerCase()
+    if (media === "application/cbor" || media.endsWith("+cbor")) return true
+    while (i < n && value.charCodeAt(i) === 0x3b /* ; */) {
+      i++
+      while (i < n && isOws(value.charCodeAt(i))) i++
+      if (i === n || value.charCodeAt(i) === 0x2c /* , */ || value.charCodeAt(i) === 0x3b /* ; */) continue
+      const nameStart = i
+      while (i < n && isTokenChar(value.charCodeAt(i))) i++
+      if (i === nameStart || i === n || value.charCodeAt(i) !== 0x3d /* = */) return true
+      i++
+      if (i === n) return true
+      if (value.charCodeAt(i) === 0x22 /* " */) {
+        i++
+        let closed = false
+        while (i < n) {
+          const c = value.charCodeAt(i)
+          if (c === 0x5c /* \ */) {
+            i++
+            if (i === n) return true
+            i++
+            continue
+          }
+          if (c === 0x22 /* " */) {
+            i++
+            closed = true
+            break
+          }
+          i++
+        }
+        if (!closed) return true
+      } else {
+        const valStart = i
+        while (i < n && isTokenChar(value.charCodeAt(i))) i++
+        if (i === valStart) return true
+      }
+      while (i < n && isOws(value.charCodeAt(i))) i++
+      if (i < n && value.charCodeAt(i) !== 0x3b /* ; */ && value.charCodeAt(i) !== 0x2c /* , */) return true
+    }
+    if (i === n) return false
+    if (value.charCodeAt(i) === 0x2c /* , */) {
+      i++
+      continue
+    }
+    return true
+  }
+  return false
+}
 
 const isPrintableAscii = (value: string): boolean => {
   for (let i = 0; i < value.length; i++) {

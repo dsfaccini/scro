@@ -147,17 +147,135 @@ func headerValues(h http.Header, lower string) []string {
 	return out
 }
 
-// hasCBORMediaType reports whether any value in values names application/cbor
-// or a +cbor structured syntax media type (case-insensitive), checking each
-// comma-separated media range and ignoring parameters after ';'.
-func hasCBORMediaType(values []string) bool {
-	for _, v := range values {
-		for _, part := range strings.Split(v, ",") {
-			mt, _, _ := strings.Cut(part, ";")
-			mt = strings.ToLower(strings.Trim(mt, " \t"))
-			if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
+func isOWS(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
+// isTokenChar reports whether c is an RFC 9110 §5.6.2 tchar.
+func isTokenChar(c byte) bool {
+	if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
+// mediaTypeValueHasCBOR parses a single media-range header value per RFC 9110
+// §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. It returns true if any
+// media type equals application/cbor or ends with +cbor (case-insensitive), or
+// if syntax is malformed (fail closed).
+func mediaTypeValueHasCBOR(v string) bool {
+	n := len(v)
+	i := 0
+	for i < n {
+		for i < n && isOWS(v[i]) {
+			i++
+		}
+		if i == n {
+			return false
+		}
+		if v[i] == ',' {
+			i++
+			continue
+		}
+		start := i
+		for i < n && v[i] != ';' && v[i] != ',' {
+			if v[i] == '"' || v[i] == '\\' {
 				return true
 			}
+			i++
+		}
+		end := i
+		for end > start && isOWS(v[end-1]) {
+			end--
+		}
+		if end == start {
+			return true
+		}
+		mt := strings.ToLower(v[start:end])
+		if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
+			return true
+		}
+		for i < n && v[i] == ';' {
+			i++
+			for i < n && isOWS(v[i]) {
+				i++
+			}
+			if i == n || v[i] == ',' || v[i] == ';' {
+				continue
+			}
+			nameStart := i
+			for i < n && isTokenChar(v[i]) {
+				i++
+			}
+			if i == nameStart || i == n || v[i] != '=' {
+				return true
+			}
+			i++
+			if i == n {
+				return true
+			}
+			if v[i] == '"' {
+				i++
+				closed := false
+				for i < n {
+					c := v[i]
+					if c == '\\' {
+						i++
+						if i == n {
+							return true
+						}
+						i++
+						continue
+					}
+					if c == '"' {
+						i++
+						closed = true
+						break
+					}
+					i++
+				}
+				if !closed {
+					return true
+				}
+			} else {
+				valStart := i
+				for i < n && isTokenChar(v[i]) {
+					i++
+				}
+				if i == valStart {
+					return true
+				}
+			}
+			for i < n && isOWS(v[i]) {
+				i++
+			}
+			if i < n && v[i] != ';' && v[i] != ',' {
+				return true
+			}
+		}
+		if i == n {
+			return false
+		}
+		if v[i] == ',' {
+			i++
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hasCBORMediaType reports whether any value in values names application/cbor
+// or a +cbor structured syntax media type (case-insensitive), or is malformed
+// under RFC 9110 §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2 (fail closed).
+func hasCBORMediaType(values []string) bool {
+	for _, v := range values {
+		if mediaTypeValueHasCBOR(v) {
+			return true
 		}
 	}
 	return false

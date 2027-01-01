@@ -598,6 +598,22 @@ var azureOAuthCode = map[refusal]string{
 	refAzureRealSecret: azure.OAuthInvalidClient,
 }
 
+// awsProtocolRESTReason is refAWSProtocol's message for REST-JSON and REST-XML
+// hosts, whose URL path selects the resource and operation.
+const awsProtocolRESTReason = "the request uses an AWS wire protocol or header scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, or x-amz-target); send the request to its REST operation path using the service's standard protocol without CBOR headers"
+
+// awsProtocolMessage returns the protocol-aware message for refAWSProtocol so
+// RPC protocols advise / while REST protocols advise keeping the REST
+// operation path.
+func awsProtocolMessage(row sigv4.Row) string {
+	switch row.Protocol {
+	case sigv4.ProtocolRestJSON, sigv4.ProtocolRestXML:
+		return "scro: " + awsProtocolRESTReason
+	default:
+		return refAWSProtocol.message(nil)
+	}
+}
+
 // awsRefusal is the refusal for a sigv4.Check result.
 var awsRefusal = map[sigv4.Refusal]refusal{
 	sigv4.RefuseQueryAuth:           refQueryAuth,

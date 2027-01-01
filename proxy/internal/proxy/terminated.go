@@ -1161,6 +1161,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// gate (docs/design/aws-proxy.md §4).
 	if s.aws != nil {
 		if r, name := sigv4.Check(*s.aws, u, req.Header); r != 0 {
+			if r == sigv4.RefuseUnsupportedProtocol {
+				return p.rejectWith(bw, req, s, refAWSProtocol, awsProtocolMessage(*s.aws), name, &l)
+			}
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
