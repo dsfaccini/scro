@@ -332,7 +332,7 @@ func TestFieldsRejectsOversizedRenderedPlacement(t *testing.T) {
 	t.Parallel()
 	big := strings.Repeat("A", 4096)
 	secretJSON, _ := json.Marshal(map[string]string{"s": big})
-	// Repeat {s} 5 times -> 20 KiB > maxRenderedPlacementBytes (16 KiB).
+	// Repeat {s} 5 times -> 20 KiB > store.MaxRenderedPlacementBytes (16 KiB).
 	cred := store.Credential{
 		ID:     "amp-fields",
 		Fields: []store.Field{{Name: "s", Kind: store.FieldSecret}},
@@ -345,6 +345,64 @@ func TestFieldsRejectsOversizedRenderedPlacement(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
 	if _, _, err := injectFields(req, cred, cred.Inject[0], secretJSON); err == nil {
 		t.Fatal("expected oversized rendered placement to be rejected")
+	}
+}
+
+func TestFieldsQueryWireValueAlwaysTier1Scrubbed(t *testing.T) {
+	t.Parallel()
+	// Verify both a short (< MinEncodedLen) and an oversized (> 512 B)
+	// PlaceQuery secret containing percent-encoded characters have their exact
+	// as-sent queryValue scrubbed unconditionally even when Tier 2 derived
+	// capacity is completely exhausted.
+	shortSecret := "a+b/c"
+	oversizedSecret := "Q+/" + strings.Repeat("Z", 520) + " end"
+	shortWire := queryValue(shortSecret)
+	oversizedWire := queryValue(oversizedSecret)
+	if shortWire == shortSecret || oversizedWire == oversizedSecret {
+		t.Fatal("test secrets must change under queryValue")
+	}
+
+	cred := store.Credential{
+		ID: "query-tier1",
+		Fields: []store.Field{
+			{Name: "short_k", Kind: store.FieldSecret},
+			{Name: "big_k", Kind: store.FieldSecret},
+		},
+		Inject: []store.Injection{{
+			Host:   "example.com:443",
+			Scheme: store.SchemeFields,
+			Place: []store.Placement{
+				queryPlace("s", "{short_k}"),
+				queryPlace("b", "{big_k}"),
+			},
+		}},
+	}
+	secretJSON, err := json.Marshal(map[string]string{
+		"short_k": shortSecret,
+		"big_k":   oversizedSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	forms, spec, err := injectFields(req, cred, cred.Inject[0], secretJSON)
+	if err != nil {
+		t.Fatalf("injectFields: %v", err)
+	}
+	defer clearAll(forms)
+
+	// Exhaust Tier 2 derived cap completely before compiling.
+	filler := []byte(strings.Repeat("D", redact.DefaultMaxDerivedPatternBytes))
+	spec.DerivedLiterals = append([][]byte{filler}, spec.DerivedLiterals...)
+
+	red := redact.New(spec, []byte(Redacted))
+	defer red.Clear()
+
+	if got := red.RedactString("url=?s=" + shortWire); got != "url=?s="+Redacted {
+		t.Fatalf("short PlaceQuery wire value not scrubbed: %q", got)
+	}
+	if got := red.RedactString("url=?b=" + oversizedWire); got != "url=?b="+Redacted {
+		t.Fatalf("oversized PlaceQuery wire value not scrubbed: %q", got)
 	}
 }
 

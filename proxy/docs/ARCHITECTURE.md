@@ -361,17 +361,26 @@ For each HTTP request inside a terminated connection:
    §8). An answer with status `206` or a `Content-Range` gets the `403` too,
    marker or none (C64). On the S3 rows the transport asks for no encoding
    and decodes none, so the proxy relays the bytes S3 sends (C63).
-9. **Scrub.** Replace any leftmost-longest occurrence of the plaintext
-   credential, of the value the injection sent (`token …`, `Bearer …`,
-   `Key …`, `FlyV1 …` and each macaroon, the Basic `{name}:{secret}` pair and
-   its base64 value; for `fields`, each secret field, each placement that
-   sends one, and their language-specific URL, JSON and base64 literal forms;
-   for `sigv4`, the signature, the secret access key and the access key id),
-   and — for any seed of at least 8 bytes — its percent-encoded (RFC 3986,
-   query, and path, upper- and lowercase hex), 3-alignment standard and URL-safe
-   base64 (trimmed boundary-invariant cores plus standalone offset-0 padded and
-   unpadded forms, with `\/` JSON-escaped slash variants), and JSON-escaped
-   forms in response headers, transport errors, and body with `[scro:redacted]`.
+9. **Scrub.** Replace any leftmost-longest occurrence of the matched patterns
+   in response headers, transport errors, and body with `[scro:redacted]` in
+   two tiers:
+   - **Tier 1 (required, unconditional):** the plaintext credential and exact
+     as-sent wire forms (`token …`, `Bearer …`, `Key …`, `FlyV1 …` and each
+     macaroon, the Basic `{name}:{secret}` pair and its exact base64 value;
+     for `fields`, each secret field, each secret-bearing rendered placement
+     capped at `16 KiB`, exact Basic base64, and exact percent-encoded query
+     wire value; for `sigv4`, the signature, the secret access key and the
+     access key id). If the process-wide `redact.Budget` (`12 MiB` default,
+     bounding both peak construction and retained automaton memory) cannot
+     admit the request, the proxy refuses with `503` before forwarding.
+   - **Tier 2 (derived, bounded best-effort):** for any seed of at least 8
+     bytes, its percent-encoded (RFC 3986, query, and path, upper- and
+     lowercase hex), 3-alignment standard and URL-safe base64 (trimmed
+     boundary-invariant cores plus standalone offset-0 padded and unpadded
+     forms, with `\/` JSON-escaped slash variants), and JSON-escaped forms,
+     plus `fields` language-specific URL, JSON, and base64 variants. Tier 2
+     is capped by `DefaultMaxDerivedPatternBytes` (`64 KiB`; `48 KiB` for
+     `fields` pre-expanded literals) and `DefaultMaxStates` (`65536` states).
    Both the proxy listener and `/v1/fetch` compile one `internal/redact`
    Aho-Corasick automaton per request (or WebSocket upgrade), zero its tables
    on teardown, and fail closed by discarding any buffered tail on non-EOF

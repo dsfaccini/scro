@@ -300,6 +300,9 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if err := store.ValidateFields(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
 		return err
 	}
+	if err := store.ValidatePlacementBounds(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
+		return err
+	}
 	if err := presets.CheckPlaceholderFormatEligibility(o.PlaceholderFormat, gate, o.Allow, o.Ask, deny, o.Inject, o.Fields); err != nil {
 		return err
 	}
@@ -331,6 +334,9 @@ func CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject
 	}
 	c.Inject = inject
 	if err := store.ValidateFields(c); err != nil {
+		return err
+	}
+	if err := store.ValidatePlacementBounds(c); err != nil {
 		return err
 	}
 	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(c), c.Gate, allow, ask, deny, inject, c.Fields); err != nil {

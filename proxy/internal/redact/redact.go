@@ -38,10 +38,16 @@ type Redactor struct {
 	empty       bool
 }
 
+type buildEdge struct {
+	next    uint32
+	sibling uint32
+	b       byte
+}
+
 type buildNode struct {
-	edges    []acEdge
-	depth    uint32
-	matchLen uint32
+	firstEdge uint32 // 1-based index into buildEdges; 0 means no edges
+	depth     uint32
+	matchLen  uint32
 }
 
 // New compiles spec into a Redactor that replaces every leftmost-longest match
@@ -63,17 +69,35 @@ func New(spec Spec, replacement []byte) *Redactor {
 		clear(derived)
 	}()
 
-	nodes := make([]buildNode, 1, 64)
-	totalEdges := 0
+	tier1Upper := 1
+	for _, p := range required {
+		tier1Upper += len(p)
+	}
+	sumDerived := 0
+	for _, p := range derived {
+		sumDerived += len(p)
+	}
+	capNodes := tier1Upper
+	if tier1Upper < DefaultMaxStates {
+		capNodes = min(tier1Upper+sumDerived, DefaultMaxStates)
+	}
+
+	nodes := make([]buildNode, 1, capNodes)
+	buildEdges := make([]buildEdge, 1, capNodes) // index 0 is sentinel; 0 means no edges
 	insert := func(p []byte) {
 		st := uint32(0)
 		for i, b := range p {
-			next, ok := findBuildEdge(nodes[st].edges, b)
+			next, ok := findBuildEdge(buildEdges, nodes[st].firstEdge, b)
 			if !ok {
 				next = uint32(len(nodes))
 				nodes = append(nodes, buildNode{depth: uint32(i + 1)})
-				nodes[st].edges = append(nodes[st].edges, acEdge{next: next, b: b})
-				totalEdges++
+				edgeIdx := uint32(len(buildEdges))
+				buildEdges = append(buildEdges, buildEdge{
+					next:    next,
+					sibling: nodes[st].firstEdge,
+					b:       b,
+				})
+				nodes[st].firstEdge = edgeIdx
 			}
 			st = next
 		}
@@ -102,9 +126,11 @@ func New(spec Spec, replacement []byte) *Redactor {
 	}
 	if len(nodes) == 1 {
 		clear(nodes)
+		clear(buildEdges)
 		return &Redactor{lineSafe: true, empty: true}
 	}
 
+	totalEdges := len(buildEdges) - 1
 	r := &Redactor{
 		states:      make([]acState, len(nodes)),
 		edges:       make([]acEdge, 0, totalEdges),
@@ -114,19 +140,26 @@ func New(spec Spec, replacement []byte) *Redactor {
 	}
 
 	for i := range nodes {
-		es := nodes[i].edges
-		slices.SortFunc(es, func(a, b acEdge) int { return cmp.Compare(a.b, b.b) })
 		start := uint32(len(r.edges))
-		r.edges = append(r.edges, es...)
+		for idx := nodes[i].firstEdge; idx != 0; idx = buildEdges[idx].sibling {
+			e := buildEdges[idx]
+			r.edges = append(r.edges, acEdge{next: e.next, b: e.b})
+		}
+		es := r.edges[start:]
+		if len(es) > 1 {
+			slices.SortFunc(es, func(a, b acEdge) int { return cmp.Compare(a.b, b.b) })
+		}
 		r.states[i] = acState{
 			edgeStart: start,
 			depth:     nodes[i].depth,
 			matchLen:  nodes[i].matchLen,
 			edgeLen:   uint16(len(es)),
 		}
-		clear(es)
 	}
 	clear(nodes)
+	clear(buildEdges)
+	nodes = nil
+	buildEdges = nil
 
 	// Populate O(1) root dispatch table and seed BFS queue with depth-1 states.
 	topOut := make([]uint32, len(r.states))
@@ -187,10 +220,10 @@ func bytesClone(b []byte) []byte {
 	return out
 }
 
-func findBuildEdge(edges []acEdge, b byte) (uint32, bool) {
-	for _, e := range edges {
-		if e.b == b {
-			return e.next, true
+func findBuildEdge(edges []buildEdge, first uint32, b byte) (uint32, bool) {
+	for idx := first; idx != 0; idx = edges[idx].sibling {
+		if edges[idx].b == b {
+			return edges[idx].next, true
 		}
 	}
 	return 0, false

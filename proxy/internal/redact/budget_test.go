@@ -113,6 +113,149 @@ func TestBudgetCompileExactAccountingAndClear(t *testing.T) {
 	}
 }
 
+func TestBudgetCanceledBeforeAndAfterNew(t *testing.T) {
+	t.Parallel()
+	b := NewBudget(DefaultBudgetBytes)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Immediate free-capacity already-canceled ctx on Reserve.
+	if rel, err := b.Reserve(canceledCtx, 1024); err == nil || rel != nil {
+		t.Fatalf("Reserve with canceled ctx: err=%v, hasRelease=%t, want error and nil release", err, rel != nil)
+	} else if !errors.Is(err, ErrBudgetExceeded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Reserve with canceled ctx err = %v, want ErrBudgetExceeded and context.Canceled", err)
+	}
+	if b.Free() != b.Size() {
+		t.Fatalf("Free() = %d, want %d after canceled Reserve", b.Free(), b.Size())
+	}
+
+	// Immediate free-capacity already-canceled ctx on Compile.
+	spec := Spec{Seeds: [][]byte{[]byte("sk-cancel-test-secret-0123456789")}}
+	if red, rel, err := b.Compile(canceledCtx, spec, []byte("[scro:redacted]")); err == nil || red != nil || rel != nil {
+		t.Fatalf("Compile with canceled ctx: red=%v, hasRelease=%t, err=%v, want nil redactor and error", red, rel != nil, err)
+	} else if !errors.Is(err, ErrBudgetExceeded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Compile with canceled ctx err = %v, want ErrBudgetExceeded and context.Canceled", err)
+	}
+	if b.Free() != b.Size() {
+		t.Fatalf("Free() = %d, want %d after canceled Compile", b.Free(), b.Size())
+	}
+
+	// Post-New cancellation during Compile via afterNew hook.
+	b2 := NewBudget(DefaultBudgetBytes)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	b2.afterNew = func() {
+		cancel2()
+	}
+	if red, rel, err := b2.Compile(ctx2, spec, []byte("[scro:redacted]")); err == nil || red != nil || rel != nil {
+		t.Fatalf("Compile canceled after New: red=%v, hasRelease=%t, err=%v, want nil redactor and error", red, rel != nil, err)
+	} else if !errors.Is(err, ErrBudgetExceeded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Compile canceled after New err = %v, want ErrBudgetExceeded and context.Canceled", err)
+	}
+	if b2.Free() != b2.Size() {
+		t.Fatalf("Free() = %d, want %d after post-New canceled Compile", b2.Free(), b2.Size())
+	}
+}
+
+func TestBudgetConcurrentOverlappingWorstCaseHeap(t *testing.T) {
+	const (
+		fieldCount = 8
+		fieldSize  = 4 << 10
+		workers    = 8
+	)
+	seeds := make([][]byte, 0, fieldCount*2)
+	for i := range fieldCount {
+		buf := make([]byte, fieldSize)
+		for j := range buf {
+			buf[j] = byte('!' + ((i*37 + j*13 + 7) % 90))
+		}
+		seeds = append(seeds, buf, append([]byte(fmt.Sprintf("P%d:", i)), buf...))
+	}
+	spec := Spec{Seeds: seeds}
+	b := NewBudget(DefaultBudgetBytes)
+
+	runtime.GC()
+	var sampleMu sync.Mutex
+	var maxHeapAlloc uint64
+	var maxHeapInuse uint64
+	sample := func() {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		sampleMu.Lock()
+		if ms.HeapAlloc > maxHeapAlloc {
+			maxHeapAlloc = ms.HeapAlloc
+		}
+		if ms.HeapInuse > maxHeapInuse {
+			maxHeapInuse = ms.HeapInuse
+		}
+		sampleMu.Unlock()
+	}
+	sample()
+
+	start := make(chan struct{})
+	done := make(chan struct{})
+	var samplerWG sync.WaitGroup
+	samplerWG.Add(1)
+	go func() {
+		defer samplerWG.Done()
+		for {
+			sample()
+			select {
+			case <-done:
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			red, rel, err := b.Compile(context.Background(), spec, []byte("[scro:redacted]"))
+			if err != nil {
+				errs <- err
+				return
+			}
+			sample()
+			if !red.Contains(seeds[0]) {
+				rel()
+				errs <- errors.New("compiled redactor missed seed")
+				return
+			}
+			rel()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(done)
+	samplerWG.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent worst-case Compile: %v", err)
+	}
+
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	t.Logf("%d overlapping 8x4KiB+8 placements: maxHeapAlloc=%.2f MiB, maxHeapInuse=%.2f MiB, postGCHeapAlloc=%.2f MiB, free=%d",
+		workers, float64(maxHeapAlloc)/(1<<20), float64(maxHeapInuse)/(1<<20), float64(after.HeapAlloc)/(1<<20), b.Free())
+
+	if maxHeapAlloc > 48<<20 {
+		t.Fatalf("peak HeapAlloc = %.2f MiB, exceeds 48 MiB envelope", float64(maxHeapAlloc)/(1<<20))
+	}
+	if maxHeapInuse > 64<<20 {
+		t.Fatalf("peak HeapInuse = %.2f MiB, exceeds 64 MiB envelope", float64(maxHeapInuse)/(1<<20))
+	}
+	if b.Free() != b.Size() {
+		t.Fatalf("Free() = %d, want %d after all releases", b.Free(), b.Size())
+	}
+}
+
 func TestBudgetWorstCaseConcurrentHeap(t *testing.T) {
 	const (
 		fieldCount = 8

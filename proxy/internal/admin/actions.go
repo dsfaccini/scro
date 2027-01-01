@@ -860,6 +860,9 @@ func (a *credentialFields) check() error {
 	if err := store.ValidateFields(a.credential()); err != nil {
 		return err
 	}
+	if err := store.ValidatePlacementBounds(a.credential()); err != nil {
+		return err
+	}
 	return checkEnv(a.Env)
 }
 

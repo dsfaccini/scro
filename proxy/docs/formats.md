@@ -483,10 +483,21 @@ its record MAC and its actions keep their bytes.
   one JSON object: exactly the secret fields' names, each with its value, a
   string of 1 to 4096 printable ASCII characters with no space at either end.
   The seals do not change.
+- Each rendered placement value is bounded to `16 KiB` (`16384` bytes,
+  `store.MaxRenderedPlacementBytes`). Credential offers, rules requests,
+  creation, and rule edits enforce worst-case template expansion via
+  `store.ValidatePlacementBounds`; secret validation on creation, replacement,
+  and rule edits enforces actual rendered length via `store.FieldValues`.
+- Pre-upgrade `state.json` records whose placement templates exceed the
+  worst-case `16 KiB` expansion still load on `store.Open`; request-time
+  injection fails closed with `503` before forwarding if a pre-upgrade
+  credential's rendered placement exceeds `16 KiB`.
 - Each secret field is used by at least one placement, and each host's
   injection sends a secret field.
 - A credential with fields has no gate and no credential group.
-- `store.ValidateFields` checks the record and `store.FieldValues` the secret.
+- `store.ValidateFields` checks the record, `store.ValidatePlacementBounds`
+  checks worst-case template expansion on writes, and `store.FieldValues`
+  checks the secret and actual rendered placement lengths.
 
 ## Passkey responses
 

@@ -58,8 +58,12 @@ const (
 	// of one injection.
 	MaxFields     = 8
 	MaxPlacements = 8
-	// maxFieldSecret bounds one secret field's value.
-	maxFieldSecret = 4 << 10
+	// MaxFieldSecretBytes bounds one secret field's value.
+	MaxFieldSecretBytes = 4 << 10
+	// MaxRenderedPlacementBytes bounds a single rendered fields placement value
+	// so repeating templates cannot amplify a 4 KiB secret into an oversized header
+	// or redactor pattern.
+	MaxRenderedPlacementBytes = 16 << 10
 )
 
 var (
@@ -90,6 +94,65 @@ func (p Placement) Refs() []string {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// RenderedLen returns the byte length of p.Render(values) without allocating
+// a copy of the rendered value. A field values lacks is an error.
+func (p Placement) RenderedLen(values map[string]string) (int, error) {
+	total := len(p.Value)
+	for _, m := range fieldRef.FindAllStringSubmatchIndex(p.Value, -1) {
+		v, ok := values[p.Value[m[2]:m[3]]]
+		if !ok {
+			return 0, errors.New("a placement names a field the credential lacks")
+		}
+		total += len(v) - (m[1] - m[0])
+	}
+	return total, nil
+}
+
+// MaxRenderedLen returns the worst-case byte length of p when every identifier
+// field uses its stored length and every secret field uses MaxFieldSecretBytes.
+func (p Placement) MaxRenderedLen(byName map[string]Field) (int, error) {
+	total := len(p.Value)
+	for _, m := range fieldRef.FindAllStringSubmatchIndex(p.Value, -1) {
+		name := p.Value[m[2]:m[3]]
+		f, ok := byName[name]
+		if !ok {
+			return 0, fmt.Errorf("no field is named %s", name)
+		}
+		if f.Kind == FieldSecret {
+			total += MaxFieldSecretBytes - (m[1] - m[0])
+		} else {
+			total += len(f.Value) - (m[1] - m[0])
+		}
+	}
+	return total, nil
+}
+
+// ValidatePlacementBounds rejects a credential with fields whose placement
+// template can render larger than MaxRenderedPlacementBytes under worst-case
+// secret lengths. It is kept separate from ValidateFields so pre-upgrade
+// vaults remain loadable on store.Open.
+func ValidatePlacementBounds(c Credential) error {
+	if len(c.Fields) == 0 {
+		return nil
+	}
+	byName := make(map[string]Field, len(c.Fields))
+	for _, f := range c.Fields {
+		byName[f.Name] = f
+	}
+	for i, inj := range c.Inject {
+		for _, p := range inj.Place {
+			n, err := p.MaxRenderedLen(byName)
+			if err != nil {
+				return fmt.Errorf("inject %d: %w", i, err)
+			}
+			if n > MaxRenderedPlacementBytes {
+				return fmt.Errorf("inject %d: a placement can render up to %d bytes, exceeding the %d-byte limit", i, n, MaxRenderedPlacementBytes)
+			}
+		}
+	}
+	return nil
 }
 
 // Render is the placement's value with each field replaced by its value, once:
@@ -276,8 +339,8 @@ func FieldValues(c Credential, secret []byte) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("the secret lacks the field %s", f.Name)
 		}
-		if v == "" || len(v) > maxFieldSecret || strings.TrimSpace(v) != v || strings.IndexFunc(v, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
-			return nil, fmt.Errorf("the field %s must be 1 to %d printable ASCII characters with no space at either end", f.Name, maxFieldSecret)
+		if v == "" || len(v) > MaxFieldSecretBytes || strings.TrimSpace(v) != v || strings.IndexFunc(v, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
+			return nil, fmt.Errorf("the field %s must be 1 to %d printable ASCII characters with no space at either end", f.Name, MaxFieldSecretBytes)
 		}
 		out[f.Name] = v
 		delete(sealed, f.Name)
@@ -289,6 +352,13 @@ func FieldValues(c Credential, secret []byte) (map[string]string, error) {
 		for _, p := range inj.Place {
 			if refs := p.Refs(); p.In == PlaceBasic && len(refs) > 0 && strings.Contains(out[refs[0]], ":") {
 				return nil, fmt.Errorf("the field %s is a basic user name, which holds no ':'", refs[0])
+			}
+			n, err := p.RenderedLen(out)
+			if err != nil {
+				return nil, err
+			}
+			if n > MaxRenderedPlacementBytes {
+				return nil, fmt.Errorf("a placement's rendered value exceeds the %d-byte limit", MaxRenderedPlacementBytes)
 			}
 		}
 	}
