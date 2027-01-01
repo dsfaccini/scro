@@ -167,6 +167,8 @@ func TestCheck(t *testing.T) {
 		{"Accept wildcard media ranges allowed", s3Host, "/b/k", h("Accept", "*/*, application/*, application/json, application/x-amz-json-1.1, application/vnd.amazon.eventstream, text/xml"), 0},
 		{"Accept non-CBOR comma list allowed", iamHost, "/", h("Accept", "application/json, text/plain"), 0},
 		{"Content-Type non-CBOR comma list off S3 refused", runtimeHost, "/model/m/invoke", h("Content-Type", "application/json, text/plain"), RefuseUnsupportedProtocol},
+		{"Content-Type CBOR first comma list off S3 invalid", runtimeHost, "/model/m/invoke", h("Content-Type", "application/cbor, application/json"), RefuseUnsupportedProtocol},
+		{"Content-Type CBOR second comma list off S3 invalid", runtimeHost, "/model/m/invoke", h("Content-Type", "application/json, application/cbor"), RefuseUnsupportedProtocol},
 		{"Content-Type spaces around slash on Bedrock refused", runtimeHost, "/model/m/invoke", h("Content-Type", "application / cbor"), RefuseUnsupportedProtocol},
 		{"Content-Type trailing comment on Bedrock refused", runtimeHost, "/model/m/invoke", h("Content-Type", "application/cbor (x)"), RefuseUnsupportedProtocol},
 		{"Content-Type comma list off S3 refused", runtimeHost, "/model/m/invoke", h("Content-Type", "application/json, application/cbor"), RefuseUnsupportedProtocol},

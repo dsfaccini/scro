@@ -532,8 +532,12 @@ func TestBudgetReleaseThenCancelTriggersIdleScavenge(t *testing.T) {
 	now := time.Unix(1_700_001_000, 0)
 	b.now = func() time.Time { return now }
 
+	var scavengeCalls atomic.Int64
 	scavenged := make(chan struct{}, 2)
-	b.freeOS = func() { scavenged <- struct{}{} }
+	b.freeOS = func() {
+		scavengeCalls.Add(1)
+		scavenged <- struct{}{}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -546,13 +550,15 @@ func TestBudgetReleaseThenCancelTriggersIdleScavenge(t *testing.T) {
 
 	// Start a Compile that pauses inside afterNew while holding its transient estimate.
 	// Release the live reservation while Compile is still active (so give() is not idle),
-	// then cancel ctx so abortTake() transitions the budget to idle and triggers freeOS.
+	// verify lastFree is still zero immediately, then cancel ctx so abortTake() transitions
+	// the budget to idle and invokes freeOS exactly once.
 	b.afterNew = func() {
 		relLive()
-		select {
-		case <-scavenged:
-			t.Error("freeOS fired before canceled compile released its transient estimate")
-		default:
+		b.mu.Lock()
+		lf := b.lastFree
+		b.mu.Unlock()
+		if !lf.IsZero() {
+			t.Errorf("lastFree set to %v before canceled compile released its transient estimate", lf)
 		}
 		cancel()
 	}
@@ -562,6 +568,15 @@ func TestBudgetReleaseThenCancelTriggersIdleScavenge(t *testing.T) {
 		t.Fatalf("expected canceled ErrBudgetExceeded, got %v", err)
 	}
 	<-scavenged
+	b.mu.Lock()
+	lf := b.lastFree
+	b.mu.Unlock()
+	if !lf.Equal(now) {
+		t.Fatalf("lastFree = %v, want %v", lf, now)
+	}
+	if got := scavengeCalls.Load(); got != 1 {
+		t.Fatalf("scavengeCalls = %d, want 1", got)
+	}
 	if b.Free() != b.Size() {
 		t.Fatalf("budget leaked: free=%d size=%d", b.Free(), b.Size())
 	}

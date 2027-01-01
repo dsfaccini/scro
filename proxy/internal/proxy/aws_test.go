@@ -869,6 +869,18 @@ func TestAWSInvalidMediaTypeRefusalMessages(t *testing.T) {
 			wantText: "scro: " + awsInvalidContentTypeReason,
 			noCBOR:   true,
 		},
+		"multi-value CBOR-first Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor, application/json\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"multi-value CBOR-second Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json, application/cbor\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
 		"empty Content-Type": {
 			host:     awsRuntime,
 			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: \r\nContent-Length: 2\r\n\r\n{}",

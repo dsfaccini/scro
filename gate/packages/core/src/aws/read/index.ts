@@ -338,11 +338,10 @@ type MediaTypeKind = "ok" | "cbor" | "invalid"
 /**
  * Parses a media-range header value per RFC 9110 §8.3.1, §12.5.1, §5.6.6,
  * §5.6.4, and §5.6.2 in one pass. Every media range must match strict
- * `1*tchar "/" 1*tchar` before parameters or separators. When `allowList` is
- * `false` (`Content-Type`), empty values and comma-separated lists return
- * `"invalid"`. Returns `"cbor"` if any media type equals `application/cbor` or
- * ends with `+cbor` (case-insensitive), `"invalid"` if syntax is malformed, or
- * `"ok"` otherwise.
+ * `1*tchar "/" 1*tchar` before parameters or separators. Syntax and singleton
+ * checks finish across the whole value before returning `"cbor"`, so malformed
+ * syntax or comma-separated lists when `allowList` is `false` (`Content-Type`)
+ * always return `"invalid"` regardless of entry order.
  */
 const classifyMediaType = (value: string, allowList: boolean): MediaTypeKind => {
   const n = value.length
@@ -351,9 +350,10 @@ const classifyMediaType = (value: string, allowList: boolean): MediaTypeKind => 
     while (i < n && isOws(value.charCodeAt(i))) i++
     if (i === n) return "invalid"
   }
+  let sawCBOR = false
   while (i < n) {
     while (i < n && isOws(value.charCodeAt(i))) i++
-    if (i === n) return "ok"
+    if (i === n) break
     if (value.charCodeAt(i) === 0x2c /* , */) {
       if (!allowList) return "invalid"
       i++
@@ -367,7 +367,7 @@ const classifyMediaType = (value: string, allowList: boolean): MediaTypeKind => 
     while (i < n && isTokenChar(value.charCodeAt(i))) i++
     if (i === subStart) return "invalid"
     const media = value.slice(typeStart, i).toLowerCase()
-    if (media === "application/cbor" || media.endsWith("+cbor")) return "cbor"
+    if (media === "application/cbor" || media.endsWith("+cbor")) sawCBOR = true
     while (i < n && isOws(value.charCodeAt(i))) i++
     if (i < n && value.charCodeAt(i) !== 0x3b /* ; */ && value.charCodeAt(i) !== 0x2c /* , */) return "invalid"
     while (i < n && value.charCodeAt(i) === 0x3b /* ; */) {
@@ -406,7 +406,7 @@ const classifyMediaType = (value: string, allowList: boolean): MediaTypeKind => 
       while (i < n && isOws(value.charCodeAt(i))) i++
       if (i < n && value.charCodeAt(i) !== 0x3b /* ; */ && value.charCodeAt(i) !== 0x2c /* , */) return "invalid"
     }
-    if (i === n) return "ok"
+    if (i === n) break
     if (value.charCodeAt(i) === 0x2c /* , */) {
       if (!allowList) return "invalid"
       i++
@@ -414,7 +414,7 @@ const classifyMediaType = (value: string, allowList: boolean): MediaTypeKind => 
     }
     return "invalid"
   }
-  return "ok"
+  return sawCBOR ? "cbor" : "ok"
 }
 
 const isPrintableAscii = (value: string): boolean => {

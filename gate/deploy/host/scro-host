@@ -1273,12 +1273,16 @@ apply_restart() {
     fi
     load_pending_rollback || return 1
     if [[ -n ${SCRO_ROLLBACK_FROM:-} ]]; then
+      if [[ -d $SCRO_ROLLBACK_FROM/gate/deploy/host ]]; then
+        KIT=$SCRO_ROLLBACK_FROM/gate/deploy/host
+      fi
       if [[ -n $proxy_id ]]; then
         compose stop proxy
       fi
       if ! rollback_state_check "$SCRO_ROLLBACK_FROM" "$SCRO"; then
         rollback_abort_restore "$SCRO_ROLLBACK_FROM" "$proxy_restarted"
       fi
+      KIT=$HOST
     fi
     SCRO_IMAGE_TAG=local compose up -d --no-build --force-recreate --no-deps proxy || return
     backend_ready proxy 8081/v1/status "$r21"
@@ -2299,29 +2303,45 @@ print(json.dumps({"migrations": migrations, "state": state, "base_state": base_s
 ' "$1"
 }
 
-# write_pending_rollback ROLLED SAVED_IMAGES TARGET SCHEMA_DIR PRE_SWAP_OLD: persists rollback
-# context atomically (mode 0600 inside a 0700 directory) BEFORE any docker tag or tree swap so an
-# interrupted upgrade --rollback resumed via --finish in a fresh process can complete or abort the
-# swap, enforce the quiescent state.json check, and restore the compatible tree.
+# write_pending_rollback ROLLED SAVED_IMAGES TARGET SCHEMA_DIR PRE_SWAP_OLD [TARGET_IMAGES] [PHASE] [TARGET_MAX_STATE]:
+# persists rollback context atomically (mode 0600 inside a 0700 directory) BEFORE any docker tag or
+# tree swap so an interrupted upgrade --rollback resumed via --finish in a fresh process can replay
+# target tags, complete or abort the swap, enforce the quiescent state.json check, and restore the
+# compatible tree.
 write_pending_rollback() {
-  local rolled=$1 saved_images=$2 target=${3:-$SCRO} schema_dir=${4:-$SCRO} pre_swap_old=${5:-$SCRO.old} target_facts dir
-  target_facts=$(schema_facts "$schema_dir") || return 1
+  local rolled=$1 saved_images=$2 target=${3:-$SCRO} schema_dir=${4:-$SCRO} pre_swap_old=${5:-$SCRO.old}
+  local target_images=${6:-} phase=${7:-swapping} target_max_override=${8:-} target_facts target_max dir
+  if [[ -n $target_max_override ]]; then
+    target_max=$target_max_override
+  else
+    target_facts=$(schema_facts "$schema_dir") || return 1
+    target_max=$(__FACTS=$target_facts python3 -c 'import json, os; print(json.loads(os.environ["__FACTS"])["state"])') || return 1
+  fi
   dir=$(dirname "$PENDING_ROLLBACK")
-  mkdir -p "$dir" && chmod 700 "$dir"
-  __PATH=$PENDING_ROLLBACK __FROM=$rolled __TARGET=$target __PRE_SWAP_OLD=$pre_swap_old __TARGET_FACTS=$target_facts __SAVED=$saved_images python3 -c '
+  mkdir -p "$dir" || return 1
+  chmod 700 "$dir" || return 1
+  __PATH=$PENDING_ROLLBACK __FROM=$rolled __TARGET=$target __PRE_SWAP_OLD=$pre_swap_old \
+    __TARGET_MAX=$target_max __SAVED=$saved_images __TARGET_IMAGES=$target_images __PHASE=$phase python3 -c '
 import json, os, sys, tempfile
 path = os.environ["__PATH"]
-saved = []
-for line in os.environ.get("__SAVED", "").splitlines():
-    parts = line.split()
-    if len(parts) == 2:
-        saved.append([parts[0], parts[1]])
+def parse_pairs(raw):
+    out = []
+    for line in raw.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            out.append([parts[0], parts[1]])
+    return out
+phase = os.environ["__PHASE"]
+if phase not in ("swapping", "aborting"):
+    sys.exit(f"scro-host: invalid rollback phase {phase!r}")
 payload = {
+    "phase": phase,
     "from": os.environ["__FROM"],
     "target": os.environ["__TARGET"],
     "pre_swap_old": os.environ["__PRE_SWAP_OLD"],
-    "target_max_state": json.loads(os.environ["__TARGET_FACTS"])["state"],
-    "saved_images": saved,
+    "target_max_state": int(os.environ["__TARGET_MAX"]),
+    "saved_images": parse_pairs(os.environ.get("__SAVED", "")),
+    "target_images": parse_pairs(os.environ.get("__TARGET_IMAGES", "")),
 }
 data = (json.dumps(payload) + "\n").encode("utf-8")
 parent = os.path.dirname(path)
@@ -2346,12 +2366,12 @@ except Exception:
     except OSError:
         pass
     raise
-'
+' || return 1
 }
 
-# load_pending_rollback: restores SCRO_ROLLBACK_FROM, SCRO_ROLLBACK_PRE_SWAP_OLD,
-# SCRO_ROLLBACK_SAVED_IMAGES, and SCRO_ROLLBACK_TARGET_MAX_STATE from PENDING_ROLLBACK when not
-# already set in the environment.
+# load_pending_rollback: restores SCRO_ROLLBACK_FROM, SCRO_ROLLBACK_PHASE,
+# SCRO_ROLLBACK_PRE_SWAP_OLD, SCRO_ROLLBACK_SAVED_IMAGES, SCRO_ROLLBACK_TARGET_IMAGES, and
+# SCRO_ROLLBACK_TARGET_MAX_STATE from PENDING_ROLLBACK when not already set in the environment.
 load_pending_rollback() {
   if [[ -n ${SCRO_ROLLBACK_FROM:-} ]]; then
     return 0
@@ -2395,85 +2415,119 @@ except Exception:
     sys.exit(f"scro-host: pending rollback file {path} is not valid JSON")
 if not isinstance(obj, dict):
     sys.exit(f"scro-host: pending rollback file {path} must be a JSON object")
+phase = obj.get("phase", "swapping")
 src = obj.get("from")
 tgt = obj.get("target")
 pre_swap_old = obj.get("pre_swap_old")
 max_state = obj.get("target_max_state")
 saved = obj.get("saved_images")
+target_imgs = obj.get("target_images", [])
 if (
-    not isinstance(src, str) or not src or "\n" in src
+    phase not in ("swapping", "aborting")
+    or not isinstance(src, str) or not src or "\n" in src
     or not isinstance(tgt, str) or tgt != target
     or not isinstance(pre_swap_old, str) or not pre_swap_old or "\n" in pre_swap_old
     or type(max_state) is not int or max_state < 1
     or not isinstance(saved, list)
+    or not isinstance(target_imgs, list)
 ):
     sys.exit(f"scro-host: pending rollback file {path} has invalid fields")
-saved_lines = []
-for entry in saved:
-    if not (isinstance(entry, list) and len(entry) == 2 and all(isinstance(x, str) and x and not any(c.isspace() for c in x) for x in entry)):
-        sys.exit(f"scro-host: pending rollback file {path} has invalid saved_images entry")
-    saved_lines.append(f"{entry[0]} {entry[1]}")
+def check_pairs(entries, label):
+    out = []
+    for entry in entries:
+        if not (isinstance(entry, list) and len(entry) == 2 and all(isinstance(x, str) and x and not any(c.isspace() for c in x) for x in entry)):
+            sys.exit(f"scro-host: pending rollback file {path} has invalid {label} entry")
+        out.append(f"{entry[0]} {entry[1]}")
+    return out
+saved_lines = check_pairs(saved, "saved_images")
+target_lines = check_pairs(target_imgs, "target_images")
+print(phase)
 print(src)
 print(max_state)
 print(pre_swap_old)
 for line in saved_lines:
-    print(line)
+    print("S " + line)
+for line in target_lines:
+    print("T " + line)
 ') || return 1
-  local line idx=0 saved=""
+  local line idx=0 saved="" targets=""
   while IFS= read -r line; do
     if (( idx == 0 )); then
-      SCRO_ROLLBACK_FROM=$line
+      SCRO_ROLLBACK_PHASE=$line
     elif (( idx == 1 )); then
-      SCRO_ROLLBACK_TARGET_MAX_STATE=$line
+      SCRO_ROLLBACK_FROM=$line
     elif (( idx == 2 )); then
+      SCRO_ROLLBACK_TARGET_MAX_STATE=$line
+    elif (( idx == 3 )); then
       SCRO_ROLLBACK_PRE_SWAP_OLD=$line
-    else
+    elif [[ $line == "S "* ]]; then
+      line=${line#S }
       saved+="${saved:+$'\n'}$line"
+    elif [[ $line == "T "* ]]; then
+      line=${line#T }
+      targets+="${targets:+$'\n'}$line"
     fi
     idx=$((idx + 1))
   done <<<"$loaded"
   SCRO_ROLLBACK_SAVED_IMAGES=$saved
+  SCRO_ROLLBACK_TARGET_IMAGES=$targets
   return 0
 }
 
-# advance_pending_rollback_swap: completes any unfinished rollback tree swap before --finish
-# proceeds, handling both pre-swap ($rolled absent, $SCRO still holds the newer tree) and mid-swap
-# ($rolled present, $SCRO absent, $pre_swap_old still holds the target tree) crash states.
+# advance_pending_rollback_swap: idempotently replays target image tags, deploy config transfer,
+# any unfinished rollback tree swap, chmod 700, parked-secret cleanup, and record_images. Uses
+# explicit || return 1 on every mutation because callers may invoke it inside conditional contexts
+# where Bash suppresses set -e.
 advance_pending_rollback_swap() {
   local rolled=${SCRO_ROLLBACK_FROM:-} pre_old=${SCRO_ROLLBACK_PRE_SWAP_OLD:-$SCRO.old}
+  local img tgt_id cur_id
   [[ -n $rolled ]] || return 0
+  if [[ -n ${SCRO_ROLLBACK_TARGET_IMAGES:-} ]]; then
+    while read -r img tgt_id; do
+      [[ -n $img && -n $tgt_id ]] || continue
+      cur_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || cur_id=""
+      if [[ $cur_id != "$tgt_id" ]]; then
+        docker tag "$tgt_id" "$img" || return 1
+      fi
+    done <<<"$SCRO_ROLLBACK_TARGET_IMAGES"
+  fi
   if [[ ! -e $rolled && -d $SCRO && -d $pre_old ]]; then
     # Interrupted before the first mv: finish copying configs and perform both mvs.
     if [[ ! -f $pre_old/gate/deploy/.env && -f $DEPLOY/.env ]]; then
-      install -m 600 "$DEPLOY/.env" "$pre_old/gate/deploy/.env"
+      install -m 600 "$DEPLOY/.env" "$pre_old/gate/deploy/.env" || return 1
     fi
     if [[ ! -f $pre_old/gate/deploy/compose.local.yml && -f $DEPLOY/compose.local.yml ]]; then
-      install -m 600 "$DEPLOY/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml"
+      install -m 600 "$DEPLOY/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml" || return 1
     fi
     if [[ ! -f $pre_old/gate/deploy/versions.json && -f $DEPLOY/versions.json ]]; then
-      install -m 644 "$DEPLOY/versions.json" "$pre_old/gate/deploy/versions.json"
+      install -m 644 "$DEPLOY/versions.json" "$pre_old/gate/deploy/versions.json" || return 1
     fi
-    mv "$SCRO" "$rolled"
-    mv "$pre_old" "$SCRO"
-    chmod 700 "$SCRO"
-    rm -f "$rolled/gate/deploy/.env"
+    [[ ! -e $rolled ]] || return 1
+    mv "$SCRO" "$rolled" || return 1
+    [[ ! -e $SCRO ]] || return 1
+    mv "$pre_old" "$SCRO" || return 1
   elif [[ -d $rolled && ! -e $SCRO && -d $pre_old ]]; then
     # Interrupted between first mv and second mv: finish moving pre_old into $SCRO.
     if [[ ! -f $pre_old/gate/deploy/.env && -f $rolled/gate/deploy/.env ]]; then
-      install -m 600 "$rolled/gate/deploy/.env" "$pre_old/gate/deploy/.env"
+      install -m 600 "$rolled/gate/deploy/.env" "$pre_old/gate/deploy/.env" || return 1
     fi
     if [[ ! -f $pre_old/gate/deploy/compose.local.yml && -f $rolled/gate/deploy/compose.local.yml ]]; then
-      install -m 600 "$rolled/gate/deploy/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml"
+      install -m 600 "$rolled/gate/deploy/compose.local.yml" "$pre_old/gate/deploy/compose.local.yml" || return 1
     fi
     if [[ ! -f $pre_old/gate/deploy/versions.json && -f $rolled/gate/deploy/versions.json ]]; then
-      install -m 644 "$rolled/gate/deploy/versions.json" "$pre_old/gate/deploy/versions.json"
+      install -m 644 "$rolled/gate/deploy/versions.json" "$pre_old/gate/deploy/versions.json" || return 1
     fi
-    mv "$pre_old" "$SCRO"
-    chmod 700 "$SCRO"
-    rm -f "$rolled/gate/deploy/.env"
+    [[ ! -e $SCRO ]] || return 1
+    mv "$pre_old" "$SCRO" || return 1
   elif [[ ! -d $SCRO ]]; then
     echo "scro-host: cannot resume rollback: missing both $SCRO and $pre_old" >&2
     return 1
+  fi
+  chmod 700 "$SCRO" || return 1
+  rm -f "$rolled/gate/deploy/.env" "$rolled/gate/deploy/compose.local.yml" "$SELF_UPGRADE_RECEIPT" || return 1
+  record_images "$SCRO" || return 1
+  if [[ -d $rolled/gate/deploy/host ]]; then
+    KIT=$rolled/gate/deploy/host
   fi
   return 0
 }
@@ -2587,7 +2641,15 @@ if ver > old_max:
 # ingress when applicable, starts Caddy, and dies without ever starting the downgraded tree.
 rollback_abort_restore() {
   local rolled=$1 proxy_was_running=${2:-0} old=${SCRO_ROLLBACK_PRE_SWAP_OLD:-$SCRO.old} img cur_id restored_r21=0 image_refs restored_proxy_img restored_gate_img
-  local model vault gate trust bridge gid i
+  local model vault gate trust bridge gid i target_max=${SCRO_ROLLBACK_TARGET_MAX_STATE:-}
+  if [[ -n ${SCRO_ROLLBACK_PHASE:-} && -n $target_max ]] || [[ -e $PENDING_ROLLBACK ]]; then
+    if [[ -z $target_max && -d $SCRO ]]; then
+      target_max=$(schema_facts "$SCRO" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])' 2>/dev/null) || target_max=1
+    fi
+    write_pending_rollback "$rolled" "${SCRO_ROLLBACK_SAVED_IMAGES:-}" "$SCRO" "$SCRO" "$old" "${SCRO_ROLLBACK_TARGET_IMAGES:-}" "aborting" "${target_max:-1}" ||
+      die "rollback aborted, and could not persist aborting rollback phase"
+    SCRO_ROLLBACK_PHASE=aborting
+  fi
   if [[ -n ${SCRO_ROLLBACK_SAVED_IMAGES:-} ]]; then
     while read -r img cur_id; do
       [[ -n $img && -n $cur_id ]] || continue
@@ -2596,22 +2658,29 @@ rollback_abort_restore() {
   fi
   if [[ ! -e $rolled && -d $SCRO ]]; then
     # Pre-swap abort: keep pre-swap $SCRO in place and discard any copied secrets in $old.
-    rm -f "$old/gate/deploy/.env"
+    rm -f "$old/gate/deploy/.env" || die "rollback aborted, and could not clear $old/gate/deploy/.env"
   elif [[ -d $rolled && ! -e $SCRO ]]; then
     # Mid-swap abort: restore $rolled back into $SCRO and discard any copied secrets in $old.
-    mv "$rolled" "$SCRO"
-    rm -f "$old/gate/deploy/.env"
-  else
-    rm -rf "$old"
-    mv "$SCRO" "$old"
-    mv "$rolled" "$SCRO"
-    install -m 600 "$old/gate/deploy/.env" "$DEPLOY/.env"
-    [[ ! -f $old/gate/deploy/compose.local.yml ]] || install -m 600 "$old/gate/deploy/compose.local.yml" "$DEPLOY/compose.local.yml"
-    [[ ! -f $old/gate/deploy/versions.json ]] || install -m 644 "$old/gate/deploy/versions.json" "$DEPLOY/versions.json"
-    rm -f "$old/gate/deploy/.env"
+    mv "$rolled" "$SCRO" || die "rollback aborted, and could not move $rolled back to $SCRO"
+    rm -f "$old/gate/deploy/.env" || die "rollback aborted, and could not clear $old/gate/deploy/.env"
+  elif [[ -d $rolled && -d $SCRO ]]; then
+    rm -rf "$old" || die "rollback aborted, and could not clear $old"
+    mv "$SCRO" "$old" || die "rollback aborted, and could not move $SCRO to $old"
+    [[ ! -e $SCRO ]] || die "rollback aborted, and $SCRO still exists before restoring $rolled"
+    mv "$rolled" "$SCRO" || die "rollback aborted, and could not move $rolled back to $SCRO"
+    install -m 600 "$old/gate/deploy/.env" "$DEPLOY/.env" || die "rollback aborted, and could not restore deploy/.env"
+    if [[ -f $old/gate/deploy/compose.local.yml ]]; then
+      install -m 600 "$old/gate/deploy/compose.local.yml" "$DEPLOY/compose.local.yml" || die "rollback aborted, and could not restore compose.local.yml"
+    fi
+    if [[ -f $old/gate/deploy/versions.json ]]; then
+      install -m 644 "$old/gate/deploy/versions.json" "$DEPLOY/versions.json" || die "rollback aborted, and could not restore versions.json"
+    fi
+    rm -f "$old/gate/deploy/.env" || die "rollback aborted, and could not clear $old/gate/deploy/.env"
+  elif [[ ! -d $SCRO ]]; then
+    die "rollback aborted, and neither $SCRO nor $rolled exists"
   fi
   KIT=$HOST
-  chmod 700 "$SCRO"
+  chmod 700 "$SCRO" || die "rollback aborted, and could not chmod $SCRO"
   setup_audit
   sync_gates_file "$SCRO"
   record_images "$SCRO"
@@ -4054,7 +4123,7 @@ cmd_upgrade() {
       ;;
     --rollback)
       rollback_check "$SCRO" "$old"
-      local notice_image saved_images="" cur_id
+      local notice_image saved_images="" target_images="" cur_id prev_id
       notice_image=$(compose ps -q proxy)
       if [[ -n $notice_image ]]; then
         notice_image=$(docker inspect -f '{{.Image}}' "$notice_image")
@@ -4067,14 +4136,24 @@ cmd_upgrade() {
           saved_images+="${saved_images:+$'\n'}$img $cur_id"
         fi
       done <<<"$cur_built"
-      # Write-ahead log: persist rollback context BEFORE any docker tag or tree swap.
-      # If this fails (e.g. ENOSPC), the live installation and tags remain untouched.
-      write_pending_rollback "$rolled" "$saved_images" "$SCRO" "$old" "$old" ||
+      while read -r svc img _; do
+        [[ -n $svc && -n $img ]] || continue
+        prev=$(rollback_image "$cur_built" "$svc" "$img")
+        prev_id=$(docker image inspect -f '{{.Id}}' "$prev" 2>/dev/null) || prev_id=$prev
+        [[ -n $prev_id ]] || continue
+        target_images+="${target_images:+$'\n'}$img $prev_id"
+      done <<<"$inputs"
+      # Remove any stale .rolled-back before writing the WAL so phase detection sees only this rollback.
+      rm -rf "$rolled" || die "cannot roll back: could not remove stale $rolled"
+      # Write-ahead log: persist rollback context (including target_images and phase=swapping)
+      # BEFORE any docker tag or tree swap. If this fails (e.g. ENOSPC), the live installation and
+      # tags remain untouched.
+      write_pending_rollback "$rolled" "$saved_images" "$SCRO" "$old" "$old" "$target_images" "swapping" ||
         die "cannot roll back: could not persist pending rollback context; nothing changed"
       while read -r svc img _; do
         [[ -n $svc ]] || continue
         prev=$(rollback_image "$cur_built" "$svc" "$img")
-        [[ $prev == "$img" ]] || docker tag "$prev" "$img"
+        [[ $prev == "$img" ]] || docker tag "$prev" "$img" || die "cannot roll back: could not tag $img to $prev"
       done <<<"$inputs"
       record_images "$old"
       install -m 600 "$DEPLOY/.env" "$old/gate/deploy/.env"
@@ -4083,19 +4162,24 @@ cmd_upgrade() {
       if r21_tree && ! r21_tree "$old/gate/deploy"; then
         r21_stop_for_rollback
       fi
-      rm -rf "$rolled"
+      [[ ! -e $rolled ]] || die "cannot roll back: $rolled appeared before swap"
       mv "$SCRO" "$rolled"
+      [[ ! -e $SCRO ]] || die "cannot roll back: $SCRO still exists before swap"
       mv "$old" "$SCRO"
       chmod 700 "$SCRO"
-      rm -f "$rolled/gate/deploy/.env"
+      rm -f "$rolled/gate/deploy/.env" "$rolled/gate/deploy/compose.local.yml"
       rm -f "$SELF_UPGRADE_RECEIPT"
       log "rolling back to $(tree_version "$SCRO"); the rolled-back tree, without its deploy/.env, is in $rolled"
       # Keep the notice-capable kit when the previous tree predates the notice.
-      exec env SCRO_ROLLBACK_FROM="$rolled" SCRO_ROLLBACK_PRE_SWAP_OLD="$old" SCRO_ROLLBACK_SAVED_IMAGES="$saved_images" \
+      exec env SCRO_ROLLBACK_FROM="$rolled" SCRO_ROLLBACK_PHASE="swapping" SCRO_ROLLBACK_PRE_SWAP_OLD="$old" \
+        SCRO_ROLLBACK_SAVED_IMAGES="$saved_images" SCRO_ROLLBACK_TARGET_IMAGES="$target_images" \
         "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
       ;;
     --finish)
       load_pending_rollback || die "could not load pending rollback context; inspect $PENDING_ROLLBACK"
+      if [[ ${SCRO_ROLLBACK_PHASE:-} == aborting ]]; then
+        rollback_abort_restore "$SCRO_ROLLBACK_FROM" 1
+      fi
       advance_pending_rollback_swap || die "could not complete pending rollback tree swap; inspect $PENDING_ROLLBACK"
       # Audit watches follow the inode, so the rule on deploy/.env moved with the old tree.
       setup_audit

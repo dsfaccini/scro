@@ -185,9 +185,10 @@ func HeaderMediaType(h http.Header, lowerName string) MediaTypeKind {
 
 // classifyMediaType parses a media-range header value per RFC 9110 §8.3.1,
 // §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. Every media range must
-// match strict 1*tchar "/" 1*tchar before parameters or separators. When
-// allowList is false (Content-Type), empty values and comma-separated lists
-// return MediaTypeInvalid.
+// match strict 1*tchar "/" 1*tchar before parameters or separators. Syntax and
+// singleton checks finish across the whole value before returning
+// MediaTypeCBOR, so invalid or multi-value headers always return
+// MediaTypeInvalid regardless of entry order.
 func classifyMediaType(v string, allowList bool) MediaTypeKind {
 	n := len(v)
 	i := 0
@@ -199,12 +200,13 @@ func classifyMediaType(v string, allowList bool) MediaTypeKind {
 			return MediaTypeInvalid
 		}
 	}
+	sawCBOR := false
 	for i < n {
 		for i < n && isOWS(v[i]) {
 			i++
 		}
 		if i == n {
-			return MediaTypeOK
+			break
 		}
 		if v[i] == ',' {
 			if !allowList {
@@ -230,7 +232,7 @@ func classifyMediaType(v string, allowList bool) MediaTypeKind {
 		}
 		mt := strings.ToLower(v[typeStart:i])
 		if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
-			return MediaTypeCBOR
+			sawCBOR = true
 		}
 		for i < n && isOWS(v[i]) {
 			i++
@@ -297,7 +299,7 @@ func classifyMediaType(v string, allowList bool) MediaTypeKind {
 			}
 		}
 		if i == n {
-			return MediaTypeOK
+			break
 		}
 		if v[i] == ',' {
 			if !allowList {
@@ -308,24 +310,28 @@ func classifyMediaType(v string, allowList bool) MediaTypeKind {
 		}
 		return MediaTypeInvalid
 	}
+	if sawCBOR {
+		return MediaTypeCBOR
+	}
 	return MediaTypeOK
 }
 
 // classifyMediaTypes reports whether any value in values names
 // application/cbor or a +cbor structured syntax media type (case-insensitive),
 // or is malformed under RFC 9110 §8.3.1 / §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2.
+// Any invalid value takes precedence over CBOR regardless of header order.
 func classifyMediaTypes(values []string, allowList bool) MediaTypeKind {
-	invalid := false
+	sawCBOR := false
 	for _, v := range values {
 		switch classifyMediaType(v, allowList) {
-		case MediaTypeCBOR:
-			return MediaTypeCBOR
 		case MediaTypeInvalid:
-			invalid = true
+			return MediaTypeInvalid
+		case MediaTypeCBOR:
+			sawCBOR = true
 		}
 	}
-	if invalid {
-		return MediaTypeInvalid
+	if sawCBOR {
+		return MediaTypeCBOR
 	}
 	return MediaTypeOK
 }

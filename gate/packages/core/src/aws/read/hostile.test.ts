@@ -315,6 +315,15 @@ describe("hostile requests are Unclassified with their rule's code", () => {
       assert.include(listCt.failure.message, "single valid RFC 9110 media type")
       assert.notInclude(listCt.failure.message, "CBOR")
     }
+
+    for (const ct of ["application/cbor, application/json", "application/json, application/cbor"]) {
+      const mixedCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": ct }))
+      assert.isTrue(Result.isFailure(mixedCt), ct)
+      if (Result.isFailure(mixedCt)) {
+        assert.include(mixedCt.failure.message, "single valid RFC 9110 media type", ct)
+        assert.notInclude(mixedCt.failure.message, "CBOR", ct)
+      }
+    }
   })
 
   it("a refusal on a secret member names the member, never its value (spar-12 §5.5)", () => {
