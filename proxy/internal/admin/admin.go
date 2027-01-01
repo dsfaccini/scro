@@ -438,6 +438,8 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/ssh-targets", h.readers(h.sshTargetsList))
 	h.mux.HandleFunc("GET /v1/ssh-key-offers/{offer_id}", h.readers(h.sshKeyOfferRead))
 	h.mux.HandleFunc("GET /v1/ssh-target-offers/{offer_id}", h.readers(h.sshTargetOfferRead))
+	h.mux.HandleFunc("DELETE /v1/ssh-key-offers/{offer_id}", h.readers(sshOfferReject(h, h.sshKeyOffers)))
+	h.mux.HandleFunc("DELETE /v1/ssh-target-offers/{offer_id}", h.readers(sshOfferReject(h, h.sshTargetOffers)))
 	h.mux.HandleFunc("GET /v1/pg-targets", h.readers(h.pgTargetsList))
 	h.mux.HandleFunc("GET /v1/pg-target-offers/{offer_id}", h.readers(h.pgTargetOfferRead))
 	h.mux.HandleFunc("GET /v1/blocks", h.readers(h.blockList))

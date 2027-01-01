@@ -17,12 +17,14 @@ export const clientCapabilities = {
   choiceCapV1: "choice_cap_v1",
   teardownV1: "teardown_v1",
   grantDurationsV1: "grant_durations_v1",
+  grantGroupV1: "grant_group_v1",
 } as const
 
 export const advertisedClientCapabilities: ReadonlyArray<string> = [
   clientCapabilities.choiceCapV1,
   clientCapabilities.teardownV1,
   clientCapabilities.grantDurationsV1,
+  clientCapabilities.grantGroupV1,
 ]
 
 const b64u = (buf: Uint8Array): string => Buffer.from(buf).toString("base64url")

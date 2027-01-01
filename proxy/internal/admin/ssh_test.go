@@ -179,6 +179,12 @@ func TestSSHKeyImport(t *testing.T) {
 	if len(e.store.Snapshot().Credentials) != 0 {
 		t.Fatal("a refused import was stored")
 	}
+	dismissed := send(4, file, line)
+	if status, resp := e.do("DELETE", "/v1/credential-offers/"+base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, keybox.IDSize)), nil); status != 200 {
+		t.Fatalf("dismiss: %d %v", status, resp)
+	}
+	status, resp = e.tryAct(dismissed, first.cred, nil)
+	wantError(t, "a dismissed import", status, resp, 404, "not_found")
 	e.mustAct(good, first.cred, nil, nil)
 	cred, _ := e.store.Credential("old-laptop")
 	if cred.SSH == nil || cred.SSH.PublicKey != line {
@@ -288,6 +294,56 @@ func TestSSHOffersBoundAndCleared(t *testing.T) {
 		if _, err := e.h.SSHKeyOfferResult(last.OfferID, "tok"); !errors.Is(err, keybox.ErrNoSSHOffer) {
 			t.Fatalf("after %s: %v", admin.SSHOfferTTL, err)
 		}
+	}
+}
+
+// A dismissed offer frees its slot at once, stores nothing, and tells the
+// machine that sent it.
+func TestSSHOfferDismissed(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	sender := keybox.Sender{TokenID: "tok", AgentID: "laptop"}
+	var key keybox.SSHOfferReply
+	var targets []keybox.SSHOfferReply
+	for range admin.MaxSSHOffers {
+		var err error
+		if key, err = e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, sender); err != nil {
+			t.Fatal(err)
+		}
+		target, err := e.h.OfferSSHTarget(sshTarget(t, "box"), sender)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, target)
+	}
+	dismiss := func(path string) {
+		t.Helper()
+		if status, resp := e.do("DELETE", path, nil); status != 200 {
+			t.Fatalf("dismiss: %d %v", status, resp)
+		}
+		status, resp := e.do("DELETE", path, nil)
+		wantError(t, "dismiss twice", status, resp, 404, "not_found")
+	}
+	dismiss("/v1/ssh-key-offers/" + key.OfferID)
+	dismiss("/v1/ssh-target-offers/" + targets[0].OfferID)
+	if r, err := e.h.SSHKeyOfferResult(key.OfferID, "tok"); err != nil || r.State != "rejected" || r.Stored != "" {
+		t.Fatalf("key result: %+v %v", r, err)
+	}
+	if r, err := e.h.SSHTargetOfferResult(targets[0].OfferID, "tok"); err != nil || r.State != "rejected" {
+		t.Fatalf("target result: %+v %v", r, err)
+	}
+	status, resp := e.tryAct(map[string]any{"kind": admin.KindSSHKeyGenerate, "id": "k", "type": sshkey.DefaultType, "offer_id": key.OfferID}, first.cred, nil)
+	wantError(t, "store a dismissed key", status, resp, 404, "not_found")
+	if _, err := e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, sender); err != nil {
+		t.Fatalf("the key slot is still taken: %v", err)
+	}
+	if _, err := e.h.OfferSSHTarget(sshTarget(t, "box"), sender); err != nil {
+		t.Fatalf("the target slot is still taken: %v", err)
+	}
+	if _, err := e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, sender); !errors.Is(err, keybox.ErrSSHOffersFull) {
+		t.Fatalf("one dismissal freed more than one slot: %v", err)
 	}
 }
 

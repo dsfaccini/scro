@@ -50,8 +50,9 @@ type SSHOffer[T any] struct {
 	Sender    keybox.Sender
 	Body      T
 	ExpiresAt time.Time
-	// StoredID is the credential or target id the person stored, "" while
-	// the offer waits.
+	State     keybox.OfferState
+	// StoredID is the credential or target id the person stored, "" in any
+	// other state.
 	StoredID string
 }
 
@@ -99,7 +100,7 @@ func (b *sshOffers[T]) put(body T, digest []byte, sender keybox.Sender) (SSHOffe
 	b.sweepLocked()
 	waiting := 0
 	for _, o := range b.offers {
-		if o.StoredID == "" {
+		if o.State == keybox.Waiting {
 			waiting++
 		}
 	}
@@ -122,21 +123,37 @@ func (b *sshOffers[T]) get(id string) (SSHOffer[T], bool) {
 	return o, ok
 }
 
+// stored moves the offer to stored under storedID. An offer that expired
+// since the action began has no machine left to tell.
 func (b *sshOffers[T]) stored(id, storedID string) {
+	_ = b.move(id, keybox.EventStore, storedID)
+}
+
+// reject ends a waiting offer and frees its slot. The machine reads the
+// rejection until the offer expires.
+func (b *sshOffers[T]) reject(id string) error {
+	return b.move(id, keybox.EventReject, "")
+}
+
+func (b *sshOffers[T]) move(id string, event keybox.OfferEvent, storedID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if o, ok := b.offers[id]; ok {
-		o.StoredID = storedID
-		b.offers[id] = o
+	b.sweepLocked()
+	o, ok := b.offers[id]
+	if !ok {
+		return keybox.ErrNoSSHOffer
 	}
+	next, err := keybox.Transition(o.State, event)
+	if err != nil {
+		return keybox.ErrNoSSHOffer
+	}
+	o.State, o.StoredID = next, storedID
+	b.offers[id] = o
+	return nil
 }
 
 func offerReply[T any](o SSHOffer[T]) keybox.SSHOfferReply {
-	state := keybox.Waiting
-	if o.StoredID != "" {
-		state = keybox.Stored
-	}
-	return keybox.SSHOfferReply{OfferID: o.ID, State: state.String(), Code: o.Code, ExpiresAt: o.ExpiresAt, Stored: o.StoredID}
+	return keybox.SSHOfferReply{OfferID: o.ID, State: o.State.String(), Code: o.Code, ExpiresAt: o.ExpiresAt, Stored: o.StoredID}
 }
 
 func (h *Handler) sshOffersOpen() error {
@@ -298,7 +315,7 @@ type sshOfferView struct {
 }
 
 func viewSSHOffer[T any](o SSHOffer[T]) sshOfferView {
-	return sshOfferView{OfferID: o.ID, Code: o.Code, State: offerReply(o).State, AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, ExpiresAt: o.ExpiresAt}
+	return sshOfferView{OfferID: o.ID, Code: o.Code, State: o.State.String(), AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, ExpiresAt: o.ExpiresAt}
 }
 
 func sshBrokerOff() error {
@@ -346,6 +363,26 @@ func (h *Handler) sshTargetOfferRead(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// sshOfferReject serves DELETE of one waiting SSH offer. Like a batch offer's
+// rejection it only drops what waits in memory, so it takes a reader and no
+// assertion, and holds h.mu, so an offer is stored or rejected, never both.
+func sshOfferReject[T any](h *Handler, offers *sshOffers[T]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if offers == nil {
+			h.writeError(w, sshBrokerOff())
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if err := offers.reject(r.PathValue("offer_id")); err != nil {
+			h.writeError(w, noSSHOffer())
+			return
+		}
+		h.o.Logger.Info("SSH offer rejected")
+		writeJSON(w, http.StatusOK, okResponse)
+	}
 }
 
 // sshTargetsList serves GET /v1/ssh-targets to a read session.
@@ -477,7 +514,7 @@ func (h *Handler) checkSSHKeyGenerate(st store.State, a *sshKeyGenerateAction) e
 	}
 	if a.Offer != "" {
 		o, ok := h.sshKeyOffers.get(a.Offer)
-		if !ok || o.StoredID != "" {
+		if !ok || o.State != keybox.Waiting {
 			return noSSHOffer()
 		}
 		if o.Body.ID != a.ID || o.Body.Type != a.Type {
@@ -569,7 +606,7 @@ func (h *Handler) checkSSHTargetPutAction(st store.State, a *sshTargetPutAction)
 		return sshBrokerOff()
 	}
 	if a.OfferID != "" {
-		if o, ok := h.sshTargetOffers.get(a.OfferID); !ok || o.StoredID != "" {
+		if o, ok := h.sshTargetOffers.get(a.OfferID); !ok || o.State != keybox.Waiting {
 			return noSSHOffer()
 		}
 	}

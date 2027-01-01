@@ -22,7 +22,7 @@ if ("problem" in parsed) throw new Error(parsed.problem)
 const key = parsed
 
 const printed = (r: Run) => [...r.out, ...r.err].join("\n")
-const offered = (state: "waiting" | "stored", stored?: string): Answer => ({
+const offered = (state: "waiting" | "stored" | "rejected", stored?: string): Answer => ({
   status: 200,
   body: {
     offer_id: "offer-1",
@@ -66,6 +66,14 @@ describe("scro ssh key create", () => {
 
   it.effect("exits 1 once the person dismissed the offer", () =>
     Effect.gen(function* () {
+      const { r } = yield* ssh({ routes: { "/v1/ssh-key-offers": () => offered("waiting"), "/v1/ssh-key-offers/result": () => offered("rejected") } }, ["key", "create", "deploy-key"])
+      assert.strictEqual(r.code, 1)
+      assert.include(printed(r), "Nothing was stored: the person dismissed it")
+    }),
+  )
+
+  it.effect("exits 1 once the offer expired", () =>
+    Effect.gen(function* () {
       const { r } = yield* ssh({ routes: { "/v1/ssh-key-offers": () => offered("waiting"), "/v1/ssh-key-offers/result": () => gone } }, ["key", "create", "deploy-key"])
       assert.strictEqual(r.code, 1)
       assert.include(printed(r), "Not stored: the offer no longer waits.")
@@ -86,6 +94,15 @@ describe("scro ssh key import", () => {
       const body = pem.split("\n")[1] ?? ""
       assert.notInclude(JSON.stringify(world.offer), body)
       assert.notInclude(printed(r), body)
+    }),
+  )
+
+  it.effect("exits 1 once the person dismissed the key", () =>
+    Effect.gen(function* () {
+      const rejected: Answer = { status: 200, body: { state: "rejected", credential_id: "", agents: [], env: [] } }
+      const { r } = yield* ssh({ offerResult: () => rejected }, ["key", "import", "old-key"], pem)
+      assert.strictEqual(r.code, 1)
+      assert.include(printed(r), "Nothing was stored: the person dismissed it")
     }),
   )
 

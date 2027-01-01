@@ -8,8 +8,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,6 +220,83 @@ func TestOpenSSHKeysParse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// explicitECKey is key in SEC 1 with its curve spelled out instead of named,
+// as macOS ssh-keygen writes it.
+func explicitECKey(t *testing.T, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	type fieldID struct {
+		Type  asn1.ObjectIdentifier
+		Prime *big.Int
+	}
+	type curve struct{ A, B []byte }
+	type parameters struct {
+		Version  int
+		Field    fieldID
+		Curve    curve
+		Base     []byte
+		Order    *big.Int
+		Cofactor int
+	}
+	type ecPrivateKey struct {
+		Version    int
+		PrivateKey []byte
+		Parameters parameters     `asn1:"explicit,tag:0"`
+		PublicKey  asn1.BitString `asn1:"explicit,tag:1"`
+	}
+	c := key.Params()
+	size := (c.BitSize + 7) / 8
+	point := func(x, y *big.Int) []byte {
+		return slices.Concat([]byte{4}, x.FillBytes(make([]byte, size)), y.FillBytes(make([]byte, size)))
+	}
+	secret, err := key.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := asn1.Marshal(ecPrivateKey{
+		Version: 1, PrivateKey: secret,
+		Parameters: parameters{
+			Version: 1, Field: fieldID{asn1.ObjectIdentifier{1, 2, 840, 10045, 1, 1}, c.P},
+			Curve: curve{new(big.Int).Sub(c.P, big.NewInt(3)).FillBytes(make([]byte, size)), c.B.FillBytes(make([]byte, size))},
+			Base:  point(c.Gx, c.Gy), Order: c.N, Cofactor: 1,
+		},
+		PublicKey: asn1.BitString{Bytes: public, BitLength: len(public) * 8},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+}
+
+// A PEM key that names its curve imports as it is. One that spells the curve
+// out asks for a converted copy.
+func TestPEMCurveParameters(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec1, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range []*pem.Block{{Type: "EC PRIVATE KEY", Bytes: sec1}, {Type: "PRIVATE KEY", Bytes: pkcs8}} {
+		k, err := ParsePrivateKey(pem.EncodeToMemory(block))
+		if err != nil || k.Public().Algorithm() != AlgP384 {
+			t.Fatalf("%s with a named curve: %v", block.Type, err)
+		}
+	}
+	if _, err := ParsePrivateKey(explicitECKey(t, key)); !errors.Is(err, ErrConvert) {
+		t.Fatalf("explicit parameters: %v", err)
 	}
 }
 

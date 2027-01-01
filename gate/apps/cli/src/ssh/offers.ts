@@ -24,10 +24,11 @@ const paths = { keys: "/v1/ssh-key-offers", targets: "/v1/ssh-target-offers" } a
 const maxPrivateKeyBytes = 16 * 1024
 /** How long past its end an offer's result is still worth reading. */
 const graceMillis = 30_000
+const dismissed = "Nothing was stored: the person dismissed it on the vault page."
 
 const SshOffer = Schema.Struct({
   offer_id: Schema.String,
-  state: Schema.Literals(["waiting", "stored"]),
+  state: Schema.Literals(["waiting", "stored", "rejected"]),
   code: Schema.String,
   expires_at: Schema.String,
   review_url: Schema.optionalKey(Schema.String),
@@ -55,6 +56,10 @@ const offerAndWait = (path: string, body: unknown, command: string, onStored: (o
         if (answer.success.state === "stored") {
           yield* onStored(answer.success)
           return 0
+        }
+        if (answer.success.state === "rejected") {
+          yield* say(dismissed)
+          return 1
         }
       } else if (answer.failure.error === "vault_locked") {
         yield* say(`Not stored: the vault locked. Unlock it, then run ${command} again.`)
@@ -178,6 +183,10 @@ const sendSshKey = (input: ImportSshKeyInput, secret: Uint8Array<ArrayBuffer>) =
             ...(input.file === undefined || input.file === "-" ? [] : [`Once a login with it works, delete ${e(input.file)}: a key left on disk needs no approval.`]),
           )
           return 0
+        }
+        if (answer.success.state === "rejected") {
+          yield* say(dismissed)
+          return 1
         }
       } else if (answer.failure.error === "vault_locked" || answer.failure.status === 404) {
         yield* say(`Not stored: ${answer.failure.status === 404 ? "the key no longer waits on the vault page" : "the vault locked"}. Run ${command} again.`)

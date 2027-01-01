@@ -27,7 +27,20 @@ person could not tell one push from another.
 `scro ssh target list` first, and repeat every user, key, host key, the
 environment and the approver you do not mean to change.
 
-`scro ssh key import` takes a file without a passphrase.
+`scro ssh key import ID --file FILE` takes a file without a passphrase. The
+vault page refuses an EC key in PEM format that spells its curve out, as macOS
+`ssh-keygen -m PEM` writes it. For either, convert a copy and leave the
+original as it is:
+
+```
+(umask 077; cp FILE FILE.import)
+ssh-keygen -p -N "" -f FILE.import
+scro ssh key import ID --file FILE.import
+rm FILE.import
+```
+
+The person types the passphrase of a key that has one. Delete the copy also
+when the import fails.
 
 ## Each login
 

@@ -1603,6 +1603,10 @@ token:
 - A refusal is `{error, message, approval_id?, approval_url?}`.
 - `POST /v1/ssh-key-offers` and `/v1/ssh-target-offers` on `scro.agent`, each with
   `/result`, propose a key or a target. They need a primary machine token.
+  `/result` answers `state`: `waiting`, `stored`, or `rejected` once
+  the person dismissed the offer on the vault page
+  (`DELETE /v1/ssh-key-offers/{offer_id}` or `/v1/ssh-target-offers/{offer_id}`
+  there), and `404 not_found` once the offer expired.
 
 ## Cloudflare store-choice policy read
 

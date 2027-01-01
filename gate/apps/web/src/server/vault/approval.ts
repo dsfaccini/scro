@@ -217,16 +217,21 @@ export const resolveClientCapabilities = (input?: {
  * caps (`choice.cap ?? offer.cap`), never widening any choice. Drops `chosen`
  * to `null` if its width was dropped or if its `minutes`/`uses` exceeds the
  * lowered legacy `offer.cap`.
+ *
+ * An offer with a `group` goes out only behind `grant_group_v1`. A client
+ * without it refuses the member it does not know, and a grant without the
+ * group would reach the whole machine, so it gets no offer and approves once.
  */
 export const shapeOfferForLegacyClient = (
   offer: GrantOffer | null,
   capabilities: ReadonlySet<string>,
-): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean } => {
-  if (offer === null) return { offer: null, droppedWidth: false }
+): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean; readonly droppedGroup: boolean } => {
+  if (offer === null) return { offer: null, droppedWidth: false, droppedGroup: false }
+  if (offer.group !== undefined && !capabilities.has(clientCapabilities.grantGroupV1)) return { offer: null, droppedWidth: false, droppedGroup: true }
   const hasChoiceCap = capabilities.has(clientCapabilities.choiceCapV1)
   const keptChoices = offer.choices.filter((choice) => !droppedWidthFor(choice.width, capabilities))
   const droppedWidth = keptChoices.length !== offer.choices.length
-  if (keptChoices.length === 0) return { offer: null, droppedWidth }
+  if (keptChoices.length === 0) return { offer: null, droppedWidth, droppedGroup: false }
 
   let nextCap = offer.cap
   let choices: ReadonlyArray<GrantOffer["choices"][number]> = keptChoices
@@ -269,7 +274,7 @@ export const shapeOfferForLegacyClient = (
           const { uses: _uses, ...restChosen } = rawChosen
           return restChosen
         })()
-  return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth }
+  return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth, droppedGroup: false }
 }
 
 /**
@@ -285,6 +290,8 @@ export const withGrantDurations = (
   offer === null || grantDurations === undefined || !capabilities.has(clientCapabilities.grantDurationsV1)
     ? offer
     : { ...offer, durations: grantDurations }
+
+const groupFallbackText = "This version of the app cannot limit a grant to one session. It approves this request once."
 
 const legacyFallbackText = (action: string, width: string): string => {
   if (width === teardownWidth) return "This version of the page cannot allow the delete too. It approves this request once."
@@ -314,7 +321,8 @@ const legacyFallbackText = (action: string, width: string): string => {
  * and `chosenGrantLines` run against the unstripped offer so per-width cap
  * validation and preview lines stay accurate for legacy clients too. The
  * policy's `grantDurations` go out as `grant.durations` only behind
- * `grant_durations_v1`.
+ * `grant_durations_v1`, and an offer with a session `group` only behind
+ * `grant_group_v1`.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
@@ -338,10 +346,11 @@ export const approvalModel = <T extends GateTypes>(
     // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
     // Keep `uses` through `shapeOfferForLegacyClient` so it can drop picks exceeding lowered legacy `offer.cap.uses` before stripping `uses`.
     const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: true }) : null
-    const { offer: wireOffer, droppedWidth } = shapeOfferForLegacyClient(checkedOffer, capabilities)
+    const { offer: wireOffer, droppedWidth, droppedGroup } = shapeOfferForLegacyClient(checkedOffer, capabilities)
     const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
-    const fallbackLine =
-      grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
+    const fallbackLine = droppedGroup
+      ? [contextLine("Grant", groupFallbackText, "info")]
+      : grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
         ? [contextLine("Grant", legacyFallbackText(rawOffer.action, record.chosen.width), "info")]
         : []
     const caller = gate.pages.callerNonce === undefined ? undefined : yield* (yield* CallerNonces).find(record.id)

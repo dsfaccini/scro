@@ -138,27 +138,41 @@ func (b *Box) SetChecks(id []byte, checks []CheckState) error {
 // credential.add_many stored, one result per entry, after it committed, and
 // drops the sealed values.
 func (b *Box) StoreBatch(id []byte, results []StoredResult) error {
-	return b.endBatch(id, EventStore, results)
-}
-
-// Reject moves the waiting batch offer id names to rejected and drops the
-// sealed values: nothing of it can be stored any more.
-func (b *Box) Reject(id []byte) error { return b.endBatch(id, EventReject, nil) }
-
-func (b *Box) endBatch(id []byte, e OfferEvent, results []StoredResult) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	o, err := b.batchLocked(id)
 	if err != nil {
 		return err
 	}
-	next, err := Transition(o.State, e)
+	if err := b.endLocked(o, EventStore); err != nil {
+		return err
+	}
+	o.Batch.Results = (&Batch{Results: results}).copy().Results
+	return nil
+}
+
+// Reject moves the waiting batch or SSH key offer id names to rejected and
+// drops its sealed values: nothing of it can be stored any more.
+func (b *Box) Reject(id []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o, err := b.offerLocked(id)
 	if err != nil {
 		return err
+	}
+	if o.Batch == nil && o.SSH == nil {
+		return ErrNotBatch
+	}
+	return b.endLocked(o, EventReject)
+}
+
+func (b *Box) endLocked(o *Offer, e OfferEvent) error {
+	next, err := Transition(o.State, e)
+	if err != nil {
+		return ErrNotWaiting
 	}
 	dropSealed(o)
 	b.batchEnded(o, next)
 	o.State = next
-	o.Batch.Results = (&Batch{Results: results}).copy().Results
 	return nil
 }

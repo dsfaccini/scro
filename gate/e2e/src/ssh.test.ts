@@ -90,14 +90,18 @@ describe("SSH logins with a key that stays in the vault", () => {
     return { child, ended, output: () => output }
   }
 
+  /** The id of the offer `command` printed a link to. */
+  const offerLink = (kind: "ssh-key" | "ssh-target", command: ReturnType<typeof start>) =>
+    waitFor("the offer's link", 30_000, () => {
+      const link = new RegExp(`/#${kind}=([A-Za-z0-9_-]+)`).exec(command.output())?.[1]
+      if (link === undefined && command.child.exitCode !== null) throw new Error(`the command ended early: ${command.output()}`)
+      return link
+    })
+
   /** Runs a command that offers something to the vault page, and has the person store it. */
   const offer = async (kind: "ssh-key" | "ssh-target", args: ReadonlyArray<string>, store: (o: typeof Offer.Type) => Promise<unknown>) => {
     const command = start("ssh", ...args)
-    const id = await waitFor("the offer's link", 30_000, () => {
-      const link = new RegExp(`/#${kind}=([A-Za-z0-9_-]+)`).exec(command.output())?.[1]
-      if (link === undefined && command.child.exitCode !== null) throw new Error(`scro ssh ${args.join(" ")} ended early: ${command.output()}`)
-      return link
-    })
+    const id = await offerLink(kind, command)
     const offered = await page.call("GET", `/v1/${kind}-offers/${id}`, Offer)
     expect(command.output()).toContain(`Code ${offered.code}.`)
     await store(offered)
@@ -186,6 +190,7 @@ describe("SSH logins with a key that stays in the vault", () => {
 
     const known = join(stack.agent.home, "known_hosts")
     writeFileSync(known, `build.example.com ${build.line}\n`)
+    writeFileSync(join(stack.agent.home, "known_other"), `other.example.com ${stranger.line}\n`)
     await offer("ssh-target", ["target", "add", "build-box", "--host", "build.example.com", "--user", "deploy", "--hostkey-file", known], (o) =>
       page.act({ kind: "ssh_target.put", offer_id: o.offer_id, target: o.target }, Schema.Unknown),
     )
@@ -196,6 +201,21 @@ describe("SSH logins with a key that stays in the vault", () => {
     expect((await stack.agent.scro(["ssh", "key", "list"])).stdout).toContain("deploy-key")
     expect((await stack.agent.scro(["ssh", "target", "list"])).stdout).toContain("deploy@build.example.com:22")
   }, 120_000)
+
+  it("tells the command when the person dismisses its offer, and stores nothing", async () => {
+    const dismiss = async (kind: "ssh-key" | "ssh-target", args: ReadonlyArray<string>) => {
+      const command = start("ssh", ...args)
+      const id = await offerLink(kind, command)
+      await page.call("DELETE", `/v1/${kind}-offers/${id}`, Schema.Unknown)
+      expect(await command.ended, command.output()).toBe(1)
+      expect(command.output()).toContain("the person dismissed it on the vault page")
+      await expect(page.call("DELETE", `/v1/${kind}-offers/${id}`, Schema.Unknown)).rejects.toThrow(/404/)
+    }
+    await dismiss("ssh-key", ["key", "create", "unwanted-key"])
+    await dismiss("ssh-target", ["target", "add", "unwanted-box", "--host", "other.example.com", "--user", "deploy", "--hostkey-file", join(stack.agent.home, "known_other")])
+    expect((await stack.agent.scro(["ssh", "key", "list"])).stdout).not.toContain("unwanted-key")
+    expect((await stack.agent.scro(["ssh", "target", "list"])).stdout).not.toContain("unwanted-box")
+  }, 90_000)
 
   it("signs a login only after the person approved that login", async () => {
     const signed = login(build)

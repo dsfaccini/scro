@@ -68,6 +68,7 @@ import {
 import { polarCall, polarIds, testPolarGate } from "../../../test/polar-gate"
 import { railwayCall, testRailwayGate } from "../../../test/railway-gate"
 import { slackCall, testSlackGate } from "../../../test/slack-gate"
+import { held as heldLogin, world as sshWorld } from "../../../test/ssh-login"
 import { testWorkspace, testWorkspaceGate, workspaceCall } from "../../../test/workspace-gate"
 import { armCall, group } from "../../../../../packages/core/src/azure/requests.fixture"
 import { realRequests } from "../../../../../packages/core/src/googleworkspace/requests.fixture"
@@ -92,7 +93,8 @@ const capSubsets = [
   { name: "legacy_empty", caps: resolveClientCapabilities({}) },
   { name: "ios_1_0_0_supports_choice_cap_only", caps: resolveClientCapabilities({ supports_choice_cap: true }) },
   { name: "before_grant_durations", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1"] }) },
-  { name: "full_current", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] }) },
+  { name: "before_grant_group", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] }) },
+  { name: "full_current", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"] }) },
   { name: "future_unknown_ignored", caps: resolveClientCapabilities({ client_capabilities: ["choice_cap_v1", "teardown_v1", "future_cap_v99"] }) },
 ] as const
 
@@ -116,8 +118,13 @@ const assertMatrixForOffer = <T extends GateTypes, R>(input: {
     const label = `${gate.module.id} [${subset.name}]`
     const hasChoiceCap = subset.caps.has("choice_cap_v1")
     const hasTeardown = subset.caps.has("teardown_v1")
-    const { offer: shaped, droppedWidth } = shapeOfferForLegacyClient(offer, subset.caps)
+    const { offer: shaped, droppedWidth, droppedGroup } = shapeOfferForLegacyClient(offer, subset.caps)
 
+    assert.strictEqual(droppedGroup, offer.group !== undefined && !subset.caps.has("grant_group_v1"), `${label}: group offer`)
+    if (droppedGroup) {
+      assert.isNull(shaped, `${label}: a grant went to a client that cannot limit it to the group`)
+      continue
+    }
     if (shaped === null) {
       assert.isTrue(droppedWidth, `${label}: shaped null without dropping a width`)
       continue
@@ -639,6 +646,43 @@ describe("legacy-compat matrix across all servedGates", () => {
         assert.strictEqual(current.success.model.grant?.chosen?.width, "teardown")
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld(), undefined, servedWithMocks))),
+  )
+
+  it.effect("offers a session group's SSH login no grant without grant_group_v1, and approves it once", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const passkey = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, passkey)).status, 200)
+      const groupId = "fw:AAECAwQFBgc:g_build1"
+      const { call, approvalId } = yield* heldLogin({ instanceId: `${groupId}/m_worker1` })
+      const Offered = Schema.Struct({
+        model: Schema.Struct({
+          context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String })),
+          grant: Schema.NullOr(Schema.Struct({ group: Schema.optionalKey(Schema.Struct({ id: Schema.String })) })),
+        }),
+      })
+      const offered = (body: object) =>
+        Effect.gen(function* () {
+          const reply = yield* vaultCall("approval.begin", { approval_id: approvalId, ...body })
+          assert.strictEqual(reply.status, 200, JSON.stringify(reply.body))
+          return Schema.decodeUnknownSync(Offered)(reply.body).model
+        })
+
+      // The scro app 1.0 and 1.0.1 send the approval id alone, and refuse any member of `grant` they do not know.
+      for (const legacy of [{}, { supports_choice_cap: true }]) {
+        const model = yield* offered(legacy)
+        assert.isNull(model.grant, JSON.stringify(legacy))
+        assert.isTrue(model.context.some((line) => line.text.startsWith("This version of the app cannot limit a grant to one session.")))
+      }
+      const current = yield* offered({ client_capabilities: ["choice_cap_v1", "grant_group_v1"] })
+      assert.strictEqual(current.grant?.group?.id, groupId)
+
+      assert.strictEqual((yield* approve(browser, passkey, approvalId)).status, 200)
+      const decision = yield* Fiber.join(call)
+      assert.strictEqual(decision.decision, "allow")
+      assert.isUndefined(decision.grant_id)
+      assert.strictEqual(decision.proof?.grant_text, "null")
+    }).pipe(Effect.provide(sshWorld())),
   )
 
   it.effect("lowers offer.cap to elementwise min when choice_cap_v1 is absent and passes approval.finish", () =>

@@ -52,7 +52,7 @@ var (
 //	               │                 │
 //	               └───── close ─────┴──▶ closed
 //
-// Only a batch offer is rejected. close is 10 minutes since the send, a vault
+// A batch offer and an SSH key offer can be rejected. close is 10 minutes since the send, a vault
 // lock, or a restart, which drops every offer since they live in memory only.
 // A stored or rejected offer stays readable until it closes, so a result lost
 // in transit can be read again.
@@ -87,7 +87,8 @@ const (
 	// EventStore is a credential.add or credential.add_many naming the offer
 	// committing.
 	EventStore OfferEvent = iota
-	// EventReject is the person rejecting a batch offer on the vault page.
+	// EventReject is the person rejecting a batch offer or an SSH offer on the
+	// vault page.
 	EventReject
 	// EventClose is expiry, a vault lock or a restart.
 	EventClose

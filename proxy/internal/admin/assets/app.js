@@ -642,6 +642,9 @@ function showError(err, retry = null, { said = null, lead = null } = {}) {
   }
 }
 
+// newDialogErrorBox is the error box of a form dialog the page builds itself.
+const newDialogErrorBox = () => h("div", { class: "dialog-error banner danger", role: "alert", tabindex: "-1", hidden: true });
+
 // dialogErrorBox is a form dialog's error box, moved into the footer on
 // screen, just above its Save button, where the person looks after tapping
 // it: a refusal before any tap, such as nothing to save, then never reads
@@ -978,6 +981,8 @@ const KIND_TITLES = {
   "security.finish": "Finish a passkey change",
   "jwt_trust.put": "Save a cloud job",
   "jwt_trust.remove": "Remove a cloud job",
+  "pg_target.put": "Save a PostgreSQL target",
+  "pg_target.remove": "Remove a PostgreSQL target",
   "ssh_key.generate": "Make an SSH key",
   "ssh_target.put": "Save an SSH target",
   "ssh_target.delete": "Delete an SSH target",
@@ -1074,7 +1079,7 @@ const FIELD_LABELS = {
   offer: "Passkey offer",
   offer_id: "Offer",
   ssh: "SSH key",
-  target: "SSH target",
+  target: "Target",
   type: "Key type",
   placeholder: "Placeholder",
   prf_salt: "PRF salt",
@@ -1166,7 +1171,7 @@ async function describeField(key, value, action) {
     case "ssh":
       return factList(await sshKeyFacts(value));
     case "target":
-      return factList(sshTargetFacts(value));
+      return action.kind === "ssh_target.put" ? factList(sshTargetFacts(value)) : JSON.stringify(value);
     case "type":
       return mono(value);
     case "offer":
@@ -2037,6 +2042,8 @@ const TAP_VERBS = {
   "intake.cancel": "Close the intake with passkey",
   "jwt_trust.put": "Save with passkey",
   "jwt_trust.remove": "Remove with passkey",
+  "pg_target.put": "Save with passkey",
+  "pg_target.remove": "Remove with passkey",
   "ssh_key.generate": "Make with passkey",
   "ssh_target.put": "Save with passkey",
   "ssh_target.delete": "Delete with passkey",
@@ -9384,6 +9391,7 @@ async function openPGTargetOffer(offerId) {
   const dlg = h("dialog", { id: "pg-target-dialog", class: "form-dialog", "data-presentation": "view", "aria-labelledby": "pg-target-title" },
     h("header", { class: "dialog-head" },
       h("h2", { id: "pg-target-title" }, "Enroll PostgreSQL target")),
+    newDialogErrorBox(),
     h("div", { class: "dialog-body" },
       h("p", { class: "meta" }, "Code ", h("strong", { class: "offer-code mono", translate: "no" }, rm.reveal(offer.code)),
         ` · expires ${fmtTime(offer.expires_at)}`),
@@ -9469,17 +9477,24 @@ function sshTargetChanges(before, after) {
 }
 
 // sshReview shows one SSH offer a machine sent. Its button opens the tap.
-function sshReview({ title, offer, about, parts, button, approve }) {
+// Dismiss ends the offer of the list path, which frees its slot and tells the
+// machine; back leaves it waiting.
+function sshReview({ title, offer, path, about, parts, button, approve }) {
   $("ssh-offer-dialog")?.remove();
   const close = () => { dlg.close(); dlg.remove(); };
   const dlg = h("dialog", { id: "ssh-offer-dialog", class: "form-dialog", "data-presentation": "view", "aria-labelledby": "ssh-offer-title" },
     h("header", { class: "dialog-head" }, h("h2", { id: "ssh-offer-title" }, title), about),
+    newDialogErrorBox(),
     h("div", { class: "dialog-body" },
       h("p", { class: "meta" }, "From ", mono(offer.agent_id), " · code ", h("strong", { class: "offer-code mono", translate: "no" }, offer.code), ` · waits until ${clock(offer.expires_at)}`),
       ...parts),
     h("footer", { class: "dialog-foot" },
       h("div", { class: "row" },
-        h("button", { type: "button", class: "secondary", onclick: close }, "Cancel"),
+        h("button", { type: "button", class: "secondary", id: "ssh-offer-dismiss", onclick: run(async () => {
+          await api("DELETE", `${path}/${encodeURIComponent(offer.offer_id)}`);
+          close();
+          notice(`Dismissed ${offer.code}. Nothing was stored.`);
+        }) }, "Dismiss"),
         h("button", { type: "button", id: "ssh-offer-approve", onclick: run(async () => { await approve(); close(); }) }, button))));
   document.body.appendChild(dlg);
   showDialog(dlg);
@@ -9487,22 +9502,37 @@ function sshReview({ title, offer, about, parts, button, approve }) {
 
 const sshCodeHint = () => aboutHint("About the code", h("p", null, "Go on only when the terminal that asked shows this code."));
 
-// sshGive is the checkbox that gives the key to the machine that asked. With
-// no stored token to change, it says where to do it later.
+// sshGive are the checkboxes that give the key to the machines the offer
+// names, or to the machine that asked when it names none. It lists a named
+// machine with no token, and with no token to change it says where to do it
+// later.
 function sshGive(offer) {
-  const token = setCredentialsOn() ? tokens.find((t) => t.id === offer.token_id) : null;
-  if (!token) return { node: h("p", { class: "hint" }, "Then give it to a machine with Machines that use it."), ids: () => ({}) };
-  const box = h("input", { type: "checkbox", id: "ssh-offer-give", checked: true });
-  return { node: h("label", { class: "check" }, box, h("span", null, "Let ", mono(token.agent_id), " ask to use it")), ids: () => (box.checked ? { tokens: [token.id] } : {}) };
+  const named = offer.for || [];
+  const proposed = named.length ? proposedTokens(named) : setCredentialsOn() ? tokens.filter((t) => t.id === offer.token_id) : [];
+  const missing = setCredentialsOn() ? named.filter((a) => !tokens.some((t) => t.agent_id === a)) : [];
+  const boxes = proposed.map((t) => h("input", { type: "checkbox", value: t.id, checked: true }));
+  return {
+    node: [
+      boxes.length
+        ? h("fieldset", { id: "ssh-offer-give" }, h("legend", null, "Machines that may ask to use it"),
+          h("div", { class: "checks" }, boxes.map((box) => h("label", { class: "check" }, box, h("span", null, tokenNodes(box.value))))))
+        : h("p", { class: "hint" }, "Then give it to a machine with Machines that use it."),
+      missing.length ? h("p", { class: "hint" }, `No machine is named ${andList(missing)}.`) : null,
+    ],
+    ids: () => {
+      const ids = boxes.filter((box) => box.checked).map((box) => box.value).sort();
+      return ids.length ? { tokens: ids } : {};
+    },
+  };
 }
 
 async function openSSHKeyOffer(offerId) {
   const offer = await api("GET", `/v1/ssh-key-offers/${encodeURIComponent(offerId)}`);
-  if (offer.state !== "waiting") throw new PageError("not_found", "this SSH key is already stored");
+  if (offer.state !== "waiting") throw new PageError("not_found", `this SSH key was already ${offer.state}`);
   const { id, type, label } = offer.key;
   const give = sshGive(offer);
   sshReview({
-    title: "Make an SSH key", offer, about: sshCodeHint(), button: "Make key",
+    title: "Make an SSH key", offer, path: "/v1/ssh-key-offers", about: sshCodeHint(), button: "Make key",
     parts: [factList([["Id", mono(id)], ["Type", mono(type)], label ? ["Label", rm.reveal(label)] : null].filter(Boolean)), give.node],
     approve: async () => {
       await signed({ kind: "ssh_key.generate", id, type, offer_id: offer.offer_id, ...(label ? { label } : {}), ...give.ids() });
@@ -9516,7 +9546,7 @@ async function openSSHImport(o) {
   const give = sshGive(o);
   const facts = await sshKeyFacts(o.ssh);
   sshReview({
-    title: "Store an SSH key", offer: o, about: sshCodeHint(), button: "Store key",
+    title: "Store an SSH key", offer: o, path: "/v1/credential-offers", about: sshCodeHint(), button: "Store key",
     parts: [factList([["Id", mono(o.ssh.credential_id)], ...facts, o.label ? ["Label", rm.reveal(o.label)] : null].filter(Boolean)), give.node],
     approve: async () => {
       const { public_key, allow_legacy_unbound, pinned_target_id } = o.ssh;
@@ -9534,10 +9564,10 @@ async function openSSHImport(o) {
 
 async function openSSHTargetOffer(offerId) {
   const offer = await api("GET", `/v1/ssh-target-offers/${encodeURIComponent(offerId)}`);
-  if (offer.state !== "waiting") throw new PageError("not_found", "this SSH target is already saved");
+  if (offer.state !== "waiting") throw new PageError("not_found", `this SSH target was already ${offer.state}`);
   const changes = offer.replaces ? sshTargetChanges(offer.replaces, offer.target) : [];
   sshReview({
-    title: offer.replaces ? `Change SSH target ${offer.target.id}` : "Add an SSH target", offer, button: offer.replaces ? "Change target" : "Add target",
+    title: offer.replaces ? `Change SSH target ${offer.target.id}` : "Add an SSH target", offer, path: "/v1/ssh-target-offers", button: offer.replaces ? "Change target" : "Add target",
     about: aboutHint("About the host keys", h("p", null, "Compare each fingerprint with the one the server shows: run ssh-keygen -lf on its host key file, or read your provider's console. A server that holds this host key gets the login.")),
     parts: [changes.length ? h("section", { "aria-label": "Changes" }, h("h3", null, "Changes"), factList(changes)) : null, factList(sshTargetFacts(offer.target))].filter(Boolean),
     approve: async () => {
@@ -9870,8 +9900,12 @@ async function takeOffer(k, o) {
   k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
-  if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
+  for (const t of proposedTokens(o.for)) k.proposed.add(t.id);
 }
+
+// proposedTokens are the tokens of the machines an offer names, which its
+// screen ticks at first; none while the page may not change a token.
+const proposedTokens = (names) => (setCredentialsOn() ? tokens.filter((t) => names.includes(t.agent_id)) : []);
 
 // takeBatch makes each entry of the batch offer o a run of its own in k.batch,
 // as the entry proposes it, and reports whether the page knows every preset.
@@ -9885,7 +9919,7 @@ function takeBatch(k, o) {
     if (!preset) return null;
     const id = credentialIdForKeyRun(run.source, preset.name, used);
     used.push(id);
-    const machines = setCredentialsOn() ? tokens.filter((t) => e.for.includes(t.agent_id)) : [];
+    const machines = proposedTokens(e.for);
     return { ...run, preset, offer: e, id, label: e.label, folder: e.folder || "",
       picked: new Set(machines.map((t) => t.id)), missing: e.for.filter((a) => !machines.some((t) => t.agent_id === a)), check: null };
   });
@@ -12582,7 +12616,7 @@ async function beginHandoff(flow) {
         rawBegin = await relayCall(ho0.begin, {
           ...ho0.body,
           supports_choice_cap: true,
-          client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"],
+          client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"],
         });
       } catch (err) {
         if (err instanceof Refusal && err.code === "bad_request") {

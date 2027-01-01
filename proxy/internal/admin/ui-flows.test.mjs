@@ -511,7 +511,7 @@ test("approval.begin tells the gate the page reads grant durations, and an older
     return bodies;
   };
   const id = { approval_id: "apr_AbCdEfGhIjKlMnOp" };
-  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] };
+  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"] };
 
   assert.deepEqual(await begins(() => true), [current]);
   assert.deepEqual(await begins((b) => !("client_capabilities" in b)), [current, { ...id, supports_choice_cap: true }]);
