@@ -15,11 +15,30 @@ import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 import { vaultCall } from "./vault/http"
 
+/** Standard unsigned approval duration shortcuts returned when a principal has not customized them. */
+export const defaultPersonGrantDurations: ReadonlyArray<number> = [5, 15, 60, 240]
+
+const StoredGrantDurations = Schema.fromJsonString(Schema.Array(Schema.Int))
+
+/** Normalize unsigned duration shortcuts: positive integer minutes `1..1440`, deduped, sorted ascending, max 12. */
+export const normalizePersonGrantDurations = (values: ReadonlyArray<number>): ReadonlyArray<number> => {
+  const unique = new Set<number>()
+  for (const raw of values) {
+    if (!Number.isInteger(raw) || raw < 1 || raw > 1440) continue
+    unique.add(raw)
+  }
+  return [...unique].sort((a, b) => a - b).slice(0, 12)
+}
+
 export interface ScopedPersonSettings {
   /** Where the gate app goes once the person decides a request: `next` until they pick another. */
   readonly afterDecision: Effect.Effect<AfterDecision>
   /** Whether approval passkey taps skip the vault confirmation screen and return straight to scro. */
   readonly skipApprovalDone: Effect.Effect<boolean>
+  /** Effective unsigned approval duration shortcuts (falls back to `[5, 15, 60, 240]` when NULL). */
+  readonly grantDurations: Effect.Effect<ReadonlyArray<number>>
+  /** Explicitly saved duration shortcuts, or `null` when the principal still uses defaults. */
+  readonly customGrantDurations: Effect.Effect<ReadonlyArray<number> | null>
   /** Max characters for creation-time agent notes (`0..2000`, default `500`). */
   readonly agentNoteMaxChars: Effect.Effect<number>
   /** Default `Ask agent` reply timeout in seconds (`0..900`, default `45`). */
@@ -28,6 +47,7 @@ export interface ScopedPersonSettings {
   readonly orgMaxReplyTimeoutSeconds: Effect.Effect<number>
   setAfterDecision(value: AfterDecision): Effect.Effect<void>
   setSkipApprovalDone(value: boolean): Effect.Effect<void>
+  setGrantDurations(values: ReadonlyArray<number> | null): Effect.Effect<void>
   setAgentNoteMaxChars(value: number): Effect.Effect<void>
   setDefaultReplyTimeoutSeconds(value: number): Effect.Effect<void>
   setOrgMaxReplyTimeoutSeconds(value: number): Effect.Effect<void>
@@ -54,12 +74,13 @@ export class PersonSettings extends Context.Service<
         Result: Schema.Struct({
           after_decision: AfterDecision,
           skip_approval_done: Schema.Literals([0, 1]),
+          grant_durations_json: Schema.NullOr(Schema.String),
           agent_note_max_chars: Schema.Number,
           default_reply_timeout_seconds: Schema.Number,
           org_max_reply_timeout_seconds: Schema.Number,
         }),
         execute: (principalId) =>
-          sql`SELECT after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
+          sql`SELECT after_decision, skip_approval_done, grant_durations_json, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
               FROM person_settings WHERE principal_id = ${principalId}`,
       })
       const makeScoped = (rawPrincipalId: string): ScopedPersonSettings => {
@@ -76,6 +97,34 @@ export class PersonSettings extends Context.Service<
           ),
           skipApprovalDone: find(principalId).pipe(
             Effect.map(Option.match({ onNone: () => false, onSome: (row) => row.skip_approval_done === 1 })),
+            Effect.orDie,
+          ),
+          customGrantDurations: find(principalId).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => null,
+                onSome: (row) => {
+                  if (row.grant_durations_json === null) return null
+                  const parsed = Schema.decodeUnknownOption(StoredGrantDurations)(row.grant_durations_json)
+                  if (Option.isNone(parsed)) return null
+                  return normalizePersonGrantDurations(parsed.value)
+                },
+              }),
+            ),
+            Effect.orDie,
+          ),
+          grantDurations: find(principalId).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => defaultPersonGrantDurations,
+                onSome: (row) => {
+                  if (row.grant_durations_json === null) return defaultPersonGrantDurations
+                  const parsed = Schema.decodeUnknownOption(StoredGrantDurations)(row.grant_durations_json)
+                  if (Option.isNone(parsed)) return defaultPersonGrantDurations
+                  return normalizePersonGrantDurations(parsed.value)
+                },
+              }),
+            ),
             Effect.orDie,
           ),
           agentNoteMaxChars: find(principalId).pipe(
@@ -117,6 +166,15 @@ export class PersonSettings extends Context.Service<
             Effect.gen(function* () {
               yield* ensureRow
               yield* sql`UPDATE person_settings SET skip_approval_done = ${value ? 1 : 0} WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+          setGrantDurations: (values) =>
+            Effect.gen(function* () {
+              yield* ensureRow
+              const encoded = values === null ? null : JSON.stringify(normalizePersonGrantDurations(values))
+              yield* sql`UPDATE person_settings SET grant_durations_json = ${encoded} WHERE principal_id = ${principalId}`.pipe(
                 Effect.asVoid,
                 Effect.orDie,
               )
@@ -179,6 +237,7 @@ export const getSettings = (request: Request) =>
         const settings: SettingsResponse = {
           afterDecision: yield* personal.afterDecision,
           skipApprovalDone: yield* personal.skipApprovalDone,
+          grantDurations: [...(yield* personal.grantDurations)],
           agentNoteMaxChars: yield* vault.agentNoteMaxChars,
           defaultReplyTimeoutSeconds: yield* vault.defaultReplyTimeoutSeconds,
           orgMaxReplyTimeoutSeconds: yield* vault.orgMaxReplyTimeoutSeconds,
@@ -196,6 +255,7 @@ export const settingsRoute = (request: Request) =>
       if (
         body.afterDecision === undefined &&
         body.skipApprovalDone === undefined &&
+        body.grantDurations === undefined &&
         body.agentNoteMaxChars === undefined &&
         body.defaultReplyTimeoutSeconds === undefined &&
         body.orgMaxReplyTimeoutSeconds === undefined
@@ -217,6 +277,7 @@ export const settingsRoute = (request: Request) =>
       const personal = root.forPrincipal(principalId)
       if (body.afterDecision !== undefined) yield* personal.setAfterDecision(body.afterDecision)
       if (body.skipApprovalDone !== undefined) yield* personal.setSkipApprovalDone(body.skipApprovalDone)
+      if (body.grantDurations !== undefined) yield* personal.setGrantDurations(body.grantDurations)
       if (mutatesOrgComms) {
         const vault = root.forPrincipal(defaultPrincipalId)
         if (body.agentNoteMaxChars !== undefined) yield* vault.setAgentNoteMaxChars(body.agentNoteMaxChars)

@@ -2,8 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { AfterDecisionSetting } from "../components/AfterDecisionSetting"
 import { ApprovalCommsSettings } from "../components/ApprovalCommsSettings"
+import { GrantDurationShortcutsCard } from "../components/GrantDurationShortcutsCard"
 import { Page } from "../components/Page"
+import { PayloadVisibilityOverviewCard } from "../components/PayloadVisibilityCard"
 import { Loading } from "../components/Loader"
+import { SessionSignOutControls } from "../components/SessionSignOutCard"
 import { Card, ErrorBanner, Field } from "../components/ui"
 import { UpdateSettings } from "../components/UpdateSettings"
 import type { AfterDecision } from "../lib/approval-api"
@@ -30,6 +33,8 @@ function Settings() {
           <TextSizeSetting />
         </Card>
         <PersonSettingsCards />
+        <PayloadVisibilityOverviewCard />
+        <SessionsSettingsCard />
         <Card title="Updates for this vault">
           <UpdateSettings />
         </Card>
@@ -91,6 +96,18 @@ function PersonSettingsCards() {
           />
         )}
       </Card>
+      <Card>
+        {data === undefined ? (
+          loading
+        ) : (
+          <GrantDurationShortcutsCard
+            value={data.grantDurations ?? [5, 15, 60, 240]}
+            onChange={(grantDurations) =>
+              queries.setQueryData(reads.settings.queryKey, { ...data, grantDurations: [...grantDurations] })
+            }
+          />
+        )}
+      </Card>
       <Card title="Approval communication">
         {data === undefined ? (
           loading
@@ -106,5 +123,18 @@ function PersonSettingsCards() {
         )}
       </Card>
     </>
+  )
+}
+
+function SessionsSettingsCard() {
+  const passkeys = useQuery(reads.passkeys)
+  const principalId = passkeys.data?.principalId
+  return (
+    <Card
+      title="Sessions"
+      about="A session is a browser signed in with a passkey. Signing out your devices keeps teammates signed in; emergency vault-wide sign-out ends every session on the vault."
+    >
+      <SessionSignOutControls principalId={principalId} />
+    </Card>
   )
 }

@@ -78,6 +78,7 @@ export type AfterDecision = typeof AfterDecision.Type
 export const SettingsResponse = Schema.Struct({
   afterDecision: AfterDecision,
   skipApprovalDone: Schema.Boolean,
+  grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
   agentNoteMaxChars: Schema.optionalKey(Schema.Int),
   defaultReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
   orgMaxReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
@@ -88,6 +89,13 @@ export type SettingsResponse = typeof SettingsResponse.Type
 export const SettingsRequest = Schema.Struct({
   afterDecision: Schema.optional(AfterDecision),
   skipApprovalDone: Schema.optional(Schema.Boolean),
+  grantDurations: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1440))).check(
+        Schema.isMaxLength(12),
+      ),
+    ),
+  ),
   agentNoteMaxChars: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(2000))),
   defaultReplyTimeoutSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(900))),
   orgMaxReplyTimeoutSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(900))),
@@ -260,6 +268,8 @@ export const ApprovalOptions = Schema.Struct({
       durations: Schema.Array(Schema.Int),
       /** The policy's own grant durations, those over the grant cap too; absent when the policy sets none. */
       grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
+      /** The signed-in principal's saved unsigned duration shortcuts, clamped client-side to the action cap. */
+      principalGrantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
       /** The grant's uses: the cap's, a runaway bound the details state. */
       uses: Schema.Int,
       /** What the uses count: `pushes`. */

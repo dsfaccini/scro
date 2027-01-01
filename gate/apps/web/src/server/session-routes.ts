@@ -133,8 +133,10 @@ export const listPasskeys = (request: Request) =>
     protectedRead(request, (session) =>
       Effect.gen(function* () {
         const list = yield* Effect.option((yield* ProxyPasskeys).list)
+        const sessionPrincipal = effectivePrincipalId(session.principalId)
         return Response.json({
           available: Option.isSome(list),
+          ...(sessionPrincipal === defaultPrincipalId ? {} : { principalId: sessionPrincipal }),
           passkeys: Option.getOrElse(list, () => []).map((p) => ({
             id: p.credential_id,
             name: p.name,
@@ -142,6 +144,8 @@ export const listPasskeys = (request: Request) =>
             ...(p.backup_eligible === undefined ? {} : { canSync: p.backup_eligible }),
             createdAt: p.created_at,
             current: p.credential_id === session.passkeyId,
+            ...(p.principal_id === undefined ? {} : { principalId: p.principal_id }),
+            ...(p.roles === undefined ? {} : { roles: p.roles }),
           })),
         })
       }),
@@ -313,6 +317,23 @@ export const logoutEverywhereVaultWide = (request: Request) =>
       const session = auth.session
       if (effectivePrincipalId(session.principalId) !== defaultPrincipalId) {
         return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
+      }
+      const passkeysOpt = yield* Effect.option((yield* ProxyPasskeys).list)
+      if (Option.isSome(passkeysOpt)) {
+        const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
+        if (
+          matched !== undefined &&
+          !hasAuthority(
+            {
+              principalId: effectivePrincipalId(matched.principal_id),
+              kind: matched.kind,
+              roles: matched.roles,
+            },
+            "vault.admin",
+          )
+        ) {
+          return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
+        }
       }
 
       if (auth.enforced) {

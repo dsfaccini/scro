@@ -1,15 +1,16 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { createFileRoute, useNavigate } from "@tanstack/react-router"
+import { useQuery } from "@tanstack/react-query"
+import { createFileRoute } from "@tanstack/react-router"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Icon } from "../components/icons"
 import { openNotifications, useNotifications } from "../components/Notifications"
 import { Page } from "../components/Page"
 import { Loading } from "../components/Loader"
+import { SessionSignOutControls } from "../components/SessionSignOutCard"
 import { Badge, Button, Card, ErrorBanner, Hint } from "../components/ui"
 import { VaultLockBanner } from "../components/VaultLock"
 import { Ok } from "../lib/api"
 import type { PushDevice } from "../lib/approval-api"
-import { clearSessionBinding, errorMessage, postJson, vaultHref } from "../lib/client"
+import { errorMessage, postJson, vaultHref } from "../lib/client"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { onReturn, useReads } from "../ui-flows/flow"
@@ -23,20 +24,18 @@ export const Route = createFileRoute("/passkeys")({
 type Failure = { readonly where: "list" | "devices" | "sessions"; readonly message: string }
 
 function Passkeys() {
-  const navigate = useNavigate()
-  const queries = useQueryClient()
   const list = useQuery(reads.passkeys)
   const session = useQuery(reads.session)
   const deviceList = useQuery(reads.pushDevices)
   const passkeys = list.data?.passkeys ?? null
   const listed = list.data?.available ?? true
+  const sessionPrincipalId = list.data?.principalId
   const vaultUrl = session.data?.vaultUrl ?? null
   const devices = deviceList.data?.devices ?? null
   // The first visit waits for all three, so no card moves once the page shows.
   const ready = list.data !== undefined && session.data !== undefined && deviceList.data !== undefined
   const [busy, setBusy] = useState(false)
   const [failed, setError] = useState<Failure | null>(null)
-  const [confirmingEverywhere, setConfirmingEverywhere] = useState(false)
   const readFailed = [list, session, deviceList].find((read) => read.data === undefined && read.error !== null)
   const error: Failure | null = failed ?? (readFailed === undefined ? null : { where: "list", message: errorMessage(readFailed.error) })
 
@@ -73,23 +72,6 @@ function Passkeys() {
     run("devices", async () => {
       await postJson("/api/push/devices/stop", { id: device.id }, Ok)
       await deviceList.refetch()
-    })
-
-  // Signed out, nothing this session read stays in the page's read cache.
-  const signOut = () =>
-    run("list", async () => {
-      await postJson("/api/logout", {}, Ok)
-      clearSessionBinding()
-      await navigate({ to: "/login" })
-      queries.clear()
-    })
-
-  const signOutEverywhere = () =>
-    run("sessions", async () => {
-      await postJson("/api/logout-everywhere", {}, Ok)
-      clearSessionBinding()
-      await navigate({ to: "/login" })
-      queries.clear()
     })
 
   const failure = (where: Failure["where"]) =>
@@ -139,23 +121,67 @@ function Passkeys() {
                 </Card>
               ) : (
                 <div className="stack">
-                  <ul className="list card-list">
-                    {passkeys.map((passkey) => (
-                      <li key={passkey.id} className="list-row">
-                        <span className="overview-icon">
-                          <Icon name="key" />
-                        </span>
-                        <span className="list-main">
-                          <span className="row">
-                            <strong className="list-title">{passkey.name}</strong>
-                            <Badge>{passkey.kind}</Badge>
-                            {passkey.current && <Badge tone="accent">signed in with this one</Badge>}
+                  {isMultiPrincipalPasskeyList(passkeys, sessionPrincipalId) ? (
+                    <div className="stack stack-sm">
+                      {groupPasskeysByPrincipal(passkeys).map((group) => (
+                        <section key={group.principalId} className="principal-block" aria-label={`Passkeys for ${group.principalId}`}>
+                          <div className="principal-hdr">
+                            <div className="principal-id-wrap">
+                              <span className="principal-avatar" aria-hidden="true">
+                                {initialsOf(group.principalId)}
+                              </span>
+                              <div>
+                                <div className="principal-name" translate="no">
+                                  {group.principalId}
+                                </div>
+                                {group.roles.length > 0 && (
+                                  <div className="principal-meta" translate="no">
+                                    role: {group.roles.join(", ")}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <Badge>{group.passkeys.length} {group.passkeys.length === 1 ? "passkey" : "passkeys"}</Badge>
+                          </div>
+                          <ul className="list principal-device-list">
+                            {group.passkeys.map((passkey) => (
+                              <li key={passkey.id} className="list-row">
+                                <span className="overview-icon">
+                                  <Icon name="key" />
+                                </span>
+                                <span className="list-main">
+                                  <span className="row">
+                                    <strong className="list-title">{passkey.name}</strong>
+                                    <Badge>{passkey.kind}</Badge>
+                                    {passkey.current && <Badge tone="accent">signed in with this one</Badge>}
+                                  </span>
+                                  <span className="list-meta">Added {formatTime(Date.parse(passkey.createdAt))}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      ))}
+                    </div>
+                  ) : (
+                    <ul className="list card-list">
+                      {passkeys.map((passkey) => (
+                        <li key={passkey.id} className="list-row">
+                          <span className="overview-icon">
+                            <Icon name="key" />
                           </span>
-                          <span className="list-meta">Added {formatTime(Date.parse(passkey.createdAt))}</span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                          <span className="list-main">
+                            <span className="row">
+                              <strong className="list-title">{passkey.name}</strong>
+                              <Badge>{passkey.kind}</Badge>
+                              {passkey.current && <Badge tone="accent">signed in with this one</Badge>}
+                            </span>
+                            <span className="list-meta">Added {formatTime(Date.parse(passkey.createdAt))}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {passkeys.filter((p) => p.kind === "unlocks").length < 2 && (
                     <p className="muted small">
                       Only one passkey unlocks the vault. Add a second.
@@ -238,52 +264,63 @@ function Passkeys() {
           about={
             <>
               A session is a browser signed in with a passkey. It can read and deny, never approve or sign. Sign out ends
-              this session and this device's notifications until you sign in again. Sign out everywhere ends every
-              session on every device, such as one you lost or did not start; every device keeps its notifications.
+              this session and this device&apos;s notifications until you sign in again. Sign out your devices ends your
+              active browser sessions while preserving teammates&apos; sessions; emergency vault-wide sign-out ends every
+              session on the vault.
             </>
           }
         >
-          <div className="stack">
-            <div className="row">
-              <Button disabled={busy} onClick={signOut}>
-                Sign out
-              </Button>
-              {!confirmingEverywhere && (
-                <Button disabled={busy} onClick={() => setConfirmingEverywhere(true)}>
-                  Sign out everywhere
-                </Button>
-              )}
-            </div>
-            {confirmingEverywhere && (
-              <div className="confirm stack stack-sm" role="group" aria-label="Sign out everywhere?">
-                <p>
-                  <strong>Sign out everywhere?</strong> Every browser signed in to scro, this one too, has to sign in
-                  on the vault page again. Notifications keep reaching every device.
-                </p>
-                <div className="row">
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      setConfirmingEverywhere(false)
-                      signOutEverywhere()
-                    }}
-                  >
-                    Sign out everywhere
-                  </Button>
-                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmingEverywhere(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-            {failure("sessions")}
-          </div>
+          <SessionSignOutControls principalId={sessionPrincipalId} showThisBrowser />
+          {failure("sessions")}
         </Card>
           </>
         )}
       </div>
     </Page>
   )
+}
+
+interface PasskeyLike {
+  readonly id: string
+  readonly name: string
+  readonly kind: "unlocks" | "approves only"
+  readonly createdAt: string
+  readonly current: boolean
+  readonly principalId?: string
+  readonly roles?: ReadonlyArray<string>
+}
+
+const isMultiPrincipalPasskeyList = (passkeys: ReadonlyArray<PasskeyLike>, sessionPrincipalId?: string): boolean => {
+  if (sessionPrincipalId !== undefined && sessionPrincipalId !== "owner") return true
+  const principals = new Set<string>()
+  for (const p of passkeys) {
+    const pid = p.principalId ?? "owner"
+    principals.add(pid)
+    if (pid !== "owner") return true
+    if (p.roles !== undefined && p.roles.length > 0 && !(p.roles.length === 1 && p.roles[0] === "owner")) {
+      return true
+    }
+  }
+  return principals.size > 1
+}
+
+const groupPasskeysByPrincipal = (passkeys: ReadonlyArray<PasskeyLike>) => {
+  const groups = new Map<string, { readonly principalId: string; readonly roles: Set<string>; readonly passkeys: Array<PasskeyLike> }>()
+  for (const p of passkeys) {
+    const pid = p.principalId ?? "owner"
+    const existing = groups.get(pid) ?? { principalId: pid, roles: new Set<string>(), passkeys: [] }
+    for (const r of p.roles ?? []) existing.roles.add(r)
+    existing.passkeys.push(p)
+    groups.set(pid, existing)
+  }
+  return [...groups.values()].map((g) => ({
+    principalId: g.principalId,
+    roles: [...g.roles],
+    passkeys: g.passkeys,
+  }))
+}
+
+const initialsOf = (id: string): string => {
+  const clean = id.replace(/^pri_/, "").replace(/[^A-Za-z0-9]/g, "")
+  return (clean.slice(0, 2) || "ID").toUpperCase()
 }

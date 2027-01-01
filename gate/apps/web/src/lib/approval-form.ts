@@ -274,7 +274,14 @@ export const timeChoices = (
   const { forAWhile, stopAsking } = options
   const width = widthFor(detail, pick)
   const cap = forAWhile === null || width === undefined ? 0 : widthCapOf(forAWhile, width).minutes
-  const presets = cap === 0 ? [] : timeRowPresets(cap, forAWhile?.grantDurations)
+  const usePersonalShortcuts = forAWhile?.grantDurations === undefined && forAWhile?.principalGrantDurations !== undefined
+  const rawPresets =
+    cap === 0
+      ? []
+      : usePersonalShortcuts
+        ? (forAWhile.principalGrantDurations ?? []).filter((m) => m >= 1 && m <= cap)
+        : timeRowPresets(cap, forAWhile?.grantDurations)
+  const presets = usePersonalShortcuts ? [...new Set(rawPresets)].sort((a, b) => a - b) : rawPresets
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : null
   const teardown = width?.teardown === true
   const teardownChoices =
@@ -286,7 +293,10 @@ export const timeChoices = (
             const { minutes } = widthCapOf(forAWhile, w)
             return { text: `just once, and delete it within ${spanWords(minutes)}`, pick: pickWidth(options, w, { _tag: "Once" }, minutes), selected: false }
           })
-  const times = minutes === null || presets.includes(minutes) ? presets : [...presets, minutes].sort((a, b) => a - b)
+  const times =
+    minutes === null || presets.includes(minutes) || (usePersonalShortcuts && minutes > cap)
+      ? presets
+      : [...presets, minutes].sort((a, b) => a - b)
   const locked = pick._tag === "ForAWhile" ? policyLocked(options, width) : null
   const reach = closest(stopAsking?.reaches ?? [], reachParts, pickParts(detail, pick))
   const offeredTimeChoices: ReadonlyArray<FormChoice> =

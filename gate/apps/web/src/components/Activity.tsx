@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router"
 import { useEffect, useId, useState } from "react"
 import type {
   ApprovalOutcome,
+  AuditChainReply,
   AuditFilter,
   AuditItem,
   EndedReasonFilter,
@@ -498,6 +499,121 @@ export const auditFilters: ReadonlyArray<{ readonly value: AuditFilter; readonly
   { value: "blocks", label: "Blocked agents and frozen branches" },
   { value: "sessions", label: "Sign-outs, stopped notifications and recovery" },
 ]
+
+const hasNonDefaultAttribution = (chain: AuditChainReply): boolean =>
+  chain.recent.some(
+    (entry) =>
+      (entry.principalId !== undefined && entry.principalId !== "owner") ||
+      (entry.workspaceId !== undefined && entry.workspaceId !== "default"),
+  )
+
+/** Tamper-evident audit chain verification banner and recent hash-link inspector. */
+export function AuditChainStatus({ chain }: { readonly chain: AuditChainReply }) {
+  const showAttribution = hasNonDefaultAttribution(chain)
+  const [copied, setCopied] = useState(false)
+  const hostCmd = "SCRO_PROXY_DATA_DIR=/var/lib/scro scro-proxy audit verify"
+
+  const copyCommand = () => {
+    void navigator.clipboard?.writeText(hostCmd).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    })
+  }
+
+  return (
+    <Card className={chain.ok ? "audit-chain-card" : "audit-chain-card audit-chain-card-broken"}>
+      <div className="card-head-row">
+        <div className="row">
+          {chain.ok ? (
+            <Badge tone="allow" icon="check">
+              Verified · {chain.checkedCount} intact
+            </Badge>
+          ) : (
+            <Badge tone="deny" icon="alert">
+              {chain.brokenSeq !== undefined && chain.brokenSeq !== null
+                ? `Tamper detected at #${chain.brokenSeq}`
+                : "Tamper detected in audit log"}
+            </Badge>
+          )}
+          {chain.ok && chain.latestSeq !== null && (
+            <span className="small muted mono" translate="no">
+              #{chain.latestSeq}
+              {chain.tipHash != null ? ` · ${chain.tipHash}` : ""}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {!chain.ok && chain.reason !== undefined && (
+        <div className="banner banner-danger" role="alert">
+          <Icon name="alert" />
+          <div className="banner-body">
+            <p className="banner-title">Audit hash-chain verification failed</p>
+            <p>{revealInvisible(chain.reason)}</p>
+          </div>
+        </div>
+      )}
+
+      {chain.recent.length > 0 && (
+        <details className="audit-chain-fold">
+          <summary>Recent hash-chain links ({chain.recent.length})</summary>
+          <ul className="chain-list" aria-label="Recent audit hash-chain entries">
+            {chain.recent.map((entry) => {
+              const isBroken = !chain.ok && chain.brokenSeq !== undefined && chain.brokenSeq !== null && entry.seq >= chain.brokenSeq
+              const isTampered = !chain.ok && chain.brokenSeq !== undefined && chain.brokenSeq !== null && entry.seq === chain.brokenSeq
+              const rowClass = isTampered ? "chain-block chain-block-tampered" : isBroken ? "chain-block chain-block-broken" : "chain-block chain-block-ok"
+              return (
+                <li key={entry.id} className={rowClass}>
+                  <div className="chain-top">
+                    <div className="chain-title">
+                      <Badge tone={isTampered ? "deny" : isBroken ? "ask" : "allow"}>#{entry.seq}</Badge>
+                      <span translate="no">{revealInvisible(entry.kind)}</span>
+                      {entry.gate !== null && <Badge tone="neutral">{revealInvisible(entry.gate)}</Badge>}
+                    </div>
+                    {showAttribution && (
+                      <div className="row">
+                        {entry.principalId !== undefined && entry.principalId !== "owner" && (
+                          <span className="badge badge-principal" translate="no">
+                            {revealInvisible(entry.principalId)}
+                          </span>
+                        )}
+                        {entry.workspaceId !== undefined && entry.workspaceId !== "default" && (
+                          <span className="badge badge-ws" translate="no">
+                            {revealInvisible(entry.workspaceId)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="chain-hashes" translate="no">
+                    <span>
+                      prev_hash <code>{entry.prevHash}</code>
+                    </span>
+                    <span>
+                      entry_hash <code>{entry.entryHash}</code>
+                    </span>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </details>
+      )}
+
+      <details className="audit-chain-fold" open={!chain.ok}>
+        <summary>Verify rotated proxy checkpoints on host</summary>
+        <div className="cmd-row">
+          <code className="cmd-code" translate="no">
+            {hostCmd}
+          </code>
+          <Button size="sm" onClick={copyCommand}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      </details>
+    </Card>
+  )
+}
 
 /** The audit log, newest first, rendered below the shared filter bar. */
 export function AuditLog({

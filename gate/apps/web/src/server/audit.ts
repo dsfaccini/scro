@@ -284,6 +284,35 @@ export const verifyAuditChain = Effect.gen(function* () {
   } satisfies AuditChainVerification
 }).pipe(Effect.orDie)
 
+const AuditChainSummaryRow = Schema.Struct({
+  id: Schema.Number,
+  seq: Schema.Number,
+  at: Schema.Number,
+  kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
+  agent_id: Schema.NullOr(Schema.String),
+  prev_hash: Schema.String,
+  entry_hash: Schema.String,
+  principal_id: Schema.NullOr(Schema.String),
+  workspace_id: Schema.NullOr(Schema.String),
+})
+
+/** Returns the newest hash-chained audit rows with safe summary metadata for chain inspection. */
+export const recentChainedAuditRows = (limit = 12) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)))
+    return yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainSummaryRow))(
+      yield* sql`
+        SELECT id, seq, at, kind, gate, agent_id, prev_hash, entry_hash, principal_id, workspace_id
+        FROM audit
+        WHERE seq IS NOT NULL AND prev_hash IS NOT NULL AND entry_hash IS NOT NULL
+        ORDER BY seq DESC
+        LIMIT ${safeLimit}
+      `,
+    )
+  }).pipe(Effect.orDie)
+
 /** Which records `Audit.list` returns: kinds by prefix (`grant.` for every grant kind), an agent, a gate, time window, search, older than a record. */
 export interface AuditQuery {
   /** Kinds equal to one of these, or starting with one that ends in `.`; empty for every kind. */

@@ -26,7 +26,7 @@ import { forgetGrantRememberedPicksInTx } from "./approvals/remembered-picks"
 import { ApprovalSignals } from "./approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { type AnyGate, everyGate, Gates, type GateServices } from "./gate-registry"
-import { Audit, type AuditQuery, type AuditRecord } from "./audit"
+import { Audit, type AuditQuery, type AuditRecord, recentChainedAuditRows, verifyAuditChain } from "./audit"
 import { ActionExecutions } from "./authorize/action-executions"
 import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
@@ -744,7 +744,9 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
     case "branch.unfreeze_ask":
       return `the agent asked you to unfreeze ${quotedField(data, "branch") ?? "a branch"} in ${quotedField(data, "repo") ?? "a repo"}`
     case "session.end_all":
-      return "you signed out everywhere"
+      return field(data, "vaultWide") === true
+        ? "you signed out all devices across the vault"
+        : "you signed out your devices"
     case "push.stop":
       return `you stopped notifications to ${text(data, "device") ?? "a device"}`
     case "vault.start_over_authorize":
@@ -852,6 +854,47 @@ export const listAudit = (request: Request) =>
           agents: yield* audit.agents,
           gates: yield* audit.gates,
           next: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+        })
+      }),
+    ),
+  )
+
+/** GET /api/audit/chain: verifies Gate's SHA-256 audit hash chain and returns safe recent entry summaries. */
+export const getAuditChain = (request: Request) =>
+  respond(
+    protectedRead(request, () =>
+      Effect.gen(function* () {
+        const [result, recentRows] = yield* Effect.all([verifyAuditChain, recentChainedAuditRows(12)])
+        const latestSeq = recentRows[0]?.seq ?? null
+        const recent = recentRows.map((row) => ({
+          id: row.id,
+          seq: row.seq,
+          at: row.at,
+          kind: row.kind,
+          gate: row.gate,
+          agentId: row.agent_id,
+          prevHash: row.prev_hash === "genesis" ? "genesis" : row.prev_hash.slice(0, 12),
+          entryHash: row.entry_hash.slice(0, 12),
+          ...(row.principal_id === null ? {} : { principalId: row.principal_id }),
+          ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
+        }))
+        if (result.ok) {
+          return Response.json({
+            ok: true,
+            checkedCount: result.count,
+            latestSeq,
+            tipHash: result.tipHash === null ? null : result.tipHash.slice(0, 12),
+            recent,
+          })
+        }
+        return Response.json({
+          ok: false,
+          checkedCount: recentRows.length,
+          latestSeq,
+          brokenSeq: result.seq,
+          brokenId: result.id,
+          reason: result.reason,
+          recent,
         })
       }),
     ),

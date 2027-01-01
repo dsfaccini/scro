@@ -204,11 +204,11 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     await shot(page, "gate-llm-expanded-390.png")
   })
 
-  it("renders AWS Policy Editor Summary | Redacted | Full control at 390px, treats summary -> redacted as loosening, and shows calm redacted pill", async () => {
+  it("renders AWS Policy Editor 4-level payloadVisibility control at 390px, treats summary -> counts_only as loosening, and shows calm redacted pill", async () => {
     await page.goto(`${origin}/policy?gate=aws`)
     await page.getByRole("heading", { name: "Approval payload visibility" }).waitFor()
-    const segButtons = page.locator(".visibility-seg-btn")
-    assert.strictEqual(await segButtons.count(), 3)
+    const segButtons = page.locator(".lattice-stop")
+    assert.strictEqual(await segButtons.count(), 4)
     const touch = await checkTouchTargets(page, {
       waivers: [{ selector: "p a[href], li a[href]:not(.list-row):not(.card-link)", reason: "WCAG 2.5.8 inline sentence links" }],
     })
@@ -217,17 +217,17 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     await audit(page, "policy-visibility-390")
     await shot(page, "policy-visibility-390.png")
 
-    // Switch summary -> redacted: verify loosening review + sign on virtual vault.
-    await page.getByRole("button", { name: "Redacted" }).click()
+    // Switch summary (redacted_text) -> counts_only: verify loosening review + sign on virtual vault.
+    await page.getByRole("button", { name: /0 · Counts only/ }).click()
     await page.getByRole("heading", { name: "Gives agents more access" }).waitFor()
     const diffText = (await page.locator(".diff-loosening").textContent()) ?? ""
-    assert.include(diffText, "Approval payload visibility: summary → redacted")
+    assert.include(diffText, "Approval payload visibility: summary → counts_only")
     await audit(page, "policy-visibility-diff-390")
     await shot(page, "policy-visibility-diff-390.png")
 
     await page.getByRole("button", { name: "Sign on the vault page" }).click()
     await vault.complete(page, "/policy?gate=aws")
-    await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()
+    await page.getByRole("button", { name: /0 · Counts only/, pressed: true }).waitFor()
 
     // Send a Converse request under redacted mode: zero prompt text on screen, calm redacted pill.
     const converseCall = withBody(awsAuthorizeCall("laptop", "bedrock-runtime ConverseStream"), {
@@ -251,12 +251,12 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     const vertexUrl =
       "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
 
-    // 1. Check GcpPolicyPanel at 390px: Redacted is pressed by default (GCP absent default).
+    // 1. Check GcpPolicyPanel at 390px: Counts only is pressed by default (GCP absent default "redacted").
     await page.goto(`${origin}/policy?gate=gcp`)
     await page.getByRole("heading", { name: "Approval payload visibility" }).waitFor()
-    await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()
+    await page.getByRole("button", { name: /0 · Counts only/, pressed: true }).waitFor()
     const gcpPolicyText = (await page.locator(".visibility-card").textContent()) ?? ""
-    assert.include(gcpPolicyText, "Default on Google Cloud")
+    assert.include(gcpPolicyText, "Passkey-signed policy")
     const gcpTouch = await checkTouchTargets(page, {
       waivers: [{ selector: "p a[href], li a[href]:not(.list-row):not(.card-link)", reason: "WCAG 2.5.8 inline sentence links" }],
     })
@@ -283,7 +283,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
     await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("button", { name: "Sign on the vault page" }).click()
     await vault.complete(page, "/policy?gate=gcp")
-    await page.getByRole("button", { name: "Redacted", pressed: true }).waitFor()
+    await page.getByRole("button", { name: /0 · Counts only/, pressed: true }).waitFor()
 
     // 2. Send Vertex AI generateContent under default redacted mode (count-only, zero sentinels).
     let redactedHref: string | null = null
@@ -328,15 +328,15 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
       heldRedacted.abort()
     }
 
-    // 3. Explicitly sign Summary visibility on GCP policy.
+    // 3. Explicitly sign Redacted text visibility on GCP policy.
     await page.goto(`${origin}/policy?gate=gcp`)
-    await page.getByRole("button", { name: "Summary" }).click()
+    await page.getByRole("button", { name: /2 · Redacted text/ }).click()
     await page.getByRole("heading", { name: "Review the changes" }).waitFor()
     const gcpDiffText = (await page.locator("body").textContent()) ?? ""
-    assert.include(gcpDiffText, "Approval payload visibility: redacted → summary")
+    assert.include(gcpDiffText, "Approval payload visibility: redacted → redacted_text")
     await page.getByRole("button", { name: "Sign on the vault page" }).click()
     await vault.complete(page, "/policy?gate=gcp")
-    await page.getByRole("button", { name: "Summary", pressed: true }).waitFor()
+    await page.getByRole("button", { name: /2 · Redacted text/, pressed: true }).waitFor()
 
     // 4. Send Vertex AI generateContent under explicit summary mode (collapsed + expanded).
     const heldSummary = new AbortController()

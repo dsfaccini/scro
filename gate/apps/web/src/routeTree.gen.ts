@@ -51,6 +51,7 @@ import { Route as ApiApprovalsEndRouteImport } from './routes/api/approvals/end'
 import { Route as ApiApprovalsStopAskingRouteImport } from './routes/api/approvals/stop-asking'
 import { Route as ApiAuditExportsIdRouteImport } from './routes/api/audit-exports/$id'
 import { Route as ApiAuditExportsDenyRouteImport } from './routes/api/audit-exports/deny'
+import { Route as ApiAuditChainRouteImport } from './routes/api/audit_.chain'
 import { Route as ApiBundlesRevokeRouteImport } from './routes/api/bundles/revoke'
 import { Route as ApiCloudflareAccountsRouteImport } from './routes/api/cloudflare/accounts'
 import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credentials/index'
@@ -59,6 +60,7 @@ import { Route as ApiGrantsRevokeRouteImport } from './routes/api/grants/revoke'
 import { Route as ApiHistoryEndedRouteImport } from './routes/api/history/ended'
 import { Route as ApiHistoryExecutionsRouteImport } from './routes/api/history/executions'
 import { Route as ApiHistoryRequestsRouteImport } from './routes/api/history/requests'
+import { Route as ApiLogoutEverywhereVaultRouteImport } from './routes/api/logout-everywhere_.vault'
 import { Route as ApiPasskeysIndexRouteImport } from './routes/api/passkeys/index'
 import { Route as ApiPgTargetsRouteImport } from './routes/api/pg/targets'
 import { Route as ApiPolicyIndexRouteImport } from './routes/api/policy/index'
@@ -330,6 +332,11 @@ const ApiAuditExportsDenyRoute = ApiAuditExportsDenyRouteImport.update({
   path: '/api/audit-exports/deny',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAuditChainRoute = ApiAuditChainRouteImport.update({
+  id: '/api/audit_/chain',
+  path: '/api/audit/chain',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBundlesRevokeRoute = ApiBundlesRevokeRouteImport.update({
   id: '/api/bundles/revoke',
   path: '/api/bundles/revoke',
@@ -370,6 +377,12 @@ const ApiHistoryRequestsRoute = ApiHistoryRequestsRouteImport.update({
   path: '/api/history/requests',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiLogoutEverywhereVaultRoute =
+  ApiLogoutEverywhereVaultRouteImport.update({
+    id: '/api/logout-everywhere_/vault',
+    path: '/api/logout-everywhere/vault',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPasskeysIndexRoute = ApiPasskeysIndexRouteImport.update({
   id: '/api/passkeys/',
   path: '/api/passkeys/',
@@ -732,6 +745,7 @@ export interface FileRoutesByFullPath {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -739,6 +753,7 @@ export interface FileRoutesByFullPath {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -844,6 +859,7 @@ export interface FileRoutesByTo {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -851,6 +867,7 @@ export interface FileRoutesByTo {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -957,6 +974,7 @@ export interface FileRoutesById {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit_/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -964,6 +982,7 @@ export interface FileRoutesById {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere_/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -1071,6 +1090,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -1078,6 +1098,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1183,6 +1204,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -1190,6 +1212,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1295,6 +1318,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit_/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -1302,6 +1326,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere_/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1408,6 +1433,7 @@ export interface RootRouteChildren {
   ApiApprovalsStopAskingRoute: typeof ApiApprovalsStopAskingRoute
   ApiAuditExportsIdRoute: typeof ApiAuditExportsIdRoute
   ApiAuditExportsDenyRoute: typeof ApiAuditExportsDenyRoute
+  ApiAuditChainRoute: typeof ApiAuditChainRoute
   ApiBundlesRevokeRoute: typeof ApiBundlesRevokeRoute
   ApiCloudflareAccountsRoute: typeof ApiCloudflareAccountsRoute
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
@@ -1415,6 +1441,7 @@ export interface RootRouteChildren {
   ApiHistoryEndedRoute: typeof ApiHistoryEndedRoute
   ApiHistoryExecutionsRoute: typeof ApiHistoryExecutionsRoute
   ApiHistoryRequestsRoute: typeof ApiHistoryRequestsRoute
+  ApiLogoutEverywhereVaultRoute: typeof ApiLogoutEverywhereVaultRoute
   ApiPgTargetsRoute: typeof ApiPgTargetsRoute
   ApiPolicyDiscoverRoute: typeof ApiPolicyDiscoverRoute
   ApiPolicyDraftsRoute: typeof ApiPolicyDraftsRoute
@@ -1775,6 +1802,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuditExportsDenyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/audit_/chain': {
+      id: '/api/audit_/chain'
+      path: '/api/audit/chain'
+      fullPath: '/api/audit/chain'
+      preLoaderRoute: typeof ApiAuditChainRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/revoke': {
       id: '/api/bundles/revoke'
       path: '/api/bundles/revoke'
@@ -1829,6 +1863,13 @@ declare module '@tanstack/react-router' {
       path: '/api/history/requests'
       fullPath: '/api/history/requests'
       preLoaderRoute: typeof ApiHistoryRequestsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/logout-everywhere_/vault': {
+      id: '/api/logout-everywhere_/vault'
+      path: '/api/logout-everywhere/vault'
+      fullPath: '/api/logout-everywhere/vault'
+      preLoaderRoute: typeof ApiLogoutEverywhereVaultRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/passkeys/': {
@@ -2296,6 +2337,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiApprovalsStopAskingRoute: ApiApprovalsStopAskingRoute,
   ApiAuditExportsIdRoute: ApiAuditExportsIdRoute,
   ApiAuditExportsDenyRoute: ApiAuditExportsDenyRoute,
+  ApiAuditChainRoute: ApiAuditChainRoute,
   ApiBundlesRevokeRoute: ApiBundlesRevokeRoute,
   ApiCloudflareAccountsRoute: ApiCloudflareAccountsRoute,
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
@@ -2303,6 +2345,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHistoryEndedRoute: ApiHistoryEndedRoute,
   ApiHistoryExecutionsRoute: ApiHistoryExecutionsRoute,
   ApiHistoryRequestsRoute: ApiHistoryRequestsRoute,
+  ApiLogoutEverywhereVaultRoute: ApiLogoutEverywhereVaultRoute,
   ApiPgTargetsRoute: ApiPgTargetsRoute,
   ApiPolicyDiscoverRoute: ApiPolicyDiscoverRoute,
   ApiPolicyDraftsRoute: ApiPolicyDraftsRoute,
