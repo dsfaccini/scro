@@ -65,7 +65,7 @@ export function SshLoginsCard({
   return (
     <Card
       title="Logins"
-      about="An SSH target can ask for a stricter approver than this. The command is what the machine reports about itself: scro cannot verify it, so read it as a hint."
+      about="The gate process enforces this setting; set a requirement you rely on in the SSH target (or SCRO_PROXY_SSH_APPROVER_FLOOR) so the proxy process enforces it too. The command is what the machine reports about itself: scro cannot verify it, so read it as a hint."
     >
       <div className="stack stack-sm">
         <Field label="Who may approve">

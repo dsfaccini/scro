@@ -77,6 +77,8 @@ const SignedRow = Schema.Struct({
   signature: Schema.fromJsonString(Schema.Json),
 })
 
+const GrantIdRow = Schema.Struct({ id: Schema.String })
+
 const policyVersion = (sql: SqlClient.SqlClient) =>
   sql<{ readonly version: number }>`SELECT COALESCE(MAX(version), 0) AS version FROM policy_versions WHERE gate = ${sshGateId}`.pipe(
     Effect.map((rows) => rows[0]?.version ?? 0),
@@ -373,7 +375,7 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
           }
 
           const at = yield* Clock.currentTimeMillis
-          const signed = yield* Effect.gen(function* () {
+          const consumed = yield* Effect.gen(function* () {
             if (request.signal.aborted || !(yield* unchangedInTx)) return undefined
             const rows = yield* sql`
               UPDATE approvals SET status = 'consumed', state = ${consumedState(sql, at)}
@@ -390,15 +392,22 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
               approvalId,
               data: { actionId: operation.action_id, requestId: operation.request_id, policyVersion: version },
             })
-            return yield* Schema.decodeUnknownEffect(SignedRow)(row)
+            const grantRows = yield* sql`
+              SELECT id FROM grants
+              WHERE approval_id = ${approvalId} AND gate = ${sshGateId} AND revoked_at IS NULL
+              ORDER BY rowid DESC LIMIT 1
+            `
+            const grantRow = grantRows[0]
+            const grantId =
+              grantRow === undefined ? undefined : (yield* Schema.decodeUnknownEffect(GrantIdRow)(grantRow)).id
+            return { signed: yield* Schema.decodeUnknownEffect(SignedRow)(row), grantId }
           }).pipe(sql.withTransaction, Effect.orDie)
-          if (signed === undefined) return yield* denied(call, "changed", basisChanged(), approvalId)
+          if (consumed === undefined) return yield* denied(call, "changed", basisChanged(), approvalId)
 
-          const grant = (yield* (yield* sshStores.grants).live(at)).find((g) => g.approvalId === approvalId)?.grant
           return yield* allow({
             approvalId,
-            ...(grant === undefined ? {} : { grantId: grant.id }),
-            proof: { intent_text: signed.intent, grant_text: signed.grant_scope, assertion: signed.signature },
+            ...(consumed.grantId === undefined ? {} : { grantId: consumed.grantId }),
+            proof: { intent_text: consumed.signed.intent, grant_text: consumed.signed.grant_scope, assertion: consumed.signed.signature },
             deadline: at + dispatchWindowMs,
           })
         }),

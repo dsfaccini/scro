@@ -166,7 +166,12 @@ const chosenGrantLines = <T extends GateTypes>(
     const scope = gate.pages.checkedGrant(policy, record.intent, text.success, yield* knownValues(gate, record, policy))
     if (Result.isFailure(scope)) return []
     const now = yield* Clock.currentTimeMillis
-    const grant: GrantOf<T["grantScope"]> = { id: "chosen", scope: scope.success, createdAt: now, used: 0 }
+    const grant: GrantOf<T["grantScope"]> = {
+      id: "chosen",
+      scope: scope.success,
+      createdAt: now,
+      used: gate.pages.callerNonce !== undefined ? 1 : 0,
+    }
     const waiting = yield* waitingLetThrough(gate, { agentId: record.agentId, policy, grants: [grant], exceptId: record.id })
     const also = alsoLetsThrough(gate, waiting, room, "The grant you chose also lets through, waiting now")
     const contained = yield* containedYeses(gate, { grant, policy, approvalId: record.id, now })

@@ -18,7 +18,7 @@ import {
 } from "@scro/core"
 import { sshDefaultPolicy, type SshPolicy } from "@scro/core/ssh"
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Clock, Duration, Effect, Fiber, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -320,9 +320,40 @@ describe("an SSH login the person approves", () => {
       assert.strictEqual(covered.grant_id, grantId)
       assert.isUndefined(covered.proof)
 
+      // After login #1 (tap) and login #2 (grant), the uses: 2 grant is exhausted in Gate SQLite too (matching proxy RAM).
+      const liveAfterTwo = yield* (yield* sshStores.grants).live(yield* Clock.currentTimeMillis)
+      assert.isEmpty(liveAfterTwo, "exhausted uses: 2 SSH grant must not remain active in Gate SQLite")
+
+      // Login #3 requires a fresh approval even if the caller still passes the exhausted grant id.
+      const third = yield* held({ grants: [grantId] })
+      yield* Fiber.interrupt(third.call)
+
       // A stranger's host never rides the grant.
       const stranger = yield* held({ unknownHost: true, grants: [grantId] })
       yield* Fiber.interrupt(stranger.call)
+    }).pipe(Effect.provide(world())),
+  )
+
+  it.effect("counts login #1 against a uses: 1 SSH grant so no ghost grant remains and siblings are not settled", () =>
+    Effect.gen(function* () {
+      const { browser, passkey } = yield* ready
+      const first = yield* held()
+      const sibling = yield* Effect.forkChild(ask(yield* login()))
+      yield* holding(2)
+      assert.strictEqual((yield* approve(browser, passkey, first.approvalId, { minutes: 60, uses: 1, width: "login" })).status, 200)
+      const granted = yield* Fiber.join(first.call)
+      assert.strictEqual(granted.decision, "allow")
+      assert.isDefined(granted.grant_id)
+      yield* assertProof(first.action, granted)
+
+      // No active ghost grant remains in Gate SQLite.
+      const live = yield* (yield* sshStores.grants).live(yield* Clock.currentTimeMillis)
+      assert.isEmpty(live, "uses: 1 SSH grant must be exhausted immediately after login #1")
+
+      // Sibling waiting login stays pending rather than falsely settling with 409 settled.
+      const pending = yield* (yield* sshStores.approvals).listPending
+      assert.strictEqual(pending.length, 1)
+      yield* Fiber.interrupt(sibling)
     }).pipe(Effect.provide(world())),
   )
 
