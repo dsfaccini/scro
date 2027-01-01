@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { AfterDecisionSetting } from "../components/AfterDecisionSetting"
+import { ApprovalCommsSettings } from "../components/ApprovalCommsSettings"
 import { Page } from "../components/Page"
 import { Loading } from "../components/Loader"
 import { Card, ErrorBanner, Field } from "../components/ui"
@@ -30,6 +31,9 @@ function Settings() {
         </Card>
         <Card title="Now">
           <NowSettings />
+        </Card>
+        <Card title="Approval communication">
+          <CommsSettingsSection />
         </Card>
         <Card title="Updates for this vault">
           <UpdateSettings />
@@ -79,6 +83,23 @@ function NowSettings() {
       }
       onSkipChange={(skipApprovalDone: boolean) =>
         queries.setQueryData(reads.settings.queryKey, { ...settings.data, skipApprovalDone })
+      }
+    />
+  )
+}
+
+function CommsSettingsSection() {
+  const queries = useQueryClient()
+  const settings = useQuery(reads.settings)
+  useReads(onReturn, () => settings.refetch())
+  if (settings.data === undefined) return settings.error === null ? <Loading /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>
+  return (
+    <ApprovalCommsSettings
+      agentNoteMaxChars={settings.data.agentNoteMaxChars ?? 500}
+      defaultReplyTimeoutSeconds={settings.data.defaultReplyTimeoutSeconds ?? 45}
+      orgMaxReplyTimeoutSeconds={settings.data.orgMaxReplyTimeoutSeconds ?? 300}
+      onSaved={(next) =>
+        queries.setQueryData(reads.settings.queryKey, { ...settings.data, ...next })
       }
     />
   )

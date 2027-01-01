@@ -1,0 +1,229 @@
+import { assert, describe, it } from "@effect/vitest"
+import { messageRetentionAfterEndMs, maxConversationLifetimeMs } from "@scro/core"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { sqliteLayer } from "../db/sqlite"
+import { type Notice, Notifier } from "../notify/notifier"
+import { PersonSettings } from "../person-settings"
+import {
+  agentAck,
+  attachAgentNote,
+  commitAgentReply,
+  expireTimedOutTurns,
+  personAsk,
+  personCancelAsk,
+  purgeExpiredComms,
+  readCommsSnapshot,
+  recordApprovalCreateComms,
+  resolveIncomingAgentNote,
+  stageAgentNote,
+} from "./comms"
+import { ApprovalSignals } from "./signals"
+
+const makeLayer = () => {
+  const notices: Array<Notice> = []
+  const notifierLayer = Layer.succeed(
+    Notifier,
+    Notifier.of({
+      notify: (n) =>
+        Effect.sync(() => {
+          notices.push(n)
+        }),
+      notifyDevice: () => Effect.void,
+    }),
+  )
+  const dbLayer = sqliteLayer(":memory:")
+  const layer = Layer.mergeAll(
+    ApprovalSignals.layer,
+    notifierLayer,
+    PersonSettings.layer.pipe(Layer.provide(dbLayer)),
+    dbLayer,
+  )
+  return { layer, notices }
+}
+
+const seedApproval = (id: string, agentId: string, instanceId: string | null, now: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      INSERT INTO approvals (id, gate, agent_id, instance_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at)
+      VALUES (${id}, 'github', ${agentId}, ${instanceId}, ${`fp_${id}`}, 'delete repo', '{}', ${`req_${id}`}, 'pending', ${JSON.stringify({ _tag: "Pending", createdAt: now })}, ${now + 3_600_000}, ${now})
+    `
+  })
+
+describe("approval comms backend", () => {
+  it.effect("stages and resolves notes strictly scoped to agent + instance", () => {
+    const { layer } = makeLayer()
+    return Effect.gen(function* () {
+      const staged = yield* stageAgentNote({
+        agentId: "laptop",
+        instanceId: "s1",
+        note: "Cleaning up merged preview fork.",
+      })
+      assert.isTrue(staged.token.startsWith("ntk_"))
+      // Wrong instance must not consume the staged note.
+      const wrong = yield* resolveIncomingAgentNote({
+        agentId: "laptop",
+        instanceId: "s2",
+        rawNote: staged.token,
+      })
+      assert.strictEqual(wrong.note, null)
+      assert.strictEqual(wrong.warning, "staged_note_not_found")
+      // Right owner consumes it once.
+      const ok = yield* resolveIncomingAgentNote({
+        agentId: "laptop",
+        instanceId: "s1",
+        rawNote: staged.token,
+      })
+      assert.strictEqual(ok.note, "Cleaning up merged preview fork.")
+      // Replay fails.
+      const replay = yield* resolveIncomingAgentNote({
+        agentId: "laptop",
+        instanceId: "s1",
+        rawNote: staged.token,
+      })
+      assert.strictEqual(replay.note, null)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("rejects secrets, links, and notes when disabled (422)", () => {
+    const { layer } = makeLayer()
+    return Effect.gen(function* () {
+      const secretErr = yield* Effect.flip(
+        stageAgentNote({ agentId: "laptop", instanceId: null, note: "token ghp_1234567890abcdef123456" }),
+      )
+      assert.strictEqual(secretErr.status, 422)
+      assert.strictEqual(secretErr.code, "secret_detected")
+
+      const linkErr = yield* Effect.flip(
+        stageAgentNote({ agentId: "laptop", instanceId: null, note: "open https://evil.example.com" }),
+      )
+      assert.strictEqual(linkErr.status, 422)
+      assert.strictEqual(linkErr.code, "link_blocked")
+
+      const settings = yield* PersonSettings
+      yield* settings.setAgentNoteMaxChars(0)
+      const disabledErr = yield* Effect.flip(
+        attachAgentNote({ approvalId: "apr_1", agentId: "laptop", instanceId: null, note: "hello" }),
+      )
+      assert.strictEqual(disabledErr.status, 422)
+      assert.strictEqual(disabledErr.code, "agent_notes_disabled")
+
+      const drop = yield* resolveIncomingAgentNote({ agentId: "laptop", instanceId: null, rawNote: "hello" })
+      assert.strictEqual(drop.note, null)
+      assert.strictEqual(drop.warning, "agent_notes_disabled")
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("ask releases sibling session holds, ack emits zero push, reply is idempotent and emits pure gate-owned push", () => {
+    const { layer, notices } = makeLayer()
+    return Effect.gen(function* () {
+      const now = Date.now()
+      yield* seedApproval("apr_1", "laptop", "sess_a", now)
+      yield* seedApproval("apr_2", "laptop", "sess_a", now)
+      yield* recordApprovalCreateComms({
+        approvalId: "apr_1",
+        agentNote: "Initial note",
+        replyTimeoutMs: 45_000,
+        holdMillis: 90_000,
+        now,
+      })
+
+      const signals = yield* ApprovalSignals
+      // Simulate sibling apr_2 held in /v1/authorize on same (laptop, sess_a).
+      const listened = yield* signals.nextListen
+      const siblingWoken = yield* Deferred.make<void>()
+      const holdFiber = yield* Effect.forkChild(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* signals.hold("apr_2", { agentId: "laptop", instanceId: "sess_a" })
+            const d = yield* signals.listen("apr_2")
+            yield* Deferred.await(d)
+            yield* Deferred.succeed(siblingWoken, undefined)
+          }),
+        ),
+      )
+      yield* Deferred.await(listened)
+
+      const asked = yield* personAsk({
+        targetKind: "approval",
+        targetId: "apr_1",
+        text: "Is\u200b staging-preview-old empty?",
+      })
+      assert.strictEqual(asked.turnState, "waiting_for_agent")
+      assert.strictEqual(asked.question, "Is staging-preview-old empty?")
+      // Sibling hold MUST wake immediately without changing sibling turn_state.
+      yield* Deferred.await(siblingWoken)
+      yield* Fiber.join(holdFiber)
+      const sibSnap = yield* readCommsSnapshot("approval", "apr_2")
+      assert.strictEqual(sibSnap.turnState, "waiting_for_person")
+
+      // ACK emits ZERO pushes.
+      yield* agentAck({
+        targetKind: "approval",
+        targetId: "apr_1",
+        agentId: "laptop",
+        instanceId: "sess_a",
+        timeoutSeconds: 120,
+      })
+      assert.strictEqual(notices.length, 0)
+
+      // Reply commits once (idempotent on replyId) and emits pure gate-owned push with ZERO agent free text.
+      const secretFreeReply = "Empty preview fork from merged PR #42."
+      const first = yield* commitAgentReply({
+        targetKind: "approval",
+        targetId: "apr_1",
+        agentId: "laptop",
+        instanceId: "sess_a",
+        replyId: "rid_1",
+        message: secretFreeReply,
+        summary: "delete repository org/staging-preview-old",
+        openUrl: "https://scro.test/approvals/apr_1",
+      })
+      assert.isTrue(first.created)
+      assert.strictEqual(notices.length, 1)
+      assert.strictEqual(notices[0]?.body, "laptop replied on delete repository org/staging-preview-old")
+      assert.isFalse((notices[0]?.body ?? "").includes(secretFreeReply))
+      assert.isFalse((notices[0]?.title ?? "").includes(secretFreeReply))
+
+      // Duplicate replyId is a no-op.
+      const dup = yield* commitAgentReply({
+        targetKind: "approval",
+        targetId: "apr_1",
+        agentId: "laptop",
+        instanceId: "sess_a",
+        replyId: "rid_1",
+        message: secretFreeReply,
+        summary: "delete repository org/staging-preview-old",
+        openUrl: "https://scro.test/approvals/apr_1",
+      })
+      assert.isFalse(dup.created)
+      assert.strictEqual(notices.length, 1)
+
+      // Cancel works cleanly while waiting_for_agent.
+      yield* personAsk({ targetKind: "approval", targetId: "apr_2", text: "Wait?" })
+      yield* personCancelAsk({ targetKind: "approval", targetId: "apr_2" })
+      const cancelledSnap = yield* readCommsSnapshot("approval", "apr_2")
+      assert.strictEqual(cancelledSnap.turnState, "waiting_for_person")
+
+      // Timeout transitions to timed_out while keeping status pending.
+      yield* personAsk({ targetKind: "approval", targetId: "apr_2", text: "Still there?" })
+      const sql = yield* SqlClient.SqlClient
+      yield* expireTimedOutTurns(now + 120_000)
+      const timedOutSnap = yield* readCommsSnapshot("approval", "apr_2")
+      assert.strictEqual(timedOutSnap.turnState, "timed_out")
+
+      // Resolve apr_1 and verify 30-day purge removes messages after retention.
+      yield* sql`UPDATE approvals SET status = 'approved' WHERE id = 'apr_1'`
+      yield* purgeExpiredComms(now)
+      yield* purgeExpiredComms(now + messageRetentionAfterEndMs + 1000)
+      const remaining = yield* sql`SELECT id FROM approval_messages WHERE target_id = 'apr_1'`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))),
+      )
+      assert.strictEqual(remaining.length, 0)
+
+      // Verify deadline cap stays <= created_at + 24h.
+      assert.isTrue((first.deadline ?? 0) <= now + maxConversationLifetimeMs)
+    }).pipe(Effect.provide(layer))
+  })
+})

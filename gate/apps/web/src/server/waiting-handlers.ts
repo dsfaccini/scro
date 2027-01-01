@@ -3,10 +3,12 @@
  * the list for the pages reads every gate's approvals, which import the
  * gates, and the notifier imports `waiting.ts` for every push.
  */
-import { Clock, Effect, Option, Result } from "effect"
+import { Clock, Effect, Fiber, Option, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { orderWaiting, SeenRequest, type WaitingItem, type WaitingReply, waitingId } from "../lib/waiting-api"
 import { expireOverdue } from "./approvals/approvals"
+import { expireTimedOutTurns, purgeExpiredComms } from "./approvals/comms"
+import { ApprovalSignals } from "./approvals/signals"
 import { askedFreezeSummaries, pendingSummaries } from "./approvals/handlers"
 import { AuditExports } from "./audit-exports/store"
 import { GrantBundles } from "./bundles/store"
@@ -31,6 +33,8 @@ export const waitingReply = Effect.gen(function* () {
     yield* syncVaultBlocks(vault.success)
   }
   const now = yield* Clock.currentTimeMillis
+  yield* expireTimedOutTurns(now)
+  yield* purgeExpiredComms(now)
   const proxy = proxyItems(
     { vault: Result.getSuccess(vault), notices: listedNotices(notices), tokens: Result.getSuccess(tokens), unreachableSince: yield* reads.unreachableSince },
     now,
@@ -150,6 +154,8 @@ export const seeWaiting = (request: Request) =>
       const { body: { ids } } = yield* readAuthenticatedJson(SeenRequest, request)
       const sql = yield* SqlClient.SqlClient
       const now = yield* Clock.currentTimeMillis
+  yield* expireTimedOutTurns(now)
+  yield* purgeExpiredComms(now)
       yield* Effect.forEach(
         ids.filter((id) => isViewedKindId(id) && id.length <= 256),
         (id) => sql`INSERT INTO waiting_seen (id, seen_at) VALUES (${id}, ${now}) ON CONFLICT (id) DO NOTHING`,
@@ -158,4 +164,63 @@ export const seeWaiting = (request: Request) =>
       yield* sql`DELETE FROM waiting_seen WHERE seen_at < ${now - seenKeptMillis}`.pipe(Effect.orDie)
       return Response.json({ ok: true })
     }),
+  )
+
+/**
+ * GET /api/waiting/events: authenticated Server-Sent Events stream pushing
+ * waiting/turn-state update ticks so Gate Web `Now` refreshes instantly.
+ */
+export const getWaitingEvents = (request: Request) =>
+  respond(
+    protectedRead(request, () =>
+      Effect.gen(function* () {
+        const signals = yield* ApprovalSignals
+        const encoder = new TextEncoder()
+        let cleanup = () => {}
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const send = (chunk: string) => {
+              try {
+                controller.enqueue(encoder.encode(chunk))
+              } catch {
+                // Stream already closed.
+              }
+            }
+            send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)
+            const heartbeat = setInterval(() => send(": keepalive\n\n"), 25_000)
+            let unsub = Effect.runFork(
+              Effect.scoped(
+                Effect.gen(function* () {
+                  yield* signals.subscribeWaiting(() => {
+                    send(`event: waiting\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)
+                  })
+                  yield* Effect.never
+                }),
+              ),
+            )
+            cleanup = () => {
+              clearInterval(heartbeat)
+              Effect.runFork(Fiber.interrupt(unsub))
+              try {
+                controller.close()
+              } catch {
+                // Already closed.
+              }
+            }
+            request.signal.addEventListener("abort", cleanup, { once: true })
+          },
+          cancel() {
+            cleanup()
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-store, no-transform",
+            connection: "keep-alive",
+          },
+        })
+      }),
+    ),
   )

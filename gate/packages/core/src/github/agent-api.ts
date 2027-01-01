@@ -34,6 +34,8 @@ export const agentPaths = {
   auditExports: "/v1/agent/audit-exports",
   /** `POST` authorizes a local stdio MCP JSON-RPC frame through the `mcp` gate. */
   mcpAuthorize: "/v1/agent/mcp/authorize",
+  /** `POST` stages a short-lived creation-time agent note token (`ntk_...`) for non-forwarder proxy CONNECT. */
+  notesStage: "/v1/agent/notes/stage",
   /** Grant bundle proposals, templates, activation requests, and self-revoke (`docs/design/grant-bundles.md`). */
   bundles: "/v1/agent/bundles",
 } as const
@@ -90,6 +92,12 @@ export const Whoami = Schema.Struct({
   instanceBlock: Schema.optionalKey(Schema.Struct({ until: Schema.Number, message: Schema.String })),
   /** GitHub gate lookup credential and owner credential map status. */
   github: Schema.optionalKey(WhoamiGithub),
+  /** Maximum characters permitted for creation-time agent notes (`0` disables notes). */
+  agentNoteMaxChars: Schema.optionalKey(Schema.Int),
+  /** Default `Ask agent` reply timeout in seconds. */
+  defaultReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
+  /** Organization maximum `Ask agent` reply timeout in seconds. */
+  orgMaxReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
 })
 export type Whoami = typeof Whoami.Type
 
@@ -316,6 +324,28 @@ export const AgentApproval = Schema.Struct({
    * again, which asks again. `scro wait` exits 4 for it.
    */
   expiredBy: Schema.optionalKey(ExpireReason),
+  /** Orthogonal turn state for in-flight `Ask agent` communication. */
+  turn_state: Schema.optionalKey(Schema.Literals(["waiting_for_person", "waiting_for_agent", "replied", "timed_out"])),
+  /** Latest human question text when present. */
+  question: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Latest agent reply text when present. */
+  reply: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Whether the request accepts interactive `Ask agent` questions (`replyTimeout > 0`). */
+  interactive: Schema.optionalKey(Schema.Boolean),
+  /** Other pending approval ids in the same `(agentId, instanceId)` session. */
+  sessionPendingIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Remaining seconds while an unconsumed `approved` row is still valid. */
+  remainingApprovedSeconds: Schema.optionalKey(Schema.Int),
+  /** Whether the agent has re-armed a wait immediately after replying. */
+  retryNow: Schema.optionalKey(Schema.Boolean),
+  /** Optional creation-time agent note attached to the approval. */
+  agentNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Number of `Ask agent` turns used so far on this item (max 3). */
+  turnCount: Schema.optionalKey(Schema.Int),
+  /** Deadline in unix ms for the current `waiting_for_agent` turn. */
+  turnDeadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** Timestamp in unix ms when the latest question was delivered to the agent. */
+  questionDeliveredAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 })
 export type AgentApproval = typeof AgentApproval.Type
 

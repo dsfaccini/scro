@@ -90,6 +90,14 @@ export function Nav() {
   useEffect(() => {
     if (count !== undefined) badgeHere(count)
   }, [count])
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return
+    const source = new EventSource("/api/waiting/events")
+    source.addEventListener("waiting", () => {
+      void waiting.refetch()
+    })
+    return () => source.close()
+  }, [waiting.refetch])
   return (
     <nav className="nav" aria-label="Main">
       <ViewLink to="/approvals" icon="inbox" name="Now" count={count ?? 0} />

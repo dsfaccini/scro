@@ -1,19 +1,40 @@
 import { Context, Deferred, Effect, Layer, type Scope } from "effect"
 
+/** Identifies the agent session holding an approval or CLI wait listener. */
+export interface SignalSession {
+  readonly agentId: string
+  readonly instanceId: string | null
+}
+
+const sessionKey = (session: SignalSession): string =>
+  `${session.agentId.toLowerCase()}\0${session.instanceId ?? ""}`
+
 /**
- * In-process wake-ups for held authorize calls. A held call listens on its
- * approval; whoever decides the approval wakes it. Nothing polls SQLite.
+ * In-process wake-ups for held authorize calls, CLI `wait`/`reply --wait`
+ * listeners, and waiting-list SSE subscribers.
  *
  * It also knows which approvals an authorize call holds on right now, from
  * the moment the call opens or joins the approval until it has its answer. A
- * pending approval no call holds on is one the agent stopped waiting for.
+ * pending approval no call holds on is one the agent stopped waiting for,
+ * unless a `cliWaiter` is actively registered on it.
  */
 export class ApprovalSignals extends Context.Service<
   ApprovalSignals,
   {
     /** A deferred that completes when `wake(id)` runs. Listening ends with the scope. */
     listen(id: string): Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope>
+    /** Registers a scoped CLI waiter (used by `approval wait` / `reply --wait` and bundle long-polls). */
+    cliWait(id: string, session?: SignalSession): Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope>
+    /** Whether a CLI waiter is actively registered on `id`. */
+    hasCliWaiter(id: string): Effect.Effect<boolean>
     wake(id: string): Effect.Effect<void>
+    /**
+     * Immediately wakes every held authorize call and CLI waiter belonging to
+     * `(agentId, instanceId)` without changing sibling turn states. Breaks
+     * parallel tool-call deadlocks in <100ms when one item enters
+     * `waiting_for_agent`.
+     */
+    releaseSessionHolds(agentId: string, instanceId: string | null): Effect.Effect<number>
     /** How many held calls are listening, over every approval. */
     readonly listening: Effect.Effect<number>
     /** How many authorize calls hold on an approval right now. */
@@ -26,11 +47,15 @@ export class ApprovalSignals extends Context.Service<
      */
     readonly nextListen: Effect.Effect<Deferred.Deferred<void>>
     /** Marks approval `id` as held by one more authorize call until the scope closes. */
-    hold(id: string): Effect.Effect<void, never, Scope.Scope>
+    hold(id: string, session?: SignalSession): Effect.Effect<void, never, Scope.Scope>
     /** Whether an authorize call holds on approval `id` now. */
     held(id: string): Effect.Effect<boolean>
     /** Completes once no authorize call holds on approval `id`; at once when none does. */
     released(id: string): Effect.Effect<void>
+    /** Subscribes to waiting/turn-state change ticks (for `/api/waiting/events` SSE). */
+    subscribeWaiting(listener: () => void): Effect.Effect<void, never, Scope.Scope>
+    /** Emits a waiting/turn-state change tick to all active SSE subscribers. */
+    readonly emitWaiting: Effect.Effect<void>
     /**
      * Wakes every listener and every later one as soon as it listens: the
      * server is stopping. A held call then answers with its approval as it
@@ -41,9 +66,59 @@ export class ApprovalSignals extends Context.Service<
 >()("@scro/web/server/approvals/signals/ApprovalSignals") {
   static readonly layer = Layer.sync(ApprovalSignals, () => {
     const listeners = new Map<string, Set<Deferred.Deferred<void>>>()
+    const cliWaiters = new Map<string, Set<Deferred.Deferred<void>>>()
     const holds = new Map<string, { count: number; readonly done: Deferred.Deferred<void> }>()
+    const sessionIds = new Map<string, Set<string>>()
+    const idSessions = new Map<string, Set<string>>()
+    const waitingSubscribers = new Set<() => void>()
     let nextListen = Deferred.makeUnsafe<void>()
     let ended = false
+
+    const trackSession = (id: string, session: SignalSession | undefined) => {
+      if (session === undefined) return
+      const key = sessionKey(session)
+      const ids = sessionIds.get(key) ?? new Set<string>()
+      ids.add(id)
+      sessionIds.set(key, ids)
+      const keys = idSessions.get(id) ?? new Set<string>()
+      keys.add(key)
+      idSessions.set(id, keys)
+    }
+
+    const untrackIfIdle = (id: string) => {
+      if (holds.has(id) || cliWaiters.has(id)) return
+      const keys = idSessions.get(id)
+      if (keys === undefined) return
+      for (const key of keys) {
+        const ids = sessionIds.get(key)
+        ids?.delete(id)
+        if (ids?.size === 0) sessionIds.delete(key)
+      }
+      idSessions.delete(id)
+    }
+
+    const notifyWaiting = () => {
+      for (const fn of waitingSubscribers) {
+        try {
+          fn()
+        } catch {
+          // A disconnected subscriber must not block wakes.
+        }
+      }
+    }
+
+    const wakeId = (id: string) =>
+      Effect.gen(function* () {
+        const targets = [
+          ...(listeners.get(id) ?? []),
+          ...(cliWaiters.get(id) ?? []),
+        ]
+        yield* Effect.forEach(targets, (deferred) => Deferred.succeed(deferred, undefined), {
+          discard: true,
+        })
+        notifyWaiting()
+      })
+
     return ApprovalSignals.of({
       listen: (id) =>
         Effect.acquireRelease(
@@ -64,20 +139,62 @@ export class ApprovalSignals extends Context.Service<
               if (set?.size === 0) listeners.delete(id)
             }),
         ),
-      wake: (id) =>
-        Effect.forEach(listeners.get(id) ?? [], (deferred) => Deferred.succeed(deferred, undefined), {
-          discard: true,
+      cliWait: (id, session) =>
+        Effect.acquireRelease(
+          Effect.suspend(() => {
+            const deferred = Deferred.makeUnsafe<void>()
+            if (ended) Deferred.doneUnsafe(deferred, Effect.void)
+            const set = cliWaiters.get(id) ?? new Set()
+            set.add(deferred)
+            cliWaiters.set(id, set)
+            trackSession(id, session)
+            const listened = nextListen
+            nextListen = Deferred.makeUnsafe<void>()
+            return Effect.as(Deferred.succeed(listened, undefined), deferred)
+          }),
+          (deferred) =>
+            Effect.sync(() => {
+              const set = cliWaiters.get(id)
+              set?.delete(deferred)
+              if (set?.size === 0) cliWaiters.delete(id)
+              untrackIfIdle(id)
+            }),
+        ),
+      hasCliWaiter: (id) => Effect.sync(() => (cliWaiters.get(id)?.size ?? 0) > 0),
+      wake: wakeId,
+      releaseSessionHolds: (agentId, instanceId) =>
+        Effect.gen(function* () {
+          const key = sessionKey({ agentId, instanceId })
+          const ids = [...(sessionIds.get(key) ?? [])]
+          let wokenCount = 0
+          for (const id of ids) {
+            const targets = [
+              ...(listeners.get(id) ?? []),
+              ...(cliWaiters.get(id) ?? []),
+            ]
+            wokenCount += targets.length
+            yield* Effect.forEach(targets, (deferred) => Deferred.succeed(deferred, undefined), {
+              discard: true,
+            })
+          }
+          notifyWaiting()
+          return wokenCount
         }),
-      listening: Effect.sync(() => [...listeners.values()].reduce((n, set) => n + set.size, 0)),
+      listening: Effect.sync(
+        () =>
+          [...listeners.values()].reduce((n, set) => n + set.size, 0) +
+          [...cliWaiters.values()].reduce((n, set) => n + set.size, 0),
+      ),
       heldCount: Effect.sync(() => [...holds.values()].reduce((n, entry) => n + entry.count, 0)),
       stopping: Effect.sync(() => ended),
       nextListen: Effect.sync(() => nextListen),
-      hold: (id) =>
+      hold: (id, session) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             const entry = holds.get(id)
             if (entry === undefined) holds.set(id, { count: 1, done: Deferred.makeUnsafe<void>() })
             else entry.count++
+            trackSession(id, session)
           }),
           () =>
             Effect.suspend(() => {
@@ -86,18 +203,35 @@ export class ApprovalSignals extends Context.Service<
               entry.count--
               if (entry.count > 0) return Effect.void
               holds.delete(id)
+              untrackIfIdle(id)
               return Deferred.succeed(entry.done, undefined)
             }),
         ),
-      held: (id) => Effect.sync(() => holds.has(id)),
+      held: (id) => Effect.sync(() => holds.has(id) || (cliWaiters.get(id)?.size ?? 0) > 0),
       released: (id) =>
         Effect.suspend(() => {
           const entry = holds.get(id)
           return entry === undefined ? Effect.void : Deferred.await(entry.done)
         }),
+      subscribeWaiting: (listener) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            waitingSubscribers.add(listener)
+          }),
+          () =>
+            Effect.sync(() => {
+              waitingSubscribers.delete(listener)
+            }),
+        ),
+      emitWaiting: Effect.sync(notifyWaiting),
       endHolds: Effect.suspend(() => {
         ended = true
-        return Effect.forEach([...listeners.values()].flatMap((set) => [...set]), (deferred) => Deferred.succeed(deferred, undefined), {
+        const all = [
+          ...[...listeners.values()].flatMap((set) => [...set]),
+          ...[...cliWaiters.values()].flatMap((set) => [...set]),
+        ]
+        notifyWaiting()
+        return Effect.forEach(all, (deferred) => Deferred.succeed(deferred, undefined), {
           discard: true,
         })
       }),

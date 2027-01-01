@@ -5,7 +5,16 @@
  * instance of an agent opened only the approvals with its instance id, and
  * a call without one only those without one (`openedBy`).
  */
-import { agentTime, approvalDeadline, type GateTypes, personSaid } from "@scro/core"
+import {
+  AgentAckBody,
+  AgentReplyBody,
+  AttachAgentNoteBody,
+  StageAgentNoteBody,
+  agentTime,
+  approvalDeadline,
+  type GateTypes,
+  personSaid,
+} from "@scro/core"
 import {
   type AgentApproval,
   AgentApprovalAction,
@@ -13,15 +22,26 @@ import {
   type AgentApprovals,
   maxApprovalWaitSeconds,
 } from "@scro/core/github"
-import { Clock, Deferred, Effect, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { expireOverdue, findApprovalOn, withdrawApproval as withdrawRecord } from "../approvals/approvals"
-import { ApprovalSignals } from "../approvals/signals"
+import {
+  agentAck,
+  attachAgentNote,
+  commitAgentReply,
+  commsJsonError,
+  expireTimedOutTurns,
+  listSessionPendingIds,
+  purgeExpiredComms,
+  readCommsSnapshot,
+  stageAgentNote,
+  waitOnCliSignal,
+} from "../approvals/comms"
 import { statusOf } from "../approvals/store"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { WebConfig } from "../config"
 import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError } from "../http"
-import { agentJson } from "./handlers"
+import { agentJson, readBody } from "./handlers"
 import type { AgentCall } from "./signature"
 
 const notFound = new ApiError({ status: 404, message: "No such approval for this agent" })
@@ -190,6 +210,8 @@ export const listApprovals = (call: AgentCall) =>
     yield* expireOverdue
     const { origin } = yield* WebConfig
     const now = yield* Clock.currentTimeMillis
+    yield* expireTimedOutTurns(now)
+    yield* purgeExpiredComms(now)
     const filter = {
       ...(since === undefined ? {} : { since }),
       ...(until === undefined ? {} : { until }),
@@ -199,9 +221,10 @@ export const listApprovals = (call: AgentCall) =>
     const perGate = yield* everyGate((gate) =>
       targetGate !== undefined && gate.module.id !== targetGate
         ? Effect.succeed<ReadonlyArray<AgentApproval>>([])
-        : Effect.map(
+        : Effect.flatMap(
             Effect.flatMap(gate.approvals, (store) => store.listByAgent(call.agentId, status, call.instanceId ?? null, filter)),
-            (records) => records.map((r) => agentApprovalView(gate, origin, r, now)),
+            (records) =>
+              Effect.forEach(records, (r) => enrichAgentApproval(agentApprovalView(gate, origin, r, now), r, now)),
           ),
     )
     const merged = perGate
@@ -214,6 +237,34 @@ export const listApprovals = (call: AgentCall) =>
     return agentJson({ approvals, next } satisfies AgentApprovals)
   })
 
+/** Enriches an `AgentApproval` with live turn-state, comms fields, session siblings, and remaining approved seconds. */
+const enrichAgentApproval = (
+  view: AgentApproval,
+  record: { readonly agentId: string; readonly instanceId: string | null },
+  now: number,
+) =>
+  Effect.gen(function* () {
+    const comms = yield* readCommsSnapshot("approval", view.id)
+    const sessionPendingIds = yield* listSessionPendingIds(record.agentId, record.instanceId, view.id)
+    const remainingApprovedSeconds =
+      view.status === "approved" && view.deadline !== null
+        ? Math.max(0, Math.floor((view.deadline - now) / 1000))
+        : undefined
+    return {
+      ...view,
+      turn_state: comms.turnState,
+      question: comms.question,
+      reply: comms.reply,
+      interactive: comms.interactive,
+      sessionPendingIds,
+      ...(remainingApprovedSeconds === undefined ? {} : { remainingApprovedSeconds }),
+      ...(comms.agentNote === null ? {} : { agentNote: comms.agentNote }),
+      turnCount: comms.turnCount,
+      turnDeadline: comms.turnDeadline,
+      questionDeliveredAt: comms.questionDeliveredAt,
+    } satisfies AgentApproval
+  })
+
 /** The approval as the agent reads it, and whether it is pending; `404` unless the calling agent opened it. */
 const own = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
@@ -221,11 +272,15 @@ const own = (call: AgentCall, id: string) =>
     const { origin } = yield* WebConfig
     const now = yield* Clock.currentTimeMillis
     const found = yield* findApprovalOn(id, (gate, record) =>
-      Effect.succeed(
-        openedBy(call, record)
-          ? Option.some({ view: agentApprovalView(gate, origin, record, now), pending: record.state._tag === "Pending" })
-          : Option.none(),
-      ),
+      Effect.gen(function* () {
+        if (!openedBy(call, record)) return Option.none()
+        const view = yield* enrichAgentApproval(agentApprovalView(gate, origin, record, now), record, now)
+        return Option.some({
+          view,
+          pending: record.state._tag === "Pending",
+          turnState: view.turn_state,
+        })
+      }),
     )
     const mine = Option.flatten(found)
     if (Option.isNone(mine)) return yield* notFound
@@ -243,21 +298,113 @@ const waitSeconds = (call: AgentCall) => {
 
 /**
  * GET /v1/agent/approvals/{id}?wait=N: one approval. With `wait`, a pending
- * approval is held up to N seconds until the person decides.
+ * approval is held up to N seconds until the person decides or asks a question.
  */
 export const getApproval = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const wait = yield* waitSeconds(call)
     const first = yield* own(call, id)
     if (!first.pending || wait === 0) return agentJson(first.view)
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const woken = yield* (yield* ApprovalSignals).listen(id)
-        const current = yield* own(call, id)
-        if (current.pending) yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait * 1000))
+    yield* waitOnCliSignal({
+      targetId: id,
+      agentId: call.agentId,
+      instanceId: call.instanceId ?? null,
+      waitSeconds: wait,
+      stillPending: Effect.map(own(call, id), (c) => c.pending),
+    })
+    return agentJson((yield* own(call, id)).view)
+  })
+
+/** `POST /v1/agent/notes/stage`: stages a creation-time agent note token (`ntk_...`, 60s TTL). */
+export const stageNote = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(StageAgentNoteBody, call)
+    const result = yield* Effect.result(
+      stageAgentNote({ agentId: call.agentId, instanceId: call.instanceId ?? null, note: body.note }),
+    )
+    if (result._tag === "Failure") return commsJsonError(result.failure)
+    return agentJson(result.success)
+  })
+
+/**
+ * `POST /v1/agent/approvals/{id}/reply?wait=0..60`: commits an idempotent
+ * `<AgentText>` reply, transitions `turn_state = 'replied'`, fires a pure
+ * gate-owned push notification, and atomically registers `cliWaiters` to
+ * long-poll up to `wait` seconds so the agent never strands an approved item.
+ */
+export const replyApproval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const wait = yield* waitSeconds(call)
+    const body = yield* readBody(AgentReplyBody, call)
+    const current = yield* own(call, id)
+    const { origin } = yield* WebConfig
+    const committed = yield* Effect.result(
+      commitAgentReply({
+        targetKind: "approval",
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        replyId: body.replyId,
+        message: body.message,
+        summary: current.view.summary,
+        openUrl: approvalUrl(origin, id),
       }),
     )
-    return agentJson((yield* own(call, id)).view)
+    if (committed._tag === "Failure") return commsJsonError(committed.failure)
+    if (wait > 0) {
+      yield* waitOnCliSignal({
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        waitSeconds: wait,
+        stillPending: Effect.map(own(call, id), (c) => c.pending),
+      })
+    }
+    const after = yield* own(call, id)
+    return agentJson({
+      status: after.view.status,
+      turn_state: after.view.turn_state,
+      question: after.view.question ?? null,
+      reply: after.view.reply ?? committed.success.reply,
+      retryNow: after.view.status === "approved",
+      sessionPendingIds: after.view.sessionPendingIds ?? [],
+      ...(after.view.remainingApprovedSeconds === undefined
+        ? {}
+        : { remainingApprovedSeconds: after.view.remainingApprovedSeconds }),
+    })
+  })
+
+/** `POST /v1/agent/approvals/{id}/ack`: extends the working deadline (zero push). */
+export const ackApproval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(AgentAckBody, call)
+    const result = yield* Effect.result(
+      agentAck({
+        targetKind: "approval",
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        timeoutSeconds: body.timeoutSeconds,
+      }),
+    )
+    if (result._tag === "Failure") return commsJsonError(result.failure)
+    return agentJson(result.success)
+  })
+
+/** `POST /v1/agent/approvals/{id}/note`: attaches a creation-time note to a pending approval. */
+export const noteApproval = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const body = yield* readBody(AttachAgentNoteBody, call)
+    const result = yield* Effect.result(
+      attachAgentNote({
+        approvalId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        note: body.note,
+      }),
+    )
+    if (result._tag === "Failure") return commsJsonError(result.failure)
+    return agentJson(result.success)
   })
 
 /**

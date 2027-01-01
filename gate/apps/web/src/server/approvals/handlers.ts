@@ -6,8 +6,28 @@
  * holds every served gate's approvals (C74); each is read with its gate's
  * module.
  */
-import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, maxSelectedValues, renderBounds, stripInvisible } from "@scro/core"
+import {
+  approvalGroupKey,
+  type GateTypes,
+  grantExpiresAt,
+  grantGroupMatches,
+  loopholeText,
+  maxGroupSize,
+  maxSelectedValues,
+  PersonAskBody,
+  renderBounds,
+  stripInvisible,
+} from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
+import {
+  commsJsonError,
+  expireTimedOutTurns,
+  personAsk,
+  personCancelAsk,
+  purgeExpiredComms,
+  readCommsSettings,
+  readCommsSnapshot,
+} from "./comms"
 import { DraftCreated } from "../../lib/api"
 import {
   type ApprovalSummary,
@@ -52,23 +72,25 @@ const notPending = new ApiError({ status: 409, message: "This approval is no lon
 
 /** One approval of `gate` as the queue lists it. */
 export const summaryOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
-  Effect.map(
-    ApprovalSignals.use((signals) => signals.held(record.id)),
-    (waiting): ApprovalSummary => {
-      const targetChips = gate.pages.targetChips?.(record.intent)
-      return {
-        id: record.id,
-        gate: gate.module.id,
-        instanceId: record.instanceId,
-        displayHint: record.displayHint,
-        summary: gate.module.intentSummary(record.intent),
-        ...(targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }),
-        title: gate.pages.intentTitle(record.intent),
-        createdAt: record.state.createdAt,
-        waiting,
-      }
-    },
-  )
+  Effect.gen(function* () {
+    const waiting = yield* ApprovalSignals.use((signals) => signals.held(record.id))
+    const comms = yield* readCommsSnapshot("approval", record.id)
+    const targetChips = gate.pages.targetChips?.(record.intent)
+    return {
+      id: record.id,
+      gate: gate.module.id,
+      instanceId: record.instanceId,
+      displayHint: record.displayHint,
+      summary: gate.module.intentSummary(record.intent),
+      ...(targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }),
+      title: gate.pages.intentTitle(record.intent),
+      createdAt: record.state.createdAt,
+      waiting,
+      turnState: comms.turnState,
+      interactive: comms.interactive,
+      hasAgentNote: comms.agentNote !== null,
+    } satisfies ApprovalSummary
+  })
 
 /** Every served gate's pending approvals, oldest first, each with its agent, as the queue lists them. */
 export const pendingSummaries = Effect.gen(function* () {
@@ -306,6 +328,10 @@ const detailOf = <T extends GateTypes>(
       if (newest === undefined) return rawOptions
       return { ...rawOptions, forAWhile: { ...rawOptions.forAWhile, rememberedPick: newest } }
     })
+    yield* expireTimedOutTurns(now)
+    yield* purgeExpiredComms(now)
+    const comms = yield* readCommsSnapshot("approval", record.id)
+    const commsSettings = yield* readCommsSettings
     return {
       id: record.id,
       gate: gate.module.id,
@@ -358,6 +384,18 @@ const detailOf = <T extends GateTypes>(
         }),
       }),
       vaultUrl: yield* vaultUrl,
+      turnState: comms.turnState,
+      turnCount: comms.turnCount,
+      turnDeadline: comms.turnDeadline,
+      questionDeliveredAt: comms.questionDeliveredAt,
+      agentNote: comms.agentNote,
+      interactive: comms.interactive,
+      question: comms.question,
+      reply: comms.reply,
+      messages: comms.messages,
+      agentNoteMaxChars: commsSettings.agentNoteMaxChars,
+      defaultReplyTimeoutSeconds: commsSettings.defaultReplyTimeoutSeconds,
+      orgMaxReplyTimeoutSeconds: commsSettings.orgMaxReplyTimeoutSeconds,
     }
   })
 
@@ -539,5 +577,53 @@ export const askAgainRoute = (request: Request) =>
       if (Option.isNone(ended)) return yield* notFound
       if (!ended.value) return yield* new ApiError({ status: 409, message: "This deny already ended. Reload the page." })
       return Response.json({ ok: true })
+    }),
+  )
+
+/** POST /api/approvals/{id}/ask: sends a non-destructive question to the agent for this pending approval. */
+export const askApprovalRoute = (request: Request, id: string) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(PersonAskBody, request)
+      const res = yield* Effect.result(
+        personAsk({ targetKind: "approval", targetId: id, text: body.text }),
+      )
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/approvals/{id}/cancel-ask: cancels an active question and returns the approval to `waiting_for_person`. */
+export const cancelAskApprovalRoute = (request: Request, id: string) =>
+  respond(
+    Effect.gen(function* () {
+      yield* readAuthenticatedJson(Schema.Unknown, request)
+      const res = yield* Effect.result(personCancelAsk({ targetKind: "approval", targetId: id }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/bundles/{kind}/{id}/ask: sends a whole-bundle question to the agent. */
+export const askBundleRoute = (request: Request, kind: "proposals" | "activations", id: string) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(PersonAskBody, request)
+      const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+      const res = yield* Effect.result(personAsk({ targetKind, targetId: id, text: body.text }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/bundles/{kind}/{id}/cancel-ask: cancels an active whole-bundle question. */
+export const cancelAskBundleRoute = (request: Request, kind: "proposals" | "activations", id: string) =>
+  respond(
+    Effect.gen(function* () {
+      yield* readAuthenticatedJson(Schema.Unknown, request)
+      const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+      const res = yield* Effect.result(personCancelAsk({ targetKind, targetId: id }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
     }),
   )
