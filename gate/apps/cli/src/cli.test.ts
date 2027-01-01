@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -51,13 +51,14 @@ import {
 import { GateActionsReply, GatePolicyReply } from "@scro/core"
 import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { scro, version } from "./cli"
 import { formatActions, formatCan, formatProposals } from "./format"
 import { fixture } from "./intake/fixtures"
+import { AgentMachine } from "./intake/source"
 import { TokenReply } from "./keys/wire"
 import { WhoamiOutput } from "./operations"
 import { type Run, runCli, scriptedKeys } from "./run-cli"
@@ -1505,6 +1506,8 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
         target: Schema.String,
         resolved: Schema.String,
         op: Schema.optionalKey(Schema.Literals(["read", "write"])),
+        namespace: Schema.optionalKey(Schema.Literals(["host", "sandbox"])),
+        context: Schema.optionalKey(Schema.Literals(["active-session", "prospective"])),
         backend: Schema.String,
         network_boundary: Schema.String,
         category: Schema.String,
@@ -1580,9 +1583,146 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       assert.strictEqual(waFlagJson.code, 0, waFlagJson.err.join("\n"))
       const parsedWa = yield* json(WhyReply)(waFlagJson)
       assert.strictEqual(parsedWa.kind, "host")
+      assert.strictEqual(parsedWa.context, "prospective")
       if (parsedWa.backend === "linux-bwrap") {
         assert.strictEqual(parsedWa.allowed, false)
         assert.strictEqual(parsedWa.network_boundary, "isolated-uds-bridge")
+      }
+
+      // Linux whole-agent distinguishes host vs in-namespace sandbox loopback.
+      const hostLoopback = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:8444",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      assert.strictEqual(hostLoopback.code, 0, hostLoopback.err.join("\n"))
+      const parsedHostLoop = yield* json(WhyReply)(hostLoopback)
+      assert.strictEqual(parsedHostLoop.allowed, false)
+      assert.strictEqual(parsedHostLoop.context, "prospective")
+      if (parsedHostLoop.backend === "linux-bwrap") {
+        assert.strictEqual(parsedHostLoop.namespace, "host")
+        assert.include(parsedHostLoop.reason, "--namespace sandbox")
+      }
+
+      const sandboxLoopback = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:3000",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+        "--namespace",
+        "sandbox",
+        "--json",
+      )
+      assert.strictEqual(sandboxLoopback.code, 0, sandboxLoopback.err.join("\n"))
+      const parsedSandboxLoop = yield* json(WhyReply)(sandboxLoopback)
+      if (parsedSandboxLoop.backend === "linux-bwrap") {
+        assert.strictEqual(parsedSandboxLoop.allowed, true)
+        assert.strictEqual(parsedSandboxLoop.namespace, "sandbox")
+        assert.strictEqual(parsedSandboxLoop.category, "loopback-port")
+      }
+
+      // Plain-text prospective context explains ephemeral assignment.
+      const prospectivePlain = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:8444",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+      )
+      assert.strictEqual(prospectivePlain.code, 0, prospectivePlain.err.join("\n"))
+      assert.include(prospectivePlain.out.join("\n"), "Context: prospective")
+
+      // Active-session relocated HOME and TMPDIR on macOS whole-agent are reported allowed.
+      const activeRoot = mkdtempSync(join(tmpdir(), "scro-why-active-"))
+      const activeHome = join(activeRoot, "home")
+      const activeTmp = join(activeRoot, "tmp")
+      const activeRepo = join(activeRoot, "repo")
+      mkdirSync(activeHome, { recursive: true, mode: 0o700 })
+      mkdirSync(activeTmp, { recursive: true, mode: 0o700 })
+      mkdirSync(activeRepo, { recursive: true, mode: 0o700 })
+      const activeLayer = Layer.succeed(
+        AgentMachine,
+        AgentMachine.of({
+          home: activeHome,
+          cwd: activeRepo,
+          etc: "/etc",
+          env: {
+            HOME: activeHome,
+            TMPDIR: activeTmp,
+            SCRO_CONFINEMENT_ACTIVE: "1",
+            SCRO_CONFINEMENT_PROFILE: "whole-agent",
+            SCRO_SANDBOX_TEMP_DIR: activeRoot,
+            HTTPS_PROXY: "http://laptop:scrofw_s_tok@localhost:49101",
+            PATH: "/usr/bin:/bin",
+          },
+        }),
+      )
+      const activeHomeCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeHome, ".cache", "tool"),
+        "--op",
+        "write",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      const activeTmpCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeTmp, "scratch.txt"),
+        "--op",
+        "write",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      const activeSkillCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeHome, ".claude", "skills", "scro", "SKILL.md"),
+        "--op",
+        "read",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      rmSync(activeRoot, { recursive: true, force: true })
+      assert.strictEqual(activeHomeCheck.code, 0, activeHomeCheck.err.join("\n"))
+      assert.strictEqual(activeTmpCheck.code, 0, activeTmpCheck.err.join("\n"))
+      assert.strictEqual(activeSkillCheck.code, 0, activeSkillCheck.err.join("\n"))
+      const parsedActiveHome = yield* json(WhyReply)(activeHomeCheck)
+      const parsedActiveTmp = yield* json(WhyReply)(activeTmpCheck)
+      const parsedActiveSkill = yield* json(WhyReply)(activeSkillCheck)
+      assert.strictEqual(parsedActiveHome.context, "active-session")
+      assert.strictEqual(parsedActiveTmp.context, "active-session")
+      assert.strictEqual(parsedActiveSkill.context, "active-session")
+      if (parsedActiveHome.backend === "darwin-seatbelt") {
+        assert.strictEqual(parsedActiveHome.allowed, true)
+        assert.strictEqual(parsedActiveTmp.allowed, true)
+        assert.strictEqual(parsedActiveSkill.allowed, true)
       }
     }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
   )

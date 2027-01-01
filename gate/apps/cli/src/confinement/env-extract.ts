@@ -13,6 +13,32 @@ import { proxyUrlOf } from "../keys/env-file"
 
 export const CONFINEMENT_ACTIVE_ENV = "SCRO_CONFINEMENT_ACTIVE"
 export const CONFINEMENT_PROFILE_ENV = "SCRO_CONFINEMENT_PROFILE"
+export const SANDBOX_TEMP_DIR_ENV = "SCRO_SANDBOX_TEMP_DIR"
+
+/**
+ * Returns the active macOS whole-agent sandbox temp directory from
+ * `SCRO_SANDBOX_TEMP_DIR`, or derives it when `HOME` is `<dir>/home` and
+ * `TMPDIR` is `<dir>/tmp`.
+ */
+export const deriveSandboxTempDirFromEnv = (
+  env: Readonly<Record<string, string>>,
+): string | undefined => {
+  const explicit = env[SANDBOX_TEMP_DIR_ENV]
+  if (explicit !== undefined && explicit !== "" && isAbsolute(explicit)) {
+    return explicit
+  }
+  const home = env["HOME"]
+  const tmp = env["TMPDIR"]
+  if (home !== undefined && home !== "" && isAbsolute(home) && tmp !== undefined && tmp !== "" && isAbsolute(tmp)) {
+    const normalizedHome = home.replace(/\/+$/, "") || "/"
+    const normalizedTmp = tmp.replace(/\/+$/, "") || "/"
+    const parent = dirname(normalizedHome)
+    if (basename(normalizedHome) === "home" && normalizedTmp === join(parent, "tmp")) {
+      return parent
+    }
+  }
+  return undefined
+}
 
 const WHOLE_AGENT_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
   "USER",
@@ -562,6 +588,7 @@ export interface WholeAgentChildEnvInput {
   readonly label?: string
   readonly certsDirExists?: boolean
   readonly writableRoots?: ReadonlyArray<string>
+  readonly sandboxTempDir?: string
   readonly sandboxHome?: string
   readonly sandboxTmpDir?: string
   readonly xcrunCachePath?: string
@@ -586,6 +613,7 @@ const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
   "NODE_USE_ENV_PROXY",
   CONFINEMENT_ACTIVE_ENV,
   CONFINEMENT_PROFILE_ENV,
+  SANDBOX_TEMP_DIR_ENV,
 ])
 
 /**
@@ -636,6 +664,16 @@ export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<
   child["XDG_DATA_HOME"] = join(effectiveHome, ".local", "share")
   if (input.xcrunCachePath !== undefined && input.xcrunCachePath !== "") {
     child["XCRUN_CACHE_PATH"] = input.xcrunCachePath
+  }
+  if (input.sandboxTempDir !== undefined && input.sandboxTempDir !== "") {
+    child[SANDBOX_TEMP_DIR_ENV] = input.sandboxTempDir
+  } else if (
+    input.sandboxHome !== undefined &&
+    input.sandboxTmpDir !== undefined &&
+    basename(input.sandboxHome) === "home" &&
+    input.sandboxTmpDir === join(dirname(input.sandboxHome), "tmp")
+  ) {
+    child[SANDBOX_TEMP_DIR_ENV] = dirname(input.sandboxHome)
   }
   child["PWD"] = validatePwdMatchesCwd(input.parentEnv["PWD"], input.realCwd)
 

@@ -109,7 +109,8 @@ https://scro.dev/docs/llms.txt lists every page.
   `8444`).
 - Diagnose confinement rules with
   `scro forwarder confinement why <target> --profile whole-agent` (add
-  `--kind host` for hosts/ports). `scro doctor` passively checks laptop
+  `--kind host` for hosts/ports, and `--namespace sandbox` on Linux to inspect
+  in-namespace loopback ports). `scro doctor` passively checks laptop
   directory permissions, unit files, macOS Time Machine exclusions, and
   confinement binary readiness.
 
