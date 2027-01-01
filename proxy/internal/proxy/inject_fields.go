@@ -15,6 +15,20 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
+const (
+	// maxRenderedPlacementBytes bounds a single rendered fields placement value
+	// so repeating templates cannot amplify a 4 KiB secret into an oversized header
+	// or redactor pattern.
+	maxRenderedPlacementBytes = 16 << 10
+	// maxInjectDerivedValueBytes skips generating extra language-specific
+	// urlForms/base64Forms expansions for oversized field values; raw values,
+	// exact Basic wire forms, and redact.New's own derived encodings still apply.
+	maxInjectDerivedValueBytes = 512
+	// maxInjectDerivedBytes bounds cumulative DerivedLiterals allocated inside
+	// injectFields before handing the spec to redact.New.
+	maxInjectDerivedBytes = 48 << 10
+)
+
 // attach puts c's secret on r per inj and returns the owned slices to clear on
 // teardown and the redact.Spec to compile for response scrubbing. On an error
 // r carries no credential and must not be sent.
@@ -48,17 +62,33 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 	query := r.URL.RawQuery
 	var seeds [][]byte
 	var literals [][]byte
+	var derivedLiterals [][]byte
+	derivedBytes := 0
+	addDerived := func(forms [][]byte) {
+		for _, f := range forms {
+			if derivedBytes+len(f) > maxInjectDerivedBytes {
+				clear(f)
+				continue
+			}
+			derivedBytes += len(f)
+			derivedLiterals = append(derivedLiterals, f)
+		}
+	}
 	ok := false
 	defer func() {
 		if !ok {
 			clearAll(seeds)
 			clearAll(literals)
+			clearAll(derivedLiterals)
 		}
 	}()
 	for _, p := range inj.Place {
 		value, err := p.Render(values)
 		if err != nil {
 			return nil, redact.Spec{}, err
+		}
+		if len(value) > maxRenderedPlacementBytes {
+			return nil, redact.Spec{}, errors.New("a placement's rendered value is too large")
 		}
 		if !validHeaderValue([]byte(value)) {
 			return nil, redact.Spec{}, errors.New("a placement's value is not a valid header value")
@@ -73,9 +103,15 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 			}
 			header[p.Name] = value
 		case store.PlaceBasic:
-			header["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(value))
+			basicB64 := base64.StdEncoding.EncodeToString([]byte(value))
+			header["Authorization"] = "Basic " + basicB64
 			if secretPlaced {
-				literals = append(literals, base64Forms(value)...)
+				literals = append(literals, []byte(basicB64))
+				if len(value) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
+					addDerived(base64Forms(value))
+				} else if derivedBytes < maxInjectDerivedBytes {
+					addDerived(basicBase64Forms(value))
+				}
 			}
 		case store.PlaceQuery:
 			if query, err = setQuery(query, p.Name, value); err != nil {
@@ -86,23 +122,31 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		}
 		if secretPlaced {
 			seeds = append(seeds, []byte(value))
-			literals = append(literals, textForms(value)...)
+			if len(value) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
+				addDerived(textForms(value))
+			}
 		}
 	}
 	for _, f := range c.Fields {
 		if f.Kind == store.FieldSecret {
 			v := values[f.Name]
 			seeds = append(seeds, []byte(v))
-			literals = append(literals, textForms(v)...)
+			if len(v) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
+				addDerived(textForms(v))
+			}
 		}
 	}
 	for name, value := range header {
 		r.Header.Set(name, value)
 	}
 	r.URL.RawQuery = query
-	forms := longestFirst(append(slices.Clone(seeds), literals...))
+	all := make([][]byte, 0, len(seeds)+len(literals)+len(derivedLiterals))
+	all = append(all, seeds...)
+	all = append(all, literals...)
+	all = append(all, derivedLiterals...)
+	forms := longestFirst(all)
 	ok = true
-	return forms, redact.Spec{Seeds: seeds, Literals: literals}, nil
+	return forms, redact.Spec{Seeds: seeds, Literals: literals, DerivedLiterals: derivedLiterals}, nil
 }
 
 // setQuery returns query without any parameter called name, in any case, and
@@ -181,6 +225,7 @@ func textForms(s string) [][]byte {
 	encoded := append([]string{s}, urlForms(s)...)
 	if b, err := json.Marshal(s); err == nil {
 		escaped := string(b[1 : len(b)-1])
+		clear(b)
 		encoded = append(encoded, escaped, strings.ReplaceAll(s, "/", `\/`))
 		plain := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
 		encoded = append(encoded, plain, strings.ReplaceAll(plain, "/", `\/`))
@@ -195,6 +240,17 @@ func base64Forms(s string) [][]byte {
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
 		e := enc.EncodeToString([]byte(s))
 		out = append(append(out, e, strings.ReplaceAll(e, "/", `\/`)), urlForms(e)...)
+	}
+	return uniqueForms(out)
+}
+
+// basicBase64Forms returns only the four base64 encodings of s and slash-escaped
+// standard forms without expanding urlForms.
+func basicBase64Forms(s string) [][]byte {
+	var out []string
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+		e := enc.EncodeToString([]byte(s))
+		out = append(out, e, strings.ReplaceAll(e, "/", `\/`))
 	}
 	return uniqueForms(out)
 }

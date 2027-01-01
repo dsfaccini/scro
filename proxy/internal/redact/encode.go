@@ -1,12 +1,20 @@
 // Package redact implements a pure-Go streaming, multi-encoding,
 // leftmost-longest Aho-Corasick secret redactor with deterministic zeroing.
+//
+// Memory-zeroing scope: owned automaton tables, intermediate pattern buffers,
+// derived-encoding scratch slices, and streaming Reader buffers (including any
+// retired backing array replaced during buffer growth) are deterministically
+// cleared with Go's clear builtin before release or reuse. Values returned to
+// callers or passed into Go's runtime/net/http/os layers outside this package
+// remain governed by those layers and Go's garbage collector (which does not
+// prevent the OS or runtime from copying heap pages across GC cycles).
 package redact
 
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"slices"
+	"unicode/utf8"
 )
 
 // MinEncodedLen is the minimum seed length in bytes for which derived encoded
@@ -14,17 +22,36 @@ import (
 // Shorter seeds are still matched verbatim.
 const MinEncodedLen = 8
 
+// Ceilings bounding compiled matcher memory and derived-variant expansion.
+const (
+	// DefaultMaxDerivedPatternBytes caps the total byte length of derived
+	// variants (percent-encodings, base64 alignments, JSON escapes, and
+	// DerivedLiterals) generated and admitted into a single Redactor.
+	DefaultMaxDerivedPatternBytes = 64 << 10
+
+	// DefaultMaxStates caps the number of Aho-Corasick states admitted from
+	// derived patterns (~2.0 MiB at ~32 bytes per state+edge). Required
+	// verbatim Seeds and Literals are always admitted regardless of this cap.
+	DefaultMaxStates = 65536
+)
+
 // Spec describes the secret patterns a Redactor matches.
 //
-// Seeds are matched verbatim regardless of length; seeds of at least
-// MinEncodedLen bytes are also expanded into percent-encoded, 3-alignment
+// Seeds are matched verbatim regardless of length (required tier); seeds of at
+// least MinEncodedLen bytes are also expanded into percent-encoded, 3-alignment
 // base64 (standard and URL-safe), standalone padded/unpadded base64, and JSON
-// escaped forms.
+// escaped forms (derived tier, bounded by DefaultMaxDerivedPatternBytes and
+// DefaultMaxStates).
 //
-// Literals are matched verbatim without re-encoding.
+// Literals are matched verbatim without re-encoding (required tier).
+//
+// DerivedLiterals are optional extra precomputed variants matched verbatim
+// without re-encoding, admitted within the same derived-tier budget as
+// generated seed encodings.
 type Spec struct {
-	Seeds    [][]byte
-	Literals [][]byte
+	Seeds           [][]byte
+	Literals        [][]byte
+	DerivedLiterals [][]byte
 }
 
 const (
@@ -32,39 +59,109 @@ const (
 	hexLower = "0123456789abcdef"
 )
 
-func expandSpec(spec Spec) (patterns [][]byte, maxLen int, lineSafe bool) {
+func expandSpec(spec Spec) (required [][]byte, derived [][]byte, maxLen int, lineSafe bool) {
 	lineSafe = true
-	var raw [][]byte
-	add := func(p []byte) {
-		if len(p) == 0 {
-			return
-		}
-		raw = append(raw, p)
-	}
 
+	// Priority 1 (required): exact verbatim Seeds and Literals.
 	for _, seed := range spec.Seeds {
 		if len(seed) == 0 {
 			continue
 		}
-		add(bytes.Clone(seed))
-		if len(seed) < MinEncodedLen {
-			continue
-		}
-		appendPercentVariants(seed, add)
-		appendBase64Variants(seed, add)
-		appendJSONVariants(seed, add)
+		required = append(required, bytes.Clone(seed))
 	}
 	for _, lit := range spec.Literals {
 		if len(lit) == 0 {
 			continue
 		}
-		add(bytes.Clone(lit))
+		required = append(required, bytes.Clone(lit))
+	}
+	required = dedupPatterns(required)
+
+	// Priority 2 (derived): generated multi-encoding variants and DerivedLiterals,
+	// bounded before expensive variant generation so compile allocations stay small.
+	derivedBudget := DefaultMaxDerivedPatternBytes
+	derivedUsed := 0
+	addDerived := func(p []byte) {
+		if len(p) == 0 {
+			return
+		}
+		if derivedUsed+len(p) > derivedBudget {
+			clear(p)
+			return
+		}
+		derivedUsed += len(p)
+		derived = append(derived, p)
 	}
 
+	for _, lit := range spec.DerivedLiterals {
+		if len(lit) == 0 {
+			continue
+		}
+		if derivedUsed+len(lit) > derivedBudget {
+			continue
+		}
+		derivedUsed += len(lit)
+		derived = append(derived, bytes.Clone(lit))
+	}
+
+	for _, seed := range spec.Seeds {
+		if len(seed) < MinEncodedLen {
+			continue
+		}
+		remaining := derivedBudget - derivedUsed
+		// Skip generating derived variants once the remaining budget cannot even
+		// fit a single copy of the seed.
+		if remaining < len(seed) {
+			continue
+		}
+		appendPercentVariants(seed, addDerived)
+		if derivedBudget-derivedUsed >= len(seed) {
+			appendBase64Variants(seed, addDerived)
+		}
+		if derivedBudget-derivedUsed >= len(seed) {
+			appendJSONVariants(seed, addDerived)
+		}
+	}
+
+	derived = dedupPatterns(derived)
+	// Drop derived patterns that duplicate a required pattern so the trie does
+	// not waste state-budget accounting on duplicates.
+	if len(required) > 0 && len(derived) > 0 {
+		filtered := derived[:0]
+		ri := 0
+		for _, d := range derived {
+			for ri < len(required) && bytes.Compare(required[ri], d) < 0 {
+				ri++
+			}
+			if ri < len(required) && bytes.Equal(required[ri], d) {
+				clear(d)
+				continue
+			}
+			filtered = append(filtered, d)
+		}
+		clear(derived[len(filtered):])
+		derived = filtered
+	}
+
+	if len(required) == 0 && len(derived) == 0 {
+		return nil, nil, 0, true
+	}
+
+	for _, p := range required {
+		if len(p) > maxLen {
+			maxLen = len(p)
+		}
+		if lineSafe && bytes.IndexByte(p, '\n') >= 0 {
+			lineSafe = false
+		}
+	}
+	return required, derived, maxLen, lineSafe
+}
+
+func dedupPatterns(raw [][]byte) [][]byte {
 	if len(raw) == 0 {
-		return nil, 0, true
+		return nil
 	}
-
 	slices.SortFunc(raw, bytes.Compare)
 	out := raw[:0]
 	for i, p := range raw {
@@ -73,34 +170,37 @@ func expandSpec(spec Spec) (patterns [][]byte, maxLen int, lineSafe bool) {
 			continue
 		}
 		out = append(out, p)
-		if len(p) > maxLen {
-			maxLen = len(p)
-		}
-		if lineSafe && bytes.IndexByte(p, '\n') >= 0 {
-			lineSafe = false
-		}
 	}
 	clear(raw[len(out):])
-	return out, maxLen, lineSafe
+	return out
 }
 
 func appendPercentVariants(seed []byte, add func([]byte)) {
 	// Strict RFC 3986 unreserved (space -> %20) == QueryEscape with %20 for space.
 	rfc := percentEncode(seed, false, false)
 	rfcLow := lowerPercentHex(rfc)
+	q := percentEncode(seed, true, false)
+	p := percentEncode(seed, false, true)
+
+	// Compare all variants against rfc before calling add, which may clear rfc
+	// if the derived budget rejects it.
+	rfcLowDiff := !bytes.Equal(rfcLow, rfc)
+	qDiff := !bytes.Equal(q, rfc)
+	pDiff := !bytes.Equal(p, rfc)
+
 	add(rfc)
-	if !bytes.Equal(rfcLow, rfc) {
+	if rfcLowDiff {
 		add(rfcLow)
 	} else {
 		clear(rfcLow)
 	}
 
 	// url.QueryEscape (space -> +) upper and lower hex.
-	q := percentEncode(seed, true, false)
-	if !bytes.Equal(q, rfc) {
+	if qDiff {
 		qLow := lowerPercentHex(q)
+		qSame := bytes.Equal(qLow, q)
 		add(q)
-		if !bytes.Equal(qLow, q) {
+		if !qSame {
 			add(qLow)
 		} else {
 			clear(qLow)
@@ -110,11 +210,11 @@ func appendPercentVariants(seed []byte, add func([]byte)) {
 	}
 
 	// url.PathEscape upper and lower hex.
-	p := percentEncode(seed, false, true)
-	if !bytes.Equal(p, rfc) {
+	if pDiff {
 		pLow := lowerPercentHex(p)
+		pSame := bytes.Equal(pLow, p)
 		add(p)
-		if !bytes.Equal(pLow, p) {
+		if !pSame {
 			add(pLow)
 		} else {
 			clear(pLow)
@@ -142,7 +242,18 @@ func isPathSegmentSafe(c byte) bool {
 }
 
 func percentEncode(src []byte, spacePlus, pathSegment bool) []byte {
-	out := make([]byte, 0, len(src)+16)
+	outLen := 0
+	for _, c := range src {
+		switch {
+		case pathSegment && isPathSegmentSafe(c), !pathSegment && isUnreserved(c):
+			outLen++
+		case spacePlus && c == ' ':
+			outLen++
+		default:
+			outLen += 3
+		}
+	}
+	out := make([]byte, 0, outLen)
 	for _, c := range src {
 		switch {
 		case pathSegment && isPathSegmentSafe(c), !pathSegment && isUnreserved(c):
@@ -243,12 +354,115 @@ func needsJSONEscape(seed []byte) bool {
 	if bytes.IndexAny(seed, `/"\<>&`) >= 0 {
 		return true
 	}
-	for _, c := range seed {
+	for i := 0; i < len(seed); {
+		c := seed[i]
 		if c < 0x20 {
 			return true
 		}
+		if c < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(seed[i:])
+		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+		i += size
 	}
 	return false
+}
+
+// jsonEscapeBytes encodes src as the inner bytes of a JSON string matching Go's
+// encoding/json semantics (RFC 8259 escapes including \b and \f, \u00XX for
+// other control bytes < 0x20, \u2028/\u2029, UTF-8 U+FFFD for invalid UTF-8,
+// and \u003c/\u003e/\u0026 when escapeHTML is true). It operates directly on
+// []byte with a pre-sized output slice so no intermediate string copies, pooled
+// buffers, or reallocations occur.
+func jsonEscapeBytes(src []byte, escapeHTML bool) []byte {
+	outLen := 0
+	for i := 0; i < len(src); {
+		c := src[i]
+		if c < utf8.RuneSelf {
+			switch c {
+			case '\\', '"', '\b', '\f', '\n', '\r', '\t':
+				outLen += 2
+			case '<', '>', '&':
+				if escapeHTML {
+					outLen += 6
+				} else {
+					outLen++
+				}
+			default:
+				if c < 0x20 {
+					outLen += 6
+				} else {
+					outLen++
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(src[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			outLen += len("\ufffd")
+		case r == '\u2028' || r == '\u2029':
+			outLen += 6
+		default:
+			outLen += size
+		}
+		i += size
+	}
+
+	out := make([]byte, 0, outLen)
+	for i := 0; i < len(src); {
+		c := src[i]
+		if c < utf8.RuneSelf {
+			switch c {
+			case '\\':
+				out = append(out, '\\', '\\')
+			case '"':
+				out = append(out, '\\', '"')
+			case '\b':
+				out = append(out, '\\', 'b')
+			case '\f':
+				out = append(out, '\\', 'f')
+			case '\n':
+				out = append(out, '\\', 'n')
+			case '\r':
+				out = append(out, '\\', 'r')
+			case '\t':
+				out = append(out, '\\', 't')
+			case '<', '>', '&':
+				if escapeHTML {
+					out = append(out, '\\', 'u', '0', '0', hexLower[c>>4], hexLower[c&0x0F])
+				} else {
+					out = append(out, c)
+				}
+			default:
+				if c < 0x20 {
+					out = append(out, '\\', 'u', '0', '0', hexLower[c>>4], hexLower[c&0x0F])
+				} else {
+					out = append(out, c)
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(src[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			out = append(out, "\ufffd"...)
+		case r == '\u2028':
+			out = append(out, `\u2028`...)
+		case r == '\u2029':
+			out = append(out, `\u2029`...)
+		default:
+			out = append(out, src[i:i+size]...)
+		}
+		i += size
+	}
+	return out
 }
 
 func appendJSONVariants(seed []byte, add func([]byte)) {
@@ -259,31 +473,27 @@ func appendJSONVariants(seed []byte, add func([]byte)) {
 	if hasSlash {
 		add(escapeSlash(seed))
 	}
-	// HTML-escaped JSON (encoding/json default: escapes <, >, &).
-	if jb, err := json.Marshal(string(seed)); err == nil && len(jb) >= 2 {
-		inner := bytes.Clone(jb[1 : len(jb)-1])
-		clear(jb)
-		if hasSlash && bytes.IndexByte(inner, '/') >= 0 {
-			add(escapeSlash(inner))
+
+	htmlEsc := jsonEscapeBytes(seed, true)
+	plainEsc := jsonEscapeBytes(seed, false)
+	htmlDiff := !bytes.Equal(htmlEsc, seed)
+	plainDiff := !bytes.Equal(plainEsc, seed) && !bytes.Equal(plainEsc, htmlEsc)
+
+	if htmlDiff {
+		if hasSlash && bytes.IndexByte(htmlEsc, '/') >= 0 {
+			add(escapeSlash(htmlEsc))
 		}
-		add(inner)
+		add(htmlEsc)
+	} else {
+		clear(htmlEsc)
 	}
-	// Non-HTML-escaped JSON (RFC 8259 / JSON.stringify: keeps <, >, & literal).
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(string(seed)); err == nil {
-		b := buf.Bytes()
-		if len(b) > 0 && b[len(b)-1] == '\n' {
-			b = b[:len(b)-1]
+
+	if plainDiff {
+		if hasSlash && bytes.IndexByte(plainEsc, '/') >= 0 {
+			add(escapeSlash(plainEsc))
 		}
-		if len(b) >= 2 {
-			inner := bytes.Clone(b[1 : len(b)-1])
-			if hasSlash && bytes.IndexByte(inner, '/') >= 0 {
-				add(escapeSlash(inner))
-			}
-			add(inner)
-		}
+		add(plainEsc)
+	} else {
+		clear(plainEsc)
 	}
-	clear(buf.Bytes())
 }

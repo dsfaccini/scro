@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"bytes"
 	"cmp"
 	"slices"
 )
@@ -12,10 +13,16 @@ type acEdge struct {
 
 type acState struct {
 	fail      uint32
+	dict      uint32
 	edgeStart uint32
 	depth     uint32
 	matchLen  uint32
 	edgeLen   uint16
+}
+
+type matchSpan struct {
+	start int
+	end   int
 }
 
 // Redactor is an immutable, goroutine-safe leftmost-longest Aho-Corasick
@@ -41,20 +48,24 @@ type buildNode struct {
 // with replacement. All intermediate pattern buffers are zeroed before New
 // returns. The caller retains ownership of spec's slices.
 func New(spec Spec, replacement []byte) *Redactor {
-	patterns, maxLen, lineSafe := expandSpec(spec)
-	if len(patterns) == 0 {
+	required, derived, maxLen, lineSafe := expandSpec(spec)
+	if len(required) == 0 && len(derived) == 0 {
 		return &Redactor{lineSafe: true, empty: true}
 	}
 	defer func() {
-		for _, p := range patterns {
+		for _, p := range required {
 			clear(p)
 		}
-		clear(patterns)
+		clear(required)
+		for _, p := range derived {
+			clear(p)
+		}
+		clear(derived)
 	}()
 
 	nodes := make([]buildNode, 1, 64)
 	totalEdges := 0
-	for _, p := range patterns {
+	insert := func(p []byte) {
 		st := uint32(0)
 		for i, b := range p {
 			next, ok := findBuildEdge(nodes[st].edges, b)
@@ -69,6 +80,29 @@ func New(spec Spec, replacement []byte) *Redactor {
 		if uint32(len(p)) > nodes[st].matchLen {
 			nodes[st].matchLen = uint32(len(p))
 		}
+	}
+
+	// Tier 1 (required): always admitted in full.
+	for _, p := range required {
+		insert(p)
+	}
+
+	// Tier 2 (derived): admitted while staying within DefaultMaxStates.
+	for _, p := range derived {
+		if len(nodes)+len(p) > DefaultMaxStates {
+			continue
+		}
+		insert(p)
+		if len(p) > maxLen {
+			maxLen = len(p)
+		}
+		if lineSafe && bytes.IndexByte(p, '\n') >= 0 {
+			lineSafe = false
+		}
+	}
+	if len(nodes) == 1 {
+		clear(nodes)
+		return &Redactor{lineSafe: true, empty: true}
 	}
 
 	r := &Redactor{
@@ -95,14 +129,19 @@ func New(spec Spec, replacement []byte) *Redactor {
 	clear(nodes)
 
 	// Populate O(1) root dispatch table and seed BFS queue with depth-1 states.
+	topOut := make([]uint32, len(r.states))
 	rootEdges := r.edges[r.states[0].edgeStart : r.states[0].edgeStart+uint32(r.states[0].edgeLen)]
 	queue := make([]uint32, 0, len(r.states))
 	for _, e := range rootEdges {
 		r.root[e.b] = e.next
+		if r.states[e.next].matchLen > 0 {
+			topOut[e.next] = e.next
+		}
 		queue = append(queue, e.next)
 	}
 
-	// Build failure links and propagate longest matching suffix length.
+	// Build failure links, dictionary (output) suffix links, and propagate
+	// longest matching suffix length.
 	for head := 0; head < len(queue); head++ {
 		u := queue[head]
 		us := r.states[u]
@@ -121,12 +160,20 @@ func New(spec Spec, replacement []byte) *Redactor {
 				f = r.root[e.b]
 			}
 			r.states[v].fail = f
-			if r.states[f].matchLen > r.states[v].matchLen {
+			if r.states[v].matchLen > 0 {
+				topOut[v] = v
+				r.states[v].dict = topOut[f]
+			} else {
+				topOut[v] = topOut[f]
 				r.states[v].matchLen = r.states[f].matchLen
+				if topOut[f] != 0 {
+					r.states[v].dict = r.states[topOut[f]].dict
+				}
 			}
 			queue = append(queue, v)
 		}
 	}
+	clear(topOut)
 	clear(queue)
 	return r
 }
@@ -281,95 +328,134 @@ func (r *Redactor) RedactString(s string) string {
 	if r.Empty() || len(s) == 0 || !r.containsString(s) {
 		return s
 	}
-	out, _, _ := r.redactPrefix([]byte(s), len(s), nil)
+	in := []byte(s)
+	defer clear(in)
+	out, _, _ := r.redactPrefix(in, len(in), nil)
 	return string(out)
 }
 
-// redactPrefix scans data and commits every leftmost-longest match whose start
-// index is strictly less than cut. It assumes every match starting before cut
-// ends within data (guaranteed by holdBack or cut == len(data)).
+// redactPrefix scans data monotonically in one pass and commits every
+// leftmost-longest match whose start index is strictly less than cut. It
+// assumes every match starting before cut ends within data (guaranteed by
+// holdBack or cut == len(data)).
 //
 // When no match starts before cut, it returns (data[:cut], false, cut) without
-// writing to dst. Otherwise it appends the scrubbed output through cut (or
-// through the end of the last match that crossed cut) into dst[:0] and returns
-// (out, true, nextCarryStart).
+// writing to dst. Otherwise it writes the scrubbed output through cut (or
+// through the end of the last match that crossed cut) into dst[:0], clearing
+// any retired dst backing array on growth, and returns (out, true, nextCarryStart).
 func (r *Redactor) redactPrefix(data []byte, cut int, dst []byte) (out []byte, matched bool, nextCarry int) {
+	return r.redactPrefixWithSteps(data, cut, dst, nil)
+}
+
+func (r *Redactor) redactPrefixWithSteps(data []byte, cut int, dst []byte, steps *int) (out []byte, matched bool, nextCarry int) {
 	if cut <= 0 {
 		return nil, false, 0
 	}
 	n := len(data)
 	cursor := 0
 	st := uint32(0)
-	haveBest := false
-	bestStart, bestEnd := 0, 0
-	i := 0
-	for {
-		for i < n {
-			st = r.step(st, data[i])
-			depth := int(r.states[st].depth)
-			if haveBest && i+1-depth > bestStart {
-				if bestStart >= cut {
-					i = n
-					haveBest = false
-					break
-				}
-				if !matched {
-					if cap(dst) < len(data) {
-						dst = make([]byte, 0, len(data))
-					} else {
-						dst = dst[:0]
-					}
-					matched = true
-				}
-				dst = append(dst, data[cursor:bestStart]...)
-				dst = append(dst, r.replacement...)
-				cursor = bestEnd
-				haveBest = false
-				st = 0
-				i = bestEnd
-				continue
+	var candBuf [16]matchSpan
+	cands := candBuf[:0]
+	head := 0
+
+	emit := func(c matchSpan) {
+		if !matched {
+			dst = resetZeroed(dst, len(data)+len(r.replacement))
+			matched = true
+		}
+		dst = appendZeroed(dst, data[cursor:c.start])
+		dst = appendZeroed(dst, r.replacement)
+		cursor = c.end
+	}
+	pushCand := func(c matchSpan) {
+		if len(cands) == cap(cands) {
+			if head >= cap(cands)/2 {
+				rem := copy(cands, cands[head:])
+				cands = cands[:rem]
+				head = 0
+			} else if head > 0 {
+				rem := len(cands) - head
+				next := make([]matchSpan, rem, cap(cands)*2)
+				copy(next, cands[head:])
+				cands = next
+				head = 0
 			}
-			if mLen := int(r.states[st].matchLen); mLen > 0 {
-				mStart := i + 1 - mLen
-				mEnd := i + 1
-				if !haveBest || mStart < bestStart || (mStart == bestStart && mEnd > bestEnd) {
-					haveBest = true
-					bestStart = mStart
-					bestEnd = mEnd
-				}
+		}
+		cands = append(cands, c)
+	}
+
+	for i := range n {
+		if steps != nil {
+			*steps++
+		}
+		st = r.step(st, data[i])
+		earliestPossible := i + 1 - int(r.states[st].depth)
+
+		for head < len(cands) && cands[head].start < earliestPossible {
+			emit(cands[head])
+			head++
+			if head == len(cands) {
+				head = 0
+				cands = cands[:0]
 			}
-			if i >= cut && !haveBest && i+1-depth >= cut {
+			if cursor >= cut {
 				break
 			}
-			i++
 		}
-		if haveBest && bestStart < cut {
-			if !matched {
-				if cap(dst) < len(data) {
-					dst = make([]byte, 0, len(data))
-				} else {
-					dst = dst[:0]
+		if cursor >= cut {
+			break
+		}
+		if i >= cut && head == len(cands) && earliestPossible >= cut {
+			break
+		}
+
+		if mLen := int(r.states[st].matchLen); mLen > 0 {
+			u := r.states[st].dict
+			for {
+				mStart := i + 1 - mLen
+				if mStart >= cut {
+					break
 				}
-				matched = true
+				if mStart >= cursor {
+					active := cands[head:]
+					lo, hi := 0, len(active)
+					for lo < hi {
+						mid := int(uint(lo+hi) >> 1)
+						if active[mid].end <= mStart {
+							lo = mid + 1
+						} else {
+							hi = mid
+						}
+					}
+					idx := lo
+					if idx == len(active) {
+						pushCand(matchSpan{start: mStart, end: i + 1})
+						break
+					}
+					if mStart <= active[idx].start {
+						cands = cands[:head+idx]
+						pushCand(matchSpan{start: mStart, end: i + 1})
+						break
+					}
+					// Otherwise active[idx].start < mStart < active[idx].end; try shorter dict match.
+				}
+				if u == 0 {
+					break
+				}
+				mLen = int(r.states[u].matchLen)
+				u = r.states[u].dict
 			}
-			dst = append(dst, data[cursor:bestStart]...)
-			dst = append(dst, r.replacement...)
-			cursor = bestEnd
-			haveBest = false
-			st = 0
-			i = bestEnd
-			if i < n && i < cut {
-				continue
-			}
-			// Even if i >= cut, a match that ended at bestEnd >= cut ends the scan.
 		}
-		break
+	}
+
+	for i := head; i < len(cands); i++ {
+		emit(cands[i])
 	}
 	if !matched {
 		return data[:cut], false, cut
 	}
 	if cursor < cut {
-		dst = append(dst, data[cursor:cut]...)
+		dst = appendZeroed(dst, data[cursor:cut])
 		nextCarry = cut
 	} else {
 		nextCarry = cursor
