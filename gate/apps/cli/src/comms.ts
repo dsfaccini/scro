@@ -82,14 +82,20 @@ export const ApprovalReplyResponse = Schema.Struct({
 export type ApprovalReplyResponse = typeof ApprovalReplyResponse.Type
 
 export const AckResponse = Schema.Struct({
+  ok: Schema.optionalKey(Schema.Boolean),
   status: Schema.optionalKey(Schema.String),
   turn_state: Schema.optionalKey(TurnStateSchema),
+  turnState: Schema.optionalKey(TurnStateSchema),
   deadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   replyDeadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  turn_deadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  turnDeadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   timeoutSeconds: Schema.optionalKey(Schema.Number),
   message: Schema.optionalKey(Schema.String),
 })
 export type AckResponse = typeof AckResponse.Type
+
+export const clampAckTimeoutSeconds = (seconds: number): number => Math.min(900, Math.max(1, Math.round(seconds)))
 
 export const NoteResponse = Schema.Struct({
   ok: Schema.optionalKey(Schema.Boolean),
@@ -235,6 +241,62 @@ export const waitForApprovalComms = (id: string, timeoutMillis: number = default
   })
 
 /**
+ * Waits across one or more approval IDs up to `timeoutMillis`, waking as soon
+ * as any approval asks a question (`turn_state === "waiting_for_agent"`) or
+ * once every approval reaches a non-pending state or the deadline elapses.
+ */
+export const waitForApprovalsComms = (
+  ids: ReadonlyArray<string>,
+  timeoutMillis: number = defaultWaitTimeoutMs,
+  say: Say = noSay,
+) =>
+  Effect.gen(function* () {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) {
+      return yield* new UsageError({ message: "Expected at least one approval id" })
+    }
+    for (const id of uniqueIds) {
+      if (!idPattern.test(id)) return yield* new UsageError({ message: `Not an approval id: ${id}` })
+    }
+    const deadline = (yield* Clock.currentTimeMillis) + Math.min(timeoutMillis, maxWaitMillis)
+    const report = reportCommsOutage(say)
+    const latest = new Map<string, CommsApproval>()
+    while (true) {
+      const pendingIds = uniqueIds.filter((id) => {
+        const cur = latest.get(id)
+        return cur === undefined || (cur.status === "pending" && !isQuestionPending(cur))
+      })
+      if (pendingIds.length === 0) break
+      const started = yield* Clock.currentTimeMillis
+      const left = deadline - started
+      if (left <= 0 && latest.size === uniqueIds.length) break
+      const seconds = Math.min(Math.max(0, Math.ceil(Math.max(0, left) / 1000)), maxApprovalWaitSeconds)
+      const fetched = yield* Effect.all(
+        pendingIds.map((id) => callThroughOutages(deadline, report, readApprovalComms(id, seconds))),
+        { concurrency: "unbounded" },
+      )
+      for (const approval of fetched) {
+        latest.set(approval.id, approval)
+        if (isQuestionPending(approval)) {
+          return uniqueIds.flatMap((id) => {
+            const row = latest.get(id)
+            return row === undefined ? [] : [row]
+          })
+        }
+      }
+      const remaining = deadline - (yield* Clock.currentTimeMillis)
+      const stillPending = uniqueIds.some((id) => latest.get(id)?.status === "pending")
+      if (!stillPending || remaining <= 0) break
+      const early = (yield* Clock.currentTimeMillis) - started < seconds * 1000
+      if (early) yield* Effect.sleep(Math.min(outagePollMillis, remaining))
+    }
+    return uniqueIds.flatMap((id) => {
+      const row = latest.get(id)
+      return row === undefined ? [] : [row]
+    })
+  })
+
+/**
  * Posts a reply to a pending approval's question. When `wait` is true (default),
  * the initial `POST .../reply?wait=N` registers the CLI waiter atomically and
  * subsequent reconnects poll `GET .../approvals/{id}?wait=60` across transient
@@ -250,6 +312,9 @@ export const replyToApproval = (input: {
 }) =>
   Effect.gen(function* () {
     if (!idPattern.test(input.id)) return yield* new UsageError({ message: `Not an approval id: ${input.id}` })
+    if (input.replyId !== undefined && !idPattern.test(input.replyId)) {
+      return yield* new UsageError({ message: `Invalid replyId: ${input.replyId}` })
+    }
     const problem = validateReplyMessage(input.message)
     if (problem !== undefined) return yield* new UsageError({ message: problem })
     const wait = input.wait ?? true
@@ -309,9 +374,10 @@ export const ackApproval = (input: {
 }) =>
   Effect.gen(function* () {
     if (!idPattern.test(input.id)) return yield* new UsageError({ message: `Not an approval id: ${input.id}` })
+    const timeoutSeconds = input.timeoutSeconds === undefined ? undefined : clampAckTimeoutSeconds(input.timeoutSeconds)
     return yield* ScroClient.use((c) =>
       c.call("POST", `${agentPaths.approvals}/${input.id}/ack`, AckResponse, {
-        body: input.timeoutSeconds === undefined ? {} : { timeoutSeconds: input.timeoutSeconds },
+        body: timeoutSeconds === undefined ? {} : { timeoutSeconds },
       }),
     )
   })
@@ -400,6 +466,9 @@ export const replyToBundle = (input: {
 }) =>
   Effect.gen(function* () {
     if (!idPattern.test(input.id)) return yield* new UsageError({ message: `Not a bundle id: ${input.id}` })
+    if (input.replyId !== undefined && !idPattern.test(input.replyId)) {
+      return yield* new UsageError({ message: `Invalid replyId: ${input.replyId}` })
+    }
     const problem = validateReplyMessage(input.message)
     if (problem !== undefined) return yield* new UsageError({ message: problem })
     const wait = input.wait ?? true
@@ -459,9 +528,10 @@ export const ackBundle = (input: {
 }) =>
   Effect.gen(function* () {
     if (!idPattern.test(input.id)) return yield* new UsageError({ message: `Not a bundle id: ${input.id}` })
+    const timeoutSeconds = input.timeoutSeconds === undefined ? undefined : clampAckTimeoutSeconds(input.timeoutSeconds)
     return yield* ScroClient.use((c) =>
       c.call("POST", `${agentPaths.bundles}/${input.kind}/${input.id}/ack`, AckResponse, {
-        body: input.timeoutSeconds === undefined ? {} : { timeoutSeconds: input.timeoutSeconds },
+        body: timeoutSeconds === undefined ? {} : { timeoutSeconds },
       }),
     )
   })
@@ -537,7 +607,7 @@ export const formatBundleCommsOutcome = (
     return lines
   }
   if (res.status === "pending") {
-    lines.push(`still pending: ${e(id)} — run 'scro bundle reply ${e(id)} "<answer>"' or retry --wait to keep waiting.`)
+    lines.push(`still pending: ${e(id)} — run 'scro bundle wait ${e(id)} --timeout 15m' to keep waiting.`)
     return lines
   }
   lines.push(`bundle ${kind === "proposals" ? "proposal" : "activation"} ${e(id)} ${e(res.status)}`)

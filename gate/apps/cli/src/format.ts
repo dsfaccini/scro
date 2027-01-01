@@ -434,7 +434,7 @@ export const formatApprovalsTable = (reply: AgentApprovals | CommsApprovals): Re
       : formatTable(
           ["ID", "STATUS", "TURN", "SUMMARY", "URL"],
           reply.approvals.map((a) => {
-            const turn = "turn_state" in a && a.turn_state !== undefined ? a.turn_state : "-"
+            const turn = a.status === "pending" && "turn_state" in a && a.turn_state !== undefined ? a.turn_state : "-"
             const status = `${a.status}${approvalRemainingText(a)}`
             return [a.id, status, turn, a.summary, a.status === "pending" ? a.url : "-"]
           }),

@@ -442,45 +442,84 @@ export const readCliConfig = async (
 }
 
 /**
- * Best-effort reader for standing `holdTimeout` / `replyTimeout` defaults
- * used by the local forwarder when no `~<ctxId>` tag is present on a CONNECT.
- * Returns `undefined` if `cli.json` is absent or unreadable.
+ * Reads a `CliConfigData` file directly from an already-locked directory.
+ * Returns `{ version: 1 }` when missing (`ENOENT`).
  */
-export const readCliStandingRequestOptions = async (
-  home: string,
-  expectedUid?: number,
-): Promise<{ readonly hold_millis?: number; readonly reply_timeout_millis?: number } | undefined> => {
+const readCliConfigUnlocked = async (path: string): Promise<CliConfigData> => {
+  let handle: Awaited<ReturnType<typeof open>>
   try {
-    const loaded = await readCliConfig(home, expectedUid)
-    if (loaded.source !== "file") return undefined
-    const out: { hold_millis?: number; reply_timeout_millis?: number } = {}
-    if (loaded.config.holdTimeout !== undefined && loaded.config.holdTimeout.trim() !== "default") {
-      const ms = parseConfigDurationMs(loaded.config.holdTimeout)
-      if (ms !== undefined) out.hold_millis = clampMillis(ms, holdTimeoutMinMs, holdTimeoutMaxMs)
-    }
-    if (loaded.config.replyTimeout !== undefined) {
-      const ms = parseConfigDurationMs(loaded.config.replyTimeout)
-      if (ms !== undefined) out.reply_timeout_millis = clampMillis(ms, replyTimeoutMinMs, replyTimeoutMaxMs)
-    }
-    return out.hold_millis === undefined && out.reply_timeout_millis === undefined ? undefined : out
-  } catch {
-    return undefined
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = errorCodeOf(error)
+    if (code === "ENOENT") return { version: 1 }
+    if (code === "ELOOP") throw new Error(failClosedMessage(`${cliConfigDisplayPath} must not be a symlink`))
+    throw new Error(failClosedMessage(`${cliConfigDisplayPath} could not be opened (${error instanceof Error ? error.message : String(error)})`))
   }
+  let raw: string
+  try {
+    const st = await handle.stat()
+    if (!st.isFile()) throw new Error(failClosedMessage(`${cliConfigDisplayPath} must be a regular file`))
+    const uid = currentUid()
+    if (st.uid !== uid) throw new Error(failClosedMessage(`${cliConfigDisplayPath} is owned by uid ${st.uid}, not uid ${uid}`))
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(failClosedMessage(`${cliConfigDisplayPath} is writable by group or others (mode ${(st.mode & 0o777).toString(8)})`))
+    }
+    if (st.size > 64 * 1024) throw new Error(failClosedMessage(`${cliConfigDisplayPath} exceeds maximum size (64 KB)`))
+    raw = await handle.readFile("utf8")
+  } finally {
+    await handle.close()
+  }
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch {
+    throw new Error(failClosedMessage("file is not valid JSON"))
+  }
+  if (typeof parsedJson !== "object" || parsedJson === null || Array.isArray(parsedJson)) {
+    throw new Error(failClosedMessage("expected a JSON object"))
+  }
+  for (const key of Object.keys(parsedJson)) {
+    if (!knownCliConfigKeys.has(key)) throw new Error(failClosedMessage(`unexpected field ${JSON.stringify(key)}`))
+  }
+  const decoded = Schema.decodeUnknownOption(CliConfigSchema)(parsedJson)
+  if (Option.isNone(decoded)) {
+    throw new Error(failClosedMessage('expected { version: 1, waitTimeout?: string, holdTimeout?: string, replyTimeout?: string }'))
+  }
+  const problem = validateLoadedCliConfig(decoded.value)
+  if (problem !== undefined) throw new Error(failClosedMessage(problem))
+  return decoded.value
 }
 
 /**
- * Atomically writes `~/.config/scro/cli.json` (mode `0600`) under
- * `~/.config/scro/.env-lock`.
+ * Parses standing `holdTimeout` / `replyTimeout` durations from `CliConfigData`
+ * into integer milliseconds suitable for `POST /_scro/v1/request-context` with
+ * `standing: true`.
  */
-export const writeCliConfig = async (
+export const standingRequestOptionsFromConfig = (
+  cfg: CliConfigData,
+): { readonly hold_millis?: number; readonly reply_timeout_millis?: number } | undefined => {
+  const out: { hold_millis?: number; reply_timeout_millis?: number } = {}
+  if (cfg.holdTimeout !== undefined && cfg.holdTimeout.trim() !== "default") {
+    const ms = parseConfigDurationMs(cfg.holdTimeout)
+    if (ms !== undefined) out.hold_millis = clampMillis(ms, holdTimeoutMinMs, holdTimeoutMaxMs)
+  }
+  if (cfg.replyTimeout !== undefined) {
+    const ms = parseConfigDurationMs(cfg.replyTimeout)
+    if (ms !== undefined) out.reply_timeout_millis = clampMillis(ms, replyTimeoutMinMs, replyTimeoutMaxMs)
+  }
+  return out.hold_millis === undefined && out.reply_timeout_millis === undefined ? undefined : out
+}
+
+/**
+ * Atomically reads, transforms, validates, and writes `~/.config/scro/cli.json`
+ * (mode `0600`) under a single `~/.config/scro/.env-lock` acquisition so
+ * concurrent `scro config set`/`unset` calls never lose updates.
+ */
+export const updateCliConfig = async (
   home: string,
-  next: CliConfigData,
+  updater: (current: CliConfigData) => CliConfigData,
   options?: { readonly lockOwner?: string },
 ): Promise<CliConfigData> => {
-  const problem = validateLoadedCliConfig(next)
-  if (problem !== undefined) {
-    throw new Error(`scro: invalid CLI config: ${problem}`)
-  }
   const dir = await prepareSetupDirectory(home, true)
   if (dir === undefined) {
     throw new Error("scro: could not create ~/.config/scro for CLI config")
@@ -506,6 +545,10 @@ export const writeCliConfig = async (
             throw new Error(`scro: refusing to overwrite non-regular entry at ${cliConfigDisplayPath}`)
           }
         }
+        const current = await readCliConfigUnlocked(path)
+        const next = updater(current)
+        const problem = validateLoadedCliConfig(next)
+        if (problem !== undefined) throw new Error(`scro: invalid CLI config: ${problem}`)
         const record: CliConfigData = {
           version: 1,
           ...(next.waitTimeout === undefined ? {} : { waitTimeout: next.waitTimeout }),
@@ -527,19 +570,41 @@ export const writeCliConfig = async (
   return res.success
 }
 
+/**
+ * Atomically writes `~/.config/scro/cli.json` (mode `0600`) under
+ * `~/.config/scro/.env-lock`.
+ */
+export const writeCliConfig = async (
+  home: string,
+  next: CliConfigData,
+  options?: { readonly lockOwner?: string },
+): Promise<CliConfigData> => updateCliConfig(home, () => next, options)
+
 const uriWithAuthorityPattern = /\b[a-z][a-z0-9+.-]*:\/\//i
+const protocolRelativeUrlPattern = /(?:^|[\s("'<])\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i
 const bannedSchemePattern = /\b(?:javascript|data|vbscript|mailto|scro|file):/i
 const wwwLinkPattern = /\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i
-const bareDomainPathPattern =
-  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.(?:com|org|net|io|dev|app|ai|co|xyz|me|gg|cloud|sh|uk|de|fr|info|biz|edu|gov))\//i
+const bareDomainPattern =
+  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:com|org|net|io|dev|app|ai|co|xyz|me|gg|cloud|sh|uk|de|fr|info|biz|edu|gov|page|site|online|tech)\b/i
 const bannedFragmentPattern = /#(?:approval|mint)=/i
 const urlFragmentPattern = /\b[a-z0-9._-]+\.[a-z]{2,}(?:\/[^\s#]*)?#[^\s]+/i
-const bidiOrInvisiblePattern = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/
-
-const hasDisallowedControlChar = (text: string): boolean => {
+/** Returns true when `text` carries disallowed control (C0/DEL/C1), line-separator, bidi, or invisible characters. */
+export const hasBannedPlainTextControlChar = (text: string): boolean => {
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i)
-    if (code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f) {
+    if (
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x034f ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      (code >= 0xfe00 && code <= 0xfe0f) ||
+      code === 0xfeff
+    ) {
       return true
     }
   }
@@ -548,26 +613,31 @@ const hasDisallowedControlChar = (text: string): boolean => {
 
 /**
  * Checks plain-text quarantine rules shared by creation-time agent notes and
- * approval/bundle replies: no secret shapes, no URLs/URI schemes/fragments,
- * no control or invisible bidi characters.
+ * approval/bundle replies: no secret shapes, no URLs/URI schemes/domains/fragments,
+ * no control (C0/DEL/C1) or invisible bidi/combining characters (checked on both
+ * raw and NFKC-normalized text).
  */
 const checkQuarantinedPlainText = (text: string, label: string): string | undefined => {
-  if (hasDisallowedControlChar(text) || bidiOrInvisiblePattern.test(text)) {
+  if (hasBannedPlainTextControlChar(text)) {
     return `${label} cannot contain control or invisible formatting characters. Rewrite it as plain text and try again.`
   }
-  const secret = secretShape(text)
-  if (secret !== undefined) {
-    return `${label} appears to contain ${secret}. Remove the secret and write a plain-text explanation only.`
-  }
-  if (
-    uriWithAuthorityPattern.test(text) ||
-    bannedSchemePattern.test(text) ||
-    wwwLinkPattern.test(text) ||
-    bareDomainPathPattern.test(text) ||
-    bannedFragmentPattern.test(text) ||
-    urlFragmentPattern.test(text)
-  ) {
-    return `${label} cannot contain URLs, URI schemes, domain links, or #approval=/#mint= fragments. Remove the link and try again.`
+  const normalized = text.normalize("NFKC")
+  for (const sample of [text, normalized]) {
+    const secret = secretShape(sample)
+    if (secret !== undefined) {
+      return `${label} appears to contain ${secret}. Remove the secret and write a plain-text explanation only.`
+    }
+    if (
+      uriWithAuthorityPattern.test(sample) ||
+      protocolRelativeUrlPattern.test(sample) ||
+      bannedSchemePattern.test(sample) ||
+      wwwLinkPattern.test(sample) ||
+      bareDomainPattern.test(sample) ||
+      bannedFragmentPattern.test(sample) ||
+      urlFragmentPattern.test(sample)
+    ) {
+      return `${label} cannot contain URLs, URI schemes, domain links, or #approval=/#mint= fragments. Remove the link and try again.`
+    }
   }
   return undefined
 }

@@ -6,7 +6,6 @@
 import {
   ActionsReply,
   AgentApproval,
-  AgentApprovals,
   AgentBlocksReply,
   AgentGrants,
   AgentProposal,
@@ -26,7 +25,14 @@ import {
 import { Effect, Layer, Logger, Schema } from "effect"
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai"
 import packageJson from "../package.json" with { type: "json" }
-import { ApprovalReplyResponse, replyToApproval } from "./comms"
+import {
+  ApprovalReplyResponse,
+  CommsApproval,
+  CommsApprovals,
+  listApprovalsComms,
+  replyToApproval,
+  waitForApprovalComms,
+} from "./comms"
 import { ScroClient, type ClientError } from "./client"
 import {
   canAction,
@@ -36,7 +42,6 @@ import {
   getPolicy,
   isGitHubGate,
   listActions,
-  listApprovals,
   listBlocks,
   listGateActions,
   listGrants,
@@ -46,7 +51,6 @@ import {
   proposeToGate,
   requestAuditExport,
   type UsageError,
-  waitForApproval,
   waitForAuditExport,
   WhoamiOutput,
   whoamiWithToken,
@@ -231,13 +235,13 @@ const approvalsTool = Tool.make("approvals", {
       }),
     ),
   }),
-  success: AgentApprovals,
+  success: CommsApprovals,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
 
 const waitTool = Tool.make("wait_for_approval", {
   description:
-    "Wait until the person approves or denies a pending approval (the id is in scro's deny message, apr_…), through a restart of scro. Before you call it, tell the person what they are approving. On approved, send the exact same request again; on denied, stop and ask the person; on pending, the person has not decided yet; on expired with expiredBy restart, scro restarted before the person decided, so send the same request again, which asks again.",
+    "Wait until the person approves, denies, or asks a question on a pending approval (the id is in scro's deny message, apr_…), through a restart of scro. Before you call it, tell the person what they are approving. On approved, send the exact same request again; on turn_state waiting_for_agent, answer the question immediately with reply_to_approval; on denied, stop and ask the person; on pending, the person has not decided yet; on expired with expiredBy restart, scro restarted before the person decided, so send the same request again, which asks again.",
   parameters: Schema.Struct({
     id: Schema.String.annotate({ description: "The approval id, e.g. apr_x1y2z3" }),
     timeout_seconds: Schema.optionalKey(
@@ -246,7 +250,7 @@ const waitTool = Tool.make("wait_for_approval", {
       }),
     ),
   }),
-  success: AgentApproval,
+  success: CommsApproval,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
 
@@ -426,14 +430,16 @@ export const toolHandlers = ScroToolkit.toLayer(
       proposals: ({ gate }) => run(listProposals(gate)),
       withdraw_proposal: ({ id }) => run(withdrawProposal(id)),
       approvals: ({ pending, gate, since, until, before, limit }) =>
-        run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
+        run(listApprovalsComms({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
           Effect.map((reply) => ({
-            approvals: reply.approvals.map(approvalInToolWords),
+            approvals: reply.approvals.map((a) => ({ ...a, message: asToolWords(a.message) })),
             ...(reply.next === undefined ? {} : { next: reply.next }),
           })),
         ),
       wait_for_approval: ({ id, timeout_seconds }) =>
-        run(waitForApproval(id, (timeout_seconds ?? 50) * 1000)).pipe(Effect.map(approvalInToolWords)),
+        run(waitForApprovalComms(id, (timeout_seconds ?? 50) * 1000)).pipe(
+          Effect.map((a) => ({ ...a, message: asToolWords(a.message) })),
+        ),
       reply_to_approval: ({ id, message, wait, timeout_seconds, reply_id }) =>
         run(
           replyToApproval({

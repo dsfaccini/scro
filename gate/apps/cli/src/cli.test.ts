@@ -1306,6 +1306,7 @@ describe("scro --json", () => {
         "bundle request",
         "bundle revoke",
         "bundle show",
+        "bundle wait",
         "config get",
         "config set",
         "config unset",

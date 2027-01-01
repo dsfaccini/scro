@@ -24,9 +24,8 @@ import {
 import { agentPaths } from "@scro/core/github"
 import { Clock, Console, Effect, Option, Result, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { type ClientError, ScroClient } from "./client"
+import { type ClientError, isUpdateNotice, outage, ScroClient } from "./client"
 import {
-  type CliConfigData,
   defaultPostReplyWaitTimeoutMs,
   defaultWaitTimeoutMs,
   readCliConfig,
@@ -36,6 +35,7 @@ import {
   ackBundle,
   bundleKindOfId,
   bundleReplyExitCode,
+  clampAckTimeoutSeconds,
   formatBundleCommsOutcome,
   isQuestionPending,
   replyToBundle,
@@ -44,23 +44,35 @@ import {
 import { AgentMachine } from "./intake/source"
 import { checkReason } from "./keys/delete-key"
 import { listApprovals, parseDuration, parseTimeBound, UsageError } from "./operations"
-import { escapeTerminal as e } from "./terminal"
+import { escapeLines, escapeTerminal as e } from "./terminal"
 
 const resolveBundleWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
-    const fallback: CliConfigData = { version: 1 }
-    const cfg = yield* Effect.tryPromise(() => readCliConfig(machine.home)).pipe(
-      Effect.map((r) => r.config),
-      Effect.orElseSucceed(() => fallback),
-    )
+    const loaded = yield* Effect.tryPromise({
+      try: () => readCliConfig(machine.home),
+      catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+    })
     return yield* resolveWaitTimeout({
       flag: Option.getOrUndefined(flagTimeout),
       env: machine.env["SCRO_WAIT_TIMEOUT"],
-      file: cfg.waitTimeout,
+      file: loaded.config.waitTimeout,
       defaultMs,
     })
   })
+
+const stillUnansweredBundle =
+  <E>(failCode: (code: number) => Effect.Effect<never, E>, resumeCmd: string) =>
+  (error: ClientError): Effect.Effect<never, ClientError | E> =>
+    outage(error)
+      ? Effect.forEach(
+          escapeLines(
+            `${error.message}\n${isUpdateNotice(error) ? "The update is still in progress." : "scro still does not answer."} Run ${resumeCmd} again.`,
+          ),
+          (l) => Console.error(l),
+          { discard: true },
+        ).pipe(Effect.andThen(failCode(2)))
+      : Effect.fail(error)
 
 const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
 const AnyJson = Schema.Unknown
@@ -397,7 +409,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
             id: propId,
             timeoutMillis: timeoutMs,
             say: (line) => Console.error(e(line)),
-          })
+          }).pipe(Effect.catchTag("ClientError", stillUnansweredBundle(deps.failCode, `scro bundle wait ${propId}`)))
           if (isQuestionPending(poll)) {
             yield* printJsonOr(json, { proposal: poll, skipped }, formatBundleCommsOutcome("proposals", propId, poll))
             return yield* deps.failCode(5)
@@ -559,7 +571,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
             id: actId,
             timeoutMillis: timeoutMs,
             say: (line) => Console.error(e(line)),
-          })
+          }).pipe(Effect.catchTag("ClientError", stillUnansweredBundle(deps.failCode, `scro bundle wait ${actId}`)))
           if (isQuestionPending(poll)) {
             yield* printJsonOr(json, poll, formatBundleCommsOutcome("activations", actId, poll))
             return yield* deps.failCode(5)
@@ -710,7 +722,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
           wait: !flags.noWait,
           timeoutMillis: timeoutMs,
           say: (line) => Console.error(e(line)),
-        })
+        }).pipe(Effect.catchTag("ClientError", stillUnansweredBundle(deps.failCode, `scro bundle wait ${flags.id}`)))
         yield* printJsonOr(json, res, formatBundleCommsOutcome(kind, flags.id, res))
         const code = bundleReplyExitCode(kind, res)
         if (code !== 0 && !(flags.noWait && res.status === "pending")) return yield* deps.failCode(code)
@@ -735,15 +747,48 @@ export const makeBundleCommand = <E, R = never>(deps: {
           return yield* new UsageError({ message: `Expected a bundle proposal id (bdp_…) or activation id (bda_…), got ${flags.id}` })
         }
         const timeoutSeconds = Option.isSome(flags.timeout)
-          ? Math.max(1, Math.round((yield* parseDuration(flags.timeout.value)) / 1000))
+          ? clampAckTimeoutSeconds((yield* parseDuration(flags.timeout.value)) / 1000)
           : undefined
         const res = yield* ackBundle({ kind, id: flags.id, timeoutSeconds })
         yield* printJsonOr(json, res, [`acknowledged ${e(flags.id)}${timeoutSeconds === undefined ? "" : ` (${timeoutSeconds}s)`}`])
       }),
   ).pipe(Command.withDescription("Extend the reply deadline on a pending bundle proposal or activation while gathering context"))
 
+  const waitCommand = Command.make(
+    "wait",
+    {
+      id: Argument.String("bundle-id").pipe(Argument.withDescription("Bundle proposal id (bdp_…) or activation id (bda_…)")),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long to wait (flag > SCRO_WAIT_TIMEOUT > cli.json > 90s)"), Flag.optional),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const kind = bundleKindOfId(flags.id)
+        if (kind === undefined) {
+          return yield* new UsageError({ message: `Expected a bundle proposal id (bdp_…) or activation id (bda_…), got ${flags.id}` })
+        }
+        const timeoutMs = yield* resolveBundleWaitTimeout(flags.timeout, defaultWaitTimeoutMs)
+        const poll = yield* waitForBundleComms({
+          kind,
+          id: flags.id,
+          timeoutMillis: timeoutMs,
+          say: (line) => Console.error(e(line)),
+        }).pipe(Effect.catchTag("ClientError", stillUnansweredBundle(deps.failCode, `scro bundle wait ${flags.id}`)))
+        yield* printJsonOr(json, poll, formatBundleCommsOutcome(kind, flags.id, poll))
+        if (isQuestionPending(poll)) return yield* deps.failCode(5)
+        const doneStatus = kind === "proposals" ? "signed" : "active"
+        if (poll.status === doneStatus) return
+        if (poll.status === "pending") return yield* deps.failCode(2)
+        return yield* deps.failCode(3)
+      }),
+  ).pipe(
+    Command.withDescription(
+      "Wait for a pending bundle proposal or activation via ?wait=60 long-polling. Exit 0 signed/active, 2 still pending, 3 rejected/denied/expired/withdrawn, 5 follow-up question.",
+    ),
+  )
+
   return Command.make("bundle").pipe(
-    Command.withDescription("Propose, list, inspect, activate, reply to, acknowledge, revoke, and ask to remove cross-gate grant bundles"),
-    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, replyCommand, ackCommand, revokeCommand, deleteCommand]),
+    Command.withDescription("Propose, list, inspect, activate, wait for, reply to, acknowledge, revoke, and ask to remove cross-gate grant bundles"),
+    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, waitCommand, replyCommand, ackCommand, revokeCommand, deleteCommand]),
   )
 }

@@ -13,7 +13,6 @@ import {
 import { verifyAttestation } from "./attestation/verify"
 import { makeBundleCommand } from "./bundles"
 import {
-  type CliConfigData,
   cliConfigDisplayPath,
   cliConfigKeys,
   cliKeyToField,
@@ -22,17 +21,20 @@ import {
   parseCliConfigKey,
   readCliConfig,
   resolveWaitTimeout,
+  standingRequestOptionsFromConfig,
+  updateCliConfig,
   validateCliConfigValue,
-  writeCliConfig,
 } from "./cli-config"
 import {
   ackApproval,
   approvalReplyExitCode,
+  clampAckTimeoutSeconds,
   formatApprovalReplyOutcome,
   isQuestionPending,
   listApprovalsComms,
   replyToApproval,
   waitForApprovalComms,
+  waitForApprovalsComms,
 } from "./comms"
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
@@ -51,6 +53,7 @@ import {
   mintForwarderSession,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
+  setForwarderStandingDefaults,
 } from "./forwarder/session-client"
 import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile } from "./keys/env-file"
@@ -157,7 +160,6 @@ import {
   type TargetOption,
   targetOptions,
   UsageError,
-  waitForApproval,
   waitForAuditExport,
   waitForScro,
   whoamiWithToken,
@@ -759,15 +761,14 @@ const stillUnanswered = (command: string) => (error: ClientError): Effect.Effect
 const resolveCliWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
-    const fallback: CliConfigData = { version: 1 }
-    const cfg = yield* Effect.tryPromise(() => readCliConfig(machine.home)).pipe(
-      Effect.map((r) => r.config),
-      Effect.orElseSucceed(() => fallback),
-    )
+    const loaded = yield* Effect.tryPromise({
+      try: () => readCliConfig(machine.home),
+      catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+    })
     return yield* resolveWaitTimeout({
       flag: Option.getOrUndefined(flagTimeout),
       env: machine.env["SCRO_WAIT_TIMEOUT"],
-      file: cfg.waitTimeout,
+      file: loaded.config.waitTimeout,
       defaultMs,
     })
   })
@@ -777,32 +778,61 @@ const waitTimeoutFlag = Flag.String("timeout").pipe(
   Flag.optional,
 )
 
+const formatWaitWithSiblings = (currentId: string, approval: AgentApproval & { readonly sessionPendingIds?: ReadonlyArray<string> | undefined }): ReadonlyArray<string> => {
+  const lines = [...formatApproval(approval)]
+  const others = (approval.sessionPendingIds ?? []).filter((sid) => sid !== currentId)
+  if (others.length > 0) {
+    lines.push(`Other pending approvals in this session: ${others.map(escapeTerminal).join(" ")} — wait with: scro approval wait ${others.map(escapeTerminal).join(" ")}`)
+  }
+  return lines
+}
+
 const approvalWaitCommand = Command.make(
   "wait",
   {
-    id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id from scro's answer, e.g. apr_…")),
+    ids: Argument.String("approval-id").pipe(
+      Argument.withDescription("One or more approval ids from scro's answer, e.g. apr_…"),
+      Argument.atLeast(1),
+    ),
     timeout: waitTimeoutFlag,
   },
-  ({ id, timeout }) =>
+  ({ ids, timeout }) =>
     reported(
       Effect.gen(function* () {
         const millis = yield* resolveCliWaitTimeout(timeout, defaultWaitTimeoutMs)
-        const approval = yield* waitForApprovalComms(id, millis, sayWaiting).pipe(
-          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)),
+        if (ids.length === 1) {
+          const id = ids[0] ?? ""
+          const approval = yield* waitForApprovalComms(id, millis, sayWaiting).pipe(
+            Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)),
+          )
+          if (isQuestionPending(approval)) {
+            yield* output(approval, (a) => formatApprovalReplyOutcome(id, a))
+            return yield* new ExitCode({ code: waitExitCodes.question })
+          }
+          yield* output(approval, (a) => formatWaitWithSiblings(id, a))
+          const code = waitExitCode(approval)
+          if (code !== 0) return yield* new ExitCode({ code })
+          return
+        }
+        const approvals = yield* waitForApprovalsComms(ids, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${ids.join(" ")}`)),
         )
-        if (isQuestionPending(approval)) {
-          yield* output(approval, (a) => formatApprovalReplyOutcome(id, a))
+        const asking = approvals.find(isQuestionPending)
+        if (asking !== undefined) {
+          const remaining = approvals.filter((a) => a.status === "pending" && a.id !== asking.id).map((a) => a.id)
+          const merged = { ...asking, sessionPendingIds: [...new Set([...(asking.sessionPendingIds ?? []), ...remaining])] }
+          yield* output({ approvals }, () => formatApprovalReplyOutcome(asking.id, merged))
           return yield* new ExitCode({ code: waitExitCodes.question })
         }
-        const hasSiblings = approval.sessionPendingIds !== undefined && approval.sessionPendingIds.some((sid) => sid !== id)
-        yield* output(approval, (a) => (hasSiblings ? formatApprovalReplyOutcome(id, a) : formatApproval(a)))
-        const code = waitExitCode(approval)
-        if (code !== 0) return yield* new ExitCode({ code })
+        yield* output({ approvals }, (r) => r.approvals.flatMap((a) => formatApproval(a)))
+        if (approvals.some((a) => a.status === "pending")) return yield* new ExitCode({ code: waitExitCodes.pending })
+        if (approvals.some((a) => a.status === "expired" && a.expiredBy === "restart")) return yield* new ExitCode({ code: waitExitCodes.restart })
+        if (approvals.some((a) => waitExitCode(a) !== 0)) return yield* new ExitCode({ code: waitExitCodes.denied })
       }),
     ),
 ).pipe(
   Command.withDescription(
-    "Wait until the person decides a pending approval, through a restart of scro. Exit 0 approved (send the request again now), 2 still pending, 3 denied, expired or withdrawn, 4 ended because scro restarted (send the same request again; it asks again), 5 person asked a question (answer with scro approval reply), 1 error.",
+    "Wait until the person decides one or more pending approvals, through a restart of scro. Exit 0 approved (send the request again now), 2 still pending, 3 denied, expired or withdrawn, 4 ended because scro restarted (send the same request again; it asks again), 5 person asked a question (answer with scro approval reply), 1 error.",
   ),
 )
 
@@ -830,7 +860,7 @@ const approvalReplyCommand = Command.make(
           wait: !noWait,
           timeoutMillis: millis,
           say: sayWaiting,
-        })
+        }).pipe(Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)))
         yield* output(res, (r) => formatApprovalReplyOutcome(id, r))
         const code = approvalReplyExitCode(res)
         if (code !== 0 && !(noWait && res.status === "pending")) return yield* new ExitCode({ code })
@@ -847,7 +877,7 @@ const approvalAckCommand = Command.make(
   {
     id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id with a pending question, e.g. apr_…")),
     timeout: Flag.String("timeout").pipe(
-      Flag.withDescription("Requested working deadline extension while gathering context (e.g. 2m)"),
+      Flag.withDescription("Requested working deadline extension while gathering context (1s..15m, e.g. 2m)"),
       Flag.optional,
     ),
   },
@@ -855,7 +885,7 @@ const approvalAckCommand = Command.make(
     reported(
       Effect.gen(function* () {
         const timeoutSeconds = Option.isSome(timeout)
-          ? Math.max(1, Math.round((yield* parseDuration(timeout.value)) / 1000))
+          ? clampAckTimeoutSeconds((yield* parseDuration(timeout.value)) / 1000)
           : undefined
         const res = yield* ackApproval({ id, timeoutSeconds })
         yield* output(res, () => [`acknowledged ${escapeTerminal(id)}${timeoutSeconds === undefined ? "" : ` (${timeoutSeconds}s)`}`])
@@ -890,31 +920,51 @@ const vaultCommand = Command.make("vault").pipe(
 const waitCommand = Command.make(
   "wait",
   {
-    id: Argument.String("approval-id").pipe(
-      Argument.withDescription("The approval id from scro's answer, e.g. apr_…; without one, wait until scro answers again"),
-      Argument.optional,
+    ids: Argument.String("approval-id").pipe(
+      Argument.withDescription("Approval id(s) from scro's answer, e.g. apr_…; without one, wait until scro answers again"),
+      Argument.variadic(),
     ),
     timeout: waitTimeoutFlag,
   },
-  ({ id, timeout }) =>
+  ({ ids, timeout }) =>
     reported(
       Effect.gen(function* () {
         const millis = yield* resolveCliWaitTimeout(timeout, defaultWaitTimeoutMs)
-        if (Option.isNone(id)) {
+        if (ids.length === 0) {
           const me = yield* waitForScro(millis, sayWaiting).pipe(Effect.catchTag("ClientError", stillUnanswered("scro vault wait")))
           return yield* output(me, formatWhoami)
         }
-        const approval = yield* waitForApproval(id.value, millis, sayWaiting).pipe(
-          Effect.catchTag("ClientError", stillUnanswered("scro approval wait")),
+        if (ids.length === 1) {
+          const id = ids[0] ?? ""
+          const approval = yield* waitForApprovalComms(id, millis, sayWaiting).pipe(
+            Effect.catchTag("ClientError", stillUnanswered("scro approval wait")),
+          )
+          if (isQuestionPending(approval)) {
+            yield* output(approval, (a) => formatApprovalReplyOutcome(id, a))
+            return yield* new ExitCode({ code: waitExitCodes.question })
+          }
+          yield* output(approval, (a) => formatWaitWithSiblings(id, a))
+          const code = waitExitCode(approval)
+          if (code !== 0) return yield* new ExitCode({ code })
+          return
+        }
+        const approvals = yield* waitForApprovalsComms(ids, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${ids.join(" ")}`)),
         )
-        yield* output(approval, formatApproval)
-        const code = waitExitCode(approval)
-        if (code !== 0) return yield* new ExitCode({ code })
+        const asking = approvals.find(isQuestionPending)
+        if (asking !== undefined) {
+          yield* output({ approvals }, () => formatApprovalReplyOutcome(asking.id, asking))
+          return yield* new ExitCode({ code: waitExitCodes.question })
+        }
+        yield* output({ approvals }, (r) => r.approvals.flatMap((a) => formatApproval(a)))
+        if (approvals.some((a) => a.status === "pending")) return yield* new ExitCode({ code: waitExitCodes.pending })
+        if (approvals.some((a) => a.status === "expired" && a.expiredBy === "restart")) return yield* new ExitCode({ code: waitExitCodes.restart })
+        if (approvals.some((a) => waitExitCode(a) !== 0)) return yield* new ExitCode({ code: waitExitCodes.denied })
       }),
     ),
 ).pipe(
   Command.withDescription(
-    "Wait until the person decides a pending approval, through a restart of scro. Without an approval id, wait until scro answers again.",
+    "Wait until the person decides pending approval(s), through a restart of scro. Without an approval id, wait until scro answers again.",
   ),
   Command.unlisted,
 )
@@ -3148,6 +3198,26 @@ const configGetCommand = Command.make(
     ),
 ).pipe(Command.withDescription(`Read one or all standing timeout defaults from ${cliConfigDisplayPath}`))
 
+const syncStandingToForwarderBestEffort = (
+  machine: { readonly home: string; readonly env: Readonly<Record<string, string>> },
+  config: { readonly version: 1; readonly holdTimeout?: string; readonly replyTimeout?: string },
+) =>
+  Effect.gen(function* () {
+    const ambient = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+    const envPath = yield* envFileOf(machine)
+    const envText = ambient !== undefined ? undefined : yield* readEnvFile(envPath)
+    const proxyRaw = ambient ?? (envText === undefined ? undefined : proxyUrlOf(envText))
+    const endpoint = parseForwarderProxyUrl(proxyRaw)
+    if (endpoint === undefined) return
+    const opts = standingRequestOptionsFromConfig(config)
+    yield* Effect.tryPromise(() =>
+      setForwarderStandingDefaults(endpoint, {
+        hold_millis: opts?.hold_millis ?? null,
+        reply_timeout_millis: opts?.reply_timeout_millis ?? null,
+      }),
+    ).pipe(Effect.ignore)
+  })
+
 const configSetCommand = Command.make(
   "set",
   {
@@ -3160,18 +3230,17 @@ const configSetCommand = Command.make(
         const machine = yield* AgentMachine
         const parsedKey = yield* parseCliConfigKey(key)
         const validated = yield* validateCliConfigValue(parsedKey, value)
-        const current = yield* Effect.tryPromise({
-          try: () => readCliConfig(machine.home),
-          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
-        })
         const updated = yield* Effect.tryPromise({
           try: () =>
-            writeCliConfig(machine.home, {
-              ...current.config,
+            updateCliConfig(machine.home, (current) => ({
+              ...current,
               [cliKeyToField[parsedKey]]: validated,
-            }),
+            })),
           catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
         })
+        if (parsedKey === "hold-timeout" || parsedKey === "reply-timeout") {
+          yield* syncStandingToForwarderBestEffort(machine, updated)
+        }
         yield* output(
           { key: parsedKey, value: validated, path: cliConfigDisplayPath, config: updated },
           () => [`set ${parsedKey}=${escapeTerminal(validated)} in ${cliConfigDisplayPath}`],
@@ -3194,20 +3263,19 @@ const configUnsetCommand = Command.make(
       Effect.gen(function* () {
         const machine = yield* AgentMachine
         const parsedKey = yield* parseCliConfigKey(key)
-        const current = yield* Effect.tryPromise({
-          try: () => readCliConfig(machine.home),
-          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
-        })
-        const nextConfig = {
-          version: 1 as const,
-          ...(parsedKey === "wait-timeout" || current.config.waitTimeout === undefined ? {} : { waitTimeout: current.config.waitTimeout }),
-          ...(parsedKey === "hold-timeout" || current.config.holdTimeout === undefined ? {} : { holdTimeout: current.config.holdTimeout }),
-          ...(parsedKey === "reply-timeout" || current.config.replyTimeout === undefined ? {} : { replyTimeout: current.config.replyTimeout }),
-        }
         const updated = yield* Effect.tryPromise({
-          try: () => writeCliConfig(machine.home, nextConfig),
+          try: () =>
+            updateCliConfig(machine.home, (current) => ({
+              version: 1 as const,
+              ...(parsedKey === "wait-timeout" || current.waitTimeout === undefined ? {} : { waitTimeout: current.waitTimeout }),
+              ...(parsedKey === "hold-timeout" || current.holdTimeout === undefined ? {} : { holdTimeout: current.holdTimeout }),
+              ...(parsedKey === "reply-timeout" || current.replyTimeout === undefined ? {} : { replyTimeout: current.replyTimeout }),
+            })),
           catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
         })
+        if (parsedKey === "hold-timeout" || parsedKey === "reply-timeout") {
+          yield* syncStandingToForwarderBestEffort(machine, updated)
+        }
         yield* output(
           { key: parsedKey, unset: true, path: cliConfigDisplayPath, config: updated },
           () => [`unset ${parsedKey} in ${cliConfigDisplayPath}`],

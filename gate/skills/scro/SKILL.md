@@ -260,7 +260,7 @@ See `references/commands.md`.
 - `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release|delete>`
 - `scro approval <list|wait|reply|ack|withdraw>`, `scro grant list`, `scro block list`,
   `scro vault wait`
-- `scro bundle <list|show|request|reply|ack|revoke|propose|propose withdraw|delete|delete withdraw>`
+- `scro bundle <list|show|request|wait|reply|ack|revoke|propose|propose withdraw|delete|delete withdraw>`
 - `scro policy <show|actions|check|propose|proposals|withdraw>`
 - `scro audit <export|export wait|export withdraw>`
 - `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,

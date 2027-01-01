@@ -40,11 +40,21 @@ export const parseForwarderProxyUrl = (raw: string | undefined): ForwarderEndpoi
   }
 }
 
+export const ctxIdPattern = /^ctx_[A-Za-z0-9_-]{1,64}$/
+export const noteTokenPattern = /^ntk_[A-Za-z0-9_-]{1,128}$/
+
 const RequestContextReplySchema = Schema.Struct({
   ctxId: Schema.String,
   expires_at: Schema.optionalKey(Schema.Number),
 })
 export type RequestContextCreated = typeof RequestContextReplySchema.Type
+
+const StandingContextReplySchema = Schema.Struct({
+  standing: Schema.Literal(true),
+  hold_millis: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  reply_timeout_millis: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+})
+export type StandingContextUpdated = typeof StandingContextReplySchema.Type
 
 export interface RegisterRequestContextInput {
   readonly hold_millis?: number | undefined
@@ -70,7 +80,34 @@ export const registerForwarderRequestContext = async (
   if (res.status !== 201) {
     throw new Error(readError(res.text, res.status))
   }
-  return Schema.decodeUnknownSync(Schema.fromJsonString(RequestContextReplySchema))(res.text)
+  const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(RequestContextReplySchema))(res.text)
+  if (!ctxIdPattern.test(decoded.ctxId)) {
+    throw new Error("local forwarder returned an invalid request-context id")
+  }
+  return decoded
+}
+
+/**
+ * Stores or clears standing `hold_millis` / `reply_timeout_millis` defaults on
+ * the local forwarder for the caller's exact `(agentId, secret)` principal,
+ * without baking an ephemeral `~ctxId` into `HTTPS_PROXY`.
+ */
+export const setForwarderStandingDefaults = async (
+  endpoint: ForwarderEndpoint,
+  req: {
+    readonly hold_millis?: number | null | undefined
+    readonly reply_timeout_millis?: number | null | undefined
+  },
+): Promise<StandingContextUpdated> => {
+  const res = await controlRequest(endpoint, "POST", "/_scro/v1/request-context", {
+    standing: true,
+    ...(req.hold_millis === undefined ? {} : { hold_millis: req.hold_millis }),
+    ...(req.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: req.reply_timeout_millis }),
+  })
+  if (res.status !== 200) {
+    throw new Error(readError(res.text, res.status))
+  }
+  return Schema.decodeUnknownSync(Schema.fromJsonString(StandingContextReplySchema))(res.text)
 }
 
 /** Attaches `~<suffix>` to a proxy URL's username, replacing any existing `~...` suffix while preserving `+label`. */
@@ -94,7 +131,11 @@ export const applyUsernameSuffixToProxyUrl = (proxyUrl: string, suffix: string |
   return `${scheme}://${baseUser}~${suffix}${afterUser}`
 }
 
-/** Encodes direct non-forwarder token metadata into `~h=<ms>,r=<ms>,n=<ntk_...>`. */
+/** Removes any `~<suffix>` from a proxy URL's username while preserving `+label`. */
+export const stripUsernameSuffixFromProxyUrl = (proxyUrl: string): string =>
+  applyUsernameSuffixToProxyUrl(proxyUrl, undefined)
+
+/** Encodes direct non-forwarder token metadata into `~h=<ms>,r=<ms>,n=<ntk_...>`, validating `noteToken`. */
 export const encodeDirectRequestOptionsSuffix = (opts: {
   readonly holdMillis?: number | undefined
   readonly replyTimeoutMillis?: number | undefined
@@ -103,7 +144,12 @@ export const encodeDirectRequestOptionsSuffix = (opts: {
   const parts: Array<string> = []
   if (opts.holdMillis !== undefined) parts.push(`h=${Math.round(opts.holdMillis)}`)
   if (opts.replyTimeoutMillis !== undefined) parts.push(`r=${Math.round(opts.replyTimeoutMillis)}`)
-  if (opts.noteToken !== undefined && opts.noteToken !== "") parts.push(`n=${opts.noteToken}`)
+  if (opts.noteToken !== undefined && opts.noteToken !== "") {
+    if (!noteTokenPattern.test(opts.noteToken)) {
+      throw new Error("invalid note token returned by /v1/agent/notes/stage")
+    }
+    parts.push(`n=${opts.noteToken}`)
+  }
   return parts.length === 0 ? undefined : parts.join(",")
 }
 

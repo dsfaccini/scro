@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer as createTlsServer, TLSSocket } from "node:tls"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { TestClock, TestConsole } from "effect/testing"
 import {
   cliConfigPath,
@@ -15,7 +15,6 @@ import {
   resolveWaitTimeout,
   validateAgentNote,
   validateReplyMessage,
-  writeCliConfig,
 } from "./cli-config"
 import { ClientError, ScroClient } from "./client"
 import {
@@ -34,11 +33,15 @@ import { startForwarderServer } from "./forwarder/server"
 import {
   applyUsernameSuffixToProxyUrl,
   encodeDirectRequestOptionsSuffix,
+  isForwarderSessionUrl,
   parseForwarderProxyUrl,
   registerForwarderRequestContext,
+  setForwarderStandingDefaults,
+  stripUsernameSuffixFromProxyUrl,
 } from "./forwarder/session-client"
 import { hashForwarderSecret } from "./forwarder/store"
 import { AgentMachine } from "./intake/source"
+import { isCapabilityTokenUrl, isForwarderUrl, proxyAgentId } from "./keys/env-file"
 import { testProxyCA } from "./keys/test-proxy-listener"
 import { ScroToolkit, toolHandlers } from "./mcp"
 import { formatQuestionPendingRefusal, refusalIn } from "./proxy-refusal"
@@ -214,13 +217,27 @@ describe("secretShape, agent note, and reply message validation", () => {
     assert.isUndefined(secretShape("task-12345678901234567890 is done"))
 
     assert.isUndefined(validateAgentNote("Deleting merged preview fork from PR #412."))
+    assert.isUndefined(validateAgentNote("x".repeat(2000), 2000))
+    assert.isDefined(validateAgentNote("x".repeat(2001), 2000))
     assert.isDefined(validateAgentNote("disabled", 0))
     assert.isDefined(validateAgentNote("x".repeat(501), 500))
     assert.isDefined(validateAgentNote("See https://example.com/pr/412"))
+    assert.isDefined(validateAgentNote("See //evil.com/phish"))
     assert.isDefined(validateAgentNote("Click scro:open#approval=1"))
-    assert.isDefined(validateAgentNote("Open evil.com/login"))
+    assert.isDefined(validateAgentNote("Open evil.com"))
+    assert.isDefined(validateAgentNote("ｈｔｔｐｓ：／／evil.com"))
     assert.isDefined(validateAgentNote("Paste ghp_1234567890abcdefghijklmnop"))
     assert.isDefined(validateAgentNote("hidden\u202ebidi"))
+    assert.isDefined(validateAgentNote("line\u2028sep"))
+    assert.isDefined(validateAgentNote("c1\u0085char"))
+    assert.isDefined(validateAgentNote("cgj\u034fmark"))
+    assert.isDefined(validateAgentNote("vs\ufe0fmark"))
+    assert.isDefined(secretShape("token=scro_12345678901234567890"))
+    assert.isDefined(secretShape("tok:fm2_12345678901234567890"))
+    assert.isDefined(secretShape("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk1234"))
+    assert.isDefined(secretShape(["sk", "live", "1234567890abcdefghijklmnop"].join("_")))
+    assert.isDefined(secretShape("-----BEGIN PGP PRIVATE KEY BLOCK-----"))
+    assert.isDefined(secretShape('{"api_key":"supersecretvalue12345"}'))
 
     assert.isUndefined(validateReplyMessage("Verified staging table has 0 rows."))
     assert.isDefined(validateReplyMessage("a".repeat(281)))
@@ -262,7 +279,16 @@ describe("scro approval reply, ack, wait exit 5, and list", () => {
           }
         }
         if (method === "POST" && path === "/v1/agent/approvals/apr_1/ack") {
-          return { json: { status: "pending", turn_state: "waiting_for_agent", timeoutSeconds: 120 } }
+          return {
+            json: {
+              ok: true,
+              turn_state: "waiting_for_agent",
+              turnState: "waiting_for_agent",
+              turn_deadline: 1_700_000_000_000,
+              turnDeadline: 1_700_000_000_000,
+              timeoutSeconds: 120,
+            },
+          }
         }
         if (method === "GET" && path === "/v1/agent/approvals/apr_1") {
           if (mode === "pending") {
@@ -297,6 +323,23 @@ describe("scro approval reply, ack, wait exit 5, and list", () => {
               grant: null,
               url: "https://scro.test/approvals/apr_1",
               message: "question pending",
+            },
+          }
+        }
+        if (method === "GET" && path === "/v1/agent/approvals/apr_2") {
+          return {
+            json: {
+              id: "apr_2",
+              gate: "github",
+              status: "pending",
+              turn_state: "waiting_for_person",
+              summary: "pr.merge acme/web#12",
+              actions: [],
+              createdAt: 0,
+              deadline: 3_600_000,
+              grant: null,
+              url: "https://scro.test/approvals/apr_2",
+              message: "waiting",
             },
           }
         }
@@ -377,12 +420,21 @@ describe("scro approval reply, ack, wait exit 5, and list", () => {
         assert.strictEqual(followup.code, 5)
         assert.include(followup.stdout, "What branch?")
 
-        // Ack.
+        // Ack preserves PR #394 fields in --json.
         mode = "ack"
-        const ack = await execCli({ url: gate.url, machine }, "approval", "ack", "apr_1", "--timeout", "2m")
+        const ack = await execCli({ url: gate.url, machine }, "--json", "approval", "ack", "apr_1", "--timeout", "2m")
         assert.strictEqual(ack.code, 0)
+        const ackJson = JSON.parse(ack.stdout)
+        assert.strictEqual(Reflect.get(ackJson, "ok"), true)
+        assert.strictEqual(Reflect.get(ackJson, "turnState"), "waiting_for_agent")
+        assert.strictEqual(Reflect.get(ackJson, "turn_deadline"), 1_700_000_000_000)
         const ackReq = gate.seen.find((r) => r.path.endsWith("/ack"))
         assert.deepStrictEqual(ackReq?.body, { timeoutSeconds: 120 })
+
+        // Ack clamps > 15m to 900s.
+        const ackClamped = await execCli({ url: gate.url, machine }, "approval", "ack", "apr_1", "--timeout", "30m")
+        assert.strictEqual(ackClamped.code, 0)
+        assert.deepStrictEqual(gate.seen.filter((r) => r.path.endsWith("/ack")).at(-1)?.body, { timeoutSeconds: 900 })
 
         // Wait wakes immediately with exit 5 on question_pending.
         mode = "question"
@@ -392,7 +444,12 @@ describe("scro approval reply, ack, wait exit 5, and list", () => {
         assert.include(waited.stdout, "scro approval reply apr_1")
         assert.include(waited.stdout, "apr_2")
 
-        // List prints turn_state and remainingApprovedSeconds.
+        // Multi-ID wait accepts multiple approval IDs and surfaces question_pending exit 5.
+        const multiWait = await execCli({ url: gate.url, machine }, "approval", "wait", "apr_1", "apr_2", "--timeout", "5s")
+        assert.strictEqual(multiWait.code, 5)
+        assert.include(multiWait.stdout, "scro approval reply apr_1")
+
+        // List prints turn_state and remainingApprovedSeconds, rendering "-" for TURN on decided rows.
         mode = "list"
         const listed = await execCli({ url: gate.url, machine }, "approval", "list")
         assert.strictEqual(listed.code, 0)
@@ -404,6 +461,8 @@ describe("scro approval reply, ack, wait exit 5, and list", () => {
         assert.include(listedTable.stdout, "TURN")
         assert.include(listedTable.stdout, "waiting_for_agent")
         assert.include(listedTable.stdout, "approved (420s left)")
+        const decidedRow = listedTable.stdout.split("\n").find((l) => l.startsWith("apr_2")) ?? ""
+        assert.include(decidedRow, "  -  ")
       } finally {
         await gate.close()
       }
@@ -487,6 +546,11 @@ describe("scro bundle reply, ack, and ?wait=60 long-poll", () => {
         assert.strictEqual(req.code, 5)
         assert.include(req.stdout, "Why secrets.write?")
         assert.include(req.stdout, `scro bundle reply ${bda2}`)
+
+        // Dedicated `scro bundle wait` wakes with exit 5 on question_pending.
+        const waited = await execCli({ url: gate.url, machine }, "bundle", "wait", bda2, "--timeout", "5s")
+        assert.strictEqual(waited.code, 5)
+        assert.include(waited.stdout, "Why secrets.write?")
       } finally {
         await gate.close()
       }
@@ -511,58 +575,119 @@ describe("scro bundle reply, ack, and ?wait=60 long-poll", () => {
 })
 
 describe("proxy-refusal question_pending & MCP reply_to_approval", () => {
-  it("surfaces question_pending with exact scro approval reply command", () => {
+  it("surfaces question_pending (both shapes) with exact reply command and sanitized text", () => {
     const body = JSON.stringify({
       error: "question_pending",
       approval_id: "apr_abc123",
-      question: "Why delete old-fork?",
+      question: "Why delete old-fork?\u0085\u202e",
     })
     const raw = Buffer.from(`HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
     const parsed = refusalIn(raw)
     assert.isString(parsed)
     assert.include(parsed ?? "", "question_pending (apr_abc123)")
     assert.include(parsed ?? "", "Why delete old-fork?")
+    assert.notInclude(parsed ?? "", "\u202e")
     assert.include(parsed ?? "", 'scro approval reply apr_abc123 "<your plain-text answer>"')
+
+    // PR #394 refusal shape with ID inside message + sessionPendingIds + bundle ID.
+    const bundleRefusal = formatQuestionPendingRefusal(
+      JSON.stringify({
+        turn_state: "waiting_for_agent",
+        message: "question pending on bda_ABCDEFGHIJKLMNOPQRSTUV",
+        question: { text: "Why include secrets.write?" },
+        sessionPendingIds: ["bda_ABCDEFGHIJKLMNOPQRSTUV", "apr_sib1"],
+      }),
+    )
+    assert.include(bundleRefusal ?? "", 'scro bundle reply bda_ABCDEFGHIJKLMNOPQRSTUV "<your plain-text answer>"')
+    assert.include(bundleRefusal ?? "", "apr_sib1")
     assert.isUndefined(formatQuestionPendingRefusal("scro: ordinary error"))
   })
 
-  it.effect("MCP reply_to_approval posts reply and waits by default", () => {
+  it.effect("MCP reply_to_approval and wait_for_approval invoke handlers and wake on waiting_for_agent", () => {
+    const seen: Array<{ method: string; path: string; wait?: string | undefined }> = []
     const layer = Layer.succeed(
       ScroClient,
       ScroClient.of({
         url: "https://scro.agent",
-        call: <A>(method: "GET" | "POST", path: string, schema: Schema.Decoder<A>, options?: { readonly body?: unknown; readonly query?: Readonly<Record<string, string>> }) =>
+        call: <A>(method: "GET" | "POST", path: string, schema: Schema.Decoder<A>, options?: { readonly query?: Readonly<Record<string, string>> }) =>
           Effect.suspend(() => {
-            assert.strictEqual(method, "POST")
-            assert.strictEqual(path, "/v1/agent/approvals/apr_m1/reply")
-            assert.strictEqual(options?.query?.wait, "60")
+            seen.push({ method, path, wait: options?.query?.wait })
+            if (method === "POST") {
+              return Schema.decodeUnknownEffect(schema)({
+                id: "apr_m1",
+                status: "approved",
+                turn_state: "replied",
+                retryNow: true,
+              }).pipe(Effect.orDie)
+            }
             return Schema.decodeUnknownEffect(schema)({
-              id: "apr_m1",
-              status: "approved",
-              turn_state: "replied",
-              retryNow: true,
+              id: "apr_m2",
+              gate: "github",
+              status: "pending",
+              turn_state: "waiting_for_agent",
+              question: "Is fork empty?",
+              summary: "repo.delete acme/old",
+              actions: [],
+              createdAt: 0,
+              deadline: 3_600_000,
+              grant: null,
+              url: "https://scro.test/approvals/apr_m2",
+              message: "question pending",
             }).pipe(Effect.orDie)
           }),
       }),
     )
     return Effect.gen(function* () {
-      assert.isTrue("reply_to_approval" in ScroToolkit.tools)
-      assert.isDefined(toolHandlers)
-      const res = yield* replyToApproval({ id: "apr_m1", message: "Fork is empty." }).pipe(Effect.provide(layer))
-      assert.strictEqual(res.status, "approved")
-      assert.strictEqual(res.retryNow, true)
+      const built = yield* ScroToolkit.pipe(Effect.provide(toolHandlers.pipe(Layer.provide(layer))))
+      const replyStream = yield* built.handle("reply_to_approval", { id: "apr_m1", message: "Fork is empty." })
+      const replyRes = yield* Stream.runLast(replyStream)
+      assert.isTrue(Option.isSome(replyRes))
+      if (Option.isSome(replyRes)) {
+        assert.isFalse(replyRes.value.isFailure)
+        const r = replyRes.value.result
+        assert.strictEqual("status" in r ? r.status : undefined, "approved")
+        assert.strictEqual("retryNow" in r ? r.retryNow : undefined, true)
+      }
+      const waitStream = yield* built.handle("wait_for_approval", { id: "apr_m2", timeout_seconds: 5 })
+      const waitRes = yield* Stream.runLast(waitStream)
+      assert.isTrue(Option.isSome(waitRes))
+      if (Option.isSome(waitRes)) {
+        assert.isFalse(waitRes.value.isFailure)
+        const w = waitRes.value.result
+        assert.strictEqual("turn_state" in w ? w.turn_state : undefined, "waiting_for_agent")
+        assert.strictEqual("question" in w ? w.question : undefined, "Is fork empty?")
+      }
+      assert.strictEqual(seen[0]?.method, "POST")
+      assert.strictEqual(seen[0]?.path, "/v1/agent/approvals/apr_m1/reply")
+      assert.strictEqual(seen[0]?.wait, "60")
+      assert.strictEqual(seen[1]?.method, "GET")
+      assert.strictEqual(seen[1]?.path, "/v1/agent/approvals/apr_m2")
     })
   })
 })
 
 describe("forwarder request-context plumbing & run.ts env preservation", () => {
-  it("stores request-context bound strictly to caller secret, sends Scro-Request-Options, and applies cli.json defaults", async () => {
+  it("parses ~<suffix> without +label across all URL helpers", () => {
+    const fwRoot = "http://box1~ctx_abc123:scrofw_rootsecret@localhost:47200"
+    const fwSess = "http://box1~ctx_abc123:scrofw_s_sesssecret@localhost:47200"
+    const direct = "https://box1~h=0,r=45000,n=ntk_abc:scro_tok@proxy.example.com:8080"
+    assert.isTrue(isForwarderUrl(fwRoot))
+    assert.isTrue(isForwarderUrl(fwSess))
+    assert.isTrue(isForwarderSessionUrl(fwSess))
+    assert.isFalse(isForwarderSessionUrl(fwRoot))
+    assert.isTrue(isCapabilityTokenUrl(direct))
+    assert.strictEqual(proxyAgentId(fwRoot), "box1")
+    assert.strictEqual(proxyAgentId(fwSess), "box1")
+    assert.strictEqual(proxyAgentId(direct), "box1")
+    assert.strictEqual(parseForwarderProxyUrl(fwSess)?.agentId, "box1")
+    assert.strictEqual(parseForwarderProxyUrl(fwSess)?.isSession, true)
+    assert.strictEqual(stripUsernameSuffixFromProxyUrl(fwSess), "http://box1:scrofw_s_sesssecret@localhost:47200")
+  })
+
+  it("stores standing defaults via control API (no root cli.json), isolates per-principal eviction, and encodes non-key-bound timers", async () => {
     await withTempDir(async (dir) => {
       const storeDir = join(dir, "store")
-      const userHome = join(dir, "user-home")
       mkdirSync(storeDir, { recursive: true })
-      mkdirSync(userHome, { recursive: true })
-      await writeCliConfig(userHome, { version: 1, holdTimeout: "12s", replyTimeout: "30s" })
 
       const seenConnectHeaders: Array<Record<string, string>> = []
       const upstreamCa = testProxyCA(["IP:127.0.0.1"])
@@ -622,17 +747,26 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
         storeDir,
         ipv4Only: true,
         lookupPeerUid: async () => undefined,
-        resolveUserHome: async () => userHome,
         resolveUserUid: async () => process.geteuid?.(),
       })
       try {
         const endpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret, isSession: false }
+        const otherEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box2", secret: otherSecret, isSession: false }
+
         const created = await registerForwarderRequestContext(endpoint, {
           hold_millis: 0,
           reply_timeout_millis: 45_000,
           agent_note: "Deleting old fork",
         })
         assert.match(created.ctxId, /^ctx_/)
+
+        // Standing defaults registered via control API (no root cli.json read).
+        await setForwarderStandingDefaults(endpoint, { hold_millis: 12_000, reply_timeout_millis: 30_000 })
+
+        // Flood 70 contexts from box2 — must NEVER evict box1's ctxId.
+        for (let i = 0; i < 70; i += 1) {
+          await registerForwarderRequestContext(otherEndpoint, { hold_millis: i })
+        }
 
         const sendConnect = (user: string, pass: string): Promise<string> =>
           new Promise((resolve, reject) => {
@@ -652,31 +786,36 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
             req.end()
           })
 
-        // 1. Valid owner with +label and ~ctxId strips ~ctxId and forwards Scro-Request-Options.
+        // 1. box1's ctxId survived box2's flood; non-key-bound forwarder encodes ~h=0,r=45000 in upstream auth.
         const okStatus = await sendConnect(`box1+ios~${created.ctxId}`, secret)
         assert.strictEqual(okStatus, "200")
-        assert.strictEqual(seenConnectHeaders.at(-1)?.["scro-request-options"], JSON.stringify({
-          hold_millis: 0,
-          reply_timeout_millis: 45_000,
-          agent_note: "Deleting old fork",
-        }))
         const decodedUpstreamAuth = Buffer.from(
           (seenConnectHeaders.at(-1)?.["proxy-authorization"] ?? "").replace(/^Basic\s+/i, ""),
           "base64",
         ).toString("utf8")
-        assert.strictEqual(decodedUpstreamAuth, "box1+ios:scro_upstream_token")
+        assert.strictEqual(decodedUpstreamAuth, "box1+ios~h=0,r=45000:scro_upstream_token")
 
         // 2. Another agent presenting box1's ctxId fails closed with 403.
         const crossStatus = await sendConnect(`box2~${created.ctxId}`, otherSecret)
         assert.strictEqual(crossStatus, "403")
 
-        // 3. No ~ctxId applies standing cli.json defaults.
+        // 3. No ~ctxId applies standing defaults registered via control API.
         const defStatus = await sendConnect("box1", secret)
         assert.strictEqual(defStatus, "200")
-        assert.strictEqual(
-          seenConnectHeaders.at(-1)?.["scro-request-options"],
-          JSON.stringify({ hold_millis: 12_000, reply_timeout_millis: 30_000 }),
-        )
+        const defAuth = Buffer.from(
+          (seenConnectHeaders.at(-1)?.["proxy-authorization"] ?? "").replace(/^Basic\s+/i, ""),
+          "base64",
+        ).toString("utf8")
+        assert.strictEqual(defAuth, "box1~h=12000,r=30000:scro_upstream_token")
+
+        // 4. Reject control characters in /_scro/v1/request-context.
+        let rejectedCtrl = false
+        try {
+          await registerForwarderRequestContext(endpoint, { agent_note: "bad\u007fnote" })
+        } catch {
+          rejectedCtrl = true
+        }
+        assert.isTrue(rejectedCtrl)
 
         // URL helpers preserve +label and ~ctx.
         assert.strictEqual(
@@ -692,6 +831,13 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
           encodeDirectRequestOptionsSuffix({ holdMillis: 0, replyTimeoutMillis: 45_000, noteToken: "ntk_abc" }),
           "h=0,r=45000,n=ntk_abc",
         )
+        let badTokenFailed = false
+        try {
+          encodeDirectRequestOptionsSuffix({ noteToken: "evil@host" })
+        } catch {
+          badTokenFailed = true
+        }
+        assert.isTrue(badTokenFailed)
       } finally {
         await fw.close()
         await new Promise<void>((resolve) => upstream.close(() => resolve()))
@@ -729,8 +875,9 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
               const body = reqBuf.slice(split + 4)
               if (body.length < cl) return
               stagedBody = JSON.parse(body.slice(0, cl))
+              assert.include(reqBuf.slice(0, split), "nonce=")
               const resp = JSON.stringify({ token: "ntk_staged123" })
-              tlsSock.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(resp)}\r\nConnection: close\r\n\r\n${resp}`)
+              tlsSock.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${Buffer.byteLength(resp).toString(16)}\r\n${resp}\r\n0\r\n\r\n`)
               tlsSock.end()
             })
           }

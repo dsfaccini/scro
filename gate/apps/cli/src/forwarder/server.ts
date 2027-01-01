@@ -16,7 +16,7 @@ import { createServer as createTcpServer, isIP, type Server, type Socket } from 
 import { join } from "node:path"
 import { connect as connectTls, type TLSSocket } from "node:tls"
 import { Effect, Result } from "effect"
-import { readCliStandingRequestOptions } from "../cli-config"
+import { hasBannedPlainTextControlChar } from "../cli-config"
 import { storedAgentIdShape } from "../keys/env-file"
 import { adoptedListenersProblem, canBindIPv6Loopback, socketAddress } from "../socket-activation"
 import {
@@ -393,8 +393,6 @@ export interface ForwarderServerOptions {
   readonly lookupPeerUid?: (socket: Socket) => Promise<number | undefined>
   /** Optional OS username -> UID resolver for Linux peer UID enforcement; defaults to `/etc/passwd`. */
   readonly resolveUserUid?: (username: string) => Promise<number | undefined>
-  /** Optional OS username -> home dir resolver for reading standing `~/.config/scro/cli.json` defaults. */
-  readonly resolveUserHome?: (username: string) => Promise<string | undefined>
   /** Optional confinement lease pool range (defaults to `49100..49199`). */
   readonly leasePool?: { readonly start: number; readonly end: number }
   /** Optional periodic expiry sweep interval for active leases (defaults to 1000 ms). */
@@ -519,25 +517,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     return nssUid
   }
   const resolveUserUid = options.resolveUserUid ?? defaultResolveUserUid
-  const userHomeCache = new Map<string, string>()
-  const defaultResolveUserHome = async (username: string): Promise<string | undefined> => {
-    const cached = userHomeCache.get(username)
-    if (cached !== undefined) return cached
-    try {
-      const passwd = await readFile("/etc/passwd", "utf8")
-      for (const line of passwd.split("\n")) {
-        const parts = line.split(":")
-        if (parts[0] === username && parts[5] !== undefined && parts[5] !== "") {
-          userHomeCache.set(username, parts[5])
-          return parts[5]
-        }
-      }
-    } catch {
-      return undefined
-    }
-    return undefined
-  }
-  const resolveUserHome = options.resolveUserHome ?? defaultResolveUserHome
 
   interface RequestContextOptions {
     readonly hold_millis?: number
@@ -550,13 +529,31 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     readonly expiresAtMs: number
     readonly options: RequestContextOptions
   }
-  const requestContexts = new Map<string, RequestContextEntry>()
-  const maxRequestContexts = 1024
+  // Partitioned strictly by principal (`${agentId}:${secretSha256Hex}`) so one session/agent can never evict another's contexts.
+  const requestContextsByPrincipal = new Map<string, Map<string, RequestContextEntry>>()
+  const requestContextOwnerById = new Map<string, string>()
+  const standingDefaultsByPrincipal = new Map<string, RequestContextOptions>()
+  const maxRequestContextsPerPrincipal = 64
+  const maxTotalRequestContexts = 1_024
+  const maxStandingPrincipals = 256
   const defaultRequestContextTtlMs = 15 * 60_000
-  const maxRequestContextTtlMs = 60 * 60_000
+  const maxRequestContextTtlMs = 24 * 60 * 60_000
+  const maxSerializedRequestOptionsBytes = 4_096
+
+  const serializeAsciiJson = (value: unknown): string =>
+    JSON.stringify(value).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+
+  const principalKeyOf = (agentId: string, secretSha256Hex: string): string => `${agentId.toLowerCase()}:${secretSha256Hex}`
+
   const sweepRequestContexts = (atMs: number) => {
-    for (const [id, entry] of requestContexts) {
-      if (entry.expiresAtMs <= atMs) requestContexts.delete(id)
+    for (const [pKey, bucket] of requestContextsByPrincipal) {
+      for (const [id, entry] of bucket) {
+        if (entry.expiresAtMs <= atMs) {
+          bucket.delete(id)
+          requestContextOwnerById.delete(id)
+        }
+      }
+      if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
     }
   }
   const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
@@ -1052,7 +1049,62 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       return
     }
 
-    if (method === "POST" && target === "/_scro/v1/request-context") {
+    const handleRegisterRequestContext = (
+      agentId: string,
+      secretHashHex: string,
+      obj: Record<string, unknown>,
+    ): void => {
+      const pKey = principalKeyOf(agentId, secretHashHex)
+      if (obj["standing"] === true) {
+        if (obj["agent_note"] !== undefined) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot be set as a standing default" })
+          return
+        }
+        const prev = standingDefaultsByPrincipal.get(pKey)
+        let holdMillis = prev?.hold_millis
+        let replyTimeoutMillis = prev?.reply_timeout_millis
+        if (Object.hasOwn(obj, "hold_millis")) {
+          const rawHold = obj["hold_millis"]
+          if (rawHold === null) {
+            holdMillis = undefined
+          } else if (typeof rawHold === "number" && Number.isInteger(rawHold) && rawHold >= 0 && rawHold <= 90_000) {
+            holdMillis = rawHold
+          } else {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be null or an integer between 0 and 90000" })
+            return
+          }
+        }
+        if (Object.hasOwn(obj, "reply_timeout_millis")) {
+          const rawReply = obj["reply_timeout_millis"]
+          if (rawReply === null) {
+            replyTimeoutMillis = undefined
+          } else if (typeof rawReply === "number" && Number.isInteger(rawReply) && rawReply >= 0 && rawReply <= 900_000) {
+            replyTimeoutMillis = rawReply
+          } else {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be null or an integer between 0 and 900000" })
+            return
+          }
+        }
+        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
+          standingDefaultsByPrincipal.delete(pKey)
+        } else {
+          if (!standingDefaultsByPrincipal.has(pKey) && standingDefaultsByPrincipal.size >= maxStandingPrincipals) {
+            const oldestKey = standingDefaultsByPrincipal.keys().next().value
+            if (oldestKey !== undefined) standingDefaultsByPrincipal.delete(oldestKey)
+          }
+          standingDefaultsByPrincipal.set(pKey, {
+            ...(holdMillis === undefined ? {} : { hold_millis: holdMillis }),
+            ...(replyTimeoutMillis === undefined ? {} : { reply_timeout_millis: replyTimeoutMillis }),
+          })
+        }
+        sendJson(client, "HTTP/1.1 200 OK", {
+          standing: true,
+          hold_millis: holdMillis ?? null,
+          reply_timeout_millis: replyTimeoutMillis ?? null,
+        })
+        return
+      }
+
       const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
       const rawHold = obj["hold_millis"]
       if (rawHold !== undefined) {
@@ -1076,7 +1128,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
           return
         }
+        if (hasBannedPlainTextControlChar(rawNote)) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot contain control or invisible formatting characters" })
+          return
+        }
         ctxOpts.agent_note = rawNote
+      }
+      const serializedPreview = serializeAsciiJson(ctxOpts)
+      if (Buffer.byteLength(serializedPreview, "utf8") > maxSerializedRequestOptionsBytes) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
+        return
       }
       const rawTtl = obj["ttl_seconds"]
       let ttlMs = defaultRequestContextTtlMs
@@ -1089,23 +1150,40 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       }
       const currentMs = nowMs()
       sweepRequestContexts(currentMs)
-      while (requestContexts.size >= maxRequestContexts) {
-        const oldest = requestContexts.keys().next().value
+      let bucket = requestContextsByPrincipal.get(pKey)
+      if (bucket === undefined) {
+        bucket = new Map<string, RequestContextEntry>()
+        requestContextsByPrincipal.set(pKey, bucket)
+      }
+      // Evict strictly within the caller's own bucket; never evict another principal's contexts.
+      while (bucket.size >= maxRequestContextsPerPrincipal) {
+        const oldest = bucket.keys().next().value
         if (oldest === undefined) break
-        requestContexts.delete(oldest)
+        bucket.delete(oldest)
+        requestContextOwnerById.delete(oldest)
+      }
+      if (requestContextOwnerById.size >= maxTotalRequestContexts) {
+        if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+        sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
+        return
       }
       const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
       const expiresAtMs = currentMs + ttlMs
-      requestContexts.set(ctxId, {
-        agentId: record.agent_id.toLowerCase(),
-        secretSha256Hex: sha256Hex(auth?.secret ?? ""),
+      bucket.set(ctxId, {
+        agentId: agentId.toLowerCase(),
+        secretSha256Hex: secretHashHex,
         expiresAtMs,
         options: ctxOpts,
       })
+      requestContextOwnerById.set(ctxId, pKey)
       sendJson(client, "HTTP/1.1 201 Created", {
         ctxId,
         expires_at: Math.floor(expiresAtMs / 1000),
       })
+    }
+
+    if (method === "POST" && target === "/_scro/v1/request-context") {
+      handleRegisterRequestContext(record.agent_id, sha256Hex(auth?.secret ?? ""), obj)
       return
     }
 
@@ -1146,10 +1224,13 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
 
     // Resolve hop-by-hop Scro-Request-Options before dialing upstream so invalid/cross-session ctxIds fail closed.
     let requestOptions: RequestContextOptions | undefined
+    const callerHashHex = sha256Hex(callerSecret)
+    const callerPrincipalKey = principalKeyOf(agentKey, callerHashHex)
     if (ctxId !== "") {
       const currentMs = nowMs()
       sweepRequestContexts(currentMs)
-      const entry = requestContexts.get(ctxId)
+      const ownerKey = requestContextOwnerById.get(ctxId)
+      const entry = ownerKey === undefined ? undefined : requestContextsByPrincipal.get(ownerKey)?.get(ctxId)
       if (
         entry === undefined ||
         entry.expiresAtMs <= currentMs ||
@@ -1174,11 +1255,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         requestOptions = entry.options
       }
     } else {
-      const home = await resolveUserHome(record.user)
-      if (home !== undefined) {
-        const expectedUid = await resolveUserUid(record.user)
-        requestOptions = await readCliStandingRequestOptions(home, expectedUid)
-      }
+      requestOptions = standingDefaultsByPrincipal.get(callerPrincipalKey)
     }
     const currentForAgent = agentTunnels.get(agentKey) ?? 0
     if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
@@ -1298,9 +1375,24 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       }
 
       // The session label goes on as the agent sent it; any ~<ctxId> suffix is stripped above.
-      const upstreamAuth = Buffer.from(`${record.agent_id}${label}:${record.token}`, "utf8").toString("base64")
-      const requestOptionsHeader =
-        requestOptions === undefined ? undefined : `Scro-Request-Options: ${JSON.stringify(requestOptions)}`
+      // For key-bound records send strictly ASCII Scro-Request-Options (under TLS 1.3 EKM).
+      // For non-key-bound records encode numeric timers in the authenticated username suffix so Proxy honors them.
+      let upstreamSuffix = ""
+      let requestOptionsHeader: string | undefined
+      if (requestOptions !== undefined) {
+        if (signer !== undefined) {
+          const serialized = serializeAsciiJson(requestOptions)
+          if (Buffer.byteLength(serialized, "utf8") <= maxSerializedRequestOptionsBytes) {
+            requestOptionsHeader = `Scro-Request-Options: ${serialized}`
+          }
+        } else {
+          const parts: Array<string> = []
+          if (requestOptions.hold_millis !== undefined) parts.push(`h=${Math.round(requestOptions.hold_millis)}`)
+          if (requestOptions.reply_timeout_millis !== undefined) parts.push(`r=${Math.round(requestOptions.reply_timeout_millis)}`)
+          if (parts.length > 0) upstreamSuffix = `~${parts.join(",")}`
+        }
+      }
+      const upstreamAuth = Buffer.from(`${record.agent_id}${label}${upstreamSuffix}:${record.token}`, "utf8").toString("base64")
       const connectPayload = [
         `CONNECT ${target} HTTP/1.1`,
         `Host: ${target}`,
@@ -1422,16 +1514,147 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const httpVersion = reqMatch[3] ?? "1.1"
         const headerLines = lines.slice(1)
 
-        // Zero control/admin routes on data-only lease ports, even with a valid root secret.
+        // On data-only lease ports, forbid all session/admin control routes except strictly POST /_scro/v1/request-context bound to this lease's secretHash.
         const hasControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:/i.test(h.trim()))
+        const isExactControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:\s*1$/i.test(h.trim()))
         if (hasControlHeader) {
-          sendResponse(
-            client,
-            "HTTP/1.1 403 Forbidden",
-            [],
-            "scro: control requests are forbidden on confinement lease ports\n",
-            true,
-          )
+          if (!isExactControlHeader || method !== "POST" || target !== "/_scro/v1/request-context") {
+            sendResponse(
+              client,
+              "HTTP/1.1 403 Forbidden",
+              [],
+              "scro: control requests are forbidden on confinement lease ports\n",
+              true,
+            )
+            return
+          }
+          await maybeRefreshFromDisk()
+          if (storeUnavailable) {
+            sendJson(client, "HTTP/1.1 503 Service Unavailable", { error: "token store unavailable" })
+            return
+          }
+          const nowSecLease = Math.floor(nowMs() / 1000)
+          const genLease = generations.get(lease.agentId)
+          const expiredLease = lease.expiresAt > 0 && nowSecLease >= lease.expiresAt
+          if (lease.state !== "active" || expiredLease || genLease === undefined || genLease !== lease.recordGeneration) {
+            void closeLease(lease)
+            sendJson(client, "HTTP/1.1 407 Proxy Authentication Required", { error: "confinement lease is no longer active" })
+            return
+          }
+          const leaseAuth = parseProxyBasicAuth(headerLines)
+          const leaseSession =
+            leaseAuth !== undefined &&
+            leaseAuth.agent === lease.agentId &&
+            isSessionSecret(leaseAuth.secret) &&
+            verifySecretHash(leaseAuth.secret, lease.secretHash)
+              ? sessions.lookupByHash(lease.secretHash, lease.agentId, lease.recordGeneration)
+              : undefined
+          const leaseRecord = leaseSession === undefined ? undefined : records.get(lease.agentId)
+          if (leaseSession === undefined || leaseRecord === undefined) {
+            sendJson(client, "HTTP/1.1 407 Proxy Authentication Required", { error: "confinement lease requires its mapped session secret" })
+            return
+          }
+          const leasePeer = await lookupPeerUid(client)
+          if (leasePeer.checked) {
+            const expectedUid = await resolveUserUid(leaseRecord.user)
+            if (leasePeer.uid === undefined || expectedUid === undefined || leasePeer.uid !== expectedUid) {
+              sendJson(client, "HTTP/1.1 403 Forbidden", { error: "connecting user does not match this machine record" })
+              return
+            }
+          }
+          const clLine = headerLines.find((l) => /^content-length:/i.test(l))
+          const clRaw = clLine === undefined ? "0" : clLine.slice(clLine.indexOf(":") + 1).trim()
+          const cl = /^\d{1,5}$/.test(clRaw) ? Number(clRaw) : -1
+          const bodyBuf = await readBoundedBody(client, carry, cl)
+          if (bodyBuf === undefined) {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid or oversized request body" })
+            return
+          }
+          let parsed: unknown = {}
+          if (bodyBuf.length > 0) {
+            try {
+              parsed = JSON.parse(bodyBuf.toString("utf8"))
+            } catch {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid JSON body" })
+              return
+            }
+          }
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "request body must be a JSON object" })
+            return
+          }
+          const obj: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(parsed)) obj[k] = v
+          const pKey = principalKeyOf(leaseRecord.agent_id, sha256Hex(leaseAuth?.secret ?? ""))
+          if (obj["standing"] === true) {
+            sendJson(client, "HTTP/1.1 403 Forbidden", { error: "standing defaults cannot be mutated on confinement lease ports" })
+            return
+          }
+          const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
+          if (obj["hold_millis"] !== undefined) {
+            if (typeof obj["hold_millis"] !== "number" || !Number.isInteger(obj["hold_millis"]) || obj["hold_millis"] < 0 || obj["hold_millis"] > 90_000) {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
+              return
+            }
+            ctxOpts.hold_millis = obj["hold_millis"]
+          }
+          if (obj["reply_timeout_millis"] !== undefined) {
+            if (typeof obj["reply_timeout_millis"] !== "number" || !Number.isInteger(obj["reply_timeout_millis"]) || obj["reply_timeout_millis"] < 0 || obj["reply_timeout_millis"] > 900_000) {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
+              return
+            }
+            ctxOpts.reply_timeout_millis = obj["reply_timeout_millis"]
+          }
+          if (obj["agent_note"] !== undefined) {
+            if (typeof obj["agent_note"] !== "string" || obj["agent_note"].length > 2_000 || hasBannedPlainTextControlChar(obj["agent_note"])) {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a plain-text string up to 2000 characters" })
+              return
+            }
+            ctxOpts.agent_note = obj["agent_note"]
+          }
+          if (Buffer.byteLength(serializeAsciiJson(ctxOpts), "utf8") > maxSerializedRequestOptionsBytes) {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
+            return
+          }
+          let ttlMs = defaultRequestContextTtlMs
+          if (obj["ttl_seconds"] !== undefined) {
+            if (typeof obj["ttl_seconds"] !== "number" || !Number.isFinite(obj["ttl_seconds"]) || obj["ttl_seconds"] < 1) {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
+              return
+            }
+            ttlMs = Math.min(maxRequestContextTtlMs, Math.round(obj["ttl_seconds"] * 1000))
+          }
+          const currentMs = nowMs()
+          sweepRequestContexts(currentMs)
+          let bucket = requestContextsByPrincipal.get(pKey)
+          if (bucket === undefined) {
+            bucket = new Map<string, RequestContextEntry>()
+            requestContextsByPrincipal.set(pKey, bucket)
+          }
+          while (bucket.size >= maxRequestContextsPerPrincipal) {
+            const oldest = bucket.keys().next().value
+            if (oldest === undefined) break
+            bucket.delete(oldest)
+            requestContextOwnerById.delete(oldest)
+          }
+          if (requestContextOwnerById.size >= maxTotalRequestContexts) {
+            if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+            sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
+            return
+          }
+          const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
+          const expiresAtMs = currentMs + ttlMs
+          bucket.set(ctxId, {
+            agentId: leaseRecord.agent_id.toLowerCase(),
+            secretSha256Hex: sha256Hex(leaseAuth?.secret ?? ""),
+            expiresAtMs,
+            options: ctxOpts,
+          })
+          requestContextOwnerById.set(ctxId, pKey)
+          sendJson(client, "HTTP/1.1 201 Created", {
+            ctxId,
+            expires_at: Math.floor(expiresAtMs / 1000),
+          })
           return
         }
         if (method !== "CONNECT") {
