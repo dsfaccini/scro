@@ -525,6 +525,38 @@ describe("SHA256SUMS and streaming tar extraction security", () => {
       /exceeds max size/,
     )
   })
+
+  it("rejects non-ASCII header bytes and truncated tar archives missing the EOF block", async () => {
+    const root = makeTemp()
+    const badAscii = makeUstarHeader({ name: "scro", content: "x" })
+    // Set bit 7 on name byte 0 and recompute checksum so it passes checksum check first.
+    badAscii[0] = 0xf3 // 's' | 0x80
+    badAscii.write("        ", 148, "ascii")
+    let sum = 0
+    for (let i = 0; i < 512; i++) sum += badAscii[i] ?? 0
+    badAscii.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "ascii")
+    const badAsciiPath = join(root, "non-ascii.tar.gz")
+    writeFileSync(badAsciiPath, gzipSync(Buffer.concat([badAscii, Buffer.alloc(1024, 0)])))
+    const stage1 = join(root, "stage-ascii")
+    mkdirSync(stage1, { mode: 0o700 })
+    await assertRejects(
+      () => extractTarGzSafely({ archivePath: badAsciiPath, stagingDir: stage1, allowedFiles: allowedArchiveFiles("linux-x64") }),
+      /non-ASCII byte/,
+    )
+
+    // Truncated: valid header + data without zero EOF blocks.
+    const truncatedHeader = makeUstarHeader({ name: "scro", content: "hi" })
+    const truncatedData = Buffer.alloc(512, 0)
+    truncatedData.write("hi", 0, "utf8")
+    const truncPath = join(root, "trunc.tar.gz")
+    writeFileSync(truncPath, gzipSync(Buffer.concat([truncatedHeader, truncatedData])))
+    const stage2 = join(root, "stage-trunc")
+    mkdirSync(stage2, { mode: 0o700 })
+    await assertRejects(
+      () => extractTarGzSafely({ archivePath: truncPath, stagingDir: stage2, allowedFiles: allowedArchiveFiles("linux-x64") }),
+      /truncated tar stream/,
+    )
+  })
 })
 
 describe("install-method detection and shadowed PATH warning", () => {
@@ -584,6 +616,53 @@ describe("install-method detection and shadowed PATH warning", () => {
     })
     assert.strictEqual(checkoutMethod.kind, "unknown")
 
+    // World-writable targetDir must fail closed (both detectInstallMethod and runSelfUpgrade).
+    const wwDir = join(root, "world-writable")
+    const wwBin = join(wwDir, "scro")
+    mkdirSync(wwDir, { mode: 0o755 })
+    chmodSync(wwDir, 0o777)
+    writeFileSync(wwBin, "ww", { mode: 0o755 })
+    const wwMethod = await detectInstallMethod({
+      execPath: wwBin,
+      machine: { home: root, env: {} },
+      runCommand: async () => ({ code: 127, stdout: "", stderr: "" }),
+    })
+    assert.strictEqual(wwMethod.kind, "unknown")
+    if (wwMethod.kind === "unknown") assert.include(wwMethod.reason, "world-writable")
+    const wwRun = await runSelfUpgrade(
+      defaultOptions({ version: "v0.15.0" }),
+      makeDeps(root, { execPath: wwBin }),
+    )
+    assert.isFalse(wwRun.ok)
+    assert.strictEqual(wwRun.exitCode, 1)
+    assert.include(wwRun.lines.join("\n"), "world-writable")
+
+    // /uv/tools/ and UV_TOOL_DIR fallback when `uv` is unavailable.
+    const uvFallback1 = await detectInstallMethod(
+      {
+        execPath: "/tmp/home/.local/share/uv/tools/scro/bin/scro",
+        machine: { home: "/tmp/home", env: {} },
+        runCommand: async () => ({ code: 127, stdout: "", stderr: "uv not found" }),
+      },
+      "0.15.0-rc.2",
+    )
+    assert.strictEqual(uvFallback1.kind, "external-pm")
+    if (uvFallback1.kind === "external-pm") {
+      assert.strictEqual(uvFallback1.manualCommand, "uv tool install --force --prerelease=allow scro==0.15.0rc2")
+    }
+    const uvFallback2 = await detectInstallMethod(
+      {
+        execPath: "/custom-uv-dir/scro/bin/scro",
+        machine: { home: "/tmp/home", env: { UV_TOOL_DIR: "/custom-uv-dir" } },
+        runCommand: async () => ({ code: 127, stdout: "", stderr: "uv not found" }),
+      },
+      "0.15.0",
+    )
+    assert.strictEqual(uvFallback2.kind, "external-pm")
+    if (uvFallback2.kind === "external-pm") {
+      assert.strictEqual(uvFallback2.manualCommand, "uv tool install --force scro==0.15.0")
+    }
+
     const roDir = join(root, "readonly")
     const roBin = join(roDir, "scro")
     mkdirSync(roDir, { mode: 0o755 })
@@ -626,7 +705,11 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       HOME: "/home/alice",
       USER: "alice",
       XDG_CONFIG_HOME: "/home/alice/.config",
+      CLAUDE_CONFIG_DIR: "/home/alice/.claude-alt",
       HTTPS_PROXY: "http://127.0.0.1:8080",
+      NODE_EXTRA_CA_CERTS: "/home/alice/.config/scro/ca.pem",
+      NODE_USE_ENV_PROXY: "1",
+      NODE_PATH: "/evil/node_path",
       DYLD_INSERT_LIBRARIES: "/evil.dylib",
       LD_PRELOAD: "/evil.so",
       BUN_OPTIONS: "--preload=/evil.js",
@@ -637,9 +720,14 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       assert.isUndefined(clean["LD_PRELOAD"])
       assert.isUndefined(clean["BUN_OPTIONS"])
       assert.isUndefined(clean["NODE_OPTIONS"])
+      assert.isUndefined(clean["NODE_PATH"])
     }
+    assert.strictEqual(buildSkillExecEnv(dirty)["CLAUDE_CONFIG_DIR"], "/home/alice/.claude-alt")
     assert.strictEqual(buildPmEnv(dirty)["HTTPS_PROXY"], "http://127.0.0.1:8080")
+    assert.strictEqual(buildPmEnv(dirty)["NODE_EXTRA_CA_CERTS"], "/home/alice/.config/scro/ca.pem")
+    assert.strictEqual(buildPmEnv(dirty)["NODE_USE_ENV_PROXY"], "1")
     assert.isUndefined(buildStagedVerifyEnv(dirty)["HTTPS_PROXY"])
+    assert.isUndefined(buildStagedVerifyEnv(dirty)["NODE_EXTRA_CA_CERTS"])
   })
 
   it("performs standalone linux swap, invokes resolved binary directly, strips loader env, and runs post-upgrade hooks", async () => {
@@ -727,6 +815,22 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
     })
     const failRes = await runSelfUpgrade(defaultOptions(), depsFail)
     assert.isFalse(failRes.ok)
+    assert.strictEqual(readFileSync(execPath, "utf8"), "old-darwin-scro")
+    assert.strictEqual(readFileSync(dylibPath, "utf8"), "old-dylib")
+
+    // Fault on renaming staged dylib -> dylibTarget (must restore backupDylib cleanly inside try/catch).
+    const depsDylibFail = makeDeps(root, {
+      platform: "darwin",
+      arch: "arm64",
+      execPath,
+      fetchImpl: makeBinaryFetch(validManifest(), archiveName, archiveBytes),
+      renameFile: async (src, dst) => {
+        if (dst === dylibPath && !src.endsWith(".bak")) throw new Error("simulated dylib rename failure")
+        renameSync(src, dst)
+      },
+    })
+    const dylibFailRes = await runSelfUpgrade(defaultOptions(), depsDylibFail)
+    assert.isFalse(dylibFailRes.ok)
     assert.strictEqual(readFileSync(execPath, "utf8"), "old-darwin-scro")
     assert.strictEqual(readFileSync(dylibPath, "utf8"), "old-dylib")
 
@@ -883,6 +987,147 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
     assert.isTrue(npmRes.ok)
     assert.strictEqual(npmRes.installMethod, "npm-global")
     assert.isTrue(npmCalls.some((c) => c.join(" ") === "npm install -g @scro/cli@0.15.0"))
+
+    // Nested npm-global binary with <prefix>/bin/scro -> launcher.js produces zero false-positive PATH warning.
+    const nestedRoot = join(root, "nested-npm")
+    const nestedNodeModules = join(nestedRoot, "lib", "node_modules")
+    const launcherPath = join(nestedNodeModules, "@scro", "cli", "launcher.js")
+    const nestedBinDir = join(nestedNodeModules, "@scro", "cli", "node_modules", "@scro", "cli-linux-x64")
+    const nestedBin = join(nestedBinDir, "scro")
+    const prefixBinDir = join(nestedRoot, "bin")
+    mkdirSync(nestedBinDir, { recursive: true })
+    mkdirSync(prefixBinDir, { recursive: true })
+    writeFileSync(launcherPath, "#!/usr/bin/env node\n", { mode: 0o755 })
+    writeFileSync(nestedBin, "nested-npm-bin", { mode: 0o755 })
+    symlinkSync(launcherPath, join(prefixBinDir, "scro"))
+    const nestedRes = await runSelfUpgrade(
+      defaultOptions({ version: "v0.15.0" }),
+      makeDeps(root, {
+        execPath: nestedBin,
+        machine: { home: join(root, "home"), env: { PATH: `${prefixBinDir}:/usr/bin:/bin`, HOME: join(root, "home") } },
+        runCommand: async (cmd, args) => {
+          if (cmd === "npm" && args[0] === "root") return { code: 0, stdout: `${nestedNodeModules}\n`, stderr: "" }
+          if (cmd === "npm" && args[0] === "install") return { code: 0, stdout: "ok\n", stderr: "" }
+          if (args[0] === "setup" && args[1] === "skill") return { code: 0, stdout: "", stderr: "" }
+          return { code: 1, stdout: "", stderr: "" }
+        },
+        readForwarder: async () => ({ version: "0.15.0", port: 18080, agents: {} }),
+      }),
+    )
+    assert.isTrue(nestedRes.ok)
+    assert.deepStrictEqual(nestedRes.shadowedPaths, [])
+    assert.deepStrictEqual(nestedRes.warnings, [])
+    assert.isUndefined(nestedRes.post?.forwarderWarning)
+
+    // Unwritable npm-global fails closed printing sudo npm install -g @scro/cli@<ver>.
+    if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+      chmodSync(npmBinDir, 0o555)
+      try {
+        const roNpmRes = await runSelfUpgrade(
+          defaultOptions({ version: "v0.15.0" }),
+          makeDeps(root, {
+            execPath: npmBin,
+            runCommand: async (cmd, args) => {
+              if (cmd === "npm" && args[0] === "root") return { code: 0, stdout: `${npmRoot}\n`, stderr: "" }
+              return { code: 127, stdout: "", stderr: "" }
+            },
+          }),
+        )
+        assert.isFalse(roNpmRes.ok)
+        assert.strictEqual(roNpmRes.exitCode, 1)
+        assert.include(roNpmRes.lines.join("\n"), "sudo npm install -g @scro/cli@0.15.0")
+      } finally {
+        chmodSync(npmBinDir, 0o755)
+      }
+    }
+  })
+
+  it("covers dry-run, interactive/TTY/JSON confirmation rules, and external-pm/unwritable/unknown refusals", async () => {
+    const root = makeTemp()
+    const archiveName = "scro-0.15.0-linux-x64.tar.gz"
+    const fetchedUrls: Array<string> = []
+    const dryFetch = asFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+      fetchedUrls.push(url)
+      if (url === LATEST_MANIFEST_URL) return new Response(validManifest(), { status: 200 })
+      if (url.endsWith("/SHA256SUMS")) return new Response(`${"a".repeat(64)}  ${archiveName}\n`, { status: 200 })
+      return new Response("tarball should not be fetched", { status: 500 })
+    })
+    const dryRes = await runSelfUpgrade(
+      defaultOptions({ dryRun: true, json: true, yes: false }),
+      makeDeps(root, { fetchImpl: dryFetch }),
+    )
+    assert.isTrue(dryRes.ok)
+    assert.strictEqual(dryRes.action, "dry-run")
+    assert.strictEqual(dryRes.checksum, "a".repeat(64))
+    assert.isFalse(fetchedUrls.some((u) => u.endsWith(".tar.gz")))
+    assert.strictEqual(readFileSync(join(root, "bin", "scro"), "utf8"), "old-binary")
+
+    // Non-TTY without --yes fails closed.
+    const nonTty = await runSelfUpgrade(
+      defaultOptions({ yes: false }),
+      makeDeps(root, { isTTY: false, fetchImpl: dryFetch }),
+    )
+    assert.isFalse(nonTty.ok)
+    assert.strictEqual(nonTty.exitCode, 1)
+    assert.include(nonTty.lines[0], "non-interactive self upgrade requires --yes")
+
+    // TTY with --json and without --yes fails closed (no prompt ANSI on JSON stdout).
+    const jsonNoYes = await runSelfUpgrade(
+      defaultOptions({ yes: false, json: true }),
+      makeDeps(root, { isTTY: true, fetchImpl: dryFetch }),
+    )
+    assert.isFalse(jsonNoYes.ok)
+    assert.strictEqual(jsonNoYes.exitCode, 1)
+    assert.include(jsonNoYes.lines[0], "--json self upgrade requires --yes")
+
+    // Interactive TTY cancel exits 0 with action cancelled.
+    const cancelled = await runSelfUpgrade(
+      defaultOptions({ yes: false }),
+      makeDeps(root, { isTTY: true, confirm: async () => false, fetchImpl: dryFetch }),
+    )
+    assert.isTrue(cancelled.ok)
+    assert.strictEqual(cancelled.exitCode, 0)
+    assert.strictEqual(cancelled.action, "cancelled")
+
+    // external-pm refusal (Homebrew) and unknown refusal (checkout) exit 1 with manual command.
+    const brewRes = await runSelfUpgrade(
+      defaultOptions({ version: "v0.15.0" }),
+      makeDeps(root, { execPath: "/opt/homebrew/Cellar/scro/0.14.0/bin/scro" }),
+    )
+    assert.isFalse(brewRes.ok)
+    assert.strictEqual(brewRes.exitCode, 1)
+    assert.include(brewRes.lines.join("\n"), "brew upgrade scro")
+
+    const checkoutBin = join(root, "repo", "gate", "apps", "cli", "dist", "scro")
+    mkdirSync(join(root, "repo", "gate", "apps", "cli", "dist"), { recursive: true })
+    writeFileSync(checkoutBin, "dev", { mode: 0o755 })
+    const unknownRes = await runSelfUpgrade(
+      defaultOptions({ version: "v0.15.0" }),
+      makeDeps(root, { execPath: checkoutBin }),
+    )
+    assert.isFalse(unknownRes.ok)
+    assert.strictEqual(unknownRes.exitCode, 1)
+    assert.include(unknownRes.lines.join("\n"), "Manual upgrade:")
+
+    if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+      const roDir = join(root, "ro-standalone")
+      const roBin = join(roDir, "scro")
+      mkdirSync(roDir, { mode: 0o755 })
+      writeFileSync(roBin, "ro", { mode: 0o755 })
+      chmodSync(roDir, 0o555)
+      try {
+        const unwritableRes = await runSelfUpgrade(
+          defaultOptions({ version: "v0.15.0" }),
+          makeDeps(root, { execPath: roBin }),
+        )
+        assert.isFalse(unwritableRes.ok)
+        assert.strictEqual(unwritableRes.exitCode, 1)
+        assert.include(unwritableRes.lines.join("\n"), "Manual upgrade:")
+      } finally {
+        chmodSync(roDir, 0o755)
+      }
+    }
   })
 
   it.effect("routes scro self upgrade --version and rejects conflicting flags through the CLI parser", () =>

@@ -25,7 +25,7 @@
 import { spawn } from "node:child_process"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs"
-import { access, chmod, lstat, mkdtemp, open, realpath, rename, rm, stat } from "node:fs/promises"
+import { access, chmod, copyFile, link, lstat, mkdtemp, open, realpath, rename, rm, stat } from "node:fs/promises"
 import { isIP } from "node:net"
 import { delimiter, dirname, join, resolve, sep } from "node:path"
 import { createGunzip } from "node:zlib"
@@ -71,6 +71,7 @@ const checksumLineRe = /^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$/
 const tarOctalRe = /^[0-7]*$/
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 const blockedEnvPrefixes = ["DYLD_", "LD_", "BUN_", "NODE_"] as const
+const allowedPmNodeEnvKeys: ReadonlySet<string> = new Set(["NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"])
 
 const baseArchiveFiles: ReadonlyArray<string> = ["scro", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
 const darwinSeLibName = "libscro_se.dylib"
@@ -404,7 +405,7 @@ export const buildStagedVerifyEnv = (env: Readonly<Record<string, string>>): Rec
 /** Sanitized environment for `<upgradedScro> setup skill` (drops all `DYLD_*`, `LD_*`, `BUN_*`, `NODE_*`). */
 export const buildSkillExecEnv = (env: Readonly<Record<string, string>>): Record<string, string> => {
   const out: Record<string, string> = {}
-  const exact = new Set(["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM"])
+  const exact = new Set(["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "CLAUDE_CONFIG_DIR"])
   for (const [key, value] of Object.entries(env)) {
     if (isBlockedEnvKey(key)) continue
     if (exact.has(key) || key.startsWith("XDG_") || key.startsWith("SCRO_")) {
@@ -418,6 +419,10 @@ export const buildSkillExecEnv = (env: Readonly<Record<string, string>>): Record
 export const buildPmEnv = (env: Readonly<Record<string, string>>): Record<string, string> => {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
+    if (allowedPmNodeEnvKeys.has(key)) {
+      out[key] = value
+      continue
+    }
     if (isBlockedEnvKey(key)) continue
     out[key] = value
   }
@@ -597,9 +602,13 @@ export const verifySha256Digest = (actualHex: string, expectedHex: string): bool
 const readAsciiField = (header: Uint8Array, start: number, end: number): string => {
   let stop = end
   for (let i = start; i < end; i++) {
-    if (header[i] === 0) {
+    const byte = header[i] ?? 0
+    if (byte === 0) {
       stop = i
       break
+    }
+    if (byte >= 0x80) {
+      throw new SelfUpgradeError("archive contains non-ASCII byte in tar header")
     }
   }
   return Buffer.from(header.subarray(start, stop)).toString("ascii")
@@ -700,7 +709,14 @@ export const extractTarGzSafely = async (options: {
         if (activeFile === undefined) {
           throw new SelfUpgradeError("internal extractor error: missing output file handle")
         }
-        await activeFile.write(chunk, offset, take)
+        let written = 0
+        while (written < take) {
+          const { bytesWritten } = await activeFile.write(chunk, offset + written, take - written)
+          if (bytesWritten <= 0) {
+            throw new SelfUpgradeError("internal extractor error: zero-byte write")
+          }
+          written += bytesWritten
+        }
         offset += take
         parser.dataRemaining -= take
         if (parser.dataRemaining === 0) {
@@ -726,7 +742,7 @@ export const extractTarGzSafely = async (options: {
       if (!verifyTarHeaderChecksum(headerBuf)) {
         throw new SelfUpgradeError("archive contains a tar header with an invalid checksum")
       }
-      const magic = Buffer.from(headerBuf.subarray(257, 263)).toString("ascii")
+      const magic = Buffer.from(headerBuf.subarray(257, 263)).toString("latin1")
       if (magic !== "ustar\0" && magic !== "ustar ") {
         throw new SelfUpgradeError("archive is not a valid ustar tar archive")
       }
@@ -807,7 +823,7 @@ export const extractTarGzSafely = async (options: {
     await closeActiveFile().catch(() => undefined)
   }
 
-  if (parser.state === "data" || parser.state === "padding" || parser.headerFilled !== 0) {
+  if (parser.state !== "eof" || parser.headerFilled !== 0) {
     throw new SelfUpgradeError("archive ended unexpectedly (truncated tar stream)")
   }
   return extracted
@@ -817,12 +833,13 @@ export const extractTarGzSafely = async (options: {
 export const findShadowedScroPaths = async (
   execReal: string,
   env: Readonly<Record<string, string>>,
+  options?: { readonly excludePaths?: ReadonlySet<string> },
 ): Promise<ReadonlyArray<string>> => {
   const pathEnv = env["PATH"] ?? ""
   if (pathEnv === "") return []
+  const excluded = options?.excludePaths
   const seen = new Set<string>()
   const others: Array<string> = []
-  let firstReal: string | undefined
   for (const dir of pathEnv.split(delimiter)) {
     if (dir === "") continue
     const candidate = join(dir, "scro")
@@ -831,7 +848,7 @@ export const findShadowedScroPaths = async (
     const st = await stat(candidate).catch(() => undefined)
     if (st === undefined || !st.isFile()) continue
     const real = await realpath(candidate).catch(() => candidate)
-    if (firstReal === undefined) firstReal = real
+    if (excluded !== undefined && (excluded.has(real) || excluded.has(candidate))) continue
     if (real !== execReal && !seen.has(real)) {
       seen.add(real)
       others.push(candidate)
@@ -840,8 +857,31 @@ export const findShadowedScroPaths = async (
   return others
 }
 
+const checkTargetDirSafety = async (targetDir: string): Promise<string | undefined> => {
+  const dirStat = await lstat(targetDir).catch(() => undefined)
+  if (dirStat === undefined) return `directory ${targetDir} cannot be inspected`
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return `directory ${targetDir} is not a real directory`
+  }
+  if ((dirStat.mode & 0o002) !== 0) {
+    return `directory ${targetDir} is world-writable (mode ${(dirStat.mode & 0o7777).toString(8)}); refusing standalone self-upgrade`
+  }
+  return undefined
+}
+
 const isNpmPlatformBinaryPath = (execReal: string): boolean =>
   /(?:^|\/)node_modules\/@scro\/cli-(?:darwin|linux)-(?:arm64|x64)\/scro$/.test(execReal.replaceAll("\\", "/"))
+
+const isUvToolPath = (execReal: string, execPath: string, env: Readonly<Record<string, string>>): boolean => {
+  const normReal = execReal.replaceAll("\\", "/")
+  const normExec = execPath.replaceAll("\\", "/")
+  if (normReal.includes("/uv/tools/") || normExec.includes("/uv/tools/")) return true
+  const uvToolDirEnv = env["UV_TOOL_DIR"]
+  if (uvToolDirEnv !== undefined && uvToolDirEnv !== "") {
+    return isPathWithin(execReal, uvToolDirEnv) || isPathWithin(execPath, uvToolDirEnv)
+  }
+  return false
+}
 
 const isUvCachePath = (path: string, env: Readonly<Record<string, string>>): boolean => {
   const norm = path.replaceAll("\\", "/")
@@ -875,6 +915,18 @@ const externalPmHint = (
       manager: "npx",
       reason: "running from an ephemeral npx cache",
       manualCommand: `npm install -g @scro/cli@${targetVer}`,
+    }
+  }
+  if (isUvToolPath(execReal, execPath, env)) {
+    const parsedTarget = parseVersionTag(targetVer)
+    const manualCommand =
+      parsedTarget === undefined
+        ? `uv tool install --force scro==${targetVer}`
+        : `uv tool install --force ${parsedTarget.prerelease ? "--prerelease=allow " : ""}scro==${toPep440Version(parsedTarget.bare)}`
+    return {
+      manager: "uv-tool",
+      reason: "managed by uv tool (could not confirm uv tool dir)",
+      manualCommand,
     }
   }
   if (isUvCachePath(execReal, env) || isUvCachePath(execPath, env)) {
@@ -996,7 +1048,16 @@ export const detectInstallMethod = async (
       reason: "running binary is not a regular file",
     }
   }
-  const dirWritable = await isWritable(dirname(execReal))
+  const targetDir = dirname(execReal)
+  const dirSafetyErr = await checkTargetDirSafety(targetDir)
+  if (dirSafetyErr !== undefined) {
+    return {
+      kind: "unknown",
+      execReal,
+      reason: dirSafetyErr,
+    }
+  }
+  const dirWritable = await isWritable(targetDir)
   if (!dirWritable) {
     return {
       kind: "unwritable",
@@ -1095,10 +1156,10 @@ const runPostUpgradeHooks = async (
 }
 
 const formatPostLines = (post: SelfUpgradePostResult): ReadonlyArray<string> => [
-  ...post.skillRefresh.output,
+  ...post.skillRefresh.output.map(escapeTerminal),
   ...(post.skillRefresh.warning === undefined ? [] : [`Warning: ${post.skillRefresh.warning}`]),
   ...(post.forwarderWarning === undefined ? [] : post.forwarderWarning.split("\n")),
-  ...post.gatewayWarnings,
+  ...post.gatewayWarnings.map(escapeTerminal),
 ]
 
 const defaultRunCommand = (
@@ -1176,6 +1237,10 @@ const downloadAndHashTarball = async (options: {
 }): Promise<string> => {
   const hash = createHash("sha256")
   const stream = createWriteStream(options.destPath, { flags: "wx", mode: 0o600 })
+  let writeError: Error | undefined
+  stream.on("error", (err: Error) => {
+    writeError = err
+  })
   try {
     await safeFetchStream({
       url: options.url,
@@ -1186,9 +1251,14 @@ const downloadAndHashTarball = async (options: {
       fetchImpl: options.fetchImpl,
       env: options.env,
       onChunk: async (chunk) => {
+        if (writeError !== undefined) throw writeError
         hash.update(chunk)
         if (!stream.write(chunk)) {
           await new Promise<void>((res, rej) => {
+            if (writeError !== undefined) {
+              rej(writeError)
+              return
+            }
             const onDrain = () => {
               stream.off("error", onError)
               res()
@@ -1201,11 +1271,14 @@ const downloadAndHashTarball = async (options: {
             stream.once("error", onError)
           })
         }
+        if (writeError !== undefined) throw writeError
       },
     })
+    if (writeError !== undefined) throw writeError
     await new Promise<void>((res, rej) => {
       stream.end((err?: Error | null) => {
         if (err) rej(err)
+        else if (writeError !== undefined) rej(writeError)
         else res()
       })
     })
@@ -1214,6 +1287,14 @@ const downloadAndHashTarball = async (options: {
     throw error
   }
   return hash.digest("hex")
+}
+
+const backupExistingFile = async (sourcePath: string, backupPath: string): Promise<void> => {
+  try {
+    await link(sourcePath, backupPath)
+  } catch {
+    await copyFile(sourcePath, backupPath, fsConstants.COPYFILE_EXCL)
+  }
 }
 
 const performStandaloneSwap = async (options: {
@@ -1227,8 +1308,11 @@ const performStandaloneSwap = async (options: {
   const archiveName = `scro-${target.bare}-${platformLabel}.tar.gz`
   const archiveUrl = `${RELEASE_DOWNLOAD_BASE}/${target.tag}/${archiveName}`
   const targetDir = dirname(execReal)
+  const dirSafetyErr = await checkTargetDirSafety(targetDir)
+  if (dirSafetyErr !== undefined) {
+    throw new SelfUpgradeError(dirSafetyErr)
+  }
   const stagingDir = await mkdtemp(join(targetDir, ".scro-upgrade-"))
-  await chmod(stagingDir, 0o700)
   try {
     const archivePath = join(stagingDir, archiveName)
     const actualDigest = await downloadAndHashTarball({
@@ -1293,11 +1377,11 @@ const performStandaloneSwap = async (options: {
       )
       if (dylibExistsNow) {
         await assertRegularNonSymlink(dylibTarget, darwinSeLibName)
-        await deps.renameFile(dylibTarget, backupDylib)
+        await backupExistingFile(dylibTarget, backupDylib)
         backedUp = true
       }
-      await deps.renameFile(stagedDylib, dylibTarget)
       try {
+        await deps.renameFile(stagedDylib, dylibTarget)
         await assertRegularNonSymlink(execReal, "scro binary")
         await deps.renameFile(stagedScro, execReal)
       } catch (swapError) {
@@ -1387,14 +1471,8 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
     )
   }
 
-  // Scan PATH for shadowed/duplicate scro binaries (warn, do not fail).
-  const shadowedPaths = await findShadowedScroPaths(execReal, deps.machine.env)
+  let shadowedPaths: ReadonlyArray<string> = []
   const warnings: Array<string> = []
-  if (shadowedPaths.length > 0) {
-    warnings.push(
-      `Warning: other scro executable(s) exist on PATH (${shadowedPaths.map(escapeTerminal).join(", ")}); upgrading ${escapeTerminal(execReal)}.`,
-    )
-  }
 
   try {
     // Version discovery (default: scro.dev/releases/latest.json; explicit: --version).
@@ -1426,8 +1504,21 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       )
     }
 
-    // Install-method detection.
+    // Install-method detection runs before PATH shadow scan so npm-global's own launcher.js is excluded.
     const method = await detectInstallMethod(deps, target.bare)
+    const excludePaths = new Set<string>()
+    if (method.kind === "npm-global") {
+      const launcher = join(method.npmRoot, "@scro", "cli", "launcher.js")
+      excludePaths.add(launcher)
+      const launcherReal = await realpath(launcher).catch(() => launcher)
+      excludePaths.add(launcherReal)
+    }
+    shadowedPaths = await findShadowedScroPaths(execReal, deps.machine.env, { excludePaths })
+    if (shadowedPaths.length > 0) {
+      warnings.push(
+        `Warning: other scro executable(s) exist on PATH (${shadowedPaths.map(escapeTerminal).join(", ")}); upgrading ${escapeTerminal(execReal)}.`,
+      )
+    }
     const isDowngrade = cmp === -1
 
     if (cmp === 0) {
@@ -1583,12 +1674,14 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       }
     }
 
-    // Confirmation prompt (required in non-TTY unless --yes).
+    // Confirmation prompt (required in non-TTY or --json runs unless --yes).
     if (!options.yes) {
-      if (!deps.isTTY) {
+      if (!deps.isTTY || options.json) {
         return makeRefusal(
           deps.currentVersion,
-          "scro: non-interactive self upgrade requires --yes.",
+          options.json
+            ? "scro: --json self upgrade requires --yes."
+            : "scro: non-interactive self upgrade requires --yes.",
           { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
         )
       }

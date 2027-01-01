@@ -3635,7 +3635,7 @@ const selfUpgradeCommand = Command.make(
           )
           if (result.ok) {
             if (asJson) yield* Console.log(terminalJson(result))
-            else yield* printLines(result.lines)
+            else yield* printLines(result.lines.map(escapeTerminal))
             return result.exitCode
           }
           if (asJson) yield* Console.log(terminalJson(result))
