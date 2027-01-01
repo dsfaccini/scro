@@ -33,8 +33,12 @@ export function useWaitingEvents(onChange: () => void, enabled = true) {
 
     const waitUntil = (ms: number) =>
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms)
-        controller.signal.addEventListener("abort", () => resolve(), { once: true })
+        const done = () => {
+          controller.signal.removeEventListener("abort", done)
+          resolve()
+        }
+        timer = setTimeout(done, ms)
+        controller.signal.addEventListener("abort", done, { once: true })
       })
 
     const waitVisible = () =>

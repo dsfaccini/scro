@@ -346,7 +346,7 @@ export const formatProposals = (reply: AgentProposals): ReadonlyArray<string> =>
     ? ["no proposals from this agent"]
     : reply.proposals.map((p) => `${e(p.id)}  ${e(p.gate)}  ${proposalState(p)}  ${e(p.reason)}`)
 
-export const formatApproval = (approval: AgentApproval): ReadonlyArray<string> => [
+export const formatApproval = (approval: Pick<AgentApproval, "id" | "summary" | "message">): ReadonlyArray<string> => [
   ...escapeLines(approval.message),
   `  ${e(approval.id)}  ${e(approval.summary)}`,
 ]

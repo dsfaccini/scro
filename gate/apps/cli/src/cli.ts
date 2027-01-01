@@ -204,7 +204,7 @@ export const doctorFoundExitCode = 2
 export const waitExitCodes = { approved: 0, consumed: 0, pending: 2, denied: 3, expired: 3, withdrawn: 3, restart: 4, question: 5 } as const
 
 /** The exit code of `scro wait` for `approval`. */
-export const waitExitCode = (approval: AgentApproval): number =>
+export const waitExitCode = (approval: Pick<AgentApproval, "status" | "expiredBy">): number =>
   approval.status === "expired" && approval.expiredBy === "restart" ? waitExitCodes.restart : waitExitCodes[approval.status]
 
 const printLines = (lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
@@ -783,7 +783,7 @@ const waitTimeoutFlag = Flag.String("timeout").pipe(
   Flag.optional,
 )
 
-const formatWaitWithSiblings = (currentId: string, approval: AgentApproval & { readonly sessionPendingIds?: ReadonlyArray<string> | undefined }): ReadonlyArray<string> => {
+const formatWaitWithSiblings = (currentId: string, approval: Pick<AgentApproval, "id" | "summary" | "message"> & { readonly sessionPendingIds?: ReadonlyArray<string> | undefined }): ReadonlyArray<string> => {
   const lines = [...formatApproval(approval)]
   const others = (approval.sessionPendingIds ?? []).filter((sid) => sid !== currentId)
   if (others.length > 0) {
