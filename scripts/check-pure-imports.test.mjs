@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
-import { checkPureSource, runCheck } from "./check-pure-imports.mjs"
+import { checkPureSource, runCheck, walkPureFiles } from "./check-pure-imports.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const coreSrcRoot = path.join(repoRoot, "gate/packages/core/src")
@@ -36,31 +38,73 @@ describe("check-pure-imports", () => {
     }
   })
 
-  it("rejects relative imports that escape gate/packages/core/src", () => {
+  it("rejects relative imports that escape gate/packages/core/src or import test/fixture code", () => {
+    const topLevelFile = path.join(coreSrcRoot, "index.ts")
     const source = [
       'import { foo } from "../../../apps/web/src/server/foo"',
       'export { bar } from "../../apps/cli/src/bar"',
+      'import { parent } from ".."',
+      'import { t } from "./helper.test.ts"',
+      'import { f } from "./sample.fixture"',
     ].join("\n")
-    const issues = checkPureSource(source, { filePath: sampleFile, rootDir: coreSrcRoot })
+    const issues = checkPureSource(source, { filePath: topLevelFile, rootDir: coreSrcRoot })
     assert.deepStrictEqual(
       issues.map((x) => [x.line, x.rule]),
       [
         [1, "relative-escape"],
         [2, "relative-escape"],
+        [3, "relative-escape"],
+        [4, "test-fixture-import"],
+        [5, "test-fixture-import"],
       ],
     )
+    // Inert JSON fixture data files remain allowed.
+    const jsonFixture = 'import data from "./requests.fixture.json"'
+    assert.deepStrictEqual(checkPureSource(jsonFixture, { filePath: sampleFile, rootDir: coreSrcRoot }), [])
+    // Sibling directory sharing the ".." prefix must not pass inside-dir containment.
+    const siblingRoot = path.join(path.dirname(coreSrcRoot), "..src-evil", "index.ts")
+    const siblingImport = `import { x } from "${path.posix.join("..", "..src-evil", "index.ts")}"`
+    const siblingIssues = checkPureSource(siblingImport, { filePath: topLevelFile, rootDir: coreSrcRoot })
+    assert.equal(siblingIssues.length, 1, `expected escape for ${siblingRoot}`)
+    assert.equal(siblingIssues[0].rule, "relative-escape")
   })
 
-  it("rejects global runtime I/O calls and global container aliases", () => {
+  it("fails closed on symlinks inside pure packages", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "scro-pure-symlink-"))
+    try {
+      const target = path.join(tmpDir, "real.ts")
+      const link = path.join(tmpDir, "link.ts")
+      fs.writeFileSync(target, "export const ok = 1\n")
+      fs.symlinkSync(target, link)
+      const { failures } = walkPureFiles(tmpDir)
+      assert.equal(failures.length, 1)
+      assert.match(failures[0], /symlink-forbidden/)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects global runtime I/O calls, escapes, bracket access, optional calls, and eval/Function", () => {
     const source = [
       'const r = await fetch("https://example.com")',
+      'const ro = await fetch?.("https://example.com")',
       "const env = process.env.SECRET",
+      'const pe = process["env"]',
       "const v = Bun.version",
+      'const bv = Bun?.["version"]',
       "const d = Deno.env",
+      'const de = Deno["env"]',
       'const gf = globalThis.fetch("https://example.com")',
       'const wp = window.process.env',
       'const sr = self["require"]("fs")',
+      'const go = globalThis?.["fetch"]("https://example.com")',
+      "const gx = globalThis['\\x66etch']('https://example.com')",
+      "const gu = window['\\u0070rocess']",
+      "const gcp = self['\\u{66}etch']",
+      'const ev = eval("1 + 1")',
+      'const fn = new Function("return 1")',
       'const tpl = `${fetch("https://example.com")}`',
+      'const ix = await import("\\x6eode:fs")',
     ].join("\n")
     const issues = checkPureSource(source, { filePath: sampleFile, rootDir: coreSrcRoot })
     assert.deepStrictEqual(
@@ -74,6 +118,17 @@ describe("check-pure-imports", () => {
         [6, "banned-global"],
         [7, "banned-global"],
         [8, "banned-global"],
+        [9, "banned-global"],
+        [10, "banned-global"],
+        [11, "banned-global"],
+        [12, "banned-global"],
+        [13, "banned-global"],
+        [14, "banned-global"],
+        [15, "banned-global"],
+        [16, "banned-global"],
+        [17, "banned-global"],
+        [18, "banned-global"],
+        [19, "banned-import"],
       ],
     )
   })
@@ -103,15 +158,17 @@ describe("check-pure-imports", () => {
     assert.deepStrictEqual(checkPureSource(source, { filePath: sampleFile, rootDir: coreSrcRoot }), [])
   })
 
-  it("handles division after identifiers without confusing regex scanning", () => {
+  it("handles division after identifiers and postfix ++/-- without confusing regex scanning", () => {
     const source = [
       "export const ratio = (a: number, b: number) => a / b",
+      "export const incRatio = (a: number, b: number) => a++ / b",
+      "export const decRatio = (a: number, b: number) => a-- / b",
       'export const after = () => fetch("https://example.com")',
     ].join("\n")
     const issues = checkPureSource(source, { filePath: sampleFile, rootDir: coreSrcRoot })
     assert.deepStrictEqual(
       issues.map((x) => [x.line, x.rule]),
-      [[2, "banned-global"]],
+      [[4, "banned-global"]],
     )
   })
 

@@ -59,7 +59,7 @@ const BANNED_NODE_BUILTINS = new Set([
   "zlib",
 ])
 
-const BANNED_RUNTIME_GLOBALS = new Set(["fetch", "Bun", "Deno", "process", "require"])
+const BANNED_RUNTIME_GLOBALS = new Set(["fetch", "Bun", "Deno", "process", "require", "eval", "Function"])
 const GLOBAL_CONTAINER_NAMES = new Set(["globalThis", "window", "self"])
 
 const REGEX_PREV_KEYWORDS = new Set([
@@ -163,6 +163,47 @@ export function tokenize(source) {
   let line = 1
   const len = source.length
 
+  const decodeEscape = () => {
+    const esc = source[i]
+    if (esc === "x") {
+      const hex = source.slice(i + 1, i + 3)
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        i += 3
+        return String.fromCharCode(parseInt(hex, 16))
+      }
+    }
+    if (esc === "u") {
+      if (source[i + 1] === "{") {
+        const closeIdx = source.indexOf("}", i + 2)
+        if (closeIdx > i + 2) {
+          const hex = source.slice(i + 2, closeIdx)
+          if (/^[0-9a-fA-F]+$/.test(hex)) {
+            const cp = parseInt(hex, 16)
+            if (cp >= 0 && cp <= 0x10ffff) {
+              i = closeIdx + 1
+              return String.fromCodePoint(cp)
+            }
+          }
+        }
+      } else {
+        const hex = source.slice(i + 1, i + 5)
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          i += 5
+          return String.fromCharCode(parseInt(hex, 16))
+        }
+      }
+    }
+    i++
+    if (esc === "n") return "\n"
+    if (esc === "r") return "\r"
+    if (esc === "t") return "\t"
+    if (esc === "b") return "\b"
+    if (esc === "f") return "\f"
+    if (esc === "v") return "\v"
+    if (esc === "0") return "\0"
+    return esc
+  }
+
   const readString = (quote) => {
     const startLine = line
     i++ // skip opening quote
@@ -175,13 +216,14 @@ export function tokenize(source) {
           const esc = source[i]
           if (esc === "\n") {
             line++
+            i++
           } else if (esc === "\r") {
             if (source[i + 1] === "\n") i++
             line++
+            i++
           } else {
-            value += esc
+            value += decodeEscape()
           }
-          i++
         }
         continue
       }
@@ -218,14 +260,16 @@ export function tokenize(source) {
         i++
         if (i < len) {
           const esc = source[i]
-          if (esc === "\n") line++
-          else if (esc === "\r") {
+          if (esc === "\n") {
+            line++
+            i++
+          } else if (esc === "\r") {
             if (source[i + 1] === "\n") i++
             line++
+            i++
           } else {
-            value += esc
+            value += decodeEscape()
           }
-          i++
         }
         continue
       }
@@ -413,7 +457,9 @@ export function tokenize(source) {
       two === "%=" ||
       two === "&=" ||
       two === "|=" ||
-      two === "^="
+      two === "^=" ||
+      two === "++" ||
+      two === "--"
     ) {
       tokens.push({ type: "punct", value: two, line })
       i += 2
@@ -444,11 +490,17 @@ function isAllowedPackage(spec) {
 
 function isInsideDir(dir, target) {
   const rel = path.relative(dir, target)
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel))
+}
+
+function isRelativeTestOrFixtureImport(spec) {
+  const clean = spec.replace(/[?#].*$/, "")
+  const base = path.posix.basename(clean.replace(/\\/g, "/"))
+  return /\.(?:test|fixture)(?:\.(?:[cm]?js|tsx?))?$/.test(base)
 }
 
 function validateSpecifier(spec, { filePath, rootDir, line, via }) {
-  if (spec.startsWith("./") || spec.startsWith("../")) {
+  if (spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
     if (filePath && rootDir) {
       const resolved = path.resolve(path.dirname(filePath), spec)
       if (!isInsideDir(rootDir, resolved)) {
@@ -457,6 +509,19 @@ function validateSpecifier(spec, { filePath, rootDir, line, via }) {
           rule: "relative-escape",
           detail: `${via} "${spec}" escapes pure package boundary ${path.relative(repoRoot, rootDir)}`,
         }
+      }
+    } else if (spec === "..") {
+      return {
+        line,
+        rule: "relative-escape",
+        detail: `${via} "${spec}" escapes pure package boundary`,
+      }
+    }
+    if (isRelativeTestOrFixtureImport(spec)) {
+      return {
+        line,
+        rule: "test-fixture-import",
+        detail: `${via} "${spec}" imports a test or fixture module from production pure code`,
       }
     }
     return null
@@ -633,11 +698,17 @@ export function checkPureSource(source, { filePath = "", rootDir = "" } = {}) {
       continue
     }
 
-    // require(...)
+    // require(...) / require?.(...)
     if (tok.value === "require") {
       const next = tokens[i + 1]
-      if (next?.type === "punct" && next.value === "(") {
-        const args = extractMatchingParenTokens(tokens, i + 1)
+      const openIdx =
+        next?.type === "punct" && next.value === "("
+          ? i + 1
+          : next?.type === "punct" && next.value === "?." && tokens[i + 2]?.type === "punct" && tokens[i + 2]?.value === "("
+            ? i + 2
+            : -1
+      if (openIdx >= 0) {
+        const args = extractMatchingParenTokens(tokens, openIdx)
         const spec = singleStaticString(args)
         if (spec !== null) {
           issues.push({
@@ -656,12 +727,15 @@ export function checkPureSource(source, { filePath = "", rootDir = "" } = {}) {
       continue
     }
 
-    // Global runtime I/O calls: fetch(...)
+    // Global runtime I/O calls: fetch(...), fetch?.(...)
     if (tok.value === "fetch") {
       const next = tokens[i + 1]
       const prev = tokens[i - 1]
       const isDecl = prev?.type === "ident" && (prev.value === "function" || prev.value === "readonly")
-      if (!isDecl && next?.type === "punct" && next.value === "(") {
+      const isCall =
+        (next?.type === "punct" && next.value === "(") ||
+        (next?.type === "punct" && next.value === "?." && tokens[i + 2]?.type === "punct" && tokens[i + 2]?.value === "(")
+      if (!isDecl && isCall) {
         issues.push({
           line: tok.line,
           rule: "banned-global",
@@ -671,23 +745,58 @@ export function checkPureSource(source, { filePath = "", rootDir = "" } = {}) {
       continue
     }
 
-    // Runtime global namespaces: Bun.*, Deno.*, process.*
-    if (tok.value === "Bun" || tok.value === "Deno" || tok.value === "process") {
+    // Dynamic code execution: eval(...), eval?.(...), new Function(...)
+    if (tok.value === "eval") {
       const next = tokens[i + 1]
-      if (next?.type === "punct" && (next.value === "." || next.value === "?.")) {
+      const prev = tokens[i - 1]
+      const isDecl = prev?.type === "ident" && (prev.value === "function" || prev.value === "readonly")
+      const isCall =
+        (next?.type === "punct" && next.value === "(") ||
+        (next?.type === "punct" && next.value === "?." && tokens[i + 2]?.type === "punct" && tokens[i + 2]?.value === "(")
+      if (!isDecl && isCall) {
         issues.push({
           line: tok.line,
           rule: "banned-global",
-          detail: `runtime global ${tok.value}.* is forbidden in pure packages`,
+          detail: "eval() is forbidden in pure packages",
+        })
+      }
+      continue
+    }
+    if (tok.value === "new" && tokens[i + 1]?.type === "ident" && tokens[i + 1]?.value === "Function") {
+      const afterFn = tokens[i + 2]
+      if (afterFn?.type === "punct" && afterFn.value === "(") {
+        issues.push({
+          line: tok.line,
+          rule: "banned-global",
+          detail: "new Function() is forbidden in pure packages",
         })
       }
       continue
     }
 
-    // Global container aliases: globalThis.fetch / window.process / self["require"]
+    // Runtime global namespaces: Bun.*, Bun[...], Deno.*, Deno[...], process.*, process[...]
+    if (tok.value === "Bun" || tok.value === "Deno" || tok.value === "process") {
+      const next = tokens[i + 1]
+      const after = tokens[i + 2]
+      const isProp = next?.type === "punct" && (next.value === "." || next.value === "?.") && after?.type === "ident"
+      const isBracket =
+        (next?.type === "punct" && next.value === "[") ||
+        (next?.type === "punct" && next.value === "?." && after?.type === "punct" && after.value === "[")
+      if (isProp || isBracket) {
+        issues.push({
+          line: tok.line,
+          rule: "banned-global",
+          detail: `runtime global ${tok.value} access is forbidden in pure packages`,
+        })
+      }
+      continue
+    }
+
+    // Global container aliases: globalThis.fetch / window.process / self["require"] / globalThis?.["fetch"]
     if (GLOBAL_CONTAINER_NAMES.has(tok.value)) {
       const next = tokens[i + 1]
       const after = tokens[i + 2]
+      const afterTwo = tokens[i + 3]
       if (next?.type === "punct" && (next.value === "." || next.value === "?.") && after?.type === "ident" && BANNED_RUNTIME_GLOBALS.has(after.value)) {
         issues.push({
           line: tok.line,
@@ -699,6 +808,19 @@ export function checkPureSource(source, { filePath = "", rootDir = "" } = {}) {
           line: tok.line,
           rule: "banned-global",
           detail: `${tok.value}["${after.value}"] is forbidden in pure packages`,
+        })
+      } else if (
+        next?.type === "punct" &&
+        next.value === "?." &&
+        after?.type === "punct" &&
+        after.value === "[" &&
+        afterTwo?.type === "string" &&
+        BANNED_RUNTIME_GLOBALS.has(afterTwo.value)
+      ) {
+        issues.push({
+          line: tok.line,
+          rule: "banned-global",
+          detail: `${tok.value}?.["${afterTwo.value}"] is forbidden in pure packages`,
         })
       }
     }
@@ -714,16 +836,20 @@ function isCheckedPureFile(fileName) {
   return true
 }
 
-function walkPureFiles(dir, out = []) {
+export function walkPureFiles(dir, { out = [], failures = [] } = {}) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) {
+      failures.push(`${path.relative(repoRoot, full)}:1 [symlink-forbidden] symlinks are forbidden inside pure packages`)
+      continue
+    }
     if (entry.isDirectory()) {
-      walkPureFiles(full, out)
+      walkPureFiles(full, { out, failures })
     } else if (entry.isFile() && isCheckedPureFile(entry.name)) {
       out.push(full)
     }
   }
-  return out
+  return { files: out, failures }
 }
 
 export function runCheck(surface = "all") {
@@ -731,9 +857,9 @@ export function runCheck(surface = "all") {
     throw new Error(`check-pure-imports: unknown --surface ${JSON.stringify(surface)} (expected all or gate)`)
   }
 
-  const failures = []
   const coreSrcRoot = path.join(repoRoot, "gate/packages/core/src")
-  const files = walkPureFiles(coreSrcRoot).sort()
+  const { files, failures } = walkPureFiles(coreSrcRoot)
+  files.sort()
 
   for (const filePath of files) {
     const text = fs.readFileSync(filePath, "utf8")

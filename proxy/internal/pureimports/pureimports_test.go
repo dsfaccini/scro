@@ -59,9 +59,6 @@ var purePackageSet = func() map[string]bool {
 var forbiddenImports = map[string]bool{
 	// Filesystem, OS, subprocess, plugins, and cgo.
 	"os":            true,
-	"os/exec":       true,
-	"os/signal":     true,
-	"os/user":       true,
 	"io/fs":         true,
 	"io/ioutil":     true,
 	"path/filepath": true,
@@ -70,20 +67,33 @@ var forbiddenImports = map[string]bool{
 	"runtime/cgo":   true,
 	"C":             true,
 	"embed":         true,
-	// Network and RPC.
-	"net":                true,
-	"net/netip":          true,
-	"net/rpc":            true,
-	"net/smtp":           true,
-	"net/textproto":      true,
-	"net/http/cgi":       true,
-	"net/http/fcgi":      true,
-	"net/http/httptest":  true,
-	"net/http/httptrace": true,
-	"net/http/httputil":  true,
-	"net/http/pprof":     true,
-	"database/sql":       true,
-	"log/syslog":         true,
+	// Network, TLS, and RPC.
+	"crypto/tls":    true,
+	"net":           true,
+	"net/netip":     true,
+	"net/rpc":       true,
+	"net/smtp":      true,
+	"net/textproto": true,
+	"database/sql":  true,
+	"log/syslog":    true,
+}
+
+var forbiddenImportPrefixes = []string{
+	"os/",
+	"net/http/",
+	"net/rpc/",
+}
+
+func isForbiddenImport(importPath string) bool {
+	if forbiddenImports[importPath] {
+		return true
+	}
+	for _, prefix := range forbiddenImportPrefixes {
+		if strings.HasPrefix(importPath, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 type violation struct {
@@ -98,7 +108,7 @@ func (v violation) String() string {
 
 func checkFileSource(spec packageSpec, fileName string, src []byte) ([]violation, error) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, fileName, src, 0)
+	file, err := parser.ParseFile(fset, fileName, src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +120,14 @@ func checkFileSource(spec packageSpec, fileName string, src []byte) ([]violation
 			line:   fset.Position(pos).Line,
 			detail: detail,
 		})
+	}
+
+	for _, cg := range file.Comments {
+		for _, c := range cg.List {
+			if strings.HasPrefix(c.Text, "//go:linkname") {
+				add(c.Pos(), fmt.Sprintf(`//go:linkname directive is forbidden in pure package %s`, spec.relDir))
+			}
+		}
 	}
 
 	restrictedAliases := make(map[string]struct {
@@ -161,7 +179,7 @@ func checkFileSource(spec packageSpec, fileName string, src []byte) ([]violation
 			continue
 		}
 
-		if forbiddenImports[importPath] {
+		if isForbiddenImport(importPath) {
 			add(imp.Pos(), fmt.Sprintf(`import %q is forbidden in pure package %s`, importPath, spec.relDir))
 			continue
 		}
@@ -316,6 +334,36 @@ func TestCheckFileSourceRejectsViolations(t *testing.T) {
 			spec: allowlist,
 			src:  `package allowlist; import "os/exec"; func f() { _ = exec.Command("x") }`,
 			want: `import "os/exec" is forbidden`,
+		},
+		{
+			name: "os subpackage prefix in allowlist",
+			spec: allowlist,
+			src:  `package allowlist; import "os/signal"; func f() {}`,
+			want: `import "os/signal" is forbidden`,
+		},
+		{
+			name: "net/http subpackage prefix in sigv4",
+			spec: sigv4,
+			src:  `package sigv4; import "net/http/httputil"; func f() {}`,
+			want: `import "net/http/httputil" is forbidden`,
+		},
+		{
+			name: "net/rpc subpackage prefix in allowlist",
+			spec: allowlist,
+			src:  `package allowlist; import "net/rpc/jsonrpc"; func f() {}`,
+			want: `import "net/rpc/jsonrpc" is forbidden`,
+		},
+		{
+			name: "crypto/tls import in allowlist",
+			spec: allowlist,
+			src:  `package allowlist; import "crypto/tls"; func f() {}`,
+			want: `import "crypto/tls" is forbidden`,
+		},
+		{
+			name: "go:linkname directive in allowlist",
+			spec: allowlist,
+			src:  "package allowlist\n\n//go:linkname secret os.Exit\nfunc secret(int)\n",
+			want: `//go:linkname directive is forbidden`,
 		},
 		{
 			name: "net import in allowlist",
