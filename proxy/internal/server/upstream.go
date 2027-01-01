@@ -230,8 +230,9 @@ func newUpstreamProxyDialer(
 			deadline = ctxDeadline
 		}
 		_ = conn.SetDeadline(deadline)
+		rawConn := conn
 		stopCancel := context.AfterFunc(ctx, func() {
-			_ = conn.Close()
+			_ = rawConn.Close()
 		})
 		if proxyURL.Scheme == "https" {
 			tlsConn := tls.Client(conn, &tls.Config{

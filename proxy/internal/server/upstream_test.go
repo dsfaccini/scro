@@ -499,3 +499,51 @@ func TestUpstreamProxyOversizedConnectResponse(t *testing.T) {
 		t.Fatalf("expected oversized CONNECT response error, got %v", err)
 	}
 }
+
+func TestHTTPSUpstreamProxyCancelRace(t *testing.T) {
+	// Exercise concurrent ctx cancellation during an https:// proxy TLS
+	// handshake and CONNECT phase against a local TLS listener under -race.
+	certSrv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer certSrv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(certSrv.Certificate())
+
+	tlsCfg := certSrv.TLS.Clone()
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawLn.Close()
+	tlsLn := tls.NewListener(rawLn, tlsCfg)
+	go func() {
+		for {
+			c, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 512)
+				_, _ = conn.Read(buf)
+			}(c)
+		}
+	}()
+
+	proxyURL, err := url.Parse("https://127.0.0.1:" + strings.Split(rawLn.Addr().String(), ":")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := newUpstreamProxyDialer(proxyURL, roots, func(string, netip.Addr) bool { return false }, nil)
+	for i := range 20 {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func(delay time.Duration) {
+			time.Sleep(delay)
+			cancel()
+		}(time.Duration(i%5) * 100 * time.Microsecond)
+		conn, err := dial(ctx, "tcp", "example.com:443")
+		if err == nil {
+			_ = conn.Close()
+		}
+		cancel()
+	}
+}
