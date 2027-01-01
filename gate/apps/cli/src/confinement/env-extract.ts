@@ -143,7 +143,7 @@ export const gitCredentialResetForProxy = (proxyUrl: string): string | undefined
   return `'credential.${scheme}://${hostPart}.helper='`
 }
 
-/** Appends `+$label` to the proxy URL username, replacing any existing `+label`. */
+/** Appends `+$label` to the proxy URL username, replacing any existing `+label` while preserving any `~suffix`. */
 export const applyLabelToProxyUrl = (proxyUrl: string, label: string | undefined): string => {
   if (label === undefined || label === "") return proxyUrl
   const schemeIdx = proxyUrl.indexOf("://")
@@ -158,10 +158,13 @@ export const applyLabelToProxyUrl = (proxyUrl: string, label: string | undefined
   const colonIdx = userInfo.indexOf(":")
   if (colonIdx === -1) return proxyUrl
   const rawUser = userInfo.slice(0, colonIdx)
-  const plusIdx = rawUser.indexOf("+")
-  const baseUser = plusIdx === -1 ? rawUser : rawUser.slice(0, plusIdx)
+  const tildeIdx = rawUser.indexOf("~")
+  const beforeTilde = tildeIdx === -1 ? rawUser : rawUser.slice(0, tildeIdx)
+  const tildeSuffix = tildeIdx === -1 ? "" : rawUser.slice(tildeIdx)
+  const plusIdx = beforeTilde.indexOf("+")
+  const baseUser = plusIdx === -1 ? beforeTilde : beforeTilde.slice(0, plusIdx)
   const afterUser = rest.slice(colonIdx)
-  return `${scheme}://${baseUser}+${label}${afterUser}`
+  return `${scheme}://${baseUser}+${label}${tildeSuffix}${afterUser}`
 }
 
 /**

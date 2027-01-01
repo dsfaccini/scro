@@ -21,12 +21,10 @@ import {
 } from "./managed-shim"
 
 export const ghShimHeaderPrefix = shimHeaderPrefix("gh")
-export const ghShimVersion = "v1"
+export const ghShimVersion = "v2"
 
-/** Exact complete bytes of the current shipped managed `gh` shim. */
-export const ghShimScript: string = renderPosixShim({
+const ghShimOptions = {
   command: "gh",
-  version: ghShimVersion,
   headerComment: [
     "Installed by `scro setup gh`.",
     "Runs the real installed GitHub CLI (gh) through `scro run`.",
@@ -34,7 +32,13 @@ export const ghShimScript: string = renderPosixShim({
   missingTargetMessage: "scro: real gh CLI not found on PATH; install GitHub CLI (https://cli.github.com)",
   execRealBlock: `${renderNestedFrameGuard("gh")}
 exec "$_scro" run -- "$_real" "$@"`,
-})
+}
+
+/** Exact complete bytes of the v1 managed `gh` shim retained for exact-byte upgrade. */
+export const ghShimScriptV1: string = renderPosixShim({ ...ghShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `gh` shim. */
+export const ghShimScript: string = renderPosixShim({ ...ghShimOptions, version: ghShimVersion, leadingScroFlags: true })
 
 export const formatGhManualCommand = (resolvedTargetPath: string | undefined): string =>
   resolvedTargetPath === undefined ? "scro run -- gh" : `scro run -- ${shellArg(resolvedTargetPath)}`
@@ -43,7 +47,7 @@ export const ghShimConfig: ShimConfig = {
   command: "gh",
   setupSubcommand: "scro setup gh",
   script: ghShimScript,
-  previousShipped: [],
+  previousShipped: [ghShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `gh` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatGhManualCommand,

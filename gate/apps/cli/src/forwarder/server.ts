@@ -16,6 +16,7 @@ import { createServer as createTcpServer, isIP, type Server, type Socket } from 
 import { join } from "node:path"
 import { connect as connectTls, type TLSSocket } from "node:tls"
 import { Effect, Result } from "effect"
+import { hasBannedPlainTextControlChar } from "../cli-config"
 import { storedAgentIdShape } from "../keys/env-file"
 import { adoptedListenersProblem, canBindIPv6Loopback, socketAddress } from "../socket-activation"
 import {
@@ -109,6 +110,8 @@ interface ForwarderAuth {
   readonly agent: string
   /** The `+LABEL` that `scro run --label` adds to the username, else empty. */
   readonly label: string
+  /** Optional `~ctx_<id>` request-context tag stripped before forwarding upstream. */
+  readonly ctxId: string
   readonly secret: string
 }
 
@@ -125,11 +128,14 @@ export const parseProxyBasicAuth = (headers: ReadonlyArray<string>): ForwarderAu
   const colon = decoded.indexOf(":")
   if (colon <= 0) return undefined
   const user = decoded.slice(0, colon)
-  const plus = user.indexOf("+")
-  const agent = plus === -1 ? user : user.slice(0, plus)
+  const tilde = user.indexOf("~")
+  const beforeTilde = tilde === -1 ? user : user.slice(0, tilde)
+  const ctxId = tilde === -1 ? "" : user.slice(tilde + 1)
+  const plus = beforeTilde.indexOf("+")
+  const agent = plus === -1 ? beforeTilde : beforeTilde.slice(0, plus)
   const secret = decoded.slice(colon + 1)
   if (!storedAgentIdShape.test(agent) || secret === "") return undefined
-  return { agent: agent.toLowerCase(), label: plus === -1 ? "" : user.slice(plus), secret }
+  return { agent: agent.toLowerCase(), label: plus === -1 ? "" : beforeTilde.slice(plus), ctxId, secret }
 }
 
 /** Checks whether request headers carry a body framing header (`Transfer-Encoding` or non-zero/malformed `Content-Length`). */
@@ -511,6 +517,126 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     return nssUid
   }
   const resolveUserUid = options.resolveUserUid ?? defaultResolveUserUid
+
+  interface RequestContextOptions {
+    readonly hold_millis?: number
+    readonly reply_timeout_millis?: number
+    readonly agent_note?: string
+  }
+  interface RequestContextEntry {
+    readonly agentId: string
+    readonly secretSha256Hex: string
+    readonly expiresAtMs: number
+    readonly options: RequestContextOptions
+  }
+  interface RootStandingDefaultsEntry {
+    readonly secretSha256Hex: string
+    readonly options: RequestContextOptions
+  }
+  // Partitioned strictly by principal (`${agentId}:${secretSha256Hex}`) so one session/agent can never evict another's contexts.
+  const requestContextsByPrincipal = new Map<string, Map<string, RequestContextEntry>>()
+  const requestContextOwnerById = new Map<string, string>()
+  // Root standing defaults are isolated by agentId so ephemeral sessions can never evict them.
+  const rootStandingDefaultsByAgent = new Map<string, RootStandingDefaultsEntry>()
+  // Session standing defaults are bounded per agent and globally, returning 429 instead of evicting other principals.
+  const sessionStandingDefaultsByAgent = new Map<string, Map<string, RequestContextOptions>>()
+  const maxRequestContextsPerPrincipal = 64
+  const maxRequestContextsPerAgent = 256
+  const maxTotalRequestContexts = 1_024
+  const maxStandingSessionsPerAgent = 64
+  const maxTotalStandingSessions = 512
+  const defaultRequestContextTtlMs = 15 * 60_000
+  const maxRequestContextTtlMs = 24 * 60 * 60_000
+  const maxSerializedRequestOptionsBytes = 4_096
+
+  const serializeAsciiJson = (value: unknown): string =>
+    JSON.stringify(value).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+
+  const principalKeyOf = (agentId: string, secretSha256Hex: string): string => `${agentId.toLowerCase()}:${secretSha256Hex}`
+
+  const countAgentRequestContexts = (agentKey: string): number => {
+    const prefix = `${agentKey}:`
+    let count = 0
+    for (const [pKey, bucket] of requestContextsByPrincipal) {
+      if (pKey.startsWith(prefix)) count += bucket.size
+    }
+    return count
+  }
+
+  const countTotalStandingSessions = (): number => {
+    let count = 0
+    for (const bucket of sessionStandingDefaultsByAgent.values()) count += bucket.size
+    return count
+  }
+
+  const isLivePrincipal = (agentKey: string, secretHashHex: string, activeHashes: ReadonlySet<string>): boolean => {
+    if (activeHashes.has(secretHashHex)) return true
+    const rec = records.get(agentKey)
+    return rec !== undefined && rec.secret_sha256.toLowerCase() === secretHashHex
+  }
+
+  const purgePrincipal = (agentId: string, secretHashHex: string): void => {
+    const agentKey = agentId.toLowerCase()
+    const pKey = principalKeyOf(agentKey, secretHashHex)
+    const bucket = requestContextsByPrincipal.get(pKey)
+    if (bucket !== undefined) {
+      for (const id of bucket.keys()) requestContextOwnerById.delete(id)
+      requestContextsByPrincipal.delete(pKey)
+    }
+    const standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+    if (standingBucket !== undefined) {
+      standingBucket.delete(secretHashHex)
+      if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+    }
+    const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+    if (rootEntry !== undefined && rootEntry.secretSha256Hex === secretHashHex) {
+      rootStandingDefaultsByAgent.delete(agentKey)
+    }
+  }
+
+  const sweepRequestContexts = (atMs: number, preSweptActiveHashes?: ReadonlySet<string>) => {
+    let activeHashes = preSweptActiveHashes
+    if (activeHashes === undefined) {
+      sessions.sweep(generations)
+      activeHashes = sessions.activeSecretHashes()
+    }
+    for (const [pKey, bucket] of requestContextsByPrincipal) {
+      const colon = pKey.indexOf(":")
+      const agentKey = colon === -1 ? "" : pKey.slice(0, colon)
+      const hashHex = colon === -1 ? "" : pKey.slice(colon + 1)
+      if (!isLivePrincipal(agentKey, hashHex, activeHashes)) {
+        for (const id of bucket.keys()) requestContextOwnerById.delete(id)
+        requestContextsByPrincipal.delete(pKey)
+        continue
+      }
+      for (const [id, entry] of bucket) {
+        if (entry.expiresAtMs <= atMs) {
+          bucket.delete(id)
+          requestContextOwnerById.delete(id)
+        }
+      }
+      if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+    }
+    for (const [agentKey, standingBucket] of sessionStandingDefaultsByAgent) {
+      for (const hashHex of standingBucket.keys()) {
+        if (!activeHashes.has(hashHex)) standingBucket.delete(hashHex)
+      }
+      if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+    }
+    for (const [agentKey, rootEntry] of rootStandingDefaultsByAgent) {
+      const rec = records.get(agentKey)
+      if (rec === undefined || rec.secret_sha256.toLowerCase() !== rootEntry.secretSha256Hex) {
+        rootStandingDefaultsByAgent.delete(agentKey)
+      }
+    }
+  }
+  const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
+  const verifySecretMatchesHash = (secret: string, expectedSha256Hex: string): boolean => {
+    if (!/^[0-9a-f]{64}$/.test(expectedSha256Hex)) return false
+    const got = createHash("sha256").update(secret, "utf8").digest()
+    const expected = Buffer.from(expectedSha256Hex, "hex")
+    return got.length === expected.length && timingSafeEqual(got, expected)
+  }
   const lookupPeerUid = async (sock: Socket): Promise<{ readonly checked: boolean; readonly uid?: number }> => {
     if (options.lookupPeerUid !== undefined) {
       const uid = await options.lookupPeerUid(sock)
@@ -536,6 +662,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     if (lease.closePromise !== undefined) return lease.closePromise
     lease.state = "closing"
     leasesBySecretHash.delete(lease.secretHash)
+    purgePrincipal(lease.agentId, lease.secretHash)
     closingPorts.add(lease.port)
     lease.closePromise = (async () => {
       for (const sock of lease.clientSockets) sock.destroy()
@@ -560,6 +687,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
   const sweepLeases = (): Promise<void> => {
     sessions.sweep(generations)
     const activeHashes = sessions.activeSecretHashes()
+    sweepRequestContexts(nowMs(), activeHashes)
     const nowSec = Math.floor(nowMs() / 1000)
     const toClose: Array<Promise<void>> = []
     for (const lease of leasesByPort.values()) {
@@ -860,6 +988,192 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     endAndDestroySoon(socket, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
   }
 
+  const handleRegisterRequestContext = (
+    client: Socket,
+    agentId: string,
+    secretHashHex: string,
+    obj: Record<string, unknown>,
+    opts: {
+      readonly allowStanding: boolean
+      readonly isSession: boolean
+      readonly maxExpiresAtMs?: number | undefined
+    },
+  ): void => {
+    const agentKey = agentId.toLowerCase()
+    const pKey = principalKeyOf(agentKey, secretHashHex)
+    if (obj["standing"] === true) {
+      if (!opts.allowStanding) {
+        sendJson(client, "HTTP/1.1 403 Forbidden", { error: "standing defaults cannot be mutated on confinement lease ports" })
+        return
+      }
+      if (obj["agent_note"] !== undefined) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot be set as a standing default" })
+        return
+      }
+      sweepRequestContexts(nowMs())
+      const prev = opts.isSession
+        ? sessionStandingDefaultsByAgent.get(agentKey)?.get(secretHashHex)
+        : (() => {
+            const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+            return rootEntry !== undefined && rootEntry.secretSha256Hex === secretHashHex ? rootEntry.options : undefined
+          })()
+      let holdMillis = prev?.hold_millis
+      let replyTimeoutMillis = prev?.reply_timeout_millis
+      if (Object.hasOwn(obj, "hold_millis")) {
+        const rawHold = obj["hold_millis"]
+        if (rawHold === null) {
+          holdMillis = undefined
+        } else if (typeof rawHold === "number" && Number.isInteger(rawHold) && rawHold >= 0 && rawHold <= 90_000) {
+          holdMillis = rawHold
+        } else {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be null or an integer between 0 and 90000" })
+          return
+        }
+      }
+      if (Object.hasOwn(obj, "reply_timeout_millis")) {
+        const rawReply = obj["reply_timeout_millis"]
+        if (rawReply === null) {
+          replyTimeoutMillis = undefined
+        } else if (typeof rawReply === "number" && Number.isInteger(rawReply) && rawReply >= 0 && rawReply <= 900_000) {
+          replyTimeoutMillis = rawReply
+        } else {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be null or an integer between 0 and 900000" })
+          return
+        }
+      }
+      const nextOpts: RequestContextOptions = {
+        ...(holdMillis === undefined ? {} : { hold_millis: holdMillis }),
+        ...(replyTimeoutMillis === undefined ? {} : { reply_timeout_millis: replyTimeoutMillis }),
+      }
+      if (opts.isSession) {
+        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
+          const standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+          if (standingBucket !== undefined) {
+            standingBucket.delete(secretHashHex)
+            if (standingBucket.size === 0) sessionStandingDefaultsByAgent.delete(agentKey)
+          }
+        } else {
+          let standingBucket = sessionStandingDefaultsByAgent.get(agentKey)
+          const exists = standingBucket?.has(secretHashHex) === true
+          if (
+            !exists &&
+            ((standingBucket?.size ?? 0) >= maxStandingSessionsPerAgent ||
+              countTotalStandingSessions() >= maxTotalStandingSessions)
+          ) {
+            sendJson(client, "HTTP/1.1 429 Too Many Requests", {
+              error: "forwarder standing-defaults capacity reached; end unused sessions and retry",
+            })
+            return
+          }
+          if (standingBucket === undefined) {
+            standingBucket = new Map<string, RequestContextOptions>()
+            sessionStandingDefaultsByAgent.set(agentKey, standingBucket)
+          }
+          standingBucket.set(secretHashHex, nextOpts)
+        }
+      } else {
+        if (holdMillis === undefined && replyTimeoutMillis === undefined) {
+          rootStandingDefaultsByAgent.delete(agentKey)
+        } else {
+          rootStandingDefaultsByAgent.set(agentKey, {
+            secretSha256Hex: secretHashHex,
+            options: nextOpts,
+          })
+        }
+      }
+      sendJson(client, "HTTP/1.1 200 OK", {
+        standing: true,
+        hold_millis: holdMillis ?? null,
+        reply_timeout_millis: replyTimeoutMillis ?? null,
+      })
+      return
+    }
+
+    const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
+    const rawHold = obj["hold_millis"]
+    if (rawHold !== undefined) {
+      if (typeof rawHold !== "number" || !Number.isInteger(rawHold) || rawHold < 0 || rawHold > 90_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
+        return
+      }
+      ctxOpts.hold_millis = rawHold
+    }
+    const rawReply = obj["reply_timeout_millis"]
+    if (rawReply !== undefined) {
+      if (typeof rawReply !== "number" || !Number.isInteger(rawReply) || rawReply < 0 || rawReply > 900_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
+        return
+      }
+      ctxOpts.reply_timeout_millis = rawReply
+    }
+    const rawNote = obj["agent_note"]
+    if (rawNote !== undefined) {
+      if (typeof rawNote !== "string" || rawNote.length > 2_000) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
+        return
+      }
+      if (hasBannedPlainTextControlChar(rawNote)) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note cannot contain control or invisible formatting characters" })
+        return
+      }
+      ctxOpts.agent_note = rawNote
+    }
+    const serializedPreview = serializeAsciiJson(ctxOpts)
+    if (Buffer.byteLength(serializedPreview, "utf8") > maxSerializedRequestOptionsBytes) {
+      sendJson(client, "HTTP/1.1 400 Bad Request", { error: `serialized request options exceed ${maxSerializedRequestOptionsBytes} bytes` })
+      return
+    }
+    const rawTtl = obj["ttl_seconds"]
+    let ttlMs = defaultRequestContextTtlMs
+    if (rawTtl !== undefined) {
+      if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl < 1) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
+        return
+      }
+      ttlMs = Math.min(maxRequestContextTtlMs, Math.round(rawTtl * 1000))
+    }
+    const currentMs = nowMs()
+    sweepRequestContexts(currentMs)
+    const expiresAtMs =
+      opts.maxExpiresAtMs === undefined ? currentMs + ttlMs : Math.min(currentMs + ttlMs, opts.maxExpiresAtMs)
+    if (expiresAtMs <= currentMs) {
+      sendJson(client, "HTTP/1.1 403 Forbidden", { error: "session or lease has expired" })
+      return
+    }
+    let bucket = requestContextsByPrincipal.get(pKey)
+    if (bucket === undefined) {
+      bucket = new Map<string, RequestContextEntry>()
+      requestContextsByPrincipal.set(pKey, bucket)
+    }
+    // Evict strictly within the caller's own bucket; never evict another principal's contexts.
+    while (bucket.size >= maxRequestContextsPerPrincipal) {
+      const oldest = bucket.keys().next().value
+      if (oldest === undefined) break
+      bucket.delete(oldest)
+      requestContextOwnerById.delete(oldest)
+    }
+    if (
+      countAgentRequestContexts(agentKey) >= maxRequestContextsPerAgent ||
+      requestContextOwnerById.size >= maxTotalRequestContexts
+    ) {
+      if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+      sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
+      return
+    }
+    const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
+    bucket.set(ctxId, {
+      agentId: agentKey,
+      secretSha256Hex: secretHashHex,
+      expiresAtMs,
+      options: ctxOpts,
+    })
+    requestContextOwnerById.set(ctxId, pKey)
+    sendJson(client, "HTTP/1.1 201 Created", {
+      ctxId,
+      expires_at: Math.floor(expiresAtMs / 1000),
+    })
+  }
+
   const handleSessionControl = async (
     client: Socket,
     method: string,
@@ -997,6 +1311,15 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       return
     }
 
+    if (method === "POST" && target === "/_scro/v1/request-context") {
+      handleRegisterRequestContext(client, record.agent_id, sha256Hex(auth?.secret ?? ""), obj, {
+        allowStanding: true,
+        isSession: session !== undefined,
+        ...(session !== undefined && session.expiresAt > 0 ? { maxExpiresAtMs: session.expiresAt * 1000 } : {}),
+      })
+      return
+    }
+
     sendJson(client, "HTTP/1.1 404 Not Found", { error: "unknown forwarder control route" })
   }
 
@@ -1023,12 +1346,52 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     readonly record: AgentTokenRecord
     readonly activeSession: ForwarderSession | undefined
     readonly label: string
+    readonly ctxId: string
+    readonly callerSecret: string
     readonly carry: Buffer
     readonly lease?: LeaseEntry
   }): Promise<void> => {
-    const { client, target, record, activeSession, label, lease } = params
+    const { client, target, record, activeSession, label, ctxId, callerSecret, lease } = params
     let carry = params.carry
     const agentKey = record.agent_id.toLowerCase()
+
+    // Resolve hop-by-hop Scro-Request-Options before dialing upstream so invalid/cross-session ctxIds fail closed.
+    let requestOptions: RequestContextOptions | undefined
+    const callerHashHex = sha256Hex(callerSecret)
+    if (ctxId !== "") {
+      const currentMs = nowMs()
+      sweepRequestContexts(currentMs)
+      const ownerKey = requestContextOwnerById.get(ctxId)
+      const entry = ownerKey === undefined ? undefined : requestContextsByPrincipal.get(ownerKey)?.get(ctxId)
+      if (
+        entry === undefined ||
+        entry.expiresAtMs <= currentMs ||
+        entry.agentId !== agentKey ||
+        !verifySecretMatchesHash(callerSecret, entry.secretSha256Hex)
+      ) {
+        sendResponse(
+          client,
+          "HTTP/1.1 403 Forbidden",
+          [],
+          "scro: request context not found, expired, or bound to another session\n",
+          true,
+        )
+        options.onLog?.({ agent: record.agent_id, target, status: 403, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (
+        entry.options.hold_millis !== undefined ||
+        entry.options.reply_timeout_millis !== undefined ||
+        entry.options.agent_note !== undefined
+      ) {
+        requestOptions = entry.options
+      }
+    } else if (activeSession !== undefined) {
+      requestOptions = sessionStandingDefaultsByAgent.get(agentKey)?.get(callerHashHex)
+    } else {
+      const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+      requestOptions = rootEntry !== undefined && rootEntry.secretSha256Hex === callerHashHex ? rootEntry.options : undefined
+    }
     const currentForAgent = agentTunnels.get(agentKey) ?? 0
     if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
       sendResponse(
@@ -1146,13 +1509,31 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
       }
 
-      // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
-      const upstreamAuth = Buffer.from(`${record.agent_id}${label}:${record.token}`, "utf8").toString("base64")
+      // The session label goes on as the agent sent it; any ~<ctxId> suffix is stripped above.
+      // For key-bound records send strictly ASCII Scro-Request-Options (under TLS 1.3 EKM).
+      // For non-key-bound records encode numeric timers in the authenticated username suffix so Proxy honors them.
+      let upstreamSuffix = ""
+      let requestOptionsHeader: string | undefined
+      if (requestOptions !== undefined) {
+        if (signer !== undefined) {
+          const serialized = serializeAsciiJson(requestOptions)
+          if (Buffer.byteLength(serialized, "utf8") <= maxSerializedRequestOptionsBytes) {
+            requestOptionsHeader = `Scro-Request-Options: ${serialized}`
+          }
+        } else {
+          const parts: Array<string> = []
+          if (requestOptions.hold_millis !== undefined) parts.push(`h=${Math.round(requestOptions.hold_millis)}`)
+          if (requestOptions.reply_timeout_millis !== undefined) parts.push(`r=${Math.round(requestOptions.reply_timeout_millis)}`)
+          if (parts.length > 0) upstreamSuffix = `~${parts.join(",")}`
+        }
+      }
+      const upstreamAuth = Buffer.from(`${record.agent_id}${label}${upstreamSuffix}:${record.token}`, "utf8").toString("base64")
       const connectPayload = [
         `CONNECT ${target} HTTP/1.1`,
         `Host: ${target}`,
         `Proxy-Authorization: Basic ${upstreamAuth}`,
         ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
+        ...(requestOptionsHeader === undefined ? [] : [requestOptionsHeader]),
         "",
         "",
       ].join("\r\n")
@@ -1268,16 +1649,88 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const httpVersion = reqMatch[3] ?? "1.1"
         const headerLines = lines.slice(1)
 
-        // Zero control/admin routes on data-only lease ports, even with a valid root secret.
+        // On data-only lease ports, forbid all session/admin control routes except strictly POST /_scro/v1/request-context bound to this lease's secretHash.
         const hasControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:/i.test(h.trim()))
+        const isExactControlHeader = headerLines.some((h) => /^x-scro-forwarder-control:\s*1$/i.test(h.trim()))
         if (hasControlHeader) {
-          sendResponse(
-            client,
-            "HTTP/1.1 403 Forbidden",
-            [],
-            "scro: control requests are forbidden on confinement lease ports\n",
-            true,
-          )
+          if (!isExactControlHeader || method !== "POST" || target !== "/_scro/v1/request-context") {
+            sendResponse(
+              client,
+              "HTTP/1.1 403 Forbidden",
+              [],
+              "scro: control requests are forbidden on confinement lease ports\n",
+              true,
+            )
+            return
+          }
+          await maybeRefreshFromDisk()
+          if (storeUnavailable) {
+            sendJson(client, "HTTP/1.1 503 Service Unavailable", { error: "token store unavailable" })
+            return
+          }
+          const nowSecLease = Math.floor(nowMs() / 1000)
+          const genLease = generations.get(lease.agentId)
+          const expiredLease = lease.expiresAt > 0 && nowSecLease >= lease.expiresAt
+          if (lease.state !== "active" || expiredLease || genLease === undefined || genLease !== lease.recordGeneration) {
+            void closeLease(lease)
+            sendJson(client, "HTTP/1.1 407 Proxy Authentication Required", { error: "confinement lease is no longer active" })
+            return
+          }
+          const leaseAuth = parseProxyBasicAuth(headerLines)
+          const leaseSession =
+            leaseAuth !== undefined &&
+            leaseAuth.agent === lease.agentId &&
+            isSessionSecret(leaseAuth.secret) &&
+            verifySecretHash(leaseAuth.secret, lease.secretHash)
+              ? sessions.lookupByHash(lease.secretHash, lease.agentId, lease.recordGeneration)
+              : undefined
+          const leaseRecord = leaseSession === undefined ? undefined : records.get(lease.agentId)
+          if (leaseSession === undefined || leaseRecord === undefined) {
+            sendJson(client, "HTTP/1.1 407 Proxy Authentication Required", { error: "confinement lease requires its mapped session secret" })
+            return
+          }
+          const leasePeer = await lookupPeerUid(client)
+          if (leasePeer.checked) {
+            const expectedUid = await resolveUserUid(leaseRecord.user)
+            if (leasePeer.uid === undefined || expectedUid === undefined || leasePeer.uid !== expectedUid) {
+              sendJson(client, "HTTP/1.1 403 Forbidden", { error: "connecting user does not match this machine record" })
+              return
+            }
+          }
+          const clLine = headerLines.find((l) => /^content-length:/i.test(l))
+          const clRaw = clLine === undefined ? "0" : clLine.slice(clLine.indexOf(":") + 1).trim()
+          const cl = /^\d{1,5}$/.test(clRaw) ? Number(clRaw) : -1
+          const bodyBuf = await readBoundedBody(client, carry, cl)
+          if (bodyBuf === undefined) {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid or oversized request body" })
+            return
+          }
+          let parsed: unknown = {}
+          if (bodyBuf.length > 0) {
+            try {
+              parsed = JSON.parse(bodyBuf.toString("utf8"))
+            } catch {
+              sendJson(client, "HTTP/1.1 400 Bad Request", { error: "invalid JSON body" })
+              return
+            }
+          }
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            sendJson(client, "HTTP/1.1 400 Bad Request", { error: "request body must be a JSON object" })
+            return
+          }
+          const obj: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(parsed)) obj[k] = v
+          const leaseMaxExpSec =
+            leaseSession.expiresAt > 0 && lease.expiresAt > 0
+              ? Math.min(leaseSession.expiresAt, lease.expiresAt)
+              : leaseSession.expiresAt > 0
+                ? leaseSession.expiresAt
+                : lease.expiresAt
+          handleRegisterRequestContext(client, leaseRecord.agent_id, sha256Hex(leaseAuth?.secret ?? ""), obj, {
+            allowStanding: false,
+            isSession: true,
+            ...(leaseMaxExpSec > 0 ? { maxExpiresAtMs: leaseMaxExpSec * 1000 } : {}),
+          })
           return
         }
         if (method !== "CONNECT") {
@@ -1371,6 +1824,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           record,
           activeSession: matchedSession,
           label: auth?.label ?? "",
+          ctxId: auth?.ctxId ?? "",
+          callerSecret: auth?.secret ?? "",
           carry,
           lease,
         })
@@ -1419,7 +1874,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         if (
           hasControlHeader &&
           ((method === "GET" && target === "/_scro/v1/sessions") ||
-            (method === "POST" && (target === "/_scro/v1/sessions" || target === "/_scro/v1/sessions/end")))
+            (method === "POST" &&
+              (target === "/_scro/v1/sessions" ||
+                target === "/_scro/v1/sessions/end" ||
+                target === "/_scro/v1/request-context")))
         ) {
           await handleSessionControl(client, method, target, headerLines, carry)
           return
@@ -1488,6 +1946,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           record,
           activeSession,
           label: auth?.label ?? "",
+          ctxId: auth?.ctxId ?? "",
+          callerSecret: auth?.secret ?? "",
           carry,
         })
         return
