@@ -3,11 +3,15 @@
  * installs, upgrades, and removes the `scro-proxy` and `scro-gate` system
  * services sharing the dedicated `_scro` (macOS) / `scro` (Linux) OS user.
  */
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, createPrivateKey, randomBytes, X509Certificate } from "node:crypto"
 import { lookup as dnsLookup } from "node:dns/promises"
 import { constants as fsConstants } from "node:fs"
-import { chmod, chown, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir } from "node:fs/promises"
+import { chmod, chown, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir } from "node:fs/promises"
+import http from "node:http"
+import https from "node:https"
+import net from "node:net"
 import { dirname, join } from "node:path"
+import { rootCertificates } from "node:tls"
 import { Context, Effect, Layer } from "effect"
 import {
   copyBinarySafely,
@@ -71,6 +75,16 @@ import {
 
 export const laptopRootCustodyWarning =
   "Warning: on a laptop deployment, root on this machine can read scro's data directory, seam secret, and vault key during an unlock window. Only install from your own terminal, never from an agent."
+
+/** Legacy bundles without `release-manifest.json` default to supporting state.json up to v5. */
+export const defaultBundleMaxStateVersion = 5
+
+const certRenewalWindowDays = 30
+const readinessDefaultTimeoutMs = 15_000
+const readinessPollIntervalMs = 200
+
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
 
 const readRegularNoFollowSafely = async (path: string): Promise<string> => {
   const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
@@ -175,6 +189,130 @@ const copyAssetSafely = async (src: string, dest: string, targetUser: OsUserInfo
   return true
 }
 
+const verifyOwnedPrivateDir = async (dirPath: string, expectedOwner: FileOwner): Promise<void> => {
+  const ancestorErr = await checkRootOwnedAncestors(dirname(dirPath))
+  if (ancestorErr !== undefined) throw new Error(ancestorErr)
+  let handle: Awaited<ReturnType<typeof open>>
+  try {
+    handle = await open(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined
+    if (code === "ELOOP") throw new Error(`${dirPath} is a symlink; expected a private directory`)
+    if (code === "ENOTDIR") {
+      const isLink = await lstat(dirPath).then((s) => s.isSymbolicLink(), () => false)
+      throw new Error(isLink ? `${dirPath} is a symlink; expected a private directory` : `${dirPath} is not a real directory`)
+    }
+    throw error
+  }
+  try {
+    const st = await handle.stat()
+    if (!st.isDirectory()) throw new Error(`${dirPath} is not a real directory`)
+    if (st.uid !== expectedOwner.uid || st.gid !== expectedOwner.gid) {
+      throw new Error(`${dirPath} is owned by ${st.uid}:${st.gid}, expected ${expectedOwner.uid}:${expectedOwner.gid}`)
+    }
+    const mode = st.mode & 0o7777
+    if (mode !== 0o700) {
+      throw new Error(`${dirPath} has mode ${mode.toString(8).padStart(4, "0")}, expected 0700`)
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+const writeTempBytesSynced = async (
+  destPath: string,
+  bytes: Uint8Array,
+  mode: number,
+  owner: FileOwner,
+  verifyDir: (dirPath: string, expectedOwner: FileOwner) => Promise<void>,
+): Promise<string> => {
+  await verifyDir(dirname(destPath), owner)
+  const temp = `${destPath}.new.${randomBytes(6).toString("hex")}`
+  const handle = await open(temp, "wx", 0o600)
+  try {
+    await handle.writeFile(bytes)
+    await handle.chown(owner.uid, owner.gid)
+    await handle.chmod(mode)
+    await handle.sync()
+  } catch (error) {
+    await handle.close().catch(() => undefined)
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+  await handle.close()
+  return temp
+}
+
+const writeOwnedBytesAtomically = async (
+  destPath: string,
+  bytes: Uint8Array,
+  mode: number,
+  owner: FileOwner,
+): Promise<void> => {
+  const verifyDir =
+    owner.uid === 0 && owner.gid === 0
+      ? async (d: string) => ensureRootDirSafely(d)
+      : verifyOwnedPrivateDir
+  const temp = await writeTempBytesSynced(destPath, bytes, mode, owner, verifyDir)
+  try {
+    await rename(temp, destPath)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+/**
+ * Stages and fsyncs both TLS cert and key in `owner`'s `0700` directory before
+ * renaming either into place, restoring the prior cert if the key rename fails.
+ */
+export const writeTlsPairAtomically = async (input: {
+  readonly certPath: string
+  readonly keyPath: string
+  readonly certPem: string
+  readonly keyPem: string
+  readonly owner: FileOwner
+  readonly verifyDir?: ((dirPath: string, expectedOwner: FileOwner) => Promise<void>) | undefined
+  readonly renameFn?: ((oldPath: string, newPath: string) => Promise<void>) | undefined
+}): Promise<void> => {
+  const verifyDir = input.verifyDir ?? verifyOwnedPrivateDir
+  const renameFn = input.renameFn ?? rename
+  const certTemp = await writeTempBytesSynced(input.certPath, Buffer.from(input.certPem, "utf8"), 0o644, input.owner, verifyDir)
+  let keyTemp: string | undefined
+  let backupCertPath: string | undefined
+  let hadPrevCert = false
+  try {
+    keyTemp = await writeTempBytesSynced(input.keyPath, Buffer.from(input.keyPem, "utf8"), 0o600, input.owner, verifyDir)
+    hadPrevCert = await pathExists(input.certPath)
+    if (hadPrevCert) {
+      const prevBytes = await readFile(input.certPath)
+      backupCertPath = await writeTempBytesSynced(
+        `${input.certPath}.bak`,
+        prevBytes,
+        0o644,
+        input.owner,
+        verifyDir,
+      )
+    }
+    await renameFn(certTemp, input.certPath)
+    try {
+      await renameFn(keyTemp, input.keyPath)
+    } catch (keyRenameError) {
+      if (hadPrevCert && backupCertPath !== undefined) {
+        await rename(backupCertPath, input.certPath).catch(() => undefined)
+        backupCertPath = undefined
+      } else {
+        await rm(input.certPath, { force: true }).catch(() => undefined)
+      }
+      throw keyRenameError
+    }
+  } finally {
+    await rm(certTemp, { force: true }).catch(() => undefined)
+    if (keyTemp !== undefined) await rm(keyTemp, { force: true }).catch(() => undefined)
+    if (backupCertPath !== undefined) await rm(backupCertPath, { force: true }).catch(() => undefined)
+  }
+}
+
 const mkdirOwnedSafely = async (dirPath: string, mode: number, owner: FileOwner): Promise<void> => {
   const ancestorErr = await checkRootOwnedAncestors(dirname(dirPath))
   if (ancestorErr !== undefined) throw new Error(ancestorErr)
@@ -204,6 +342,256 @@ const mkdirOwnedSafely = async (dirPath: string, mode: number, owner: FileOwner)
 
 const isLoopbackAddress = (address: string): boolean => address === "::1" || address.startsWith("127.")
 
+export interface ServiceReadinessInput {
+  readonly mode: LaptopMode
+  readonly proxyPort: number
+  readonly uiPort: number
+  readonly uiHost: string
+  readonly gateSeamSocketPath: string
+  readonly seamSecret: string
+  readonly uiTlsCertPem?: string | undefined
+  readonly timeoutMs?: number | undefined
+}
+
+export type ServiceReadinessResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string; readonly logs?: string | undefined }
+
+const tcpConnectOk = (host: string, port: number, timeoutMs = 1_000): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = net.createConnection({ host, port })
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once("connect", () => finish(true))
+    socket.once("timeout", () => finish(false))
+    socket.once("error", () => finish(false))
+  })
+
+const httpGetStatus = (
+  options: http.RequestOptions | https.RequestOptions,
+  useHttps: boolean,
+): Promise<{ readonly status: number; readonly body: string }> =>
+  new Promise((resolve, reject) => {
+    const req = (useHttps ? https.request : http.request)({ ...options, agent: false, method: "GET", timeout: 1_500 }, (res) => {
+      const chunks: Array<Buffer> = []
+      res.on("error", reject)
+      res.on("data", (chunk: Buffer) => chunks.push(chunk))
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }))
+    })
+    req.on("timeout", () => req.destroy(new Error("request timed out")))
+    req.on("error", reject)
+    req.end()
+  })
+
+const tailFile = async (filePath: string | undefined, maxLines = 20): Promise<string> => {
+  if (filePath === undefined) return ""
+  try {
+    const content = await readFile(filePath, "utf8")
+    const lines = content.trimEnd().split("\n")
+    return lines.slice(-maxLines).join("\n")
+  } catch {
+    return ""
+  }
+}
+
+export const parseSystemdShowExit = (
+  stdout: string,
+): { readonly activeState: string; readonly subState: string; readonly execMainStatus: number } => {
+  let activeState = ""
+  let subState = ""
+  let execMainStatus = 0
+  for (const line of stdout.split("\n")) {
+    const eq = line.indexOf("=")
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const val = line.slice(eq + 1).trim()
+    if (key === "ActiveState") activeState = val
+    if (key === "SubState") subState = val
+    if (key === "ExecMainStatus") {
+      const parsed = Number(val)
+      if (Number.isInteger(parsed)) execMainStatus = parsed
+    }
+  }
+  return { activeState, subState, execMainStatus }
+}
+
+export const parseLaunchctlPrint = (
+  stdout: string,
+): { readonly state: string; readonly lastExitCode: number | undefined } => {
+  const stateMatch = /^\s*state\s*=\s*(\S+)/m.exec(stdout)
+  const exitMatch = /^\s*last exit code\s*=\s*(-?\d+)/m.exec(stdout)
+  const lastExitCode = exitMatch !== null ? Number(exitMatch[1]) : undefined
+  return {
+    state: stateMatch?.[1] ?? "",
+    lastExitCode: lastExitCode !== undefined && Number.isInteger(lastExitCode) ? lastExitCode : undefined,
+  }
+}
+
+const collectServiceLogs = async (
+  platform: string,
+  paths: LaptopPaths,
+  run: (argv: ReadonlyArray<string>) => Effect.Effect<CommandResult>,
+): Promise<string | undefined> => {
+  if (platform === "darwin") {
+    const parts: Array<string> = []
+    const gateTail = await tailFile(paths.gateLogPath)
+    if (gateTail !== "") parts.push(`gate log:\n${gateTail}`)
+    const proxyTail = await tailFile(paths.proxyLogPath)
+    if (proxyTail !== "") parts.push(`proxy log:\n${proxyTail}`)
+    return parts.length > 0 ? parts.join("\n") : undefined
+  }
+  const res = await Effect.runPromise(
+    run(["journalctl", "-u", "scro-gate.service", "-u", "scro-proxy.service", "-n", "20", "--no-pager"]),
+  )
+  const text = outputOf(res).trim()
+  return text === "" ? undefined : text
+}
+
+export const checkServicesReadyReal = async (
+  platform: string,
+  paths: LaptopPaths,
+  run: (argv: ReadonlyArray<string>) => Effect.Effect<CommandResult>,
+  input: ServiceReadinessInput,
+): Promise<ServiceReadinessResult> => {
+  const deadline = Date.now() + (input.timeoutMs ?? readinessDefaultTimeoutMs)
+  let lastReason = "services did not become ready in time"
+
+  poll: while (Date.now() < deadline) {
+    // 1. Check service manager liveness and fail fast on exited/failed/crash-looping units (e.g. exit 78).
+    if (platform === "linux") {
+      for (const unit of ["scro-gate.service", "scro-proxy.service"]) {
+        const res = await Effect.runPromise(
+          run(["systemctl", "show", "-p", "ActiveState", "-p", "SubState", "-p", "ExecMainStatus", unit]),
+        )
+        if (res.code !== 0) {
+          lastReason = `systemctl show ${unit} exited ${res.code}`
+          await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+          continue poll
+        }
+        const { activeState, subState, execMainStatus } = parseSystemdShowExit(res.stdout)
+        if (
+          activeState === "failed" ||
+          (subState === "auto-restart" && execMainStatus !== 0) ||
+          (activeState !== "active" && activeState !== "activating" && execMainStatus !== 0)
+        ) {
+          const logs = await collectServiceLogs(platform, paths, run)
+          return {
+            ok: false,
+            reason: `${unit} entered state ${activeState || "unknown"}${subState ? `/${subState}` : ""} (exit status ${execMainStatus})`,
+            logs,
+          }
+        }
+        if (activeState !== "active") {
+          lastReason = `${unit} is ${activeState || "not active"}`
+          await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+          continue poll
+        }
+      }
+    } else if (platform === "darwin") {
+      for (const label of ["system/dev.scro.gate", "system/dev.scro.proxy"]) {
+        const res = await Effect.runPromise(run(["launchctl", "print", label]))
+        if (res.code !== 0) {
+          lastReason = `launchctl print ${label} exited ${res.code}`
+          await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+          continue poll
+        }
+        const { state, lastExitCode } = parseLaunchctlPrint(res.stdout)
+        if (state !== "running" && lastExitCode !== undefined && lastExitCode !== 0) {
+          const logs = await collectServiceLogs(platform, paths, run)
+          return {
+            ok: false,
+            reason: `${label} exited with code ${lastExitCode} (state ${state || "unknown"})`,
+            logs,
+          }
+        }
+        if (state !== "running") {
+          lastReason = `${label} is ${state || "not running"}`
+          await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+          continue poll
+        }
+      }
+    }
+
+    // 2. TCP liveness on proxy loopback port.
+    const proxyTcpOk = await tcpConnectOk("127.0.0.1", input.proxyPort)
+    if (!proxyTcpOk) {
+      lastReason = `scro-proxy is not accepting TCP connections on 127.0.0.1:${input.proxyPort}`
+      await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+      continue
+    }
+
+    // 3. Cold-start UDS seam health on scro-gate (`GET /v1/status`).
+    try {
+      const seamRes = await httpGetStatus(
+        {
+          socketPath: input.gateSeamSocketPath,
+          path: "/v1/status",
+          headers: { Authorization: `Bearer ${input.seamSecret}` },
+        },
+        false,
+      )
+      if (seamRes.status !== 200) {
+        lastReason = `gate seam GET /v1/status returned HTTP ${seamRes.status}`
+        await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+        continue
+      }
+    } catch (error) {
+      lastReason = `gate seam GET /v1/status failed: ${error instanceof Error ? error.message : String(error)}`
+      await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+      continue
+    }
+
+    // 4. Cold-start gate -> proxy UDS seam readiness via `GET /api/session`.
+    try {
+      const useHttps = input.mode === "two-domain"
+      const sessionRes = await httpGetStatus(
+        useHttps
+          ? {
+              host: "127.0.0.1",
+              port: input.uiPort,
+              servername: input.uiHost,
+              ca: input.uiTlsCertPem !== undefined ? [input.uiTlsCertPem, ...rootCertificates] : undefined,
+              path: "/api/session",
+              headers: { Host: `${input.uiHost}:${input.uiPort}` },
+            }
+          : {
+              host: "127.0.0.1",
+              port: input.uiPort,
+              path: "/api/session",
+              headers: { Host: `${input.uiHost}:${input.uiPort}` },
+            },
+        useHttps,
+      )
+      if (sessionRes.status !== 200) {
+        lastReason = `gate UI GET /api/session returned HTTP ${sessionRes.status}`
+        await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+        continue
+      }
+      const parsed: unknown = JSON.parse(sessionRes.body)
+      if (!isJsonObject(parsed) || typeof parsed["vault"] !== "string" || parsed["vault"] === "") {
+        lastReason = "gate UI GET /api/session did not report a vault state (gate -> proxy seam not ready)"
+        await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+        continue
+      }
+    } catch (error) {
+      lastReason = `gate UI GET /api/session failed: ${error instanceof Error ? error.message : String(error)}`
+      await new Promise((r) => setTimeout(r, readinessPollIntervalMs))
+      continue
+    }
+
+    return { ok: true }
+  }
+
+  const logs = await collectServiceLogs(platform, paths, run)
+  return { ok: false, reason: lastReason, logs }
+}
+
 /** Injectable host operations for `scro setup laptop`. */
 export class LaptopSystem extends Context.Service<
   LaptopSystem,
@@ -227,7 +615,15 @@ export class LaptopSystem extends Context.Service<
     readonly copyBinary: (src: string, dest: string, targetUser: OsUserInfo) => Effect.Effect<boolean, string>
     readonly copyAsset: (src: string, dest: string, targetUser: OsUserInfo, mode: number) => Effect.Effect<boolean, string>
     readonly writeOwnedFile: (path: string, content: string, mode: number, owner: FileOwner) => Effect.Effect<void, string>
+    readonly writeOwnedBytes: (path: string, bytes: Uint8Array, mode: number, owner: FileOwner) => Effect.Effect<void, string>
     readonly writeOwnedJson: (path: string, value: unknown, mode: number, owner: FileOwner) => Effect.Effect<void, string>
+    readonly writeTlsPair: (input: {
+      readonly certPath: string
+      readonly keyPath: string
+      readonly certPem: string
+      readonly keyPem: string
+      readonly owner: FileOwner
+    }) => Effect.Effect<void, string>
     readonly writeRootFile: (path: string, content: string, mode: number) => Effect.Effect<void, string>
     readonly readTextFile: (path: string) => Effect.Effect<string | undefined>
     readonly fileSha256: (path: string) => Effect.Effect<string | undefined>
@@ -236,6 +632,7 @@ export class LaptopSystem extends Context.Service<
     readonly mkdirOwned: (dirPath: string, mode: number, owner: FileOwner) => Effect.Effect<void, string>
     readonly canBindIPv6: () => Effect.Effect<boolean>
     readonly issueTailscaleCert: (host: string) => Effect.Effect<{ readonly certPem: string; readonly keyPem: string }, string>
+    readonly awaitServicesReady: (input: ServiceReadinessInput) => Effect.Effect<ServiceReadinessResult>
     readonly resolvesLoopback: (host: string) => Effect.Effect<boolean>
     readonly nowIso: () => string
   }
@@ -287,7 +684,17 @@ export class LaptopSystem extends Context.Service<
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
       writeOwnedFile: (path, content, mode, owner) => writeTextAtomically(path, content, mode, owner),
+      writeOwnedBytes: (path, bytes, mode, owner) =>
+        Effect.tryPromise({
+          try: () => writeOwnedBytesAtomically(path, bytes, mode, owner),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
       writeOwnedJson: (path, value, mode, owner) => writeJsonAtomically(path, value, mode, owner),
+      writeTlsPair: (input) =>
+        Effect.tryPromise({
+          try: () => writeTlsPairAtomically(input),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
       writeRootFile: (path, content, mode) => writeTextAtomically(path, content, mode, { uid: 0, gid: 0 }),
       readTextFile: (path) => Effect.promise(() => readFile(path, "utf8").catch(() => undefined)),
       fileSha256,
@@ -346,6 +753,8 @@ export class LaptopSystem extends Context.Service<
           },
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
+      awaitServicesReady: (input) =>
+        Effect.promise(() => checkServicesReadyReal(platform, paths, runCommand, input)),
       resolvesLoopback: (host) =>
         Effect.promise(async () => {
           try {
@@ -364,6 +773,7 @@ export interface LaptopSetupInput {
   readonly user?: string | undefined
   readonly bundle?: string | undefined
   readonly magicDns?: boolean | undefined
+  readonly renewCert?: boolean | undefined
   readonly vaultOrigin?: string | undefined
   readonly uiOrigin?: string | undefined
   readonly proxyPort?: number | undefined
@@ -392,26 +802,68 @@ interface ResolvedBundle {
   readonly proxySrc: string
   readonly gateKind: "binary" | "entry"
   readonly gateSrc: string
-  readonly gateDistDir?: string | undefined
+  readonly gateRootDir?: string | undefined
+  readonly maxStateVersion: number
 }
 
-const resolveBundle = async (bundleDir: string): Promise<ResolvedBundle | string> => {
+const resolveBundle = async (
+  bundleDir: string,
+  verifyManifest: (manifestPath: string) => Promise<string | undefined>,
+): Promise<ResolvedBundle | string> => {
   const proxySrc = join(bundleDir, "scro-proxy")
   if (!(await pathExists(proxySrc))) {
     return `bundle at ${bundleDir} is missing scro-proxy`
   }
+
+  let maxStateVersion = defaultBundleMaxStateVersion
+  const manifestPath = join(bundleDir, "release-manifest.json")
+  if (await pathExists(manifestPath)) {
+    const manifestSafetyErr = await verifyManifest(manifestPath)
+    if (manifestSafetyErr !== undefined) {
+      return `refused release-manifest.json: ${manifestSafetyErr}`
+    }
+    let rawManifest: string
+    try {
+      rawManifest = await readRegularNoFollowSafely(manifestPath)
+    } catch (error) {
+      return `could not read release-manifest.json at ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawManifest)
+    } catch {
+      return `release-manifest.json at ${manifestPath} is not valid JSON`
+    }
+    if (!isJsonObject(parsed)) {
+      return `release-manifest.json at ${manifestPath} must be a JSON object`
+    }
+    const rawMax = parsed["max_state_version"]
+    if (rawMax !== undefined) {
+      if (typeof rawMax !== "number" || !Number.isSafeInteger(rawMax) || rawMax < 1) {
+        return `release-manifest.json at ${manifestPath} has invalid max_state_version`
+      }
+      maxStateVersion = rawMax
+    }
+  }
+
   const gateBin = join(bundleDir, "scro-gate")
   if (await pathExists(gateBin)) {
-    return { proxySrc, gateKind: "binary", gateSrc: gateBin }
+    return { proxySrc, gateKind: "binary", gateSrc: gateBin, maxStateVersion }
   }
   const gateEntry = join(bundleDir, "gate", "dist", "server", "server.js")
   if (await pathExists(gateEntry)) {
-    return { proxySrc, gateKind: "entry", gateSrc: gateEntry, gateDistDir: join(bundleDir, "gate", "dist") }
+    return {
+      proxySrc,
+      gateKind: "entry",
+      gateSrc: gateEntry,
+      gateRootDir: join(bundleDir, "gate"),
+      maxStateVersion,
+    }
   }
   return `bundle at ${bundleDir} is missing scro-gate (or gate/dist/server/server.js)`
 }
 
-/** Stages all regular files inside `srcDir` into `dstDir` as root-owned mode `0644` assets. */
+/** Stages all regular files inside `srcDir` into `dstDir` as root-owned assets (0644, or 0755 if executable). */
 const stageAssetTree = (
   sys: Context.Service.Shape<typeof LaptopSystem>,
   srcDir: string,
@@ -419,9 +871,18 @@ const stageAssetTree = (
   targetUser: OsUserInfo,
 ): Effect.Effect<void, UsageError> =>
   Effect.gen(function* () {
+    const dirStat = yield* Effect.tryPromise({
+      try: () => lstat(srcDir),
+      catch: (error) =>
+        new UsageError({ message: `could not stat ${srcDir}: ${error instanceof Error ? error.message : String(error)}` }),
+    })
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return yield* new UsageError({ message: `refused: bundle directory ${srcDir} is a symlink or not a directory` })
+    }
     const entries = yield* Effect.tryPromise({
       try: () => readdir(srcDir, { withFileTypes: true }),
-      catch: (error) => new UsageError({ message: `could not read ${srcDir}: ${error instanceof Error ? error.message : String(error)}` }),
+      catch: (error) =>
+        new UsageError({ message: `could not read ${srcDir}: ${error instanceof Error ? error.message : String(error)}` }),
     })
     yield* sys.ensureRootDir(dstDir).pipe(Effect.mapError((m) => new UsageError({ message: m })))
     for (const entry of entries) {
@@ -435,36 +896,136 @@ const stageAssetTree = (
       } else if (entry.isFile()) {
         const srcErr = yield* sys.checkSourceBinary(src, targetUser)
         if (srcErr !== undefined) return yield* new UsageError({ message: `refused: ${srcErr}` })
-        yield* sys.copyAsset(src, dst, targetUser, 0o644).pipe(
+        const st = yield* Effect.tryPromise({
+          try: () => lstat(src),
+          catch: (error) =>
+            new UsageError({ message: `could not stat ${src}: ${error instanceof Error ? error.message : String(error)}` }),
+        })
+        const mode = (st.mode & 0o100) !== 0 ? 0o755 : 0o644
+        yield* sys.copyAsset(src, dst, targetUser, mode).pipe(
           Effect.mapError((m) => new UsageError({ message: `could not stage ${dst}: ${m}` })),
         )
+      } else {
+        return yield* new UsageError({ message: `refused: bundle contains unsupported non-regular entry ${src}` })
       }
     }
   })
 
-const stageTlsAsset = (
+export const validateTlsPairPem = (certPem: string, keyPem: string, label: string): string | undefined => {
+  if (certPem.trim() === "") return `${label} TLS certificate is empty`
+  if (keyPem.trim() === "") return `${label} TLS private key is empty`
+  if (!certPem.includes("-----BEGIN CERTIFICATE-----") || !certPem.includes("-----END CERTIFICATE-----")) {
+    return `${label} TLS certificate is not a valid PEM certificate`
+  }
+  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(keyPem) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(keyPem)) {
+    return `${label} TLS private key is not a valid PEM private key`
+  }
+  let parsedCert: X509Certificate
+  try {
+    parsedCert = new X509Certificate(certPem)
+  } catch (error) {
+    return `${label} TLS certificate is invalid: ${error instanceof Error ? error.message : String(error)}`
+  }
+  try {
+    const privateKey = createPrivateKey(keyPem)
+    if (!parsedCert.checkPrivateKey(privateKey)) {
+      return `${label} TLS private key does not match certificate`
+    }
+  } catch (error) {
+    return `${label} TLS private key is invalid: ${error instanceof Error ? error.message : String(error)}`
+  }
+  return undefined
+}
+
+const isCertExpiringSoon = (certPem: string, nowMs: number, withinDays = certRenewalWindowDays): boolean => {
+  try {
+    const cert = new X509Certificate(certPem)
+    const validToMs = Date.parse(cert.validTo)
+    if (!Number.isFinite(validToMs)) return false
+    return validToMs - nowMs <= withinDays * 24 * 60 * 60 * 1000
+  } catch {
+    return false
+  }
+}
+
+interface TlsPairContent {
+  readonly certPem: string
+  readonly keyPem: string
+}
+
+const readAndValidateTlsPairFiles = (
   sys: Context.Service.Shape<typeof LaptopSystem>,
-  srcPath: string,
-  dstPath: string,
-  mode: number,
-  owner: FileOwner,
+  certSrcPath: string,
+  keySrcPath: string,
   targetUser: OsUserInfo,
   label: string,
-) =>
+): Effect.Effect<TlsPairContent, UsageError> =>
   Effect.gen(function* () {
-    const srcErr = yield* sys.checkSourceBinary(srcPath, targetUser)
-    if (srcErr !== undefined) {
-      return yield* new UsageError({ message: `refused ${label}: ${srcErr}` })
+    const certErr = yield* sys.checkSourceBinary(certSrcPath, targetUser)
+    if (certErr !== undefined) {
+      return yield* new UsageError({ message: `refused ${label} TLS certificate: ${certErr}` })
     }
-    const content = yield* sys.readRegularNoFollow(srcPath).pipe(
-      Effect.mapError((m) => new UsageError({ message: `could not read ${label} at ${srcPath}: ${m}` })),
-    )
-    if (content.trim() === "") {
-      return yield* new UsageError({ message: `${label} at ${srcPath} is empty` })
+    const keyErr = yield* sys.checkSourceBinary(keySrcPath, targetUser)
+    if (keyErr !== undefined) {
+      return yield* new UsageError({ message: `refused ${label} TLS private key: ${keyErr}` })
     }
-    yield* sys.writeOwnedFile(dstPath, content, mode, owner).pipe(
-      Effect.mapError((m) => new UsageError({ message: `could not write ${label} at ${dstPath}: ${m}` })),
+    const certPem = yield* sys.readRegularNoFollow(certSrcPath).pipe(
+      Effect.mapError((m) => new UsageError({ message: `could not read ${label} TLS certificate at ${certSrcPath}: ${m}` })),
     )
+    const keyPem = yield* sys.readRegularNoFollow(keySrcPath).pipe(
+      Effect.mapError((m) => new UsageError({ message: `could not read ${label} TLS private key at ${keySrcPath}: ${m}` })),
+    )
+    const pairErr = validateTlsPairPem(certPem, keyPem, label)
+    if (pairErr !== undefined) return yield* new UsageError({ message: `refused ${pairErr}` })
+    return { certPem, keyPem }
+  })
+
+const checkStateVersionPreflight = (
+  sys: Context.Service.Shape<typeof LaptopSystem>,
+  maxStateVersion: number,
+): Effect.Effect<void, UsageError> =>
+  Effect.gen(function* () {
+    const statePath = join(sys.paths.proxyDataDir, "state.json")
+    const st = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await lstat(statePath)
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+            return undefined
+          }
+          throw error
+        }
+      },
+      catch: (error) =>
+        new UsageError({
+          message: `refused: could not inspect existing vault state at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+    })
+    if (st === undefined) return
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return yield* new UsageError({
+        message: `refused: existing vault state at ${statePath} is not a regular file`,
+      })
+    }
+    const raw = yield* sys.readRegularNoFollow(statePath).pipe(
+      Effect.mapError((m) => new UsageError({ message: `refused: could not inspect existing vault state at ${statePath}: ${m}` })),
+    )
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return yield* new UsageError({ message: `refused: existing vault state at ${statePath} is not valid JSON` })
+    }
+    const version = isJsonObject(parsed) ? parsed["version"] : undefined
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      return yield* new UsageError({ message: `refused: existing vault state at ${statePath} has invalid version` })
+    }
+    if (version > maxStateVersion) {
+      return yield* new UsageError({
+        message: `refused: existing vault state at ${statePath} is version ${version}, but incoming bundle supports up to version ${maxStateVersion}; upgrade to a newer bundle instead of downgrading`,
+      })
+    }
   })
 
 const prepareDarwinLog = (
@@ -483,6 +1044,20 @@ const prepareDarwinLog = (
     yield* sys.chown(logPath, serviceUser.uid, darwinAdminGid).pipe(Effect.mapError(logErr))
     yield* sys.chmod(logPath, 0o640).pipe(Effect.mapError(logErr))
   })
+
+interface BackupEntry {
+  readonly path: string
+  readonly existed: boolean
+  readonly backupFile?: string | undefined
+  readonly backupDir?: string | undefined
+  readonly mode: number
+  readonly owner: FileOwner
+}
+
+const formatReadinessFailure = (result: Extract<ServiceReadinessResult, { readonly ok: false }>): string =>
+  result.logs !== undefined && result.logs.trim() !== ""
+    ? `${result.reason}\n${result.logs.trim()}`
+    : result.reason
 
 /** `sudo scro setup laptop` install, `--upgrade`, and `--remove`. */
 export const setupLaptop = (input: LaptopSetupInput) =>
@@ -600,6 +1175,11 @@ export const setupLaptop = (input: LaptopSetupInput) =>
     const mode: LaptopMode =
       input.magicDns === true ? "magicdns" : input.upgrade ? (existingConfig?.mode ?? "two-domain") : "two-domain"
 
+    if (input.renewCert === true && mode !== "magicdns") {
+      return yield* new UsageError({
+        message: "--renew-cert is only supported in --magicdns mode; pass --vault-tls-cert and --vault-tls-key to replace certificates in two-domain mode",
+      })
+    }
     if (mode === "magicdns" && (input.uiTlsCert !== undefined || input.uiTlsKey !== undefined)) {
       return yield* new UsageError({
         message: "--ui-tls-cert and --ui-tls-key cannot be used with --magicdns (the loopback UI serves plain HTTP with cookie-free sessions)",
@@ -703,7 +1283,11 @@ export const setupLaptop = (input: LaptopSetupInput) =>
     if (input.bundle === undefined || input.bundle.trim() === "") {
       return yield* new UsageError({ message: "--bundle <dir> is required (containing scro-proxy and scro-gate)" })
     }
-    const resolvedBundle = yield* Effect.promise(() => resolveBundle(input.bundle ?? ""))
+    const resolvedBundle = yield* Effect.promise(() =>
+      resolveBundle(input.bundle ?? "", (manifestPath) =>
+        Effect.runPromise(sys.checkSourceBinary(manifestPath, targetUser)),
+      ),
+    )
     if (typeof resolvedBundle === "string") {
       return yield* new UsageError({ message: `refused: ${resolvedBundle}` })
     }
@@ -725,6 +1309,68 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       if (runtimeErr !== undefined) return yield* new UsageError({ message: `refused: ${runtimeErr}` })
     }
 
+    // State-version preflight: refuse downgrade BEFORE creating users, writing files, or touching running services.
+    yield* checkStateVersionPreflight(sys, resolvedBundle.maxStateVersion)
+
+    // Pre-read and validate BOTH TLS pairs (and run Tailscale cert issuance) BEFORE touching any destination file or service.
+    const nowMs = Date.parse(sys.nowIso())
+    const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+
+    let pendingVaultTls: TlsPairContent | undefined
+    const hasVaultCertFlag = input.vaultTlsCert !== undefined && input.vaultTlsKey !== undefined
+    if (hasVaultCertFlag) {
+      pendingVaultTls = yield* readAndValidateTlsPairFiles(
+        sys,
+        input.vaultTlsCert ?? "",
+        input.vaultTlsKey ?? "",
+        targetUser,
+        "vault",
+      )
+    } else {
+      const haveVaultCert = yield* Effect.promise(() => pathExists(sys.paths.vaultTlsCertPath))
+      const haveVaultKey = yield* Effect.promise(() => pathExists(sys.paths.vaultTlsKeyPath))
+      let existingCertExpiring = false
+      if (haveVaultCert && haveVaultKey && mode === "magicdns") {
+        const existingCertPem = yield* sys.readTextFile(sys.paths.vaultTlsCertPath)
+        if (existingCertPem !== undefined) {
+          existingCertExpiring = isCertExpiringSoon(existingCertPem, effectiveNowMs)
+        }
+      }
+      const needsMagicDnsIssue =
+        mode === "magicdns" &&
+        (!haveVaultCert || !haveVaultKey || input.renewCert === true || input.upgrade === true || existingCertExpiring)
+      if (needsMagicDnsIssue) {
+        const issued = yield* sys
+          .issueTailscaleCert(vaultOriginCheck.host)
+          .pipe(Effect.mapError((m) => new UsageError({ message: `could not issue Tailscale TLS cert for ${vaultOriginCheck.host}: ${m}` })))
+        const pairErr = validateTlsPairPem(issued.certPem, issued.keyPem, "vault")
+        if (pairErr !== undefined) return yield* new UsageError({ message: `refused ${pairErr}` })
+        pendingVaultTls = issued
+      } else if (!haveVaultCert || !haveVaultKey) {
+        return yield* new UsageError({
+          message: `missing vault TLS certificate or key: pass --vault-tls-cert and --vault-tls-key or stage ${sys.paths.vaultTlsCertPath} and ${sys.paths.vaultTlsKeyPath} first`,
+        })
+      }
+    }
+
+    let pendingUiTls: TlsPairContent | undefined
+    let uiTlsCertForReadiness: string | undefined
+    if (mode === "two-domain") {
+      if (input.uiTlsCert !== undefined && input.uiTlsKey !== undefined) {
+        pendingUiTls = yield* readAndValidateTlsPairFiles(sys, input.uiTlsCert, input.uiTlsKey, targetUser, "UI")
+        uiTlsCertForReadiness = pendingUiTls.certPem
+      } else {
+        const haveUiCert = yield* Effect.promise(() => pathExists(sys.paths.uiTlsCertPath))
+        const haveUiKey = yield* Effect.promise(() => pathExists(sys.paths.uiTlsKeyPath))
+        if (!haveUiCert || !haveUiKey) {
+          return yield* new UsageError({
+            message: `missing UI TLS certificate or key: pass --ui-tls-cert and --ui-tls-key or stage ${sys.paths.uiTlsCertPath} and ${sys.paths.uiTlsKeyPath} first`,
+          })
+        }
+        uiTlsCertForReadiness = yield* sys.readTextFile(sys.paths.uiTlsCertPath)
+      }
+    }
+
     yield* acquireSystemLock(sys.paths.baseDir, sys.ensureRootDir, "laptop deployment setup")
 
     const serviceUser = yield* ensureSystemUser({
@@ -739,274 +1385,494 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       })
     }
     const owner: FileOwner = { uid: serviceUser.uid, gid: serviceUser.gid }
+    const rootOwner: FileOwner = { uid: 0, gid: 0 }
 
-    // Stage binaries root-owned (0755) into installDir.
-    yield* sys.ensureRootDir(sys.paths.installDir).pipe(Effect.mapError((m) => new UsageError({ message: m })))
-    yield* sys.copyBinary(resolvedBundle.proxySrc, sys.paths.proxyBinaryPath, targetUser).pipe(
-      Effect.mapError((m) => new UsageError({ message: `could not install ${sys.paths.proxyBinaryPath}: ${m}` })),
-    )
-
-    let gateBinaryPath: string
-    let gateArgs: ReadonlyArray<string> | undefined
-    let gateEntryShaTarget: string
-    if (resolvedBundle.gateKind === "binary") {
-      yield* sys.copyBinary(resolvedBundle.gateSrc, sys.paths.gateBinaryPath, targetUser).pipe(
-        Effect.mapError((m) => new UsageError({ message: `could not install ${sys.paths.gateBinaryPath}: ${m}` })),
-      )
-      gateBinaryPath = sys.paths.gateBinaryPath
-      gateEntryShaTarget = sys.paths.gateBinaryPath
-    } else {
-      const stagedDistDir = join(sys.paths.installDir, "gate", "dist")
-      const nextDistDir = join(sys.paths.installDir, "gate", `.dist.new.${randomBytes(6).toString("hex")}`)
-      if (resolvedBundle.gateDistDir !== undefined) {
-        yield* stageAssetTree(sys, resolvedBundle.gateDistDir, nextDistDir, targetUser)
-        yield* Effect.promise(() => rm(stagedDistDir, { recursive: true, force: true }))
-        yield* Effect.tryPromise({
-          try: () => rename(nextDistDir, stagedDistDir),
-          catch: (error) =>
-            new UsageError({ message: `could not activate staged gate dist: ${error instanceof Error ? error.message : String(error)}` }),
-        }).pipe(
-          Effect.tapError(() => Effect.promise(() => rm(nextDistDir, { recursive: true, force: true }).catch(() => undefined))),
-        )
-      }
-      const stagedEntry = join(stagedDistDir, "server", "server.js")
-      if (gateRuntimePath === undefined) {
-        return yield* new UsageError({ message: "--gate-runtime is required for gate/dist/server/server.js bundles" })
-      }
-      gateBinaryPath = gateRuntimePath
-      gateArgs = [stagedEntry]
-      gateEntryShaTarget = stagedEntry
-    }
-
-    const proxySha = yield* sys.fileSha256(sys.paths.proxyBinaryPath)
-    const gateSha = yield* sys.fileSha256(gateEntryShaTarget)
-    if (proxySha === undefined || gateSha === undefined) {
-      return yield* new UsageError({ message: "could not hash staged laptop deployment binaries" })
-    }
-
-    // Create 0700 _scro/scro-owned directories.
+    // Create 0700 _scro/scro-owned directories before inspecting seam secret or staging TLS.
     for (const dir of [sys.paths.proxyDataDir, sys.paths.gateDataDir, sys.paths.runDir, sys.paths.tlsDir]) {
       yield* sys.mkdirOwned(dir, 0o700, owner).pipe(Effect.mapError((m) => new UsageError({ message: m })))
     }
 
     // Validate & preserve existing seam secret on --upgrade; generate fresh on install.
+    let seamSecretValue: string
+    let seamSecretNeedsWrite = false
     if (input.upgrade) {
       const existingSecret = yield* sys
         .inspectPrivateFile(sys.paths.seamSecretPath, owner, 0o600)
         .pipe(Effect.mapError((m) => new UsageError({ message: `refused existing seam secret: ${m}` })))
       if (existingSecret === undefined || existingSecret.trim().length < 32) {
-        const fresh = randomBytes(32).toString("hex")
-        yield* sys.writeOwnedFile(sys.paths.seamSecretPath, `${fresh}\n`, 0o600, owner).pipe(
+        seamSecretValue = randomBytes(32).toString("hex")
+        seamSecretNeedsWrite = true
+      } else {
+        seamSecretValue = existingSecret.trim()
+      }
+    } else {
+      seamSecretValue = randomBytes(32).toString("hex")
+      seamSecretNeedsWrite = true
+    }
+
+    // Prepare root-owned backup dir for transactional --upgrade rollback.
+    let backupDir: string | undefined
+    const fileBackups: Array<BackupEntry> = []
+    let gateDirBackupPath: string | undefined
+    let nextGateDirPath: string | undefined
+    let hadPrevGateDir = false
+    let touchedGateDir = false
+
+    if (input.upgrade) {
+      yield* sys.ensureRootDir(sys.paths.baseDir).pipe(
+        Effect.mapError((m) => new UsageError({ message: `could not create upgrade backup directory: ${m}` })),
+      )
+      backupDir = yield* Effect.tryPromise({
+        try: async () => {
+          const dir = await mkdtemp(join(sys.paths.baseDir, ".upgrade-backup-"))
+          await chmod(dir, 0o700)
+          return dir
+        },
+        catch: (error) =>
+          new UsageError({ message: `could not create upgrade backup directory: ${error instanceof Error ? error.message : String(error)}` }),
+      })
+
+      const snapshotFile = async (filePath: string, mode: number, fileOwner: FileOwner): Promise<void> => {
+        if (backupDir === undefined) return
+        const existed = await pathExists(filePath)
+        if (!existed) {
+          fileBackups.push({ path: filePath, existed: false, mode, owner: fileOwner })
+          return
+        }
+        const backupFile = join(backupDir, `bak-${randomBytes(6).toString("hex")}`)
+        await copyFile(filePath, backupFile)
+        await chmod(backupFile, 0o600)
+        fileBackups.push({ path: filePath, existed: true, backupFile, mode, owner: fileOwner })
+      }
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          await snapshotFile(sys.paths.proxyBinaryPath, 0o755, rootOwner)
+          await snapshotFile(sys.paths.gateBinaryPath, 0o755, rootOwner)
+          await snapshotFile(sys.paths.vaultTlsCertPath, 0o644, owner)
+          await snapshotFile(sys.paths.vaultTlsKeyPath, 0o600, owner)
+          if (mode === "two-domain") {
+            await snapshotFile(sys.paths.uiTlsCertPath, 0o644, owner)
+            await snapshotFile(sys.paths.uiTlsKeyPath, 0o600, owner)
+          }
+          const unitPaths = [
+            sys.paths.proxyServicePath,
+            sys.paths.gateServicePath,
+            sys.paths.proxyProxySocketUnitPath,
+            sys.paths.proxyVaultSocketUnitPath,
+            sys.paths.proxyFetchSocketUnitPath,
+            sys.paths.gateUiSocketUnitPath,
+            sys.paths.gateSeamSocketUnitPath,
+            sys.paths.tmpfilesPath,
+          ]
+          for (const unitPath of unitPaths) {
+            if (unitPath !== undefined) await snapshotFile(unitPath, 0o644, rootOwner)
+          }
+        },
+        catch: (error) =>
+          new UsageError({ message: `could not snapshot existing laptop deployment: ${error instanceof Error ? error.message : String(error)}` }),
+      })
+    }
+
+    const cleanupBackup = () =>
+      Effect.promise(async () => {
+        if (nextGateDirPath !== undefined) {
+          await rm(nextGateDirPath, { recursive: true, force: true }).catch(() => undefined)
+        }
+        if (gateDirBackupPath !== undefined) {
+          await rm(gateDirBackupPath, { recursive: true, force: true }).catch(() => undefined)
+        }
+        if (backupDir !== undefined) {
+          await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
+        }
+      })
+
+    const restoreUpgradeBackup = () =>
+      Effect.gen(function* () {
+        if (!input.upgrade) return
+        if (touchedGateDir) {
+          const stagedGateDir = join(sys.paths.installDir, "gate")
+          yield* Effect.promise(() => rm(stagedGateDir, { recursive: true, force: true }).catch(() => undefined))
+          if (hadPrevGateDir && gateDirBackupPath !== undefined) {
+            const prevDir = gateDirBackupPath
+            yield* Effect.promise(() => rename(prevDir, stagedGateDir).catch(() => undefined))
+            gateDirBackupPath = undefined
+          }
+        }
+        for (const entry of fileBackups) {
+          if (!entry.existed) {
+            yield* Effect.promise(() => rm(entry.path, { force: true }).catch(() => undefined))
+          } else if (entry.backupFile !== undefined) {
+            const bytes = yield* Effect.promise(() => readFile(entry.backupFile ?? "").catch(() => undefined))
+            if (bytes !== undefined) {
+              yield* sys.writeOwnedBytes(entry.path, bytes, entry.mode, entry.owner).pipe(Effect.orElseSucceed(() => undefined))
+            }
+          }
+        }
+        if (sys.platform === "darwin") {
+          yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
+          yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
+          yield* sys.run(["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
+          yield* sys.run(["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
+        } else {
+          const allUnits = [
+            "scro-proxy.service",
+            "scro-gate.service",
+            "scro-proxy-proxy.socket",
+            "scro-proxy-vault.socket",
+            "scro-proxy-fetch.socket",
+            "scro-gate-ui.socket",
+            "scro-gate-seam.socket",
+          ]
+          yield* sys.run(["systemctl", "stop", ...allUnits])
+          yield* sys.run(["systemctl", "daemon-reload"])
+          for (const socketUnit of [
+            "scro-proxy-proxy.socket",
+            "scro-proxy-vault.socket",
+            "scro-proxy-fetch.socket",
+            "scro-gate-ui.socket",
+            "scro-gate-seam.socket",
+          ]) {
+            yield* sys.run(["systemctl", "start", socketUnit])
+          }
+          yield* sys.run(["systemctl", "restart", "scro-gate.service"])
+          yield* sys.run(["systemctl", "restart", "scro-proxy.service"])
+        }
+      })
+
+    const teardownFreshInstall = () =>
+      sys.platform === "darwin"
+        ? Effect.gen(function* () {
+            yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
+            yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
+            for (const p of [sys.paths.proxyServicePath, sys.paths.gateServicePath, sys.paths.proxyLogPath, sys.paths.gateLogPath]) {
+              if (p !== undefined) yield* Effect.promise(() => rm(p, { force: true }).catch(() => undefined))
+            }
+          })
+        : Effect.gen(function* () {
+            const units = [
+              "scro-proxy-proxy.socket",
+              "scro-proxy-vault.socket",
+              "scro-proxy-fetch.socket",
+              "scro-proxy.service",
+              "scro-gate-ui.socket",
+              "scro-gate-seam.socket",
+              "scro-gate.service",
+            ]
+            yield* stopSystemdUnits(sys.run, ["systemctl"], units)
+            yield* sys.run(["systemctl", "disable", ...units])
+            for (const unitPath of [
+              sys.paths.proxyProxySocketUnitPath,
+              sys.paths.proxyVaultSocketUnitPath,
+              sys.paths.proxyFetchSocketUnitPath,
+              sys.paths.proxyServicePath,
+              sys.paths.gateUiSocketUnitPath,
+              sys.paths.gateSeamSocketUnitPath,
+              sys.paths.gateServicePath,
+              sys.paths.tmpfilesPath,
+            ]) {
+              if (unitPath !== undefined) {
+                yield* Effect.promise(() => rm(unitPath, { force: true }).catch(() => undefined))
+              }
+            }
+            yield* sys.run(["systemctl", "daemon-reload"])
+          })
+
+    // Stage binaries, seam secret, TLS pairs, and units inside one rollback-protected block.
+    const commitUpgrade = Effect.gen(function* () {
+      yield* sys.ensureRootDir(sys.paths.installDir).pipe(Effect.mapError((m) => new UsageError({ message: m })))
+      yield* sys.copyBinary(resolvedBundle.proxySrc, sys.paths.proxyBinaryPath, targetUser).pipe(
+        Effect.mapError((m) => new UsageError({ message: `could not install ${sys.paths.proxyBinaryPath}: ${m}` })),
+      )
+
+      let gateBinaryPath: string
+      let gateArgs: ReadonlyArray<string> | undefined
+      let gateEntryShaTarget: string
+      if (resolvedBundle.gateKind === "binary") {
+        yield* sys.copyBinary(resolvedBundle.gateSrc, sys.paths.gateBinaryPath, targetUser).pipe(
+          Effect.mapError((m) => new UsageError({ message: `could not install ${sys.paths.gateBinaryPath}: ${m}` })),
+        )
+        gateBinaryPath = sys.paths.gateBinaryPath
+        gateEntryShaTarget = sys.paths.gateBinaryPath
+      } else {
+        const stagedGateDir = join(sys.paths.installDir, "gate")
+        const nextGateDir = join(sys.paths.installDir, `.gate.new.${randomBytes(6).toString("hex")}`)
+        nextGateDirPath = nextGateDir
+        if (resolvedBundle.gateRootDir !== undefined) {
+          yield* stageAssetTree(sys, resolvedBundle.gateRootDir, nextGateDir, targetUser).pipe(
+            Effect.tapError(() => Effect.promise(() => rm(nextGateDir, { recursive: true, force: true }).catch(() => undefined))),
+          )
+          hadPrevGateDir = yield* Effect.promise(() => pathExists(stagedGateDir))
+          touchedGateDir = true
+          if (hadPrevGateDir) {
+            if (input.upgrade) {
+              // Keep backup inside installDir (same filesystem) so rename never hits EXDEV.
+              const prevDir = join(sys.paths.installDir, `.gate.prev.${randomBytes(6).toString("hex")}`)
+              gateDirBackupPath = prevDir
+              yield* Effect.tryPromise({
+                try: () => rename(stagedGateDir, prevDir),
+                catch: (error) =>
+                  new UsageError({ message: `could not move previous gate tree to backup: ${error instanceof Error ? error.message : String(error)}` }),
+              }).pipe(
+                Effect.tapError(() => Effect.promise(() => rm(nextGateDir, { recursive: true, force: true }).catch(() => undefined))),
+              )
+            } else {
+              yield* Effect.promise(() => rm(stagedGateDir, { recursive: true, force: true }))
+            }
+          }
+          yield* Effect.tryPromise({
+            try: () => rename(nextGateDir, stagedGateDir),
+            catch: (error) =>
+              new UsageError({ message: `could not activate staged gate tree: ${error instanceof Error ? error.message : String(error)}` }),
+          }).pipe(
+            Effect.tapError(() =>
+              Effect.gen(function* () {
+                yield* Effect.promise(() => rm(nextGateDir, { recursive: true, force: true }).catch(() => undefined))
+                if (hadPrevGateDir && gateDirBackupPath !== undefined) {
+                  yield* Effect.promise(() => rename(gateDirBackupPath ?? "", stagedGateDir).catch(() => undefined))
+                  gateDirBackupPath = undefined
+                }
+              }),
+            ),
+          )
+          nextGateDirPath = undefined
+        }
+        const stagedEntry = join(stagedGateDir, "dist", "server", "server.js")
+        if (gateRuntimePath === undefined) {
+          return yield* new UsageError({ message: "--gate-runtime is required for gate/dist/server/server.js bundles" })
+        }
+        gateBinaryPath = gateRuntimePath
+        gateArgs = [stagedEntry]
+        gateEntryShaTarget = stagedEntry
+      }
+
+      const proxySha = yield* sys.fileSha256(sys.paths.proxyBinaryPath)
+      const gateSha = yield* sys.fileSha256(gateEntryShaTarget)
+      if (proxySha === undefined || gateSha === undefined) {
+        return yield* new UsageError({ message: "could not hash staged laptop deployment binaries" })
+      }
+
+      if (seamSecretNeedsWrite) {
+        yield* sys.writeOwnedFile(sys.paths.seamSecretPath, `${seamSecretValue}\n`, 0o600, owner).pipe(
           Effect.mapError((m) => new UsageError({ message: `could not write seam secret: ${m}` })),
         )
       }
-    } else {
-      const fresh = randomBytes(32).toString("hex")
-      yield* sys.writeOwnedFile(sys.paths.seamSecretPath, `${fresh}\n`, 0o600, owner).pipe(
-        Effect.mapError((m) => new UsageError({ message: `could not write seam secret: ${m}` })),
-      )
-    }
 
-    // Stage vault TLS cert/key (from flags, existing files on upgrade, or `tailscale cert` in magicdns mode).
-    const hasVaultCertFlag = input.vaultTlsCert !== undefined && input.vaultTlsKey !== undefined
-    if (hasVaultCertFlag) {
-      yield* stageTlsAsset(sys, input.vaultTlsCert ?? "", sys.paths.vaultTlsCertPath, 0o644, owner, targetUser, "vault TLS certificate")
-      yield* stageTlsAsset(sys, input.vaultTlsKey ?? "", sys.paths.vaultTlsKeyPath, 0o600, owner, targetUser, "vault TLS private key")
-    } else {
-      const haveVaultCert = yield* Effect.promise(() => pathExists(sys.paths.vaultTlsCertPath))
-      const haveVaultKey = yield* Effect.promise(() => pathExists(sys.paths.vaultTlsKeyPath))
-      if (!haveVaultCert || !haveVaultKey) {
-        if (mode === "magicdns") {
-          const issued = yield* sys
-            .issueTailscaleCert(vaultOriginCheck.host)
-            .pipe(Effect.mapError((m) => new UsageError({ message: `could not issue Tailscale TLS cert for ${vaultOriginCheck.host}: ${m}` })))
-          yield* sys.writeOwnedFile(sys.paths.vaultTlsCertPath, issued.certPem, 0o644, owner).pipe(
-            Effect.mapError((m) => new UsageError({ message: `could not write vault TLS certificate: ${m}` })),
-          )
-          yield* sys.writeOwnedFile(sys.paths.vaultTlsKeyPath, issued.keyPem, 0o600, owner).pipe(
-            Effect.mapError((m) => new UsageError({ message: `could not write vault TLS private key: ${m}` })),
-          )
-        } else {
-          return yield* new UsageError({
-            message: `missing vault TLS certificate or key: pass --vault-tls-cert and --vault-tls-key or stage ${sys.paths.vaultTlsCertPath} and ${sys.paths.vaultTlsKeyPath} first`,
+      // Atomically write validated TLS pairs (never leaves a split new-cert / old-key pair).
+      if (pendingVaultTls !== undefined) {
+        yield* sys
+          .writeTlsPair({
+            certPath: sys.paths.vaultTlsCertPath,
+            keyPath: sys.paths.vaultTlsKeyPath,
+            certPem: pendingVaultTls.certPem,
+            keyPem: pendingVaultTls.keyPem,
+            owner,
           })
-        }
+          .pipe(Effect.mapError((m) => new UsageError({ message: `could not stage vault TLS pair: ${m}` })))
       }
-    }
-
-    // Stage UI TLS cert/key in two-domain mode (omitted in magicdns mode).
-    if (mode === "two-domain") {
-      if (input.uiTlsCert !== undefined && input.uiTlsKey !== undefined) {
-        yield* stageTlsAsset(sys, input.uiTlsCert, sys.paths.uiTlsCertPath, 0o644, owner, targetUser, "UI TLS certificate")
-        yield* stageTlsAsset(sys, input.uiTlsKey, sys.paths.uiTlsKeyPath, 0o600, owner, targetUser, "UI TLS private key")
-      } else {
-        const haveUiCert = yield* Effect.promise(() => pathExists(sys.paths.uiTlsCertPath))
-        const haveUiKey = yield* Effect.promise(() => pathExists(sys.paths.uiTlsKeyPath))
-        if (!haveUiCert || !haveUiKey) {
-          return yield* new UsageError({
-            message: `missing UI TLS certificate or key: pass --ui-tls-cert and --ui-tls-key or stage ${sys.paths.uiTlsCertPath} and ${sys.paths.uiTlsKeyPath} first`,
+      if (pendingUiTls !== undefined) {
+        yield* sys
+          .writeTlsPair({
+            certPath: sys.paths.uiTlsCertPath,
+            keyPath: sys.paths.uiTlsKeyPath,
+            certPem: pendingUiTls.certPem,
+            keyPem: pendingUiTls.keyPem,
+            owner,
           })
+          .pipe(Effect.mapError((m) => new UsageError({ message: `could not stage UI TLS pair: ${m}` })))
+      }
+
+      if (mode === "magicdns") {
+        const loopbackOk = yield* sys.resolvesLoopback(magicDnsUiHost)
+        if (!loopbackOk) {
+          warnings.push(
+            `${magicDnsUiHost} does not resolve to loopback on this host. Add this line to /etc/hosts: 127.0.0.1 ${magicDnsUiHost}`,
+          )
         }
       }
-    }
 
-    if (mode === "magicdns") {
-      const loopbackOk = yield* sys.resolvesLoopback(magicDnsUiHost)
-      if (!loopbackOk) {
-        warnings.push(
-          `${magicDnsUiHost} does not resolve to loopback on this host. Add this line to /etc/hosts: 127.0.0.1 ${magicDnsUiHost}`,
-        )
-      }
-    }
-
-    // Best-effort Time Machine exclusion on macOS data dirs (laptop-mode.md §5).
-    if (sys.platform === "darwin") {
-      for (const dir of [sys.paths.proxyDataDir, sys.paths.gateDataDir]) {
-        const tmRes = yield* sys.run(["tmutil", "addexclusion", dir])
-        if (tmRes.code !== 0) {
-          warnings.push(`Could not exclude ${dir} from Time Machine (tmutil exited ${tmRes.code}).`)
+      // Best-effort Time Machine exclusion on macOS data dirs (laptop-mode.md §5).
+      if (sys.platform === "darwin") {
+        for (const dir of [sys.paths.proxyDataDir, sys.paths.gateDataDir]) {
+          const tmRes = yield* sys.run(["tmutil", "addexclusion", dir])
+          if (tmRes.code !== 0) {
+            warnings.push(`Could not exclude ${dir} from Time Machine (tmutil exited ${tmRes.code}).`)
+          }
         }
       }
-    }
 
-    const proxyServiceInput = {
-      user: serviceUser.name,
-      group: serviceUser.group,
-      proxyBinaryPath: sys.paths.proxyBinaryPath,
-      proxyDataDir: sys.paths.proxyDataDir,
-      runDir: sys.paths.runDir,
-      gateSeamSocketPath: sys.paths.gateSeamSocketPath,
-      proxyFetchSocketPath: sys.paths.proxyFetchSocketPath,
-      seamSecretPath: sys.paths.seamSecretPath,
-      vaultTlsCertPath: sys.paths.vaultTlsCertPath,
-      vaultTlsKeyPath: sys.paths.vaultTlsKeyPath,
-      vaultOrigin: vaultOriginCheck.origin,
-      uiOrigin: uiOriginCheck.origin,
-      proxyPort,
-      vaultPort,
-      uiPort,
-      tailnetIp,
-      logPath: sys.paths.proxyLogPath,
-    }
-    const gateServiceInput = {
-      user: serviceUser.name,
-      group: serviceUser.group,
-      gateBinaryPath,
-      ...(gateArgs === undefined ? {} : { gateArgs }),
-      gateDataDir: sys.paths.gateDataDir,
-      runDir: sys.paths.runDir,
-      gateSeamSocketPath: sys.paths.gateSeamSocketPath,
-      proxyFetchSocketPath: sys.paths.proxyFetchSocketPath,
-      seamSecretPath: sys.paths.seamSecretPath,
-      uiTlsCertPath: sys.paths.uiTlsCertPath,
-      uiTlsKeyPath: sys.paths.uiTlsKeyPath,
-      vaultOrigin: vaultOriginCheck.origin,
-      uiOrigin: uiOriginCheck.origin,
-      uiPort,
-      mode,
-      logPath: sys.paths.gateLogPath,
-    }
-
-    // Write systemd/tmpfiles/launchd units and start/restart services cleanly.
-    if (sys.platform === "darwin") {
-      yield* prepareDarwinLog(sys, sys.paths.proxyLogPath, serviceUser)
-      yield* prepareDarwinLog(sys, sys.paths.gateLogPath, serviceUser)
-      yield* sys.ensureRootDir(dirname(sys.paths.proxyServicePath)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
-      yield* sys.writeRootFile(sys.paths.proxyServicePath, renderLaptopProxyLaunchDaemon(proxyServiceInput), 0o644).pipe(
-        Effect.mapError((m) => new UsageError({ message: `${sys.paths.proxyServicePath} could not be written: ${m}` })),
-      )
-      yield* sys.writeRootFile(sys.paths.gateServicePath, renderLaptopGateLaunchDaemon(gateServiceInput), 0o644).pipe(
-        Effect.mapError((m) => new UsageError({ message: `${sys.paths.gateServicePath} could not be written: ${m}` })),
-      )
-      yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
-      yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
-      yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
-      yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
-    } else {
-      const ipv6 = yield* sys.canBindIPv6()
-      const proxySockets = renderLaptopProxySockets({
+      const proxyServiceInput = {
         user: serviceUser.name,
         group: serviceUser.group,
+        proxyBinaryPath: sys.paths.proxyBinaryPath,
+        proxyDataDir: sys.paths.proxyDataDir,
+        runDir: sys.paths.runDir,
+        gateSeamSocketPath: sys.paths.gateSeamSocketPath,
+        proxyFetchSocketPath: sys.paths.proxyFetchSocketPath,
+        seamSecretPath: sys.paths.seamSecretPath,
+        vaultTlsCertPath: sys.paths.vaultTlsCertPath,
+        vaultTlsKeyPath: sys.paths.vaultTlsKeyPath,
+        vaultOrigin: vaultOriginCheck.origin,
+        uiOrigin: uiOriginCheck.origin,
         proxyPort,
         vaultPort,
-        fetchSocketPath: sys.paths.proxyFetchSocketPath,
+        uiPort,
         tailnetIp,
-        ipv6,
-      })
-      const gateSockets = renderLaptopGateSockets({
+        logPath: sys.paths.proxyLogPath,
+      }
+      const gateServiceInput = {
         user: serviceUser.name,
         group: serviceUser.group,
+        gateBinaryPath,
+        ...(gateArgs === undefined ? {} : { gateArgs }),
+        gateDataDir: sys.paths.gateDataDir,
+        runDir: sys.paths.runDir,
+        gateSeamSocketPath: sys.paths.gateSeamSocketPath,
+        proxyFetchSocketPath: sys.paths.proxyFetchSocketPath,
+        seamSecretPath: sys.paths.seamSecretPath,
+        uiTlsCertPath: sys.paths.uiTlsCertPath,
+        uiTlsKeyPath: sys.paths.uiTlsKeyPath,
+        vaultOrigin: vaultOriginCheck.origin,
+        uiOrigin: uiOriginCheck.origin,
         uiPort,
-        seamSocketPath: sys.paths.gateSeamSocketPath,
         mode,
-        tailnetIp,
-        ipv6,
-      })
-      const tmpfilesPath = sys.paths.tmpfilesPath
-      if (tmpfilesPath !== undefined) {
-        yield* sys.ensureRootDir(dirname(tmpfilesPath)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
-        yield* sys
-          .writeRootFile(
-            tmpfilesPath,
-            renderLaptopTmpfiles({ runDir: sys.paths.runDir, user: serviceUser.name, group: serviceUser.group }),
-            0o644,
-          )
-          .pipe(Effect.mapError((m) => new UsageError({ message: `${tmpfilesPath} could not be written: ${m}` })))
-        const tmpRes = yield* sys.run(["systemd-tmpfiles", "--create", tmpfilesPath])
-        if (tmpRes.code !== 0) {
-          warnings.push(`Could not run systemd-tmpfiles --create ${tmpfilesPath} (${tmpRes.code}): ${outputOf(tmpRes)}`)
-        }
+        logPath: sys.paths.gateLogPath,
       }
 
-      const unitWrites: ReadonlyArray<readonly [string | undefined, string]> = [
-        [sys.paths.proxyProxySocketUnitPath, proxySockets.proxy.content],
-        [sys.paths.proxyVaultSocketUnitPath, proxySockets.vault.content],
-        [sys.paths.proxyFetchSocketUnitPath, proxySockets.fetch.content],
-        [sys.paths.proxyServicePath, renderLaptopProxyService(proxyServiceInput)],
-        [sys.paths.gateUiSocketUnitPath, gateSockets.ui.content],
-        [sys.paths.gateSeamSocketUnitPath, gateSockets.seam.content],
-        [sys.paths.gateServicePath, renderLaptopGateService(gateServiceInput)],
-      ]
-      const socketChanged: Array<string> = []
-      const socketPairs: ReadonlyArray<readonly [string | undefined, RenderedUnitRef]> = [
-        [sys.paths.proxyProxySocketUnitPath, proxySockets.proxy],
-        [sys.paths.proxyVaultSocketUnitPath, proxySockets.vault],
-        [sys.paths.proxyFetchSocketUnitPath, proxySockets.fetch],
-        [sys.paths.gateUiSocketUnitPath, gateSockets.ui],
-        [sys.paths.gateSeamSocketUnitPath, gateSockets.seam],
-      ]
-      for (const [path, unit] of socketPairs) {
-        if (path === undefined) continue
-        const existing = yield* sys.readTextFile(path)
-        if (existing !== unit.content) socketChanged.push(unit.filename)
-      }
-      for (const [path, content] of unitWrites) {
-        if (path === undefined) continue
-        yield* sys.ensureRootDir(dirname(path)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
-        yield* sys.writeRootFile(path, content, 0o644).pipe(
-          Effect.mapError((m) => new UsageError({ message: `${path} could not be written: ${m}` })),
+      // Write systemd/tmpfiles/launchd units and start/restart services cleanly.
+      if (sys.platform === "darwin") {
+        yield* prepareDarwinLog(sys, sys.paths.proxyLogPath, serviceUser)
+        yield* prepareDarwinLog(sys, sys.paths.gateLogPath, serviceUser)
+        yield* sys.ensureRootDir(dirname(sys.paths.proxyServicePath)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
+        yield* sys.writeRootFile(sys.paths.proxyServicePath, renderLaptopProxyLaunchDaemon(proxyServiceInput), 0o644).pipe(
+          Effect.mapError((m) => new UsageError({ message: `${sys.paths.proxyServicePath} could not be written: ${m}` })),
         )
-      }
-      yield* runOrFail(sys.run, ["systemctl", "daemon-reload"])
-      const socketUnits = [
-        proxySockets.proxy.filename,
-        proxySockets.vault.filename,
-        proxySockets.fetch.filename,
-        gateSockets.ui.filename,
-        gateSockets.seam.filename,
-      ]
-      if (input.upgrade || socketChanged.length > 0) {
-        yield* sys.run(["systemctl", "stop", "scro-proxy.service", "scro-gate.service", ...socketChanged])
-      }
-      for (const socketUnit of socketUnits) {
-        yield* startSystemdUnit(sys.run, ["systemctl"], socketUnit)
-      }
-      yield* runOrFail(sys.run, ["systemctl", "enable", "scro-gate.service"])
-      yield* runOrFail(sys.run, ["systemctl", "restart", "scro-gate.service"])
-      yield* runOrFail(sys.run, ["systemctl", "enable", "scro-proxy.service"])
-      yield* runOrFail(sys.run, ["systemctl", "restart", "scro-proxy.service"])
-    }
+        yield* sys.writeRootFile(sys.paths.gateServicePath, renderLaptopGateLaunchDaemon(gateServiceInput), 0o644).pipe(
+          Effect.mapError((m) => new UsageError({ message: `${sys.paths.gateServicePath} could not be written: ${m}` })),
+        )
+        yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
+        yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
+        yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
+        yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
+      } else {
+        const ipv6 = yield* sys.canBindIPv6()
+        const proxySockets = renderLaptopProxySockets({
+          user: serviceUser.name,
+          group: serviceUser.group,
+          proxyPort,
+          vaultPort,
+          fetchSocketPath: sys.paths.proxyFetchSocketPath,
+          tailnetIp,
+          ipv6,
+        })
+        const gateSockets = renderLaptopGateSockets({
+          user: serviceUser.name,
+          group: serviceUser.group,
+          uiPort,
+          seamSocketPath: sys.paths.gateSeamSocketPath,
+          mode,
+          tailnetIp,
+          ipv6,
+        })
+        const tmpfilesPath = sys.paths.tmpfilesPath
+        if (tmpfilesPath !== undefined) {
+          yield* sys.ensureRootDir(dirname(tmpfilesPath)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
+          yield* sys
+            .writeRootFile(
+              tmpfilesPath,
+              renderLaptopTmpfiles({ runDir: sys.paths.runDir, user: serviceUser.name, group: serviceUser.group }),
+              0o644,
+            )
+            .pipe(Effect.mapError((m) => new UsageError({ message: `${tmpfilesPath} could not be written: ${m}` })))
+          const tmpRes = yield* sys.run(["systemd-tmpfiles", "--create", tmpfilesPath])
+          if (tmpRes.code !== 0) {
+            warnings.push(`Could not run systemd-tmpfiles --create ${tmpfilesPath} (${tmpRes.code}): ${outputOf(tmpRes)}`)
+          }
+        }
 
+        const unitWrites: ReadonlyArray<readonly [string | undefined, string]> = [
+          [sys.paths.proxyProxySocketUnitPath, proxySockets.proxy.content],
+          [sys.paths.proxyVaultSocketUnitPath, proxySockets.vault.content],
+          [sys.paths.proxyFetchSocketUnitPath, proxySockets.fetch.content],
+          [sys.paths.proxyServicePath, renderLaptopProxyService(proxyServiceInput)],
+          [sys.paths.gateUiSocketUnitPath, gateSockets.ui.content],
+          [sys.paths.gateSeamSocketUnitPath, gateSockets.seam.content],
+          [sys.paths.gateServicePath, renderLaptopGateService(gateServiceInput)],
+        ]
+        const socketChanged: Array<string> = []
+        const socketPairs: ReadonlyArray<readonly [string | undefined, RenderedUnitRef]> = [
+          [sys.paths.proxyProxySocketUnitPath, proxySockets.proxy],
+          [sys.paths.proxyVaultSocketUnitPath, proxySockets.vault],
+          [sys.paths.proxyFetchSocketUnitPath, proxySockets.fetch],
+          [sys.paths.gateUiSocketUnitPath, gateSockets.ui],
+          [sys.paths.gateSeamSocketUnitPath, gateSockets.seam],
+        ]
+        for (const [path, unit] of socketPairs) {
+          if (path === undefined) continue
+          const existing = yield* sys.readTextFile(path)
+          if (existing !== unit.content) socketChanged.push(unit.filename)
+        }
+        for (const [path, content] of unitWrites) {
+          if (path === undefined) continue
+          yield* sys.ensureRootDir(dirname(path)).pipe(Effect.mapError((m) => new UsageError({ message: m })))
+          yield* sys.writeRootFile(path, content, 0o644).pipe(
+            Effect.mapError((m) => new UsageError({ message: `${path} could not be written: ${m}` })),
+          )
+        }
+        yield* runOrFail(sys.run, ["systemctl", "daemon-reload"])
+        const socketUnits = [
+          proxySockets.proxy.filename,
+          proxySockets.vault.filename,
+          proxySockets.fetch.filename,
+          gateSockets.ui.filename,
+          gateSockets.seam.filename,
+        ]
+        if (input.upgrade || socketChanged.length > 0) {
+          yield* sys.run(["systemctl", "stop", "scro-proxy.service", "scro-gate.service", ...socketChanged])
+        }
+        for (const socketUnit of socketUnits) {
+          yield* startSystemdUnit(sys.run, ["systemctl"], socketUnit)
+        }
+        yield* runOrFail(sys.run, ["systemctl", "enable", "scro-gate.service"])
+        yield* runOrFail(sys.run, ["systemctl", "restart", "scro-gate.service"])
+        yield* runOrFail(sys.run, ["systemctl", "enable", "scro-proxy.service"])
+        yield* runOrFail(sys.run, ["systemctl", "restart", "scro-proxy.service"])
+      }
+
+      const readiness = yield* sys.awaitServicesReady({
+        mode,
+        proxyPort,
+        uiPort,
+        uiHost: uiOriginCheck.host,
+        gateSeamSocketPath: sys.paths.gateSeamSocketPath,
+        seamSecret: seamSecretValue,
+        ...(uiTlsCertForReadiness === undefined ? {} : { uiTlsCertPem: uiTlsCertForReadiness }),
+      })
+      if (!readiness.ok) {
+        return yield* new UsageError({
+          message: `laptop deployment services failed cold-start readiness: ${formatReadinessFailure(readiness)}`,
+        })
+      }
+
+      return { proxySha, gateSha }
+    })
+
+    const { proxySha, gateSha } = yield* commitUpgrade.pipe(
+      Effect.tapError(() =>
+        Effect.gen(function* () {
+          if (input.upgrade) {
+            yield* restoreUpgradeBackup()
+          } else {
+            yield* teardownFreshInstall()
+          }
+          yield* cleanupBackup()
+        }),
+      ),
+    )
+
+    yield* cleanupBackup()
+
+    // Persist laptop.json / laptop-launch.json ONLY after services pass cold-start readiness.
     const config: LaptopConfig = {
       version: 1,
       mode,
@@ -1021,7 +1887,10 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       gate_entry_sha256: gateSha,
       installed_at: sys.nowIso(),
     }
-    const caPath = input.caPath ?? (input.upgrade ? existingLaunchConfig?.ca_path : undefined) ?? join(sys.paths.baseDir, "ca.pem")
+    const caPath =
+      input.caPath ??
+      (input.upgrade ? existingLaunchConfig?.ca_path : undefined) ??
+      join(sys.paths.proxyDataDir, "ca.pem")
     const launchConfig: LaptopLaunchConfig = {
       version: 1,
       mode,
@@ -1032,7 +1901,6 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       vault_origin: vaultOriginCheck.origin,
       proxy_port: proxyPort,
     }
-    const rootOwner: FileOwner = { uid: 0, gid: 0 }
     yield* sys.writeOwnedJson(sys.paths.configPath, config, 0o600, rootOwner).pipe(
       Effect.mapError((m) => new UsageError({ message: `could not write ${sys.paths.configPath}: ${m}` })),
     )

@@ -260,7 +260,7 @@ export const renderLaptopProxyService = (input: LaptopProxyServiceInput): string
     "PrivateTmp=yes",
     "CapabilityBoundingSet=",
     "AmbientCapabilities=",
-    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
     `ReadWritePaths=${systemdQuote(input.proxyDataDir)} ${systemdQuote(input.runDir)}`,
     "",
     "[Install]",

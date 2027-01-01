@@ -1839,6 +1839,10 @@ const setupLaptopCommand = Command.make(
       Flag.withDescription("Use zero-custom-domain Tailscale MagicDNS mode (https://<host>.ts.net vault + loopback cookie-free http://scro-gate.localhost:<ui-port> UI)"),
       Flag.withDefault(false),
     ),
+    renewCert: Flag.Boolean("renew-cert").pipe(
+      Flag.withDescription("In --magicdns mode, re-issue the vault TLS certificate via tailscale cert even when existing files are present"),
+      Flag.withDefault(false),
+    ),
     vaultOrigin: Flag.String("vault-origin").pipe(
       Flag.withDescription("Dedicated HTTPS origin for the vault page (rejects localhost, *.localhost, IP literals, single labels)"),
       Flag.optional,
@@ -1904,6 +1908,7 @@ const setupLaptopCommand = Command.make(
     user,
     bundle,
     magicDns,
+    renewCert,
     vaultOrigin,
     uiOrigin,
     proxyPort,
@@ -1926,6 +1931,7 @@ const setupLaptopCommand = Command.make(
           user: Option.getOrUndefined(user),
           bundle: Option.getOrUndefined(bundle),
           magicDns,
+          renewCert,
           vaultOrigin: Option.getOrUndefined(vaultOrigin),
           uiOrigin: Option.getOrUndefined(uiOrigin),
           proxyPort: Option.getOrUndefined(proxyPort),
@@ -1953,10 +1959,10 @@ const setupLaptopCommand = Command.make(
   Command.withExamples([
     {
       command:
-        "sudo scro setup laptop --user alice --bundle ./dist --vault-origin https://vault.example.com --ui-origin https://gate.example.com --vault-tls-cert vault.crt --vault-tls-key vault.key --ui-tls-cert ui.crt --ui-tls-key ui.key",
-      description: "Install laptop deployment services with dedicated HTTPS origins",
+        "sudo scro setup laptop --user alice --bundle /usr/local/lib/scro-releases/v0.14.0 --vault-origin https://vault.example.com --ui-origin https://gate.example.com --vault-tls-cert vault.crt --vault-tls-key vault.key --ui-tls-cert ui.crt --ui-tls-key ui.key",
+      description: "Install laptop deployment services from a root-owned verified bundle",
     },
-    { command: "sudo scro setup laptop --upgrade --bundle ./dist", description: "Upgrade binaries while keeping the seam secret and data" },
+    { command: "sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0", description: "Upgrade binaries while keeping the seam secret and data" },
     { command: "sudo scro setup laptop --remove", description: "Remove laptop services while keeping vault data (add --purge-data to delete it)" },
   ]),
 )
