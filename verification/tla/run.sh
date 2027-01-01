@@ -162,9 +162,10 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
 
     check SshHostboundSign SshHostboundSignGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
         NoCrossHostOrUnboundSignature NoSignatureWithoutVerifiedPhoneProof NoForwardedHopWhenDenied \
-        NoSignOrActiveLifelineAfterLockOrBlock NoSignatureAfterDeadline NoGrantAfterLockOrBlock
+        NoSignOrActiveLifelineAfterLockOrBlock NoSignatureAfterDeadline NoGrantAfterLockOrBlock \
+        NoGrantResurrectionAfterTargetDelete
     witness SshHostboundSign 'Fault = "skipBind"' NoCrossHostOrUnboundSignature
-    for fault in trustGate anyNonce anyTarget endlessGrant; do
+    for fault in trustGate anyNonce anyTarget endlessGrant allowBrowserWhenPhoneRequired; do
         check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
             'Error: Invariant NoSignatureWithoutVerifiedPhoneProof is violated.' NoSignatureWithoutVerifiedPhoneProof
     done
@@ -173,9 +174,13 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
             'Error: Invariant NoSignOrActiveLifelineAfterLockOrBlock is violated.' NoSignOrActiveLifelineAfterLockOrBlock
     done
-    witness SshHostboundSign 'Fault = "timerOnly"' NoSignatureAfterDeadline
+    for fault in timerOnly grantTimerOnly; do
+        check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant NoSignatureAfterDeadline is violated.' NoSignatureAfterDeadline
+    done
     witness SshHostboundSign 'Fault = "grantAfterBlock"' NoGrantAfterLockOrBlock
-    for predicate in NoTapSigns NoGrantSigns NoForwardSigns NoOtherMachineSignsAcrossBlock NoSignAfterUnlock NoLifelineEnds; do
+    witness SshHostboundSign 'Fault = "resurrectGrant"' NoGrantResurrectionAfterTargetDelete
+    for predicate in NoTapSigns NoGrantSigns NoForwardSigns NoOtherMachineSignsAcrossBlock NoSignAfterUnlock NoLifelineEnds NoBrowserSignsWhenAllowed NoSignAfterTargetReAdd; do
         witness SshHostboundSign 'Fault = "none"' "$predicate"
     done
 

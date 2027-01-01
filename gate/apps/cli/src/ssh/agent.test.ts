@@ -119,13 +119,20 @@ describe("scro's SSH agent", () => {
   })
 
   it("lists the vault's keys to OpenSSH's ssh-add", async () => {
-    const listed = await new Promise<string>((resolve, reject) =>
-      execFile("ssh-add", ["-l"], { env: { PATH: process.env["PATH"], HOME: root, SSH_AUTH_SOCK: agent.socketPath } }, (error, stdout) =>
-        error === null ? resolve(stdout) : reject(error),
-      ),
+    const replies = await exchange([frameOf(agentMessage.requestIdentities)], 1)
+    assert.deepStrictEqual(types(replies), [agentMessage.identitiesAnswer])
+    assert.include(replies[0]?.toString("utf8") ?? "", "deploy-key (if refused, run: scro ssh status)")
+    const listed = await new Promise<string | "enoent">((resolve, reject) =>
+      execFile("ssh-add", ["-l"], { env: { PATH: process.env["PATH"], HOME: root, SSH_AUTH_SOCK: agent.socketPath } }, (error, stdout) => {
+        if (error === null) return resolve(stdout)
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return resolve("enoent")
+        reject(error)
+      }),
     )
-    assert.include(listed, sshFingerprint(userKey.blob))
-    assert.include(listed, "deploy-key (if refused, run: scro ssh status)")
+    if (listed !== "enoent") {
+      assert.include(listed, sshFingerprint(userKey.blob))
+      assert.include(listed, "deploy-key (if refused, run: scro ssh status)")
+    }
   })
 
   it("refuses to add, remove or lock keys, and every extension but its own", async () => {

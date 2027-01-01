@@ -3,8 +3,10 @@ package sshbroker
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 // The schedules of verification/tla/SshHostboundSign.tla that one call at a
@@ -158,4 +160,69 @@ func TestReplayCorruptGrants(t *testing.T) {
 	if w.opened != 2 {
 		t.Errorf("opened the key %d times, want 2", w.opened)
 	}
+}
+
+// TestReplayTargetMutationAndGrantSleepExpiry drives the expanded TLA+
+// schedules against the broker: target delete+re-enroll at rev 1 while an
+// assertion is checked, phone-vs-browser approver check, and wall-clock grant
+// expiry across host sleep.
+func TestReplayTargetMutationAndGrantSleepExpiry(t *testing.T) {
+	t.Run("target delete and re-enroll while assertion is verified leaves no grant", func(t *testing.T) {
+		w, taps := newWorld(t), 0
+		w.byGrant(15, 5, nil, &taps)
+		w.onVerify = func() {
+			saved := w.targets[0].Clone()
+			w.mu.Lock()
+			w.targets = nil
+			w.mu.Unlock()
+			w.b.ClearTarget(saved.ID)
+			saved.CreatedAt = saved.CreatedAt.Add(time.Second)
+			w.mu.Lock()
+			w.targets = []store.SSHTarget{saved}
+			w.mu.Unlock()
+		}
+		sig, err := w.sign(w.login("web", nil))
+		if sig != nil || code(t, err) != "approval_not_proven" {
+			t.Fatalf("sig=%v err=%v, want approval_not_proven", sig != nil, err)
+		}
+		if w.opened != 0 || len(w.b.memory.grants) != 0 {
+			t.Fatalf("opened=%d grants=%d, want 0/0", w.opened, len(w.b.memory.grants))
+		}
+	})
+
+	t.Run("grant expires on wall-clock sleep without timer firing", func(t *testing.T) {
+		w, grantID := newWorld(t), ""
+		w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+			if grantID != "" {
+				return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+			}
+			d := w.tap(a, w.phone, scope(a, 15, 5, nil))
+			grantID = d.GrantID
+			return d, nil
+		}
+		if _, err := w.sign(w.login("web", nil)); err != nil {
+			t.Fatal(err)
+		}
+		// Jump wall-clock past the 15-minute grant window.
+		w.advance(16 * time.Minute)
+		w.opened = 0
+		_, err := w.sign(w.login("web", nil))
+		w.wantRefusal(err, "approval_not_proven")
+	})
+
+	t.Run("browser passkey refused when phone required and accepted when allowed", func(t *testing.T) {
+		w := newWorld(t)
+		w.paired = true
+		w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+			return w.tap(a, w.browser, nil), nil
+		}
+		_, err := w.sign(w.login("web", nil))
+		w.wantRefusal(err, "approval_not_proven")
+
+		w.paired = false
+		w.targets[0].ApproverRequirement = store.ApproverAnyPasskey
+		if _, err := w.sign(w.login("web", nil)); err != nil {
+			t.Fatalf("browser passkey when allowed: %v", err)
+		}
+	})
 }
