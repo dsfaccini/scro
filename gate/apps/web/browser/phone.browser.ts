@@ -376,9 +376,12 @@ describe("phone layout", () => {
       const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
       const decision = await approve.boundingBox()
       assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
       const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
       assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
+      await page.locator(".comms-orb").click()
+      await page.getByRole("tab", { name: "Payload" }).click()
+      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
+      await page.keyboard.press("Escape")
       await fitsWidth("a push with a sensitive workflow path")
       assert.deepStrictEqual(errors, [])
     } finally {

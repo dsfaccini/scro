@@ -701,7 +701,7 @@ export function ApprovalDecision({
         externalState={comms}
         hideCoordCard
         payloadContent={
-          <div className="stack">
+          <div className="ask-more-body">
             <h2 className="visually-hidden">Request details</h2>
             {alwaysAllow !== undefined && (
               <div className="ask-always">

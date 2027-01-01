@@ -35,7 +35,6 @@ import { SqlClient } from "effect/sql"
 import { randomBase64Url } from "../crypto"
 import { ApiError } from "../http"
 import { Notifier } from "../notify/notifier"
-import { PersonSettings } from "../person-settings"
 import { ApprovalSignals } from "./signals"
 
 export type CommsTargetKind = "approval" | "bundle_proposal" | "bundle_activation"
@@ -136,10 +135,27 @@ export const listSessionPendingIds = (
     return excludeId === undefined ? rows.map((r) => r.id) : rows.filter((r) => r.id !== excludeId).map((r) => r.id)
   })
 
-/** Reads the effective comms settings, falling back to safe defaults when `PersonSettings` is absent. */
+/** Reads the effective comms settings directly from `person_settings` (avoids importing `person-settings` -> `vault/http`). */
 export const readCommsSettings = Effect.gen(function* () {
-  const opt = yield* Effect.serviceOption(PersonSettings)
-  if (Option.isNone(opt)) {
+  const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient)
+  if (Option.isNone(sqlOpt)) {
+    return {
+      agentNoteMaxChars: 500,
+      defaultReplyTimeoutSeconds,
+      orgMaxReplyTimeoutSeconds: defaultOrgMaxReplyTimeoutSeconds,
+    }
+  }
+  const sql = sqlOpt.value
+  const rows = yield* sql<{
+    readonly agent_note_max_chars: number
+    readonly default_reply_timeout_seconds: number
+    readonly org_max_reply_timeout_seconds: number
+  }>`
+    SELECT agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
+    FROM person_settings WHERE id = 1
+  `.pipe(Effect.orElseSucceed(() => []))
+  const row = rows[0]
+  if (row === undefined) {
     return {
       agentNoteMaxChars: 500,
       defaultReplyTimeoutSeconds,
@@ -147,9 +163,9 @@ export const readCommsSettings = Effect.gen(function* () {
     }
   }
   return {
-    agentNoteMaxChars: yield* opt.value.agentNoteMaxChars,
-    defaultReplyTimeoutSeconds: yield* opt.value.defaultReplyTimeoutSeconds,
-    orgMaxReplyTimeoutSeconds: yield* opt.value.orgMaxReplyTimeoutSeconds,
+    agentNoteMaxChars: row.agent_note_max_chars,
+    defaultReplyTimeoutSeconds: row.default_reply_timeout_seconds,
+    orgMaxReplyTimeoutSeconds: row.org_max_reply_timeout_seconds,
   }
 })
 

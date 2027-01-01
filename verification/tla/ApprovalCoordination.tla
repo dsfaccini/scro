@@ -138,10 +138,11 @@ Consume(a) ==
                    reserved, everApproved, replaced,
                    batchCommitted, batchSnapshot, bundleMemberTurn>>
 
-\* Bundle activation settles a waiting approval (must only settle pending rows).
+\* Bundle activation settles a waiting approval (must only settle unreserved pending rows).
 SettleViaBundle(a) ==
     /\ executions[a] < 2
     /\ \/ /\ status[a] = "pending"
+          /\ a \notin reserved
           /\ status' = [status EXCEPT ![a] = "settled"]
        \/ /\ Fault = "settleApproved"
           /\ status[a] = "approved"
