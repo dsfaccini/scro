@@ -4877,6 +4877,13 @@ html:has(.ask) {
 }
 
 /* Self-hosted update notice & drill-down */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: max(44px, 2.75rem);
+  width: fit-content;
+}
+
 .update-section-heading {
   margin: 0 0 var(--space-2);
   font-size: var(--text-sm);
@@ -4914,6 +4921,7 @@ html:has(.ask) {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-height: max(44px, 2.75rem);
   white-space: nowrap;
 }
 

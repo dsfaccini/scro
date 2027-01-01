@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
+import { Schema } from "effect"
 import {
   changelogUrlPrefix,
   compareSemver,
@@ -7,6 +8,7 @@ import {
   parseRunningSemver,
   parseStableSemver,
   rollbackCommand,
+  UpdateNotice,
   upgradeCommandFor,
   validateReleaseManifest,
 } from "./update-check-api"
@@ -30,22 +32,44 @@ describe("update-check manifest validation", () => {
     assert.deepStrictEqual(fromText, validManifest)
   })
 
-  it("rejects prereleases, v prefixes, and leading zeros", () => {
-    for (const version of ["v0.14.1", "0.14.1-rc.1", "0.14.1+build.1", "01.2.3", "0.14", "dev", ""]) {
+  it("rejects prereleases, v prefixes, leading zeros, and unsafe integers", () => {
+    for (const version of [
+      "v0.14.1",
+      "0.14.1-rc.1",
+      "0.14.1+build.1",
+      "01.2.3",
+      "0.14",
+      "dev",
+      "",
+      "9007199254740993.0.0",
+    ]) {
       assert.isNull(parseStableSemver(version), version)
       assert.isNull(validateReleaseManifest({ ...validManifest, version }), version)
     }
+    assert.isNull(parseRunningSemver("v9007199254740993.0.0"))
   })
 
-  it("rejects unexpected keys, missing keys, wrong schema version, and duplicate JSON keys", () => {
+  it("rejects unexpected keys, missing keys, wrong schema version, and duplicate JSON keys including Unicode escapes", () => {
     assert.isNull(validateReleaseManifest({ ...validManifest, extra: true }))
     const { summary: _omit, ...missing } = validManifest
     assert.isNull(validateReleaseManifest(missing))
     assert.isNull(validateReleaseManifest({ ...validManifest, v: 2 }))
     assert.isNull(validateReleaseManifest({ ...validManifest, v: "1" }))
+
     const dupText =
       '{"v":1,"version":"0.14.1","version":"0.14.2","publishedAt":"2026-12-31T20:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0141--2026-12-31","summary":"Ok","security":false,"estimatedDuration":"~2–3 min","noRollback":false}'
     assert.isNull(parseReleaseManifestText(dupText))
+
+    const escapedDupText =
+      '{"v":1,"version":"0.14.1","publishedAt":"2026-12-31T20:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0141--2026-12-31","summary":"Ok","security":true,"\\u0073ecurity":false,"estimatedDuration":"~2–3 min","noRollback":false}'
+    assert.isNull(parseReleaseManifestText(escapedDupText))
+  })
+
+  it("rejects bidi controls, C1 controls, line/paragraph separators, and lone surrogates", () => {
+    for (const bad of ["ok\u202ehidden", "ok\u0085next", "ok\u2028line", "ok\u2029para", "ok\ud800lone"]) {
+      assert.isNull(validateReleaseManifest({ ...validManifest, summary: bad }), JSON.stringify(bad))
+      assert.isNull(validateReleaseManifest({ ...validManifest, estimatedDuration: bad }), JSON.stringify(bad))
+    }
   })
 
   it("rejects bad changelogUrl, timestamps, strings, and non-booleans", () => {
@@ -61,6 +85,24 @@ describe("update-check manifest validation", () => {
     assert.isNull(validateReleaseManifest({ ...validManifest, estimatedDuration: "x".repeat(65) }))
     assert.isNull(validateReleaseManifest({ ...validManifest, security: "false" }))
     assert.isNull(validateReleaseManifest({ ...validManifest, noRollback: 0 }))
+  })
+
+  it("constrains UpdateNotice Effect Schema version and changelogUrl", () => {
+    const decodeNotice = Schema.decodeUnknownOption(UpdateNotice)
+    const notice = {
+      version: "0.14.1",
+      publishedAt: validManifest.publishedAt,
+      changelogUrl: validManifest.changelogUrl,
+      summary: validManifest.summary,
+      security: false,
+      estimatedDuration: validManifest.estimatedDuration,
+      noRollback: false,
+    }
+    assert.strictEqual(decodeNotice(notice)._tag, "Some")
+    assert.strictEqual(decodeNotice({ ...notice, version: "v0.14.1" })._tag, "None")
+    assert.strictEqual(decodeNotice({ ...notice, version: "0.14.1; id" })._tag, "None")
+    assert.strictEqual(decodeNotice({ ...notice, changelogUrl: "javascript:alert(1)" })._tag, "None")
+    assert.strictEqual(decodeNotice({ ...notice, changelogUrl: "https://example.com/#v0141" })._tag, "None")
   })
 
   it("rejects malformed JSON text cleanly", () => {
@@ -89,11 +131,15 @@ describe("semver comparison", () => {
 })
 
 describe("upgrade commands", () => {
-  it("matches vm.md scro-host upgrade and rollback commands", () => {
+  it("matches vm.md scro-host upgrade and rollback commands and rejects invalid versions", () => {
     const cmd = upgradeCommandFor("0.14.1")
     assert.include(cmd, "SCRO_VERSION=v0.14.1")
     assert.include(cmd, "scro-host upgrade")
     assert.include(cmd, "scro-host upgrade --apply")
     assert.include(rollbackCommand, "scro-host upgrade --rollback")
+
+    for (const bad of ["v0.14.1", "0.14.1-rc.1", "0.14.1; rm -rf /", ""]) {
+      assert.throws(() => upgradeCommandFor(bad))
+    }
   })
 })

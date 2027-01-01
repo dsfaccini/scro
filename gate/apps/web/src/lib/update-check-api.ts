@@ -1,3 +1,4 @@
+import { hasDuplicateJsonKeys } from "@scro/core"
 import { Schema } from "effect"
 
 /** Canonical static release manifest URL (schema v: 1). */
@@ -11,14 +12,10 @@ const stableVersionRe = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
 const runningDescribeRe = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([1-9][0-9]*)-g[0-9a-f]+)?$/
 const publishedAtRe = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/
 const slugRe = /^[a-z0-9_-]+$/
+export const changelogUrlRe = /^https:\/\/scro\.dev\/docs\/reference\/changelog\/#[a-z0-9_-]+$/
+const unsafeCharRe = /[\p{Cc}\p{Cf}\u2028\u2029]/u
 
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
+const hasUnsafeChar = (value: string): boolean => !value.isWellFormed() || unsafeCharRe.test(value)
 
 const requiredManifestKeys = [
   "v",
@@ -48,12 +45,12 @@ export type ReleaseManifest = typeof ReleaseManifest.Type
 
 /**
  * Compact update notice shared by `GET /api/waiting` (`updateNotice` top-level
- * field, leaving `items` untouched for older iOS clients) and `GET /api/update`.
+ * field, leaving `items` untouched for older native clients) and `GET /api/update`.
  */
 export const UpdateNotice = Schema.Struct({
-  version: Schema.String,
+  version: Schema.String.check(Schema.isPattern(stableVersionRe)),
   publishedAt: Schema.String,
-  changelogUrl: Schema.String,
+  changelogUrl: Schema.String.check(Schema.isPattern(changelogUrlRe)),
   summary: Schema.String,
   security: Schema.Boolean,
   estimatedDuration: Schema.String,
@@ -96,7 +93,11 @@ export const parseStableSemver = (version: unknown): Semver | null => {
   const match = stableVersionRe.exec(version)
   if (match === null) return null
   const [, major = "0", minor = "0", patch = "0"] = match
-  return [Number(major), Number(minor), Number(patch)]
+  const a = Number(major)
+  const b = Number(minor)
+  const c = Number(patch)
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(c)) return null
+  return [a, b, c]
 }
 
 /**
@@ -110,8 +111,12 @@ export const parseRunningSemver = (
   const match = runningDescribeRe.exec(version.trim())
   if (match === null) return null
   const [, major = "0", minor = "0", patch = "0", commits] = match
+  const a = Number(major)
+  const b = Number(minor)
+  const c = Number(patch)
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(c)) return null
   return {
-    semver: [Number(major), Number(minor), Number(patch)],
+    semver: [a, b, c],
     aheadOfTag: commits !== undefined,
   }
 }
@@ -140,57 +145,8 @@ const isValidSingleLine = (value: unknown, maxLen: number): value is string => {
   if (typeof value !== "string") return false
   if (value.length === 0 || value.length > maxLen) return false
   if (value.trim() !== value) return false
-  if (hasControlChar(value)) return false
+  if (hasUnsafeChar(value)) return false
   return true
-}
-
-const hasDuplicateTopLevelKeys = (text: string): boolean => {
-  let depth = 0
-  let inString = false
-  let escaped = false
-  let expectingKey = false
-  let currentKey = ""
-  let readingKey = false
-  const seen = new Set<string>()
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (inString) {
-      if (escaped) {
-        if (readingKey) currentKey += ch
-        escaped = false
-      } else if (ch === "\\") {
-        if (readingKey) currentKey += ch
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-        if (readingKey) {
-          readingKey = false
-          if (seen.has(currentKey)) return true
-          seen.add(currentKey)
-          currentKey = ""
-          expectingKey = false
-        }
-      } else if (readingKey) {
-        currentKey += ch
-      }
-      continue
-    }
-    if (ch === "{") {
-      depth++
-      if (depth === 1) expectingKey = true
-    } else if (ch === "}") {
-      depth--
-    } else if (ch === ",") {
-      if (depth === 1) expectingKey = true
-    } else if (ch === '"') {
-      inString = true
-      if (depth === 1 && expectingKey) {
-        readingKey = true
-        currentKey = ""
-      }
-    }
-  }
-  return false
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -240,7 +196,7 @@ export const validateReleaseManifest = (raw: unknown): ReleaseManifest | null =>
 export const parseReleaseManifestText = (text: string): ReleaseManifest | null => {
   let parsed: unknown
   try {
-    if (hasDuplicateTopLevelKeys(text)) return null
+    if (hasDuplicateJsonKeys(text)) return null
     parsed = JSON.parse(text)
   } catch {
     return null
@@ -264,6 +220,9 @@ export const manifestToNotice = (manifest: ReleaseManifest): UpdateNotice => ({
  * for target bare stable version `version` (e.g. `0.14.1`).
  */
 export const upgradeCommandFor = (version: string): string => {
+  if (parseStableSemver(version) === null) {
+    throw new Error(`Invalid stable release version: ${version}`)
+  }
   const tag = `v${version}`
   return [
     `SCRO_VERSION=${tag}`,

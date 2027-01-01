@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto"
-import { Clock, Context, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   isNewerRelease,
@@ -16,11 +16,14 @@ import {
 import { scroVersion } from "../lib/version"
 import { WebConfig } from "./config"
 import { ApiError, respond } from "./http"
+import { backgroundIngestPaused } from "./notify/ingest-pause"
 import { OutboundFetch } from "./notify/notifier"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 
 /** How often the background poller checks for a new stable release. */
 export const dailyCheckIntervalMs = 24 * 60 * 60_000
+/** Minimum interval between manual `Check now` fetches. */
+export const manualCheckCooldownMs = 60_000
 /** Maximum random jitter added between scheduled checks. */
 export const checkJitterMs = 60 * 60_000
 /** Network timeout for the anonymous `latest.json` read. */
@@ -48,9 +51,16 @@ type StateRow = typeof StateRow.Type
 
 const EmptyBody = Schema.Struct({})
 
+type FetchOutcome =
+  | { readonly ok: true; readonly manifest: ReleaseManifest }
+  | { readonly ok: false; readonly error: string }
+
 const readBoundedBody = async (response: Response, limit: number): Promise<string | null> => {
   const declared = Number(response.headers.get("content-length") ?? 0)
-  if (Number.isFinite(declared) && declared > limit) return null
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined)
+    return null
+  }
   if (response.body === null) {
     const text = await response.text()
     return Buffer.byteLength(text, "utf8") <= limit ? text : null
@@ -120,7 +130,9 @@ export class UpdateCheck extends Context.Service<
         () => RunningVersion.of({ value: scroVersion }),
       ).value
       const lockedByEnv = config.updateCheckDisabled === true
-      const checkGate = yield* Semaphore.make(1)
+      const stateGate = yield* Semaphore.make(1)
+      let inFlight: { readonly done: Deferred.Deferred<void>; readonly epoch: number } | null = null
+      let checkEpoch = 0
 
       const readRow = sql`
         SELECT auto_check, dismissed_version, latest_json, checked_at, last_error
@@ -164,67 +176,77 @@ export class UpdateCheck extends Context.Service<
         }
       }
 
-      const fetchAndStore = Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
-        const outcome = yield* Effect.promise(
-          async (): Promise<
-            | { readonly ok: true; readonly manifest: ReleaseManifest }
-            | { readonly ok: false; readonly error: string }
-          > => {
-            try {
-              const response = await outbound.fetch(releaseManifestUrl, {
-                method: "GET",
-                headers: {
-                  Accept: "application/json",
-                  "User-Agent": "scro",
-                },
-                credentials: "omit",
-                cache: "no-store",
-                redirect: "error",
-                signal: AbortSignal.timeout(fetchTimeoutMs),
-              })
-              if (!response.ok) {
-                return { ok: false, error: `HTTP ${response.status}` }
-              }
-              const text = await readBoundedBody(response, maxManifestBytes)
-              if (text === null) {
-                return { ok: false, error: "Invalid response" }
-              }
-              const manifest = parseReleaseManifestText(text)
-              if (manifest === null) {
-                return { ok: false, error: "Invalid response" }
-              }
-              return { ok: true, manifest }
-            } catch {
-              return { ok: false, error: "Request failed" }
+      const fetchManifest = Effect.promise(
+        async (): Promise<FetchOutcome> => {
+          try {
+            const response = await outbound.fetch(releaseManifestUrl, {
+              method: "GET",
+              headers: {
+                Accept: "application/json",
+                "User-Agent": "scro",
+              },
+              credentials: "omit",
+              cache: "no-store",
+              redirect: "error",
+              signal: AbortSignal.timeout(fetchTimeoutMs),
+            })
+            if (!response.ok) {
+              await response.body?.cancel().catch(() => undefined)
+              return { ok: false, error: `HTTP ${response.status}` }
             }
-          },
-        )
-        const result = outcome
-        if (result.ok) {
-          const encoded = JSON.stringify(result.manifest)
-          yield* sql`
-            INSERT INTO update_check_state (id, auto_check, dismissed_version, latest_json, checked_at, last_error)
-            VALUES (1, 1, NULL, ${encoded}, ${now}, NULL)
-            ON CONFLICT (id) DO UPDATE SET
-              latest_json = excluded.latest_json,
-              checked_at = excluded.checked_at,
-              last_error = NULL
-            WHERE update_check_state.auto_check = 1
-          `.pipe(Effect.asVoid, Effect.orDie)
-        } else {
-          yield* sql`
-            INSERT INTO update_check_state (id, auto_check, dismissed_version, latest_json, checked_at, last_error)
-            VALUES (1, 1, NULL, NULL, ${now}, ${result.error})
-            ON CONFLICT (id) DO UPDATE SET
-              checked_at = excluded.checked_at,
-              last_error = excluded.last_error
-            WHERE update_check_state.auto_check = 1
-          `.pipe(Effect.asVoid, Effect.orDie)
-        }
-      })
+            const text = await readBoundedBody(response, maxManifestBytes)
+            if (text === null) {
+              return { ok: false, error: "Invalid response" }
+            }
+            const manifest = parseReleaseManifestText(text)
+            if (manifest === null) {
+              return { ok: false, error: "Invalid response" }
+            }
+            return { ok: true, manifest }
+          } catch {
+            return { ok: false, error: "Request failed" }
+          }
+        },
+      )
 
-      const performCheck = checkGate.withPermit(fetchAndStore)
+      const runClaimedFetch = (claim: { readonly done: Deferred.Deferred<void>; readonly epoch: number }) => {
+        const finalize = stateGate.withPermit(
+          Effect.gen(function* () {
+            if (inFlight?.done === claim.done) inFlight = null
+            yield* Deferred.succeed(claim.done, undefined)
+          }),
+        )
+        return Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const result = yield* fetchManifest
+          yield* stateGate.withPermit(
+            Effect.gen(function* () {
+              if (claim.epoch !== checkEpoch) return
+              if (result.ok) {
+                const encoded = JSON.stringify(result.manifest)
+                yield* sql`
+                  INSERT INTO update_check_state (id, auto_check, dismissed_version, latest_json, checked_at, last_error)
+                  VALUES (1, 1, NULL, ${encoded}, ${now}, NULL)
+                  ON CONFLICT (id) DO UPDATE SET
+                    latest_json = excluded.latest_json,
+                    checked_at = excluded.checked_at,
+                    last_error = NULL
+                  WHERE update_check_state.auto_check = 1
+                `.pipe(Effect.asVoid, Effect.orDie)
+              } else {
+                yield* sql`
+                  INSERT INTO update_check_state (id, auto_check, dismissed_version, latest_json, checked_at, last_error)
+                  VALUES (1, 1, NULL, NULL, ${now}, ${result.error})
+                  ON CONFLICT (id) DO UPDATE SET
+                    checked_at = excluded.checked_at,
+                    last_error = excluded.last_error
+                  WHERE update_check_state.auto_check = 1
+                `.pipe(Effect.asVoid, Effect.orDie)
+              }
+            }),
+          )
+        }).pipe(Effect.ensuring(finalize))
+      }
 
       const status = Effect.map(readRow, toStatus)
 
@@ -238,7 +260,7 @@ export class UpdateCheck extends Context.Service<
       })
 
       const setAutoCheck = (enabled: boolean) =>
-        checkGate.withPermit(
+        stateGate.withPermit(
           Effect.gen(function* () {
             if (lockedByEnv) {
               return yield* new ApiError({ status: 409, message: "Disabled by SCRO_UPDATE_CHECK=off." })
@@ -250,12 +272,14 @@ export class UpdateCheck extends Context.Service<
                 ON CONFLICT (id) DO UPDATE SET auto_check = 1
               `.pipe(Effect.asVoid, Effect.orDie)
             } else {
+              checkEpoch++
               yield* sql`
-                INSERT INTO update_check_state (id, auto_check, latest_json, last_error)
-                VALUES (1, 0, NULL, NULL)
+                INSERT INTO update_check_state (id, auto_check, latest_json, checked_at, last_error)
+                VALUES (1, 0, NULL, NULL, NULL)
                 ON CONFLICT (id) DO UPDATE SET
                   auto_check = 0,
                   latest_json = NULL,
+                  checked_at = NULL,
                   last_error = NULL
               `.pipe(Effect.asVoid, Effect.orDie)
             }
@@ -264,42 +288,82 @@ export class UpdateCheck extends Context.Service<
         )
 
       const checkNow = Effect.gen(function* () {
-        if (lockedByEnv) {
-          return yield* new ApiError({ status: 409, message: "Disabled by SCRO_UPDATE_CHECK=off." })
+        const plan = yield* stateGate.withPermit(
+          Effect.gen(function* () {
+            if (lockedByEnv) {
+              return yield* new ApiError({ status: 409, message: "Disabled by SCRO_UPDATE_CHECK=off." })
+            }
+            const row = yield* readRow
+            if (row.auto_check !== 1) {
+              return yield* new ApiError({
+                status: 409,
+                message: "Automatic update checks are turned off. Turn them on to check now.",
+              })
+            }
+            if (inFlight !== null) {
+              return { _tag: "Wait" as const, done: inFlight.done }
+            }
+            const now = yield* Clock.currentTimeMillis
+            if (row.checked_at !== null && now - row.checked_at < manualCheckCooldownMs) {
+              return yield* new ApiError({
+                status: 429,
+                message: "Checked recently. Please wait a minute before checking again.",
+              })
+            }
+            const done = yield* Deferred.make<void>()
+            const claim = { done, epoch: checkEpoch }
+            inFlight = claim
+            return { _tag: "Run" as const, claim }
+          }),
+        )
+        if (plan._tag === "Wait") {
+          yield* Deferred.await(plan.done)
+        } else {
+          yield* runClaimedFetch(plan.claim)
         }
-        yield* performCheck
         return yield* status
       })
 
       const dismiss = (version: string) =>
-        Effect.gen(function* () {
-          if (lockedByEnv) {
-            return yield* new ApiError({ status: 409, message: "Disabled by SCRO_UPDATE_CHECK=off." })
-          }
-          if (parseStableSemver(version) === null) {
-            return yield* new ApiError({ status: 400, message: "Version must be a stable X.Y.Z release." })
-          }
-          const row = yield* readRow
-          const manifest = parseStoredManifest(row.latest_json)
-          if (manifest === null || manifest.version !== version) {
-            return yield* new ApiError({ status: 409, message: "No matching update is available to dismiss." })
-          }
-          if (manifest.security) {
-            return yield* new ApiError({ status: 400, message: "Security updates cannot be dismissed." })
-          }
-          yield* sql`
-            UPDATE update_check_state SET dismissed_version = ${version} WHERE id = 1
-          `.pipe(Effect.asVoid, Effect.orDie)
-          return yield* status
-        })
+        stateGate.withPermit(
+          Effect.gen(function* () {
+            if (lockedByEnv) {
+              return yield* new ApiError({ status: 409, message: "Disabled by SCRO_UPDATE_CHECK=off." })
+            }
+            if (parseStableSemver(version) === null) {
+              return yield* new ApiError({ status: 400, message: "Version must be a stable X.Y.Z release." })
+            }
+            const row = yield* readRow
+            const manifest = parseStoredManifest(row.latest_json)
+            if (manifest === null || manifest.version !== version) {
+              return yield* new ApiError({ status: 409, message: "No matching update is available to dismiss." })
+            }
+            if (manifest.security) {
+              return yield* new ApiError({ status: 400, message: "Security updates cannot be dismissed." })
+            }
+            yield* sql`
+              UPDATE update_check_state SET dismissed_version = ${version} WHERE id = 1
+            `.pipe(Effect.asVoid, Effect.orDie)
+            return yield* status
+          }),
+        )
 
       const tick = Effect.gen(function* () {
         if (lockedByEnv) return
-        const row = yield* readRow
-        if (row.auto_check !== 1) return
-        const now = yield* Clock.currentTimeMillis
-        if (row.checked_at !== null && now - row.checked_at < dailyCheckIntervalMs) return
-        yield* performCheck
+        const claim = yield* stateGate.withPermit(
+          Effect.gen(function* () {
+            const row = yield* readRow
+            if (row.auto_check !== 1 || inFlight !== null) return null
+            const now = yield* Clock.currentTimeMillis
+            if (row.checked_at !== null && now - row.checked_at < dailyCheckIntervalMs) return null
+            const done = yield* Deferred.make<void>()
+            const next = { done, epoch: checkEpoch }
+            inFlight = next
+            return next
+          }),
+        )
+        if (claim === null) return
+        yield* runClaimedFetch(claim)
       })
 
       return UpdateCheck.of({
@@ -325,9 +389,11 @@ export const updateCheckPoller = Layer.effectDiscard(
       Effect.gen(function* () {
         yield* Effect.sleep(Duration.millis(initialDelayMs))
         while (true) {
-          yield* updates.tick.pipe(
-            Effect.catchCause((cause) => Effect.logWarning("update check deferred", cause)),
-          )
+          if (!backgroundIngestPaused()) {
+            yield* updates.tick.pipe(
+              Effect.catchCause((cause) => Effect.logWarning("update check deferred", cause)),
+            )
+          }
           const jitter = randomInt(0, checkJitterMs)
           yield* Effect.sleep(Duration.millis(Duration.toMillis(updatePollTick) + jitter))
         }
@@ -357,7 +423,7 @@ export const postUpdateSettings = (request: Request) =>
     }),
   )
 
-/** `POST /api/update/check`: trigger an immediate check (refused when `SCRO_UPDATE_CHECK=off`). */
+/** `POST /api/update/check`: trigger an immediate check (refused when `SCRO_UPDATE_CHECK=off` or paused). */
 export const postUpdateCheck = (request: Request) =>
   respond(
     Effect.gen(function* () {

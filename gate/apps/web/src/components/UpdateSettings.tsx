@@ -49,9 +49,11 @@ export function UpdateSettings() {
 
   const lastCheckedText = data.lockedByEnv
     ? "Disabled by SCRO_UPDATE_CHECK=off"
-    : data.checkedAt === null
-      ? "Not checked yet"
-      : `Checked ${timeAgo(data.checkedAt)}${data.lastError !== null ? ` · ${data.lastError}` : ""}`
+    : !data.autoCheck
+      ? "Paused · zero outbound checks"
+      : data.checkedAt === null
+        ? "Not checked yet"
+        : `Checked ${timeAgo(data.checkedAt)}${data.lastError !== null ? ` · ${data.lastError}` : ""}`
 
   return (
     <div className="stack stack-sm">
@@ -81,7 +83,7 @@ export function UpdateSettings() {
           Version <code translate="no">{data.runningVersion}</code> · {lastCheckedText}
         </span>
         <div className="row">
-          <Button size="sm" disabled={data.lockedByEnv || busy} onClick={checkNow}>
+          <Button size="sm" disabled={data.lockedByEnv || !data.autoCheck || busy} onClick={checkNow}>
             Check now
           </Button>
           <Link to="/update" className="btn btn-secondary btn-sm">

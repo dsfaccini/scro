@@ -7,7 +7,7 @@ import { Page } from "../components/Page"
 import { Banner, Button, Card, ErrorBanner, Fact, FactList } from "../components/ui"
 import { errorMessage, postJson } from "../lib/client"
 import { reads } from "../lib/reads"
-import { rollbackCommand, UpdateStatusResponse, upgradeCommandFor } from "../lib/update-check-api"
+import { changelogUrlRe, rollbackCommand, UpdateStatusResponse, upgradeCommandFor } from "../lib/update-check-api"
 import { onReturn, useReads } from "../ui-flows/flow"
 
 export const Route = createFileRoute("/update")({
@@ -105,10 +105,11 @@ function UpdatePage() {
   if (data === undefined) {
     return (
       <Page tabs={false}>
-        <div className="stack">
+        <div className="stack update-page">
           <Link to="/approvals" className="back-link">
             Back to Now
           </Link>
+          <h1 className="update-title">Updates</h1>
           {statusQuery.error === null ? <Loading page /> : <ErrorBanner>{errorMessage(statusQuery.error)}</ErrorBanner>}
         </div>
       </Page>
@@ -117,6 +118,9 @@ function UpdatePage() {
 
   const latest = data.latest
   const hasUpdate = data.updateAvailable && latest !== null
+  const safeChangelogHref =
+    latest !== null && changelogUrlRe.test(latest.changelogUrl) ? latest.changelogUrl : null
+  const canDismiss = latest !== null && !latest.security && data.dismissedVersion !== latest.version
 
   return (
     <Page tabs={false}>
@@ -128,45 +132,55 @@ function UpdatePage() {
         {error !== null && <ErrorBanner>{error}</ErrorBanner>}
 
         {data.lockedByEnv ? (
-          <Card title="Updates">
-            <div className="stack stack-sm">
-              <p>Disabled by <code>SCRO_UPDATE_CHECK=off</code>.</p>
-              <FactList>
-                <Fact label="Running version">
-                  <code translate="no">{data.runningVersion}</code>
-                </Fact>
-              </FactList>
-            </div>
-          </Card>
-        ) : !hasUpdate ? (
-          <Card title="You are up to date">
-            <div className="stack stack-sm">
-              <FactList>
-                <Fact label="Running version">
-                  <code translate="no">{data.runningVersion}</code>
-                </Fact>
-                {latest !== null && (
-                  <Fact label="Latest stable">
-                    <code translate="no">v{latest.version}</code>
+          <>
+            <h1 className="update-title">Updates</h1>
+            <Card>
+              <div className="stack stack-sm">
+                <p>Disabled by <code>SCRO_UPDATE_CHECK=off</code>.</p>
+                <FactList>
+                  <Fact label="Running version">
+                    <code translate="no">{data.runningVersion}</code>
                   </Fact>
-                )}
-              </FactList>
-              <div className="row">
-                <Button size="sm" disabled={busy} onClick={checkNow}>
-                  Check now
-                </Button>
-                <Link to="/settings" className="btn btn-secondary btn-sm">
-                  Update settings
-                </Link>
+                </FactList>
               </div>
-            </div>
-          </Card>
+            </Card>
+          </>
+        ) : !hasUpdate ? (
+          <>
+            <h1 className="update-title">{data.autoCheck ? "You are up to date" : "Updates are paused"}</h1>
+            <Card>
+              <div className="stack stack-sm">
+                {!data.autoCheck && <p className="muted">Paused · zero outbound checks</p>}
+                <FactList>
+                  <Fact label="Running version">
+                    <code translate="no">{data.runningVersion}</code>
+                  </Fact>
+                  {latest !== null && (
+                    <Fact label="Latest stable">
+                      <code translate="no">v{latest.version}</code>
+                    </Fact>
+                  )}
+                </FactList>
+                <div className="row">
+                  <Button size="sm" disabled={!data.autoCheck || busy} onClick={checkNow}>
+                    Check now
+                  </Button>
+                  <Link to="/settings" className="btn btn-secondary btn-sm">
+                    Update settings
+                  </Link>
+                </div>
+              </div>
+            </Card>
+          </>
         ) : (
           <div className="stack">
             {latest.security ? (
-              <Banner tone="warning" title={`Security update v${latest.version} available`}>
-                <p>Upgrade promptly. Security updates stay visible until installed.</p>
-              </Banner>
+              <>
+                <h1 className="update-title">Security update v{latest.version} is available</h1>
+                <Banner tone="warning" title="Upgrade promptly">
+                  <p>Security updates stay visible until installed.</p>
+                </Banner>
+              </>
             ) : (
               <h1 className="update-title">scro v{latest.version} is available</h1>
             )}
@@ -191,10 +205,15 @@ function UpdatePage() {
                     : "Supported via scro-host upgrade --rollback."}
                 </Fact>
                 <Fact label="What's new">
-                  {latest.summary}{" "}
-                  <a href={latest.changelogUrl} target="_blank" rel="noreferrer" className="update-changelog-link">
-                    Changelog <Icon name="external" />
-                  </a>
+                  {latest.summary}
+                  {safeChangelogHref !== null && (
+                    <>
+                      {" "}
+                      <a href={safeChangelogHref} target="_blank" rel="noreferrer" className="update-changelog-link">
+                        Changelog <Icon name="external" />
+                      </a>
+                    </>
+                  )}
                 </Fact>
               </FactList>
             </Card>
@@ -217,7 +236,7 @@ function UpdatePage() {
             </details>
 
             <div className="row update-actions">
-              {!latest.security && (
+              {canDismiss && (
                 <Button disabled={busy} onClick={() => remindLater(latest.version)}>
                   Remind me later
                 </Button>
