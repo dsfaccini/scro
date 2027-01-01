@@ -91,6 +91,7 @@ import { Route as V1AgentSplatRouteImport } from './routes/v1/agent/$'
 import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/create-outcome'
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
 import { Route as ApiBundlesActivationsDenyRouteImport } from './routes/api/bundles/activations/deny'
+import { Route as ApiBundlesProposalsIndexRouteImport } from './routes/api/bundles/proposals/index'
 import { Route as ApiBundlesProposalsRejectRouteImport } from './routes/api/bundles/proposals/reject'
 import { Route as ApiBundlesRemovalsRejectRouteImport } from './routes/api/bundles/removals/reject'
 import { Route as ApiBundlesTemplatesIndexRouteImport } from './routes/api/bundles/templates/index'
@@ -528,6 +529,12 @@ const ApiBundlesActivationsDenyRoute =
     path: '/api/bundles/activations/deny',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiBundlesProposalsIndexRoute =
+  ApiBundlesProposalsIndexRouteImport.update({
+    id: '/api/bundles/proposals/',
+    path: '/api/bundles/proposals/',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiBundlesProposalsRejectRoute =
   ApiBundlesProposalsRejectRouteImport.update({
     id: '/api/bundles/proposals/reject',
@@ -746,6 +753,7 @@ export interface FileRoutesByFullPath {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals/': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
@@ -852,6 +860,7 @@ export interface FileRoutesByTo {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns': typeof ApiPushApnsIndexRoute
   '/api/push/devices': typeof ApiPushDevicesIndexRoute
@@ -959,6 +968,7 @@ export interface FileRoutesById {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals/': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
@@ -1067,6 +1077,7 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals/'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
@@ -1173,6 +1184,7 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals'
     | '/api/bundles/templates'
     | '/api/push/apns'
     | '/api/push/devices'
@@ -1279,6 +1291,7 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals/'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
@@ -1386,6 +1399,7 @@ export interface RootRouteChildren {
   V1InternalFenceWitnessRefreshRoute: typeof V1InternalFenceWitnessRefreshRoute
   V1InternalSecurityEventsDestinationsRoute: typeof V1InternalSecurityEventsDestinationsRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
+  ApiBundlesProposalsIndexRoute: typeof ApiBundlesProposalsIndexRoute
   ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
   ApiPushApnsIndexRoute: typeof ApiPushApnsIndexRoute
   ApiPushDevicesIndexRoute: typeof ApiPushDevicesIndexRoute
@@ -1975,6 +1989,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBundlesActivationsDenyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/proposals/': {
+      id: '/api/bundles/proposals/'
+      path: '/api/bundles/proposals'
+      fullPath: '/api/bundles/proposals/'
+      preLoaderRoute: typeof ApiBundlesProposalsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/proposals/reject': {
       id: '/api/bundles/proposals/reject'
       path: '/api/bundles/proposals/reject'
@@ -2227,6 +2248,7 @@ const rootRouteChildren: RootRouteChildren = {
   V1InternalSecurityEventsDestinationsRoute:
     V1InternalSecurityEventsDestinationsRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
+  ApiBundlesProposalsIndexRoute: ApiBundlesProposalsIndexRoute,
   ApiBundlesTemplatesIndexRoute: ApiBundlesTemplatesIndexRoute,
   ApiPushApnsIndexRoute: ApiPushApnsIndexRoute,
   ApiPushDevicesIndexRoute: ApiPushDevicesIndexRoute,

@@ -794,13 +794,13 @@ export const workspaceDeleteCall = (agentId: string) => ({
  */
 export const mapAwsCredential = async (page: Page, origin: string, vault: VaultPlayer, extraRules: ReadonlyArray<object> = []) => {
   await page.goto(`${origin}/policy?gate=aws`)
-  await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+  await page.getByRole("button", { name: "Advanced JSON" }).click()
   const json = page.locator("textarea.policy-json")
   const text = await json.inputValue()
   const policy = Schema.decodeUnknownSync(Schema.fromJsonString(JsonObject))(text)
   const { rules } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown) })))(text)
   await json.fill(JSON.stringify({ ...policy, rules: [...rules, ...extraRules], credentials: [{ credential: "aws-main", account: awsAccount }] }, null, 2))
-  await page.getByRole("button", { name: "Review changes" }).click()
+  await page.getByRole("button", { name: "Review & sign" }).click()
   await page.getByLabel("Region to check aws-main in").fill("us-east-1")
   await page.getByRole("button", { name: "Sign on the vault page" }).click()
   await vault.complete(page, "/policy?gate=aws")

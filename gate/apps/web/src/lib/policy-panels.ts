@@ -1,8 +1,13 @@
 import { type ComponentType, type LazyExoticComponent, lazy, type ReactNode } from "react"
+import type { PolicyPromotePrefill } from "./rule-builder-schema"
 
 export interface LazyGatePanelProps {
   readonly gatePick?: ReactNode
   readonly vaultUrl?: string | null
+  readonly gates?: ReadonlyArray<string>
+  readonly onSelectGate?: (id: string) => void
+  readonly promotePrefill?: PolicyPromotePrefill | null
+  readonly onPromoteConsumed?: () => void
 }
 
 export type LazyGateModule = { readonly default: ComponentType<LazyGatePanelProps> }

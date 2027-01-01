@@ -80,9 +80,9 @@ describe("the Azure gate on a phone", () => {
 
   it("shows the policy and its editor", async () => {
     await page.goto(`${origin}/policy?gate=azure`)
-    await page.getByRole("button", { name: "Edit the Azure policy" }).waitFor()
+    await page.getByRole("button", { name: "Advanced JSON" }).waitFor()
     await check(page, "policy")
-    await page.getByRole("button", { name: "Edit the Azure policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     await page.locator("textarea.policy-json").waitFor()
     await check(page, "policy-editor")
   })

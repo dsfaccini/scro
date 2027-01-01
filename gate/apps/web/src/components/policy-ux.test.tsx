@@ -64,11 +64,12 @@ describe("Copy policy JSON (#173)", () => {
       "../routes/policy.tsx",
       "./AwsPolicyPanel.tsx",
       "./JsonPolicyPanel.tsx",
-      "./HetznerPolicyPanel.tsx",
-      "./McpPolicyPanel.tsx",
       "./PgPolicyPanel.tsx",
     ]) {
       assert.include(readLocal(file), "<CopyPolicyButton", `${file} must render CopyPolicyButton`)
+    }
+    for (const file of ["./HetznerPolicyPanel.tsx", "./McpPolicyPanel.tsx"]) {
+      assert.include(readLocal(file), "<JsonPolicyPanel", `${file} must delegate to JsonPolicyPanel (which renders CopyPolicyButton)`)
     }
   })
 })
