@@ -243,6 +243,9 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
     ordered.forEach((a, i) => ordered.forEach((b, j) => assert.strictEqual(isNewerVersion(a, b), i > j, `${a} after ${b}`)))
     assert.isFalse(isNewerVersion("0.14.0+build.1", "0.14.0"))
     assert.isFalse(isNewerVersion("0.14.0", "0.14.0+build.1"))
+    assert.isFalse(isNewerVersion("v0.15.0", "0.14.0"))
+    assert.isFalse(isNewerVersion("latest", "0.14.0"))
+    assert.isFalse(isNewerVersion("01.2.3", "0.14.0"))
   })
 
   it.effect("scro run refreshes what scro setup skill wrote, before the command, and a confined run does not", () =>
