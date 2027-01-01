@@ -2,7 +2,7 @@
 
 Design: `docs/design/ssh-keys.md`. Amends the "Out of scope" list of `proxy/PRODUCT.md`.
 
-- **The proxy process checks the approval.** For SSH the gate process's `allow` is not enough: the answer carries the signed intent, the grant and the assertion, and the proxy process verifies them over a nonce it made for that login. A verified grant lives in its memory, and a lock, a block or a restart ends it.
+- **The proxy process checks the approval.** For SSH the gate process's `allow` is not enough: the answer carries the signed intent, the grant and the assertion, and the proxy process verifies them over a nonce it made for that login. A verified grant lives in its memory, and a lock, a restart, or a block of its machine or session group ends it.
 - **No standing `allow`.** A policy rule can ask or deny a login. Repeated logins use a grant of one user on one server with one key.
 - **Host-bound logins only.** The login must name the host key that signed the session (`publickey-hostbound-v00@openssh.com` with `session-bind@openssh.com`, OpenSSH 8.9 or later). A key imported with `--legacy-target` opts in to older logins, recorded against one SSH target, where the server may go unproven.
 - **Git over SSH to GitHub stays discouraged**: the `github` gate never sees it.

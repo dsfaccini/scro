@@ -614,8 +614,8 @@ To let the agents log in to your servers with a key that stays in the vault:
    `scro ssh target add ID --host HOST --user USER --hostkey-file FILE`. Take
    FILE from the server itself, `/etc/ssh/ssh_host_*_key.pub`, or from a
    `known_hosts` you trust.
-5. Run `ssh USER@HOST` and approve it. Once you paired an iPhone, only its
-   passkey can, unless you change the SSH policy and the SSH target. Then delete the old key
+5. Run `ssh USER@HOST` and approve it. Once you paired an iPhone, only a
+   phone passkey can, unless you change the SSH policy and the SSH target. Then delete the old key
    files. `scro doctor` notes the ones named `~/.ssh/id_*`, and no others.
 
 Keep HTTPS remotes for GitHub: scro's `github` gate does not see a push over

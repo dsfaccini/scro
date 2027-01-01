@@ -53,13 +53,18 @@ on:
       - gate/apps/web/src/routes/v1/action-outcome.ts
       - gate/apps/web/src/server/authorize/action-executions.ts
       - gate/apps/web/src/server/authorize/authorize-action.ts
+      - gate/apps/web/src/server/authorize/authorize-ssh.ts
       - gate/apps/web/src/server/proxy-pg-targets.ts
+      - gate/apps/web/src/server/proxy-ssh-targets.ts
       - proxy/internal/pgbroker/**
       - proxy/internal/sshbroker/**
       - proxy/internal/sshkey/**
       - proxy/internal/gate/action_v1.go
       - proxy/internal/fetch/pg_targets.go
+      - proxy/internal/fetch/ssh_targets.go
       - proxy/internal/admin/pg_targets.go
+      - proxy/internal/admin/ssh.go
+      - proxy/internal/proxy/ssh_broker.go
       - proxy/docs/testdata/action_v1.json
       - proxy/docs/testdata/action_v1_ssh.json
       - proxy/internal/mcp/**
@@ -281,7 +286,8 @@ jobs:
           go-version-file: proxy/go.mod
           cache: false
       # The agent runs with PATH=/usr/bin:/bin (gh), railway/fly trace with strace,
-      # confinement runs real bwrap, and breach-canaries runs ripgrep.
+      # confinement runs real bwrap, breach-canaries runs ripgrep, and ssh logs in
+      # with the real ssh to a real sshd.
       - name: Install system tools
         run: |
           missing=()
@@ -289,6 +295,8 @@ jobs:
           command -v strace >/dev/null || missing+=(strace)
           command -v bwrap >/dev/null || missing+=(bubblewrap)
           command -v rg >/dev/null || missing+=(ripgrep)
+          test -x /usr/bin/ssh || missing+=(openssh-client)
+          test -x /usr/sbin/sshd || missing+=(openssh-server)
           if [ ${#missing[@]} -gt 0 ]; then
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends "${missing[@]}"

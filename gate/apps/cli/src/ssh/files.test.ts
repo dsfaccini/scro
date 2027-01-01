@@ -119,8 +119,8 @@ describe("an SSH target file", () => {
 })
 
 describe("scro setup ssh", () => {
-  const lifelineCommand = /^exec \/usr\/bin\/true '.*' ssh dial --host %h --port %p$/
-  const setup = (lifeline = false) => ({ home, self: ["/usr/bin/true", "a 100% \"odd\" name"], lifeline })
+  const lifelineCommand = /^\/usr\/bin\/true '.*' ssh dial --host %h --port %p$/
+  const setup = (lifeline = false) => ({ home, self: ["/usr/bin/true", "a 100% odd name"], lifeline })
   const userConfig = () => join(home, ".ssh", "config")
   const scroConfig = () => sshConfigPath(home)
   const user = () => readFileSync(userConfig(), "utf8")
@@ -149,6 +149,23 @@ describe("scro setup ssh", () => {
     assert.strictEqual(config.get("controlmaster"), "false")
     assert.isUndefined(config.get("proxycommand"))
     assert.include(read({ SCRO_SSH_AUTH_SOCK: "/tmp/session.sock" }).get("identityagent") ?? "", "SCRO_SSH_AUTH_SOCK")
+  })
+
+  it("escapes no quote in a Match line, which OpenSSH 9.6 cannot read", async () => {
+    await setUpSsh(setup())
+    const matches = readFileSync(scroConfig(), "utf8").split("\n").filter((line) => line.startsWith("Match exec"))
+    assert.strictEqual(matches.length, 2)
+    for (const line of matches) assert.match(line, /^Match exec "[^"\\]*"$/)
+    assert.notInclude(read({ SCRO_SSH_AUTH_SOCK: "" }).get("identityagent") ?? "", "SCRO_SSH_AUTH_SOCK")
+  })
+
+  it("writes nothing for a path of scro's own that OpenSSH cannot read", async () => {
+    for (const path of ['/opt/a"b/scro', "/opt/a'b/scro", "/opt/a\\b/scro"]) {
+      const error = await setUpSsh({ home, self: [path], lifeline: true }).then(() => undefined, String)
+      assert.include(error ?? "", "Install scro at another path")
+    }
+    assert.isFalse(existsSync(scroConfig()))
+    assert.isFalse(existsSync(userConfig()))
   })
 
   it("carries connections through scro ssh dial with --lifeline", async () => {

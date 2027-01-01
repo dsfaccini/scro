@@ -839,6 +839,44 @@ func TestClientGoneSignsNothing(t *testing.T) {
 	}
 }
 
+// TestDeadlineWhileKeyOpens: the deadline that passes while the key opens, in
+// the last moment before the signature would leave, still holds it back.
+func TestDeadlineWhileKeyOpens(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		opening    time.Duration
+	}{
+		{"just before the deadline", "", HoldTimeout - time.Nanosecond},
+		{"at the deadline", "approval_too_late", HoldTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			opened := 0
+			w.onOpen = func() { opened++; w.advance(tc.opening) }
+			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) { return w.tap(a, w.phone, nil), nil }
+			signature, err := w.sign(w.login("web", nil))
+			if opened != 1 {
+				t.Fatalf("the key opened %d times", opened)
+			}
+			if tc.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if refusal, ok := errors.AsType[*Refusal](err); !ok || refusal.Code != tc.code {
+				t.Errorf("err %v, want %s", err, tc.code)
+			}
+			if signature != nil {
+				t.Error("a signature left after the deadline")
+			}
+			if len(w.outcomes) != 1 || w.outcomes[0].State != "refused_pre_exec" {
+				t.Errorf("outcomes %+v", w.outcomes)
+			}
+		})
+	}
+}
+
 // TestDialPort: an address names one service. A known port compares with the
 // target at that port, and a client that knows none could mean any.
 func TestDialPort(t *testing.T) {

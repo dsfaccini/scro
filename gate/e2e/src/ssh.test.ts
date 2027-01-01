@@ -4,22 +4,28 @@
  * page, and approves each login with a passkey assertion the proxy process
  * verifies itself. This test plays the SSH client and the server's host key
  * over the ssh-agent protocol, with the bytes OpenSSH sends, and checks each
- * signature against the public key. No SSH server runs.
+ * signature against the public key. One test logs in with the system's `ssh`
+ * to an `sshd` instead, as `scro setup ssh --lifeline` sets it up, behind the
+ * local token forwarder.
  */
 import { createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto"
 import { spawn } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { connect, createServer, type Server, type Socket } from "node:net"
+import { userInfo } from "node:os"
 import { join } from "node:path"
 import { sshGrantWidth } from "@scro/core/ssh"
 import { Schema } from "effect"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { agentMessage, FrameReader, sessionBindExtension } from "../../apps/cli/src/ssh/agent-protocol"
+import { startForwarderServer } from "../../apps/cli/src/forwarder/server"
+import { formatForwarderUrl, hashForwarderSecret, newForwarderSecret } from "../../apps/cli/src/forwarder/store"
 import { approveOnce, denyApproval, waitForNewApproval } from "./approver"
+import { hasOpenSsh, sshBinary, startSshd } from "./openssh"
 import { scroBinary } from "./paths"
 import { waitFor } from "./processes"
-import { Stack } from "./stack"
-import { VaultActions } from "./vault-actions"
+import { agentId, Stack } from "./stack"
+import { Ok, VaultActions } from "./vault-actions"
 
 const u32 = (n: number) => {
   const b = Buffer.alloc(4)
@@ -74,13 +80,13 @@ describe("SSH logins with a key that stays in the vault", () => {
   let keyBlob: Buffer = Buffer.alloc(0)
   let passed = false
 
-  /** A `scro` command that runs until it ends or the test stops it. */
-  const start = (...args: ReadonlyArray<string>) => {
-    const child = spawn(scroBinary, args, { env, stdio: ["pipe", "pipe", "pipe"] })
+  /** A command that runs until it ends or the test stops it. */
+  const startIn = (childEnv: Readonly<Record<string, string>>, binary: string, ...args: ReadonlyArray<string>) => {
+    const child = spawn(binary, args, { env: childEnv, stdio: ["pipe", "pipe", "pipe"] })
     let output = ""
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk: string) => (output += chunk))
     const ended = new Promise<number | null>((resolve) => child.once("close", resolve))
-    outputs.push(() => `scro ${args.join(" ")}: ${output}`)
+    outputs.push(() => `${binary} ${args.join(" ")}: ${output}`)
     children.push({
       stop: async () => {
         if (child.exitCode === null) child.kill("SIGTERM")
@@ -89,6 +95,7 @@ describe("SSH logins with a key that stays in the vault", () => {
     })
     return { child, ended, output: () => output }
   }
+  const start = (...args: ReadonlyArray<string>) => startIn(env, scroBinary, ...args)
 
   /** The id of the offer `command` printed a link to. */
   const offerLink = (kind: "ssh-key" | "ssh-target", command: ReturnType<typeof start>) =>
@@ -256,6 +263,81 @@ describe("SSH logins with a key that stays in the vault", () => {
     expect(await login(build, { through: stranger })).toBeUndefined()
     expect(await status()).toContain("it came through a forwarded SSH agent")
   }, 60_000)
+
+  it.skipIf(!hasOpenSsh())("logs in with OpenSSH under the lifeline, behind the forwarder, until a block ends it", async () => {
+    const pubkey = (await stack.agent.scro(["ssh", "key", "pubkey", "deploy-key"])).stdout.trim()
+    const dir = join(stack.dir, "openssh")
+    const sshd = await startSshd(join(dir, "server"), pubkey)
+    children.push(sshd)
+    outputs.push(() => `sshd: ${sshd.log()}`)
+    const user = userInfo().username
+    await offer("ssh-target", ["target", "add", "real-box", "--host", "127.0.0.1", "--port", String(sshd.port), "--user", user, "--hostkey-file", sshd.hostKeyFile], (o) =>
+      page.act({ kind: "ssh_target.put", offer_id: o.offer_id, target: o.target }, Schema.Unknown),
+    )
+
+    // A machine behind the forwarder, with an SSH config of the person's own.
+    const store = join(dir, "forwarder")
+    mkdirSync(store, { mode: 0o700 })
+    const secret = newForwarderSecret()
+    writeFileSync(
+      join(store, `${agentId}.json`),
+      JSON.stringify({
+        agent_id: agentId,
+        proxy_host: "127.0.0.1",
+        proxy_port: Number(new URL(stack.agent.boot.https_proxy).port),
+        token: stack.agent.boot.token,
+        ca_pem: readFileSync(stack.agent.boot.ca_pem_path, "utf8"),
+        secret_sha256: hashForwarderSecret(secret),
+        user,
+      }),
+      { mode: 0o600 },
+    )
+    const forwarder = await startForwarderServer({ port: 0, storeDir: store, ipv4Only: true, lookupPeerUid: async () => undefined, sshDialRecheckMillis: 250 })
+    children.push({ stop: forwarder.close })
+    const home = join(dir, "home")
+    const scroDir = join(home, ".config", "scro")
+    mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+    mkdirSync(join(home, ".ssh"), { mode: 0o700 })
+    const proxyUrl = formatForwarderUrl(agentId, secret, forwarder.port)
+    copyFileSync(stack.agent.boot.ca_pem_path, join(scroDir, "ca.pem"))
+    writeFileSync(join(scroDir, "env"), `export HTTPS_PROXY=${proxyUrl}\n`, { mode: 0o600 })
+    const machine = { ...env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: proxyUrl }
+    writeFileSync(join(home, "known_hosts"), `${sshd.knownHost}\n`)
+    writeFileSync(join(home, "deploy-key.pub"), `${pubkey}\n`)
+    const userConfig = join(home, ".ssh", "config")
+    writeFileSync(
+      userConfig,
+      ["Host real-box", "    HostName 127.0.0.1", `    Port ${sshd.port}`, `    User ${user}`, "    IdentitiesOnly yes", `    IdentityFile ${join(home, "deploy-key.pub")}`, ""].join("\n"),
+      { mode: 0o600 },
+    )
+    const setUp = startIn(machine, scroBinary, "setup", "ssh", "--lifeline")
+    expect(await setUp.ended, setUp.output()).toBe(0)
+    startIn(machine, scroBinary, "ssh", "agent")
+    await waitFor("the SSH agent behind the forwarder", 30_000, () => (existsSync(join(scroDir, "ssh", "agent.sock")) ? true : undefined))
+
+    // OpenSSH takes `~` from the password database, so the test names its own home.
+    const config = join(home, "ssh_config")
+    writeFileSync(config, readFileSync(userConfig, "utf8").replaceAll("Include ~/", `Include ${home}/`), { mode: 0o600 })
+    const sshArgs = ["-F", config, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${join(home, "known_hosts")}`, "-o", "GlobalKnownHostsFile=/dev/null"]
+    const ssh = (command: string) => startIn(machine, sshBinary, ...sshArgs, "real-box", command)
+
+    const open = ssh("echo logged in; cat")
+    const { intent } = await approveOnce(stack.browser, stack.phone, await nextApproval())
+    expect(intent).toContain("real-box")
+    await waitFor("the login", 30_000, () => {
+      if (open.child.exitCode !== null) throw new Error(`ssh ended early: ${open.output()}`)
+      return open.output().includes("logged in") ? true : undefined
+    })
+    open.child.stdin.write("still here\n")
+    await waitFor("the open connection", 30_000, () => (open.output().includes("still here") ? true : undefined))
+
+    await page.call("POST", "/v1/blocks", Schema.Unknown, { agent_id: agentId })
+    expect(await open.ended, open.output()).not.toBe(0)
+    const blocked = ssh("echo logged in")
+    expect(await blocked.ended, blocked.output()).not.toBe(0)
+    expect(blocked.output()).not.toContain("logged in")
+    await page.act({ kind: "block.lift", agent_id: agentId }, Ok)
+  }, 120_000)
 
   it("closes an open connection, and signs nothing, once the vault locks", async () => {
     const sockets = new Set<Socket>()

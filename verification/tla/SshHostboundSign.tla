@@ -31,13 +31,14 @@ VARIABLES
     proofs,        \* assertions the person made (phone or browser passkey)
     grants,        \* grants the proxy process verified
     signed,        \* signatures that left the proxy process
-    lease, overdue \* machine a's open connection through scro ssh dial
+    lease, overdue, \* machine a's open connection through scro ssh dial
+    cut            \* a lock or a block closed that connection
 
 vars == <<follows, unlocked, blocked, lockEpoch, blockEpoch, locks, blocks,
           targetGen, targetMut, phoneRequired, forwardDenied,
-          issued, logins, proofs, grants, signed, lease, overdue>>
+          issued, logins, proofs, grants, signed, lease, overdue, cut>>
 authority == <<follows, unlocked, blocked, lockEpoch, blockEpoch, locks, blocks, targetGen, targetMut>>
-lifeline == <<lease, overdue>>
+lifeline == <<lease, overdue, cut>>
 
 Epoch(c) == lockEpoch + blockEpoch[c]
 MayAct(c) == unlocked /\ c \notin blocked
@@ -52,7 +53,7 @@ Init ==
     /\ phoneRequired \in IF follows = "logins" THEN BOOLEAN ELSE {TRUE}
     /\ forwardDenied \in IF follows = "logins" /\ phoneRequired THEN BOOLEAN ELSE {FALSE}
     /\ issued = 0 /\ logins = {} /\ proofs = {} /\ grants = {} /\ signed = {}
-    /\ lease = 0 /\ overdue = 0
+    /\ lease = 0 /\ overdue = 0 /\ cut = FALSE
 
 \* A client asks for a signature that names the server `named`. The session it
 \* shows was bound by `proven`, or by no server.
@@ -141,7 +142,8 @@ Release(l) ==
                                             forwarded |-> l.forwarded, basis |-> l.basis,
                                             grantTgen |-> l.grantTgen, signedGen |-> HostGen(l.host),
                                             late |-> l.late, grantExpired |-> l.grantExpired,
-                                            authorized |-> MayAct(l.caller) /\ l.epoch = Epoch(l.caller)]}
+                                            authorized |-> MayAct(l.caller) /\ l.epoch = Epoch(l.caller),
+                                            besideBlock |-> blocked \ {l.caller} # {}]}
                           ELSE signed
     /\ UNCHANGED <<authority, phoneRequired, forwardDenied, issued, proofs, grants, lifeline>>
 
@@ -199,13 +201,14 @@ Unblock ==
 \* /v1/dial-check answers, and closes it when its lease ran out unrenewed.
 DialCheck ==
     /\ follows = "connection"
-    /\ IF MayAct("a") THEN lease' = LeaseTicks /\ overdue' = 0
-       ELSE /\ lease > 0 /\ lease' = 0 /\ overdue' = 0
+    /\ IF MayAct("a") THEN lease' = LeaseTicks /\ overdue' = 0 /\ cut' = FALSE
+       ELSE /\ lease > 0 /\ lease' = 0 /\ overdue' = 0 /\ cut' = TRUE
     /\ UNCHANGED <<authority, phoneRequired, forwardDenied, issued, logins, proofs, grants, signed>>
 
 Tick ==
     /\ lease > 0
     /\ lease' = IF Fault = "keepOpen" THEN lease ELSE lease - 1
+    /\ cut' = (lease' = 0 /\ ~MayAct("a"))
     /\ overdue' = IF lease' = 0 THEN 0 ELSE IF MayAct("a") \/ overdue > LeaseTicks THEN overdue ELSE overdue + 1
     /\ UNCHANGED <<authority, phoneRequired, forwardDenied, issued, logins, proofs, grants, signed>>
 
@@ -262,9 +265,9 @@ NoTapSigns == ~(\E s \in signed : s.basis = s.nonce)
 NoGrantSigns == ~(\E s \in signed : s.basis # s.nonce)
 NoForwardSigns == ~(\E s \in signed : s.forwarded)
 NoOtherMachineSignsAcrossBlock ==
-    ~(\E s \in signed : s.caller = "b" /\ blocked = {"a"})
+    ~(\E s \in signed : s.caller = "b" /\ s.besideBlock)
 NoSignAfterUnlock == ~(locks = 1 /\ unlocked /\ signed # {} /\ \A s \in signed : s.nonce = 3)
-NoLifelineEnds == ~(lease = 1 /\ overdue = 1)
+NoLifelineEnds == ~cut
 NoBrowserSignsWhenAllowed == ~(\E s \in signed : ~phoneRequired /\ \E p \in proofs : p.nonce = s.basis /\ ~p.phone)
 NoSignAfterTargetReAdd == ~(targetMut = 1 /\ \E s \in signed : s.host = "H1" /\ s.signedGen = 2 /\ s.basis = s.nonce)
 =============================================================================

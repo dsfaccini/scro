@@ -37,6 +37,7 @@ on:
       - gate/apps/web/src/server/db/migrations/**
       - gate/apps/web/src/server/ceremonies.ts
       - gate/apps/web/src/server/proxy-request-records.ts
+      - gate/apps/web/src/server/proxy-ssh-targets.ts
       - gate/e2e/**
       - proxy/internal/blocks/**
       - proxy/internal/canaries/**
@@ -45,9 +46,11 @@ on:
       - proxy/internal/admin/blocks.go
       - proxy/internal/admin/canaries.go
       - proxy/internal/admin/mutate.go
+      - proxy/internal/admin/ssh.go
       - proxy/internal/admin/machine_offers.go
       - proxy/internal/admin/requests.go
       - proxy/internal/fetch/notices.go
+      - proxy/internal/fetch/ssh_targets.go
       - proxy/internal/fetch/vaultstate.go
       - proxy/internal/gate/**
       - proxy/internal/mcp/**
@@ -60,6 +63,7 @@ on:
       - proxy/e2e/**
       - proxy/docs/testdata/request_hash.json
       - proxy/docs/testdata/action_v1.json
+      - proxy/docs/testdata/action_v1_ssh.json
       - proxy/docs/testdata/canary_events.json
       - .github/workflows/seam-e2e.yml
   push:

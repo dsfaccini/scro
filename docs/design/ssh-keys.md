@@ -4,8 +4,8 @@ Status: built, on by default. It does nothing until the person stores an SSH
 key. `SCRO_PROXY_SSH_BROKER=off` turns it off.
 
 An agent logs in to a server with plain `ssh`, and the private key never leaves
-the vault. The person approves the login on their phone, and the proxy process
-signs that one login. The decision is C-ssh-keys.
+the vault. The proxy process signs the login once the person approved it, or
+under a grant they made for logins like it. The decision is C-ssh-keys.
 
 ## One login
 
@@ -129,7 +129,7 @@ another SSH agent, and reads no `IdentityFile`.
 - After `scro setup ssh`, `scro run` with `--session`, `--confinement sandbox`,
   `--only` or `--agent` starts an SSH agent of that session, with the session's credentials. Confinement hides the
   machine's own.
-- `scro setup ssh --lifeline` carries each connection through `scro ssh dial`.
+- `scro setup ssh --lifeline` carries connections through `scro ssh dial`, except to a host with a route of its own.
   Behind the local token forwarder, `scro ssh dial` opens the TCP connection
   through the forwarder (`X-Scro-SSH-Dial: 1`), which runs `/v1/dial-check`
   upstream with `Scro-Key-Proof`, dials from outside the agent's sandbox, and
@@ -164,4 +164,6 @@ another SSH agent, and reads no `IdentityFile`.
   refusal, forged gate allows, phone-only enforcement, bounded grants, and
   lifeline teardown on block and vault lock.
 - `gate/e2e/src/ssh.test.ts` runs the CLI, the gate process and the proxy
-  process together over the SSH agent protocol.
+  process together over the SSH agent protocol, and logs in with the system's
+  `ssh` to a real `sshd` under the lifeline, behind the token forwarder, until
+  a block ends the connection.

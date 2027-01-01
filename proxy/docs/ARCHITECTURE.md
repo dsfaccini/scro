@@ -3066,8 +3066,9 @@ and clears in-memory rate/semaphore state on `Vault.OnClose`.
 `SCRO_PROXY_SSH_BROKER=off` its routes answer `503 ssh_broker_disabled`. With
 `on` (default), `internal/sshbroker` signs SSH logins as
 `../../docs/design/ssh-keys.md` describes. Waiting logins, their nonces and
-verified grants live in memory. `Vault.OnClose` clears them, and the start of a
-block clears that machine's. `internal/sshkey` parses and signs with the
+verified grants live in memory. `Vault.OnClose` clears them. The start of a
+machine's block clears that machine's, and a session group's block that group's;
+a block of one session ends its waiting logins and no grant. `internal/sshkey` parses and signs with the
 standard library alone.
 
 A blind tunnel refuses SSH, on port 22 and on an `SSH-` version string on any

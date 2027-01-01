@@ -1988,7 +1988,7 @@ const setupSshCommand = Command.make(
   "ssh",
   {
     lifeline: Flag.Boolean("lifeline").pipe(
-      Flag.withDescription("Also carry each connection through scro ssh dial, which ends it when the vault locks, the machine is blocked or its session ends"),
+      Flag.withDescription("Also carry connections through scro ssh dial, except to a host with a route of its own. It ends one when the vault locks, the machine is blocked or its session ends"),
       Flag.withDefault(false),
     ),
     remove: Flag.Boolean("remove").pipe(Flag.withDescription("Take scro out of this machine's SSH config"), Flag.withDefault(false)),
@@ -3963,7 +3963,7 @@ const sshKeyCreateCommand = Command.make(
   {
     id: sshIdArgument("The credential id to store the key under, such as deploy-key"),
     type: Flag.Literals("type", sshKeyTypes).pipe(
-      Flag.withDescription("p384, the default, or mldsa44-ed25519 for a post-quantum key that needs OpenSSH 10.6 on the server"),
+      Flag.withDescription("p384, the default, or mldsa44-ed25519 for a post-quantum key that needs OpenSSH 10.6 on this machine and on the server"),
       Flag.withDefault("p384"),
     ),
     label: sshLabelFlag("The name the person sees for the key"),
@@ -3989,7 +3989,7 @@ const sshKeyImportCommand = Command.make(
     label: sshLabelFlag("The name the person sees for the key"),
     for: Flag.String("for").pipe(Flag.withDescription("An agent id that may use the key. Repeat for several. Left out: this machine's"), Flag.atLeast(0)),
     legacyTarget: Flag.String("legacy-target").pipe(
-      Flag.withDescription("Also sign logins whose SSH client names no host key, and only to this SSH target. For clients older than OpenSSH 8.9"),
+      Flag.withDescription("Also sign logins that name no host key, and only to this SSH target. For a server that does not support host-bound logins, such as one older than OpenSSH 8.9"),
       Flag.optional,
     ),
   },
@@ -4244,7 +4244,7 @@ const sshAgentCommand = Command.make(
 ).pipe(Command.withDescription("Run this machine's SSH agent, which passes each login to the vault. ssh starts it on demand after scro setup ssh."))
 
 const sshCommand = Command.make("ssh", {}).pipe(
-  Command.withDescription("SSH logins with keys that stay in the vault: the person approves each login, and the proxy process signs it"),
+  Command.withDescription("SSH logins with keys that stay in the vault: the proxy process signs a login once the person approved it, or under a grant they made"),
   Command.withSubcommands([sshKeyCommand, sshTargetCommand, sshStatusCommand, sshDialCommand, sshAgentCommand]),
 )
 

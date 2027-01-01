@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
@@ -49,5 +49,25 @@ describe("seam-e2e workflow shard completeness", () => {
     expect(duplicates, "duplicate files across seam-e2e shards").toEqual([])
     expect(missing, "seam-e2e test files missing from workflow matrix").toEqual([])
     expect(unknown, "workflow matrix lists non-existent test files").toEqual([])
+  })
+})
+
+/** The entries of a workflow's `paths` lists. */
+const pathsOf = (workflow: string): ReadonlyArray<string> =>
+  readFileSync(join(repoRoot, ".github", "workflows", workflow), "utf8")
+    .split("\n")
+    .flatMap((line) => /^ {6}- "?([^"\s]+\/[^"\s]+)"?$/.exec(line)?.[1] ?? [])
+
+describe("workflow paths of the SSH code", () => {
+  const both = ["gate/apps/web/src/server/proxy-ssh-targets.ts", "proxy/internal/admin/ssh.go", "proxy/internal/fetch/ssh_targets.go"]
+  const needed = {
+    "seam-e2e.yml": [...both, "gate/apps/web/src/server/authorize/authorize-ssh.ts", "gate/apps/cli/src/forwarder/server.ts", "proxy/internal/proxy/ssh_broker.go"],
+    "formal-verification.yml": [...both, "proxy/docs/testdata/action_v1_ssh.json"],
+  }
+  it.each(Object.entries(needed))("%s runs on each", (workflow, files) => {
+    const paths = pathsOf(workflow)
+    const covered = (file: string) => paths.some((path) => path === file || (path.endsWith("/**") && file.startsWith(path.slice(0, -2))))
+    expect(files.filter((file) => !covered(file))).toEqual([])
+    expect(files.filter((file) => !existsSync(join(repoRoot, file)))).toEqual([])
   })
 })

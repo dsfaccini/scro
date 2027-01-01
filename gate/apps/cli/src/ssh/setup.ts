@@ -34,15 +34,26 @@ const commandWords = (words: ReadonlyArray<string>): string => words.map(shellAr
 
 const configString = (text: string): string => text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')
 
+/**
+ * A command as the quoted word `Match exec` takes. OpenSSH 9.6 ends that word
+ * at the first `"`, escaped or not, and then refuses the whole config.
+ */
+const matchExec = (command: string): string => {
+  if (/["\\\n]/.test(command)) {
+    throw new Error("the path scro runs from has a quote, a backslash or a line break, which OpenSSH cannot read in its config. Install scro at another path")
+  }
+  return `Match exec "${command}"`
+}
+
 /** scro's `ssh_config`. `self` is the command that runs this CLI. */
 export const renderSshConfig = ({ home, self }: Pick<SshSetup, "home" | "self">): string => {
   const scro = commandWords(self)
-  const inSession = `test -n "$${sessionSocketVariable}"`
+  const inSession = `printenv ${sessionSocketVariable} | grep -q .`
   return [
     "# Written by scro setup ssh. Change it with that command; scro setup ssh --remove takes it out.",
-    `Match exec "${configString(inSession)}"`,
+    matchExec(inSession),
     `    IdentityAgent $${sessionSocketVariable}`,
-    `Match exec "${configString(`${inSession} || exec ${scro} ssh agent --ensure`)}"`,
+    matchExec(`${inSession} || exec ${scro} ssh agent --ensure`),
     `    IdentityAgent "${configString(machineSocketPath(home).replaceAll("%", "%%"))}"`,
     "Match all",
     "    ForwardAgent no",
@@ -52,11 +63,12 @@ export const renderSshConfig = ({ home, self }: Pick<SshSetup, "home" | "self">)
   ].join("\n")
 }
 
+/** OpenSSH puts `exec` before a `ProxyCommand` itself, and dash refuses a second one. */
 const renderLifelineConfig = (self: ReadonlyArray<string>): string =>
   [
     "# Written by scro setup ssh --lifeline. Change it with that command; scro setup ssh without --lifeline takes it out.",
     "Match all",
-    `    ProxyCommand exec ${commandWords(self)} ssh dial --host %h --port %p`,
+    `    ProxyCommand ${commandWords(self)} ssh dial --host %h --port %p`,
     "",
   ].join("\n")
 
@@ -132,7 +144,8 @@ const writeOwn = async (path: string, text: string | undefined): Promise<boolean
 /** Writes scro's files and their includes. True when any of them changed. */
 export const setUpSsh = async (setup: SshSetup): Promise<boolean> => {
   const { home, lifeline } = setup
-  const config = await writeOwn(sshConfigPath(home), renderSshConfig(setup))
+  const rendered = renderSshConfig(setup)
+  const config = await writeOwn(sshConfigPath(home), rendered)
   await mkdir(dirname(machineSocketPath(home)), { recursive: true, mode: 0o700 })
   await chmod(dirname(machineSocketPath(home)), 0o700)
   const lifelineConfig = lifeline ? await writeOwn(sshLifelineConfigPath(home), renderLifelineConfig(setup.self)) : false

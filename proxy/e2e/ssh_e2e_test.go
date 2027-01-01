@@ -89,6 +89,20 @@ func findSSHBinary(name string, fallbacks ...string) (string, bool) {
 	return "", false
 }
 
+// needSSHBinary finds name, and skips the test without it, except in CI, whose
+// jobs install OpenSSH.
+func needSSHBinary(t *testing.T, name string, fallbacks ...string) string {
+	t.Helper()
+	p, ok := findSSHBinary(name, fallbacks...)
+	if !ok && os.Getenv("CI") == "true" {
+		t.Fatalf("%s not found: install openssh-client and openssh-server in this job", name)
+	}
+	if !ok {
+		t.Skipf("%s not found", name)
+	}
+	return p
+}
+
 func sshSupportsAlgorithm(sshBin, alg string) bool {
 	out, err := exec.Command(sshBin, "-F", "/dev/null", "-Q", "key").Output()
 	if err != nil {
@@ -846,18 +860,16 @@ func (h *sshE2EHarness) startLifelineListener(targetPort int) (string, func()) {
 }
 
 func TestSSHOpenSSHE2E(t *testing.T) {
-	sshdBin, ok := findSSHBinary("sshd", "/usr/sbin/sshd", "/usr/local/sbin/sshd")
-	if !ok {
-		t.Skip("sshd binary not found; skipping real OpenSSH E2E test")
-	}
-	sshBin, ok := findSSHBinary("ssh", "/usr/bin/ssh", "/usr/local/bin/ssh")
-	if !ok {
-		t.Skip("ssh binary not found; skipping real OpenSSH E2E test")
-	}
+	sshdBin := needSSHBinary(t, "sshd", "/usr/sbin/sshd", "/usr/local/sbin/sshd")
+	sshBin := needSSHBinary(t, "ssh", "/usr/bin/ssh", "/usr/local/bin/ssh")
 
 	h := newSSHE2EHarness(t, sshBin)
 	p384Pub := h.addKey("deploy-p384", sshkey.TypeP384)
 	authKeys := []string{p384Pub.AuthorizedKey("deploy-p384")}
+	pubFile := filepath.Join(h.dir, "p384.pub")
+	if err := os.WriteFile(pubFile, []byte(p384Pub.AuthorizedKey("p384")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pqSupported := sshSupportsAlgorithm(sshBin, sshkey.AlgMLDSA44Ed25519)
 	var pqPub *sshkey.PublicKey
 	if pqSupported {
@@ -876,10 +888,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 		h.paired = true
 		h.decide = nil
 		h.mu.Unlock()
-		pubFile := filepath.Join(h.dir, "p384.pub")
-		if err := os.WriteFile(pubFile, []byte(p384Pub.AuthorizedKey("p384")+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		cfg := h.writeSSHConfig("ssh_p384", "    IdentityFile "+pubFile)
 		stdout, stderr, err := h.runSSH(sshd1.port, cfg, nil, "echo ok")
 		if err != nil {
@@ -924,7 +932,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 		h.opened = 0
 		h.decide = nil
 		h.mu.Unlock()
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		cfg := h.writeSSHConfig("ssh_mitm", "    IdentityFile "+pubFile)
 		// Dial sshd2 (different host key) while target pins dial_host 127.0.0.1 to sshd1's host key.
 		_, _, err := h.runSSH(sshd2.port, cfg, nil, "echo mitm")
@@ -957,7 +964,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 			return h.tap(a, h.phone, nil, nil), nil
 		}
 		h.mu.Unlock()
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		hop1Cfg := h.writeSSHConfig("ssh_hop1", "    ForwardAgent yes", "    IdentityFile "+pubFile)
 		hop2Cfg := filepath.Join(h.dir, "ssh_hop2")
 		hop2Text := strings.Join([]string{
@@ -988,7 +994,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 	// (d) Forged Gate allow without valid WebAuthn assertion over ssh_nonce.
 	t.Run("forged_gate_allow_rejected_by_proxy", func(t *testing.T) {
 		h.setTargets(h.makeTarget("srv1", "127.0.0.1", sshd1.port, sshd1.hostPub, store.ApproverIOSIfPaired, "deploy-p384"))
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		cfg := h.writeSSHConfig("ssh_forged", "    IdentityFile "+pubFile)
 
 		cases := map[string]func(gate.ActionV1) (gate.ActionV1Decision, error){
@@ -1030,7 +1035,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 
 	// (e) ios_if_paired & ios_required phone-only enforcement.
 	t.Run("phone_only_enforcement", func(t *testing.T) {
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		cfg := h.writeSSHConfig("ssh_phone", "    IdentityFile "+pubFile)
 
 		// Enrolled target with ios_if_paired + paired phone: browser rejected, phone succeeds.
@@ -1092,7 +1096,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 			return h.tap(a, h.phone, h.grantScope(a, 15, 2), nil), nil
 		}
 		h.mu.Unlock()
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		cfg := h.writeSSHConfig("ssh_grant", "    IdentityFile "+pubFile)
 
 		for i, wantTaps := range []int{1, 1, 2} {
@@ -1113,7 +1116,6 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 	t.Run("lifeline_disconnects_on_block_and_vault_lock", func(t *testing.T) {
 		h.setTargets(h.makeTarget("srv1", "127.0.0.1", sshd1.port, sshd1.hostPub, store.ApproverIOSIfPaired, "deploy-p384"))
 		lifelineAddr, _ := h.startLifelineListener(sshd1.port)
-		pubFile := filepath.Join(h.dir, "p384.pub")
 		proxyCmd := fmt.Sprintf("SCRO_E2E_TCP_BRIDGE=%s %s -test.run=^TestSSHE2EBridgeHelper$", lifelineAddr, os.Args[0])
 		cfg := h.writeSSHConfig("ssh_lifeline",
 			"    IdentityFile "+pubFile,

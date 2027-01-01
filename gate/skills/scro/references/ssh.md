@@ -81,8 +81,9 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
 | `the server does not support host-bound logins` | The server did not offer the host-bound login method: it is older than OpenSSH 8.9, or is not OpenSSH. Your client's version is another matter. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
+| `the person just allowed logins like this one` | Run the command again. |
 | `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |
-| `vault locked` | Do what the rest of the message says. |
+| `the vault is locked` | Do what the rest of the message says. |
 | `a lock or a block ended this login` | Tell the person. Try again once the vault is unlocked and the block is over. |
 | `SSH does not go through scro's tunnel` | A program sent SSH through `HTTPS_PROXY`. Run plain `ssh` after `scro setup ssh`. |
 
