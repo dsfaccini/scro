@@ -2,11 +2,15 @@ import { generateKeyPairSync, sign as signData } from "node:crypto"
 import { assert, describe, it } from "@effect/vitest"
 import { canonicalJson } from "@scro/core"
 import { Clock, type Context, Effect, Layer, Redacted, Result, Schema } from "effect"
+import { vi } from "vitest"
 import {
   clearCookieFreeSessionToken,
+  clearCookieFreeSessionTokenIfMatches,
   loadCookieFreeSessionToken,
   saveCookieFreeSessionToken,
+  SESSION_TOKEN_RECORD_ID,
 } from "../lib/device-proof"
+import { Ok, SessionStatus } from "../lib/api"
 import { SoftwareAuthenticator } from "../../test/software-authenticator"
 import { appLayer } from "./app-layer"
 import { WebConfig } from "./config"
@@ -605,7 +609,611 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
     assert.strictEqual(await loadCookieFreeSessionToken(), null)
     await saveCookieFreeSessionToken("v2.tok.dev.1.1.1.bind.mac")
     assert.strictEqual(await loadCookieFreeSessionToken(), "v2.tok.dev.1.1.1.bind.mac")
-    await clearCookieFreeSessionToken()
+    assert.strictEqual(await clearCookieFreeSessionTokenIfMatches(null), false)
+    assert.strictEqual(await clearCookieFreeSessionTokenIfMatches(""), false)
+    assert.strictEqual(await clearCookieFreeSessionTokenIfMatches("v2.other"), false)
+    assert.strictEqual(await loadCookieFreeSessionToken(), "v2.tok.dev.1.1.1.bind.mac")
+    assert.strictEqual(await clearCookieFreeSessionTokenIfMatches("v2.tok.dev.1.1.1.bind.mac"), true)
     assert.strictEqual(await loadCookieFreeSessionToken(), null)
   })
+
+  it("uses compare-and-delete across tabs so stale tokenless or old-token responses never retire a newer token", async () => {
+    const records = new Map<string, unknown>()
+    const fakeIdb = makeFakeIndexedDb(records)
+    const storageA = makeMemoryStorage()
+    const storageB = makeMemoryStorage()
+    const local = makeMemoryStorage()
+    const uiKey = await makeFullTestUiKeyRecord()
+    records.set("primary", uiKey)
+
+    const bindingB = {
+      gate_binding_id: Buffer.from("gbind-tab-b-0001").toString("base64url"),
+      vault_id: vaultId,
+      device_id: "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
+      ui_device_id: uiKey.uiDeviceId,
+      enforcement_generation: "1",
+      device_revocation_version: "1",
+      global_signout_epoch: "1",
+    }
+
+    vi.resetModules()
+    const tabA = await import("../lib/client")
+    vi.resetModules()
+    const tabB = await import("../lib/client")
+
+    let releaseTabASession: (() => void) | null = null
+    let tabASessionStarted: (() => void) | null = null
+    const tabAReady = new Promise<void>((resolve) => {
+      tabASessionStarted = resolve
+    })
+    let releaseTabA401: (() => void) | null = null
+    let tabA401Started: (() => void) | null = null
+    const tabA401Ready = new Promise<void>((resolve) => {
+      tabA401Started = resolve
+    })
+    const seenAuthHeaders: Array<string | null> = []
+
+    const activeStorage = { current: storageA }
+    const fakeFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+      const path = String(input)
+      const hdrs = init?.headers
+      const sessionHdr =
+        hdrs !== undefined &&
+        typeof hdrs === "object" &&
+        !(hdrs instanceof Headers) &&
+        !Array.isArray(hdrs) &&
+        typeof hdrs["X-Scro-Session"] === "string"
+          ? hdrs["X-Scro-Session"]
+          : null
+      seenAuthHeaders.push(sessionHdr)
+
+      if (path === "/api/session" && sessionHdr === null) {
+        tabASessionStarted?.()
+        await new Promise<void>((resolve) => {
+          releaseTabASession = resolve
+        })
+        return new Response(
+          JSON.stringify({
+            setupRequired: false,
+            passkeysAvailable: true,
+            vault: "unlocked",
+            signedIn: false,
+            vaultUrl: `${vaultOrigin}/`,
+            sessionTransport: "header",
+            vaultId,
+            enforcementMode: "enforced",
+            enforcementGeneration: "1",
+            sessionBinding: null,
+          }),
+          { status: 200 },
+        )
+      }
+      if (path === "/api/session" && (sessionHdr === "v2.tok_A" || sessionHdr === "v2.tok_B")) {
+        return new Response(
+          JSON.stringify({
+            setupRequired: false,
+            passkeysAvailable: true,
+            vault: "unlocked",
+            signedIn: true,
+            vaultUrl: `${vaultOrigin}/`,
+            sessionTransport: "header",
+            vaultId,
+            enforcementMode: "enforced",
+            enforcementGeneration: "1",
+            sessionBinding: bindingB,
+          }),
+          { status: 200 },
+        )
+      }
+      if (path === "/api/signin/finish") {
+        return new Response(
+          JSON.stringify({ ok: true, sessionToken: "v2.tok_B", sessionBinding: bindingB }),
+          { status: 200 },
+        )
+      }
+      if (path === "/api/waiting" && sessionHdr === "v2.tok_A") {
+        tabA401Started?.()
+        await new Promise<void>((resolve) => {
+          releaseTabA401 = resolve
+        })
+        return new Response(JSON.stringify({ error: "device_revoked" }), { status: 401 })
+      }
+      if (path === "/api/waiting" && sessionHdr === "v2.tok_B") {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (path === "/api/session" && sessionHdr === "v2.tok_B_revoked") {
+        return new Response(
+          JSON.stringify({
+            setupRequired: false,
+            passkeysAvailable: true,
+            vault: "unlocked",
+            signedIn: false,
+            vaultUrl: `${vaultOrigin}/`,
+            sessionTransport: "header",
+            vaultId,
+            enforcementMode: "enforced",
+            enforcementGeneration: "1",
+            sessionBinding: null,
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 })
+    }
+
+    await withPatchedGlobals(
+      {
+        window: { location: { origin: uiOrigin } },
+        indexedDB: fakeIdb,
+        localStorage: local,
+        get sessionStorage() {
+          return activeStorage.current
+        },
+        fetch: fakeFetch,
+      },
+      async () => {
+        // 1. Tab A starts a tokenless GET /api/session (held at barrier).
+        tabA.clearSessionBinding()
+        const tabAPending = tabA.getJson("/api/session", SessionStatus)
+        await tabAReady
+
+        // 2. Tab B signs in, persists tok_B in shared IDB, and completes a protected read.
+        const tabBCeremonyId = Buffer.from("ceremony-tab-b01").toString("base64url")
+        const tabBTxBindingId = Buffer.from("tx-binding-tab-b").toString("base64url")
+        activeStorage.current = storageB
+        storageB.setItem(
+          `scro.r21.signin.${tabBCeremonyId}`,
+          JSON.stringify({
+            ceremony_id: tabBCeremonyId,
+            signin_tx_binding_id: tabBTxBindingId,
+            ui_bind_nonce_hash: "",
+            vault_id: vaultId,
+            enforcement_generation: "1",
+            vault_origin: vaultOrigin,
+            signinToken: "signin.tok.b",
+          }),
+        )
+        await tabB.finishBoundSignIn(tabBCeremonyId, "signin-code-b")
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
+        assert.strictEqual((await tabB.getJson("/api/waiting", Ok)).ok, true)
+
+        // 3. Release Tab A's older signedIn: false response -> tok_B MUST remain in IDB and Tab B's next read succeeds.
+        activeStorage.current = storageA
+        releaseTabASession?.()
+        const tabAResult = await tabAPending
+        assert.strictEqual(tabAResult.signedIn, false)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
+        assert.strictEqual((await tabB.getJson("/api/waiting", Ok)).ok, true)
+
+        // 4. Old-token 401 control: a request that sent tok_A receiving 401 after tok_B replaced it MUST NOT retire tok_B.
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_A")
+        vi.resetModules()
+        const tabA2 = await import("../lib/client")
+        const tabA2Read = tabA2.getJson("/api/waiting", Ok)
+        await tabA401Ready
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_B")
+        releaseTabA401?.()
+        await tabA2Read.catch(() => undefined)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
+
+        // 5. Same-token cleanup control: a request that actually sent tok_B_revoked receiving signedIn: false DOES retire tok_B_revoked.
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_B_revoked")
+        vi.resetModules()
+        const tabC = await import("../lib/client")
+        const revokedStatus = await tabC.getJson("/api/session", SessionStatus)
+        assert.strictEqual(revokedStatus.signedIn, false)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
+
+        // 6. Verify startBoundSignIn never wipes another tab's cookie-free token in IDB.
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_keep")
+        tabA.clearSessionBinding()
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_keep")
+      },
+    )
+    assert.include(seenAuthHeaders, "v2.tok_B")
+  })
+
+  it("uses compare-and-delete on /api/logout-everywhere, awaits deletion before resolving, and retires orphaned tokens on superseded finishBoundSignIn", async () => {
+    const uiKey = await makeFullTestUiKeyRecord()
+    const records = new Map<string, unknown>([
+      ["primary", uiKey],
+      [SESSION_TOKEN_RECORD_ID, "v2.tok_A"],
+    ])
+    const fakeIdb = makeFakeIndexedDb(records)
+    const storage = makeMemoryStorage()
+    const local = makeMemoryStorage()
+    const binding = {
+      gate_binding_id: Buffer.from("gbind-logout-001").toString("base64url"),
+      vault_id: vaultId,
+      device_id: "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
+      ui_device_id: uiKey.uiDeviceId,
+      enforcement_generation: "1",
+      device_revocation_version: "1",
+      global_signout_epoch: "1",
+    }
+
+    let releaseLogoutEverywhere: (() => void) | null = null
+    let logoutEverywhereStarted: (() => void) | null = null
+    const logoutEverywhereReady = new Promise<void>((resolve) => {
+      logoutEverywhereStarted = resolve
+    })
+    let holdLogoutEverywhere = true
+
+    vi.resetModules()
+    const client = await import("../lib/client")
+    const proofMod = await import("../lib/device-proof")
+
+    await withPatchedGlobals(
+      {
+        window: { location: { origin: uiOrigin } },
+        indexedDB: fakeIdb,
+        sessionStorage: storage,
+        localStorage: local,
+        fetch: async (input: unknown): Promise<Response> => {
+          const path = String(input)
+          if (path === "/api/session") {
+            return new Response(
+              JSON.stringify({
+                setupRequired: false,
+                passkeysAvailable: true,
+                vault: "unlocked",
+                signedIn: true,
+                vaultUrl: `${vaultOrigin}/`,
+                sessionTransport: "header",
+                vaultId,
+                enforcementMode: "enforced",
+                enforcementGeneration: "1",
+                sessionBinding: binding,
+              }),
+              { status: 200 },
+            )
+          }
+          if (path === "/api/logout-everywhere") {
+            if (holdLogoutEverywhere) {
+              holdLogoutEverywhere = false
+              logoutEverywhereStarted?.()
+              await new Promise<void>((resolve) => {
+                releaseLogoutEverywhere = resolve
+              })
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          }
+          if (path === "/api/signin/finish") {
+            return new Response(
+              JSON.stringify({ ok: true, sessionToken: "v2.tok_orphan", sessionBinding: binding }),
+              { status: 200 },
+            )
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        },
+      },
+      async () => {
+        // 1. Delayed /api/logout-everywhere carrying tok_A MUST NOT wipe Tab B's replacement tok_B.
+        const delayedLogout = client.postJson("/api/logout-everywhere", {}, Ok)
+        await logoutEverywhereReady
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_B")
+        releaseLogoutEverywhere?.()
+        await delayedLogout
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
+
+        // 2. Same-token /api/logout-everywhere awaits IDB delete before postJson resolves.
+        await client.postJson("/api/logout-everywhere", {}, Ok)
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
+
+        // 3. Superseded finishBoundSignIn retires its orphaned token after IDB write commits.
+        const ceremonyId = Buffer.from("ceremony-orphan1").toString("base64url")
+        const txBindingId = Buffer.from("tx-binding-orph1").toString("base64url")
+        let putStartedResolve: (() => void) | null = null
+        let releasePutResolve: (() => void) | null = null
+        const putStarted = new Promise<void>((resolve) => {
+          putStartedResolve = resolve
+        })
+        const holdIdb = makeFakeIndexedDb(records, {
+          onPutStarted: () => {
+            putStartedResolve?.()
+            return new Promise<void>((resolve) => {
+              releasePutResolve = resolve
+            })
+          },
+        })
+        await withPatchedGlobals({ indexedDB: holdIdb }, async () => {
+          proofMod.saveSignInTx({
+            ceremony_id: ceremonyId,
+            signin_tx_binding_id: txBindingId,
+            ui_bind_nonce_hash: "",
+            vault_id: vaultId,
+            enforcement_generation: "1",
+            vault_origin: vaultOrigin,
+            signinToken: "signin.tok.orphan",
+          })
+          const finishPending = client.finishBoundSignIn(ceremonyId, "code-orphan")
+          await putStarted
+          client.clearSessionBinding()
+          releasePutResolve?.()
+          let err: unknown = null
+          try {
+            await finishPending
+          } catch (cause) {
+            err = cause
+          }
+          assert.isNotNull(err)
+          assert.strictEqual(await proofMod.loadCookieFreeSessionToken(), null)
+          assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
+        })
+      },
+    )
+  })
+
+  it("rejects finishBoundSignIn before publishing session or clearing SignInTx when IDB put fails or transaction aborts", async () => {
+    const uiKey = await makeFullTestUiKeyRecord()
+    const ceremonyId = Buffer.from("ceremony-fail-01").toString("base64url")
+    const txBindingId = Buffer.from("tx-binding-fail1").toString("base64url")
+    const binding = {
+      gate_binding_id: Buffer.from("gbind-fail-00001").toString("base64url"),
+      vault_id: vaultId,
+      device_id: "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
+      ui_device_id: uiKey.uiDeviceId,
+      enforcement_generation: "1",
+      device_revocation_version: "1",
+      global_signout_epoch: "1",
+    }
+
+    for (const mode of ["quota", "abort"] as const) {
+      const records = new Map<string, unknown>([["primary", uiKey]])
+      const fakeIdb = makeFakeIndexedDb(
+        records,
+        mode === "quota"
+          ? { failPut: () => new DOMException("Storage quota exceeded", "QuotaExceededError") }
+          : { abortTxOnPut: true },
+      )
+      const storage = makeMemoryStorage()
+      const local = makeMemoryStorage()
+
+      vi.resetModules()
+      const client = await import("../lib/client")
+      const proofMod = await import("../lib/device-proof")
+
+      await withPatchedGlobals(
+        {
+          window: { location: { origin: uiOrigin } },
+          indexedDB: fakeIdb,
+          sessionStorage: storage,
+          localStorage: local,
+          fetch: async (input: unknown): Promise<Response> => {
+            const path = String(input)
+            if (path === "/api/signin/finish") {
+              return new Response(
+                JSON.stringify({ ok: true, sessionToken: `v2.unsaved.${mode}`, sessionBinding: binding }),
+                { status: 200 },
+              )
+            }
+            if (path === "/api/session") {
+              return new Response(
+                JSON.stringify({
+                  setupRequired: false,
+                  passkeysAvailable: true,
+                  vault: "unlocked",
+                  signedIn: false,
+                  vaultUrl: `${vaultOrigin}/`,
+                  sessionTransport: "header",
+                  vaultId,
+                  enforcementMode: "enforced",
+                  enforcementGeneration: "1",
+                  sessionBinding: null,
+                }),
+                { status: 200 },
+              )
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          },
+        },
+        async () => {
+          proofMod.saveSignInTx({
+            ceremony_id: ceremonyId,
+            signin_tx_binding_id: txBindingId,
+            ui_bind_nonce_hash: "",
+            vault_id: vaultId,
+            enforcement_generation: "1",
+            vault_origin: vaultOrigin,
+            signinToken: "signin.tok.fail",
+          })
+          let err: unknown = null
+          try {
+            await client.finishBoundSignIn(ceremonyId, `code-${mode}`)
+          } catch (cause) {
+            err = cause
+          }
+          assert.isNotNull(err, `expected finishBoundSignIn to reject on ${mode}`)
+          assert.isNotNull(proofMod.loadSignInTx(ceremonyId), `SignInTx must remain on ${mode}`)
+          assert.strictEqual(await proofMod.loadCookieFreeSessionToken(), null, `unsaved token must not be returned on ${mode}`)
+          // Verify session was not marked signed-in (subsequent /api/session read returns signedIn: false).
+          const status = await client.getJson("/api/session", SessionStatus)
+          assert.strictEqual(status.signedIn, false, `session must not be marked signed-in on ${mode}`)
+        },
+      )
+    }
+  })
+})
+
+const makeMemoryStorage = (): Storage => {
+  const store = new Map<string, string>()
+  return {
+    get length() {
+      return store.size
+    },
+    clear: () => store.clear(),
+    getItem: (key: string) => store.get(key) ?? null,
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (key: string) => void store.delete(key),
+    setItem: (key: string, value: string) => void store.set(key, String(value)),
+  }
+}
+
+const withPatchedGlobals = async (
+  patches: Readonly<Record<string, unknown>>,
+  body: () => Promise<void>,
+): Promise<void> => {
+  const saved = new Map<string, PropertyDescriptor | undefined>()
+  for (const key of Object.keys(patches)) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    const desc = Object.getOwnPropertyDescriptor(patches, key)
+    if (desc !== undefined) {
+      Object.defineProperty(globalThis, key, { ...desc, configurable: true })
+    }
+  }
+  try {
+    await body()
+  } finally {
+    for (const [key, desc] of saved) {
+      if (desc === undefined) {
+        Reflect.deleteProperty(globalThis, key)
+      } else {
+        Object.defineProperty(globalThis, key, desc)
+      }
+    }
+  }
+}
+
+const makeFullTestUiKeyRecord = async () => {
+  const pair = await globalThis.crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, false, ["sign", "verify"])
+  const publicKeyRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", pair.publicKey))
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", publicKeyRaw))
+  const enc = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url")
+  return {
+    version: 1 as const,
+    alg: "ES384" as const,
+    uiDeviceId: enc(digest),
+    publicKeyB97: enc(publicKeyRaw),
+    publicKeyRaw,
+    privateKey: pair.privateKey,
+    publicKey: pair.publicKey,
+    createdAt: "2026-12-14T00:00:00Z",
+  }
+}
+
+const makeFakeIndexedDb = (
+  records: Map<string, unknown>,
+  options?: {
+    readonly failPut?: () => Error
+    readonly abortTxOnPut?: boolean
+    readonly onPutStarted?: () => Promise<void>
+  },
+) => ({
+  open: () => {
+    const req: {
+      result: unknown
+      error: Error | null
+      onsuccess: (() => void) | null
+      onerror: (() => void) | null
+      onupgradeneeded: (() => void) | null
+    } = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null }
+    queueMicrotask(() => {
+      req.result = {
+        objectStoreNames: { contains: () => true },
+        createObjectStore: () => undefined,
+        close: () => undefined,
+        transaction: () => {
+          const tx: {
+            error: Error | null
+            oncomplete: (() => void) | null
+            onerror: (() => void) | null
+            onabort: (() => void) | null
+            objectStore: () => unknown
+          } = {
+            error: null,
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            objectStore: () => ({}),
+          }
+          let pendingOps = 0
+          let aborted = false
+          const scheduleComplete = () => {
+            queueMicrotask(() => {
+              if (pendingOps === 0 && !aborted) tx.oncomplete?.()
+            })
+          }
+          tx.objectStore = () => ({
+            get: (key: string) => {
+              pendingOps += 1
+              const getReq: { result: unknown; error: Error | null; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
+                result: undefined,
+                error: null,
+                onsuccess: null,
+                onerror: null,
+              }
+              queueMicrotask(() => {
+                getReq.result = records.get(key)
+                getReq.onsuccess?.()
+                pendingOps -= 1
+                scheduleComplete()
+              })
+              return getReq
+            },
+            put: (value: unknown, key: string) => {
+              pendingOps += 1
+              const putReq: { result: unknown; error: Error | null; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
+                result: undefined,
+                error: null,
+                onsuccess: null,
+                onerror: null,
+              }
+              queueMicrotask(() => {
+                void (async () => {
+                  if (options?.onPutStarted !== undefined) {
+                    await options.onPutStarted()
+                  }
+                  if (options?.failPut !== undefined) {
+                    const err = options.failPut()
+                    putReq.error = err
+                    tx.error = err
+                    aborted = true
+                    putReq.onerror?.()
+                    tx.onabort?.()
+                    pendingOps -= 1
+                    return
+                  }
+                  if (options?.abortTxOnPut === true) {
+                    putReq.onsuccess?.()
+                    pendingOps -= 1
+                    aborted = true
+                    tx.error = new Error("Transaction aborted")
+                    tx.onabort?.()
+                    return
+                  }
+                  records.set(key, value)
+                  putReq.onsuccess?.()
+                  pendingOps -= 1
+                  scheduleComplete()
+                })()
+              })
+              return putReq
+            },
+            delete: (key: string) => {
+              pendingOps += 1
+              const delReq: { result: unknown; error: Error | null; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
+                result: undefined,
+                error: null,
+                onsuccess: null,
+                onerror: null,
+              }
+              queueMicrotask(() => {
+                records.delete(key)
+                delReq.onsuccess?.()
+                pendingOps -= 1
+                scheduleComplete()
+              })
+              return delReq
+            },
+          })
+          return tx
+        },
+      }
+      req.onsuccess?.()
+    })
+    return req
+  },
 })

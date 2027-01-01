@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "
 import { isAbsolute, posix } from "node:path"
 import { deployments, networks } from "@scro/core/telemetry"
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { isCookieFreeOriginUrl } from "../lib/cookie-free"
 
 export class InvalidWebConfig extends Schema.TaggedError<InvalidWebConfig>()("InvalidWebConfig", {
   message: Schema.String,
@@ -127,9 +128,10 @@ export interface WebConfigValues {
   /**
    * Whether browser sessions use header transport (`X-Scro-Session` /
    * `X-Scro-SignIn`, zero cookies) instead of `Cookie` / `Set-Cookie`
-   * (`SCRO_GATE_COOKIE_FREE_SESSION`). Defaults to `true` when `origin` is
-   * `http://scro-gate.localhost[:PORT]`, `false` otherwise. Requires R21
-   * enforced mode (`enforcementGeneration >= 1`).
+   * (`SCRO_GATE_COOKIE_FREE_SESSION`). Supported only on
+   * `http://scro-gate.localhost[:PORT]`, where it defaults to `true` and
+   * cannot be `false`; defaults to `false` elsewhere and cannot be `true` on
+   * any other origin. Requires R21 enforced mode (`enforcementGeneration >= 1`).
    */
   readonly cookieFreeSession?: boolean
   /**
@@ -375,16 +377,16 @@ export class WebConfig extends Context.Service<
       if (!localhost && !magicDnsLocalhost && url.protocol !== "https:") {
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_ORIGIN must use https outside localhost" })
       }
-      const isHttpMagicDnsLocalhost = magicDnsLocalhost && url.protocol === "http:"
+      const isHttpMagicDnsLocalhost = isCookieFreeOriginUrl(url.origin)
       const cookieFreeSession = values.cookieFreeSession ?? isHttpMagicDnsLocalhost
       if (isHttpMagicDnsLocalhost && values.cookieFreeSession === false) {
         return yield* new InvalidWebConfig({
           message: "SCRO_GATE_COOKIE_FREE_SESSION cannot be false on http://scro-gate.localhost",
         })
       }
-      if (values.cookieFreeSession === true && !localhost && !magicDnsLocalhost && url.protocol === "https:") {
+      if (values.cookieFreeSession === true && !isHttpMagicDnsLocalhost) {
         return yield* new InvalidWebConfig({
-          message: "SCRO_GATE_COOKIE_FREE_SESSION cannot be true on a non-loopback https origin",
+          message: "SCRO_GATE_COOKIE_FREE_SESSION is only supported on http://scro-gate.localhost",
         })
       }
       if (values.brokerFetch !== undefined && values.brokerFetchUrl !== undefined) {
