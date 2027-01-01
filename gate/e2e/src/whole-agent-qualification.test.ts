@@ -660,6 +660,10 @@ describe("whole-agent full-chain laptop qualification", () => {
         if (argv[0] === "systemctl" && argv[1] === "show") {
           return Effect.succeed({ code: 0, stdout: "ActiveState=active\nSubState=running\nExecMainStatus=0\n", stderr: "" })
         }
+        if (argv[0] === "systemctl" && argv[1] === "is-active") {
+          const states = argv.slice(2).map(() => "inactive")
+          return Effect.succeed({ code: 3, stdout: `${states.join("\n")}\n`, stderr: "" })
+        }
         if (argv[0] === "launchctl" && argv[1] === "bootout") {
           loadedDarwinJobs.delete(argv[2] ?? "")
           return Effect.succeed({ code: 0, stdout: "", stderr: "" })
@@ -786,6 +790,42 @@ describe("whole-agent full-chain laptop qualification", () => {
       const launch = await readLaptopLaunchConfig(paths.launchConfigPath)
       expect(cfg?.gate_runtime).toBe(nodeBinPath)
       expect(launch?.ca_path).toBe(join(paths.proxyDataDir, "ca.pem"))
+
+      // Assert the rendered unit files' ExecStart / ProgramArguments runtime and
+      // entrypoint paths exist on disk and pass JS syntax validation (`node --check`).
+      const proxyUnitText = readFileSync(paths.proxyServicePath, "utf8")
+      const gateUnitText = readFileSync(paths.gateServicePath, "utf8")
+      if (platform === "linux") {
+        const proxyExecMatch = /^ExecStart=(.+)$/m.exec(proxyUnitText)
+        const gateExecMatch = /^ExecStart=(.+)$/m.exec(gateUnitText)
+        expect(proxyExecMatch).not.toBeNull()
+        expect(gateExecMatch).not.toBeNull()
+        const parseSystemdExecTokens = (line: string): Array<string> =>
+          Array.from(line.matchAll(/"([^"]+)"|(\S+)/g), (m) => m[1] ?? m[2] ?? "")
+        const proxyTokens = parseSystemdExecTokens(proxyExecMatch?.[1] ?? "")
+        const gateTokens = parseSystemdExecTokens(gateExecMatch?.[1] ?? "")
+        expect(proxyTokens.length).toBeGreaterThanOrEqual(2)
+        expect(existsSync(proxyTokens[0] ?? "")).toBe(true)
+        expect(gateTokens.length).toBeGreaterThanOrEqual(2)
+        const [renderedRuntime = "", renderedEntry = ""] = gateTokens
+        expect(existsSync(renderedRuntime)).toBe(true)
+        expect(existsSync(renderedEntry)).toBe(true)
+        execFileSync(renderedRuntime, ["--check", renderedEntry], { stdio: "pipe" })
+      } else {
+        const extractPlistArgs = (plist: string): Array<string> => {
+          const block = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)
+          return Array.from((block?.[1] ?? "").matchAll(/<string>([^<]+)<\/string>/g), (m) => m[1] ?? "")
+        }
+        const proxyArgs = extractPlistArgs(proxyUnitText)
+        const gateArgs = extractPlistArgs(gateUnitText)
+        expect(proxyArgs.length).toBeGreaterThanOrEqual(2)
+        expect(existsSync(proxyArgs[0] ?? "")).toBe(true)
+        expect(gateArgs.length).toBeGreaterThanOrEqual(2)
+        const [renderedRuntime = "", renderedEntry = ""] = gateArgs
+        expect(existsSync(renderedRuntime)).toBe(true)
+        expect(existsSync(renderedEntry)).toBe(true)
+        execFileSync(renderedRuntime, ["--check", renderedEntry], { stdio: "pipe" })
+      }
 
       // Seed ca.pem inside proxyDataDir and verify `scro doctor` reports zero findings on the staged install.
       writeFileSync(join(paths.proxyDataDir, "ca.pem"), caPem, { mode: 0o644 })

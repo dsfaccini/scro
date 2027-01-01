@@ -75,8 +75,11 @@ address.
   omitted, `scro setup laptop` auto-detects a safe root-owned Node 24+ binary
   (and on `--upgrade`, reuses the stored `gate_runtime` from `laptop.json`). If
   your Node binary is user-owned (such as a Homebrew install under your user),
-  copy it to a root-owned path (`sudo install -o 0 -g 0 -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`)
-  and pass `--gate-runtime /usr/local/lib/scro-runtime/node`. Stage any
+  create the root-owned parent directory and copy it first:
+  `sudo install -d -o root -g wheel -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g wheel -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`
+  (macOS) or
+  `sudo install -d -o root -g root -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g root -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`
+  (Linux), then pass `--gate-runtime /usr/local/lib/scro-runtime/node`. Stage any
   `--vault-tls-*` / `--ui-tls-*` input files in a root-owned directory with
   root-owned ancestors (for example `/usr/local/lib/scro-tls`, mode `0700`) so
   their paths pass source ownership checks before installation.
@@ -193,8 +196,15 @@ activated via one atomic directory symlink rename (`tls/<surface>-current`).
 After restarting services, `scro setup laptop` waits for service liveness and
 cold-start seam readiness (`GET /v1/status` over the gate seam socket and
 `GET /api/session` reporting vault state). If readiness fails on `--upgrade`,
-previous binaries, TLS symlink targets, and unit files are restored
-automatically and the previous services are restarted.
+`scro setup laptop` stops and quiesces the incoming services and activation
+sockets, then re-checks `state.json` against the previous proxy's
+`max_proxy_state_version`. If `state.json` has already advanced past that
+version, it refuses to restore or start the incompatible older proxy binary
+and leaves services stopped with the state-compatible proxy binary and all
+backup snapshots retained on disk. When `state.json` remains compatible,
+previous binaries, gate assets, TLS symlink targets, and unit files are
+restored, the previous services are restarted, and backup snapshots are
+removed only after the restored services pass readiness.
 
 Stop and remove the services while keeping vault data, the gate database, and
 the dedicated OS user:
@@ -239,13 +249,16 @@ yourself.
    Outside an active sandbox session, `why` defaults to `--profile command` and
    prints `Context: prospective` because ephemeral sandbox `HOME`/`TMPDIR`,
    runtime launcher binds, and leased ports are assigned at launch. Inside an
-   active whole-agent session, omitting `--profile` automatically evaluates
-   `whole-agent`, reads `SCRO_CONFINEMENT_RO_BINDS` and (on macOS)
-   `SCRO_SANDBOX_TEMP_DIR`, and reports `Context: active-session`. Under Linux
-   whole-agent confinement (`--unshare-net`), host-namespace loopback queries
-   report `Allowed: no` (even on the inner bridge port number); pass
-   `--namespace sandbox` to inspect in-namespace loopback and the active
-   in-sandbox proxy bridge listener.
+   active whole-agent session, omitting `--profile` or `--agent` automatically
+   evaluates the active profile and `SCRO_CONFINEMENT_AGENT_ID`, reads
+   `SCRO_CONFINEMENT_RO_BINDS` and (on macOS) `SCRO_SANDBOX_TEMP_DIR`, and
+   reports `Context: active-session` whenever both the selected profile and
+   selected agent match the active session; passing a different `--agent` or
+   `--profile` omits active-only runtime endpoints and binds and reports
+   `Context: prospective`. Under Linux whole-agent confinement (`--unshare-net`),
+   host-namespace loopback queries report `Allowed: no` (even on the inner
+   bridge port number); pass `--namespace sandbox` to inspect in-namespace
+   loopback and the active in-sandbox proxy bridge listener.
 
 4. Run passive host checks:
 
@@ -294,23 +307,25 @@ boolean flags `gate_uds_seam` (when `SCRO_GATE_SEAM_SOCKET` is set) and
   On macOS, `sudo scro setup laptop` refuses port `443` and `--tailnet-ip`
   until launchd multi-socket activation is added; use non-privileged loopback
   ports such as `8443` and `8444`.
-- **Automated non-root qualification scope:**
-  `gate/e2e/src/whole-agent-qualification.test.ts` exercises real `scro-proxy`
-  and `scro-gate` connected over mode-`0600` Unix domain sockets (`gate.sock`
-  and `fetch.sock`), `setupLaptop` staging, unit rendering, atomic TLS symlink
-  activation, live UDS readiness, and `scro doctor` checks in a non-root
-  harness, an enrolled local token forwarder, and real whole-agent confinement
-  through allow, deny refusal, approval hold and passkey approval, home-only
-  and nested npm-packaged `scro`, active-session `scro forwarder confinement
-  why`, local `scro mcp` stdio tool call (`whoami`), workspace edit and
-  `.git/hooks` / `.envrc` / `.claude/settings.json` write protection, skill
-  discovery, PTY `SIGINT` (`130`), and escape probes. Live privileged
-  `systemd`/`launchd` host daemon installation, live `tailscale cert` renewal,
-  and third-party interactive harness runs (such as Claude Code or Codex) are
-  outside the non-root CI harness. Resource acquisition uses
-  `Effect.acquireRelease` so fiber interruption cleans up leases, temp dirs,
-  skill dirs, and bridge sockets
-  (`gate/apps/cli/src/confinement/lifecycle.test.ts`).
+- **Automated CI qualification scope vs. host release testing:**
+  - `.github/workflows/seam-e2e.yml` (`gate/e2e/src/whole-agent-qualification.test.ts`)
+    qualifies Unix-socket gate+proxy (`gate.sock` and `fetch.sock`, mode `0600`),
+    `setupLaptop` staging, unit rendering (including rendered `ExecStart` runtime
+    and entrypoint existence and `node --check` syntax validation), atomic TLS
+    symlink activation, live UDS readiness, `scro doctor` checks, nested
+    global-npm `scro`, active `scro forwarder confinement why`, PTY `SIGINT`
+    (`130`), and Linux `bwrap --unshare-net` whole-agent `gh` + MCP + passkey
+    approval plus escape probes.
+  - `.github/workflows/macos-se-check.yml`
+    (`gate/apps/cli/src/confinement/macos-whole-agent.test.ts`) qualifies macOS
+    deny-default `system.sb` Seatbelt (`403` lease probe, `.git`/hook write
+    denial, Keychain/IOKit HID/Mach/GUI checks, and PTY `SIGINT`).
+  - Separate host-qualification steps outside CI cover root `launchd`/`systemd`
+    unit activation, live ACME and `tailscale cert` renewal, and interactive
+    third-party harness TUI sessions (such as Claude Code or Codex).
+  - Resource acquisition uses `Effect.acquireRelease` so fiber interruption
+    cleans up leases, temp dirs, skill dirs, and bridge sockets
+    (`gate/apps/cli/src/confinement/lifecycle.test.ts`).
 - **Suspend deadlines model:** Vault unlock windows, approval deadlines, and
   held request budgets are modeled in `verification/tla/SuspendDeadline.tla`.
 

@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs"
-import { isAbsolute, posix } from "node:path"
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, posix } from "node:path"
 import { deployments, networks } from "@scro/core/telemetry"
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { isCookieFreeOriginUrl } from "../lib/cookie-free"
@@ -297,6 +297,36 @@ const parseBooleanOption = (name: string, option: Option.Option<string>): Effect
   return Effect.fail(new InvalidWebConfig({ message: `${name} must be "true" or "false"` }))
 }
 
+/**
+ * Loads a TLS certificate and private key pair. When both paths share a parent
+ * directory, resolves `realpath` of that parent directory once into an
+ * immutable directory path before opening both basenames so a concurrent
+ * `<surface>-current` symlink switch never mixes generations.
+ */
+export const loadTlsKeyPair = (
+  certPath: string,
+  keyPath: string,
+  hooks?: {
+    readonly onAfterResolveDir?: (() => void) | undefined
+    readonly onAfterReadCert?: (() => void) | undefined
+  },
+): { readonly cert: string; readonly key: string } => {
+  const certDir = dirname(certPath)
+  const keyDir = dirname(keyPath)
+  let resolvedCertPath = certPath
+  let resolvedKeyPath = keyPath
+  if (certDir === keyDir) {
+    const resolvedDir = realpathSync(certDir)
+    hooks?.onAfterResolveDir?.()
+    resolvedCertPath = join(resolvedDir, basename(certPath))
+    resolvedKeyPath = join(resolvedDir, basename(keyPath))
+  }
+  const cert = readPemFile(resolvedCertPath, false, "SCRO_GATE_TLS_CERT")
+  hooks?.onAfterReadCert?.()
+  const key = readPemFile(resolvedKeyPath, true, "SCRO_GATE_TLS_KEY")
+  return { cert, key }
+}
+
 const loadTlsConfig = Effect.gen(function* () {
   const certOpt = yield* Config.option(Config.String("SCRO_GATE_TLS_CERT"))
   const keyOpt = yield* Config.option(Config.String("SCRO_GATE_TLS_KEY"))
@@ -314,21 +344,14 @@ const loadTlsConfig = Effect.gen(function* () {
   if (!isAbsolute(certPath) || !isAbsolute(keyPath)) {
     return yield* new InvalidWebConfig({ message: "SCRO_GATE_TLS_CERT and SCRO_GATE_TLS_KEY must be absolute paths" })
   }
-  const cert = yield* Effect.try({
-    try: () => readPemFile(certPath, false, "SCRO_GATE_TLS_CERT"),
+  const pair = yield* Effect.try({
+    try: () => loadTlsKeyPair(certPath, keyPath),
     catch: (cause) =>
       new InvalidWebConfig({
-        message: cause instanceof Error ? cause.message : "SCRO_GATE_TLS_CERT cannot be read",
+        message: cause instanceof Error ? cause.message : "SCRO_GATE_TLS_CERT or SCRO_GATE_TLS_KEY cannot be read",
       }),
   })
-  const key = yield* Effect.try({
-    try: () => readPemFile(keyPath, true, "SCRO_GATE_TLS_KEY"),
-    catch: (cause) =>
-      new InvalidWebConfig({
-        message: cause instanceof Error ? cause.message : "SCRO_GATE_TLS_KEY cannot be read",
-      }),
-  })
-  return Option.some<WebTlsConfig>({ certPath, keyPath, cert, key: Redacted.make(key) })
+  return Option.some<WebTlsConfig>({ certPath, keyPath, cert: pair.cert, key: Redacted.make(pair.key) })
 })
 
 const loadSeamSecret = Effect.gen(function* () {

@@ -13,6 +13,7 @@ import { proxyUrlOf } from "../keys/env-file"
 
 export const CONFINEMENT_ACTIVE_ENV = "SCRO_CONFINEMENT_ACTIVE"
 export const CONFINEMENT_PROFILE_ENV = "SCRO_CONFINEMENT_PROFILE"
+export const CONFINEMENT_AGENT_ID_ENV = "SCRO_CONFINEMENT_AGENT_ID"
 export const CONFINEMENT_RO_BINDS_ENV = "SCRO_CONFINEMENT_RO_BINDS"
 export const SANDBOX_TEMP_DIR_ENV = "SCRO_SANDBOX_TEMP_DIR"
 
@@ -112,7 +113,11 @@ export const STRIPPED_CHILD_ENV_NAMES: ReadonlySet<string> = new Set([
   "HERDR_SOCKET",
   "SCRO_ENV_FILE_LOADED",
   "SCRO_SESSION_PROXY_OVERRIDE",
+  CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_PROFILE_ENV,
+  CONFINEMENT_AGENT_ID_ENV,
   CONFINEMENT_RO_BINDS_ENV,
+  SANDBOX_TEMP_DIR_ENV,
   // Shell, runtime injection, GUI/IPC, and gate override vars
   "BASH_ENV",
   "ENV",
@@ -525,6 +530,7 @@ export interface ConfinedChildEnvInput {
   readonly sessionProxyUrl: string
   readonly home: string
   readonly caBundlePath: string
+  readonly agentId?: string
   readonly label?: string
   readonly isLinuxBwrap: boolean
   readonly certsDirExists?: boolean
@@ -601,6 +607,10 @@ export const buildConfinedChildEnv = (input: ConfinedChildEnvInput): Record<stri
     child["SCRO_SESSION_LABEL"] = input.label
   }
   child[CONFINEMENT_ACTIVE_ENV] = "1"
+  child[CONFINEMENT_PROFILE_ENV] = "command"
+  if (input.agentId !== undefined && input.agentId !== "") {
+    child[CONFINEMENT_AGENT_ID_ENV] = input.agentId
+  }
 
   if (input.isLinuxBwrap) {
     child["TMPDIR"] = "/tmp"
@@ -619,6 +629,7 @@ export interface WholeAgentChildEnvInput {
   readonly realHome: string
   readonly realCwd: string
   readonly caBundlePath: string
+  readonly agentId?: string
   readonly label?: string
   readonly certsDirExists?: boolean
   readonly writableRoots?: ReadonlyArray<string>
@@ -647,6 +658,8 @@ const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
   "NODE_USE_ENV_PROXY",
   CONFINEMENT_ACTIVE_ENV,
   CONFINEMENT_PROFILE_ENV,
+  CONFINEMENT_AGENT_ID_ENV,
+  CONFINEMENT_RO_BINDS_ENV,
   SANDBOX_TEMP_DIR_ENV,
 ])
 
@@ -748,6 +761,9 @@ export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<
   }
   child[CONFINEMENT_ACTIVE_ENV] = "1"
   child[CONFINEMENT_PROFILE_ENV] = "whole-agent"
+  if (input.agentId !== undefined && input.agentId !== "") {
+    child[CONFINEMENT_AGENT_ID_ENV] = input.agentId
+  }
 
   return child
 }

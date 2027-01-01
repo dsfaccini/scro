@@ -3,10 +3,17 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -283,6 +290,103 @@ func TestRunFailsOnBadAdminTLSFiles(t *testing.T) {
 	cfg.AdminTLSCert, cfg.AdminTLSKey = filepath.Join(cfg.DataDir, "missing.pem"), filepath.Join(cfg.DataDir, "missing.key")
 	if err := Run(context.Background(), cfg, Options{Log: io.Discard}); err == nil {
 		t.Fatal("Run succeeded without the admin TLS files")
+	}
+}
+
+func writeTestSelfSignedPair(t *testing.T, dir, cn string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(filepath.Join(dir, "cert.pem"), certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "key.pem"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadAdminTLSKeyPairAtomicDirResolve(t *testing.T) {
+	root := t.TempDir()
+	writeTestSelfSignedPair(t, filepath.Join(root, "vault-v1"), "vault-v1.example")
+	writeTestSelfSignedPair(t, filepath.Join(root, "vault-v2"), "vault-v2.example")
+
+	currentLink := filepath.Join(root, "vault-current")
+	flipTo := func(target string) {
+		tmpLink := filepath.Join(root, ".vault-current.tmp")
+		_ = os.Remove(tmpLink)
+		if err := os.Symlink(target, tmpLink); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmpLink, currentLink); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	certPath := filepath.Join(currentLink, "cert.pem")
+	keyPath := filepath.Join(currentLink, "key.pem")
+
+	// Flip interleaved right after parent directory resolution -> coherent v1 keypair.
+	flipTo("vault-v1")
+	cert1, err := loadAdminTLSKeyPairWithHooks(certPath, keyPath, func() { flipTo("vault-v2") }, nil)
+	if err != nil {
+		t.Fatalf("afterResolveDir flip failed: %v", err)
+	}
+	leaf1, err := x509.ParseCertificate(cert1.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf1.Subject.CommonName != "vault-v1.example" {
+		t.Fatalf("afterResolveDir CN = %q, want vault-v1.example", leaf1.Subject.CommonName)
+	}
+
+	// Flip interleaved between reading cert and key -> coherent v1 keypair (never cert v1 + key v2).
+	flipTo("vault-v1")
+	cert2, err := loadAdminTLSKeyPairWithHooks(certPath, keyPath, nil, func() { flipTo("vault-v2") })
+	if err != nil {
+		t.Fatalf("afterReadCert flip failed: %v", err)
+	}
+	leaf2, err := x509.ParseCertificate(cert2.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf2.Subject.CommonName != "vault-v1.example" {
+		t.Fatalf("afterReadCert CN = %q, want vault-v1.example", leaf2.Subject.CommonName)
+	}
+
+	// Subsequent read observes coherent v2 keypair.
+	cert3, err := loadAdminTLSKeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("post-flip read failed: %v", err)
+	}
+	leaf3, err := x509.ParseCertificate(cert3.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf3.Subject.CommonName != "vault-v2.example" {
+		t.Fatalf("post-flip CN = %q, want vault-v2.example", leaf3.Subject.CommonName)
 	}
 }
 

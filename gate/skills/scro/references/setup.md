@@ -90,8 +90,10 @@ https://scro.dev/docs/llms.txt lists every page.
   mode `0755`); user-owned paths are refused. For `gate/` JavaScript bundles,
   `scro setup laptop` auto-detects a root-owned Node 24+ binary (or reuses the
   stored `gate_runtime` on `--upgrade`), or pass `--gate-runtime <root-owned-node24-path>`
-  (stage user-owned Node binaries and any `--vault-tls-*`/`--ui-tls-*` inputs
-  under root-owned ancestors first). Use two owned HTTPS names (recommended),
+  (stage user-owned Node binaries with
+  `sudo install -d -o root -g wheel -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g wheel -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`
+  on macOS or `-g root` on Linux, and stage any `--vault-tls-*`/`--ui-tls-*`
+  inputs under root-owned ancestors first). Use two owned HTTPS names (recommended),
   or `--magicdns` for a Tailscale vault name plus loopback-only cookie-free
   `http://scro-gate.localhost:8444`. Upgrade with
   `sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0`
@@ -111,15 +113,18 @@ https://scro.dev/docs/llms.txt lists every page.
   and `--tailnet-ip` (use non-privileged loopback ports such as `8443` and
   `8444`).
 - Diagnose confinement rules with
-  `scro forwarder confinement why <target>` (omitting `--profile` inside an
-  active session automatically evaluates the active profile, reads
-  `SCRO_CONFINEMENT_RO_BINDS`, and reports `Context: active-session`; outside a
-  session pass `--profile whole-agent`, add `--kind host` for hosts/ports, and
-  pass `--namespace sandbox` on Linux to inspect in-namespace loopback and the
-  active in-sandbox proxy bridge listener — host-namespace loopback queries
-  return `Allowed: no` under Linux `--unshare-net`). `scro doctor` passively
-  checks laptop directory permissions, unit files, macOS Time Machine
-  exclusions, and confinement binary readiness.
+  `scro forwarder confinement why <target>` (omitting `--profile` or `--agent`
+  inside an active session automatically evaluates the active profile and
+  `SCRO_CONFINEMENT_AGENT_ID`, reads `SCRO_CONFINEMENT_RO_BINDS`, and reports
+  `Context: active-session` when both match; passing a different `--agent` or
+  `--profile` omits active-only runtime endpoints and binds and reports
+  `Context: prospective`; outside a session pass `--profile whole-agent`, add
+  `--kind host` for hosts/ports, and pass `--namespace sandbox` on Linux to
+  inspect in-namespace loopback and the active in-sandbox proxy bridge listener
+  — host-namespace loopback queries return `Allowed: no` under Linux
+  `--unshare-net`). `scro doctor` passively checks laptop directory
+  permissions, unit files, macOS Time Machine exclusions, and confinement
+  binary readiness.
 
 ## Managed CLI shims in detail
 

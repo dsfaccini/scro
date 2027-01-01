@@ -107,6 +107,42 @@ func Run(ctx context.Context, cfg config.Config, o Options) error {
 	return run(ctx, cfg, o, shutdownTimeout)
 }
 
+// loadAdminTLSKeyPair loads a certificate and private key pair. When both paths
+// share a parent directory, it resolves the parent directory once via
+// filepath.EvalSymlinks so a concurrent <surface>-current symlink flip between
+// opening the cert and key never mixes generations.
+func loadAdminTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
+	return loadAdminTLSKeyPairWithHooks(certPath, keyPath, nil, nil)
+}
+
+func loadAdminTLSKeyPairWithHooks(certPath, keyPath string, afterResolveDir, afterReadCert func()) (tls.Certificate, error) {
+	certDir := filepath.Dir(certPath)
+	keyDir := filepath.Dir(keyPath)
+	if certDir == keyDir {
+		resolvedDir, err := filepath.EvalSymlinks(certDir)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		if afterResolveDir != nil {
+			afterResolveDir()
+		}
+		certPath = filepath.Join(resolvedDir, filepath.Base(certPath))
+		keyPath = filepath.Join(resolvedDir, filepath.Base(keyPath))
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if afterReadCert != nil {
+		afterReadCert()
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
 func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.Duration) error {
 	if err := cfg.CheckAdminTransport(); err != nil {
 		return err
@@ -226,7 +262,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 
 	var adminTLS *tls.Config
 	if cfg.AdminTLSCert != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.AdminTLSCert, cfg.AdminTLSKey)
+		cert, err := loadAdminTLSKeyPair(cfg.AdminTLSCert, cfg.AdminTLSKey)
 		if err != nil {
 			return fmt.Errorf("admin TLS certificate: %w", err)
 		}

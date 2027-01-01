@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { chmodSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import {
@@ -172,5 +177,103 @@ describe("upgrade commands", () => {
       noticeVisible: false,
     })
     assert.strictEqual(decoded.deployment, "laptop")
+  })
+
+  it("executes the laptop upgrade snippet fail-closed on checksum mismatch and tar extraction failure without invoking sudo scro setup laptop", () => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "scro-upgrade-snippet-"))
+    const binDir = join(root.path, "bin")
+    const fixturesDir = join(root.path, "fixtures")
+    const sudoLog = join(root.path, "sudo.log")
+    mkdirSync(binDir, { mode: 0o755 })
+    mkdirSync(fixturesDir, { mode: 0o755 })
+
+    const bundleName = "scro-laptop-v0.14.1-linux-x64.tar.gz"
+    const payload = Buffer.from("synthetic-laptop-bundle-archive\n", "utf8")
+    const validSha = createHash("sha256").update(payload).digest("hex")
+    const badSha = "0".repeat(64)
+
+    writeFileSync(join(fixturesDir, bundleName), payload)
+    writeFileSync(join(fixturesDir, "SHA256SUMS.good"), `${validSha}  ${bundleName}\n`)
+    writeFileSync(join(fixturesDir, "SHA256SUMS.bad"), `${badSha}  ${bundleName}\n`)
+
+    const writeStub = (name: string, body: string) => {
+      const p = join(binDir, name)
+      writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+      chmodSync(p, 0o755)
+    }
+
+    // Stub curl reads fixture files into `-o <dest>`.
+    writeStub(
+      "curl",
+      [
+        'out=""',
+        'url=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    -o) out="$2"; shift 2 ;;',
+        '    -*) shift ;;',
+        '    *) url="$1"; shift ;;',
+        '  esac',
+        'done',
+        'case "$url" in',
+        `  */SHA256SUMS) cp "${fixturesDir}/$TEST_SUMS_FILE" "$out" ;;`,
+        `  */${bundleName}) cp "${fixturesDir}/${bundleName}" "$out" ;;`,
+        '  *) echo "unexpected curl url: $url" >&2; exit 22 ;;',
+        'esac',
+      ].join("\n"),
+    )
+    writeStub("install", "exit 0")
+    writeStub("tar", 'if [ "${TEST_TAR_FAIL:-0}" = "1" ]; then echo "corrupt archive" >&2; exit 2; fi\nexit 0')
+    writeStub(
+      "sudo",
+      [
+        `printf '%s\\n' "$*" >> "${sudoLog}"`,
+        'cmd="$1"; shift',
+        'case "$cmd" in',
+        `  install) "${binDir}/install" "$@" ;;`,
+        `  tar) "${binDir}/tar" "$@" ;;`,
+        '  scro) exit 0 ;;',
+        '  *) echo "unexpected sudo cmd: $cmd" >&2; exit 99 ;;',
+        'esac',
+      ].join("\n"),
+    )
+
+    const snippet = upgradeCommandFor("0.14.1", "laptop").replace(
+      'PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"',
+      'PLATFORM="linux-x64"',
+    )
+    const testPath = `${binDir}:/usr/bin:/bin`
+
+    for (const shell of ["bash", "sh"] as const) {
+      // 1. Checksum mismatch: exits nonzero and NEVER invokes sudo at all.
+      writeFileSync(sudoLog, "")
+      const badSumRun = spawnSync(shell, ["-c", snippet], {
+        env: { PATH: testPath, HOME: root.path, TMPDIR: root.path, TEST_SUMS_FILE: "SHA256SUMS.bad", TEST_TAR_FAIL: "0" },
+        encoding: "utf8",
+      })
+      assert.notStrictEqual(badSumRun.status, 0, `${shell} checksum mismatch must fail`)
+      const badSumLog = readFileSync(sudoLog, "utf8")
+      assert.strictEqual(badSumLog.trim(), "", `${shell} checksum mismatch must not run sudo`)
+
+      // 2. Archive extraction failure: exits nonzero and NEVER invokes `sudo scro setup laptop`.
+      writeFileSync(sudoLog, "")
+      const badTarRun = spawnSync(shell, ["-c", snippet], {
+        env: { PATH: testPath, HOME: root.path, TMPDIR: root.path, TEST_SUMS_FILE: "SHA256SUMS.good", TEST_TAR_FAIL: "1" },
+        encoding: "utf8",
+      })
+      assert.notStrictEqual(badTarRun.status, 0, `${shell} tar extraction failure must fail`)
+      const badTarLog = readFileSync(sudoLog, "utf8")
+      assert.notInclude(badTarLog, "scro setup laptop", `${shell} tar failure must not run sudo scro setup laptop`)
+
+      // 3. Valid checksum + extraction: exits 0 and runs `sudo scro setup laptop --upgrade --bundle ...`.
+      writeFileSync(sudoLog, "")
+      const okRun = spawnSync(shell, ["-c", snippet], {
+        env: { PATH: testPath, HOME: root.path, TMPDIR: root.path, TEST_SUMS_FILE: "SHA256SUMS.good", TEST_TAR_FAIL: "0" },
+        encoding: "utf8",
+      })
+      assert.strictEqual(okRun.status, 0, `${shell} happy path failed: ${okRun.stderr}`)
+      const okLog = readFileSync(sudoLog, "utf8")
+      assert.include(okLog, "scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.1")
+    }
   })
 })

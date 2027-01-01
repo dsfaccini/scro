@@ -17,6 +17,7 @@ import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
   buildConfinementPolicy,
   CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_AGENT_ID_ENV,
   CONFINEMENT_PROFILE_ENV,
   confinementConfigDisplayPath,
   defaultDarwinLeasePoolEnd,
@@ -3443,7 +3444,9 @@ const forwarderConfinementWhyCommand = Command.make(
       Flag.withDefault("read"),
     ),
     agent: Flag.String("agent").pipe(
-      Flag.withDescription("Machine name whose forwarder configuration to inspect (defaults to active env file)"),
+      Flag.withDescription(
+        "Machine name whose forwarder configuration to inspect (defaults to active session agent or active env file)",
+      ),
       Flag.optional,
     ),
     cwd: Flag.String("cwd").pipe(
@@ -3466,8 +3469,8 @@ const forwarderConfinementWhyCommand = Command.make(
       Effect.gen(function* () {
         const machine = yield* AgentMachine
         const forwarderSys = yield* ForwarderSystem
-        const agentId = Option.getOrUndefined(agent)
-        if (agentId !== undefined && !storedAgentIdShape.test(agentId)) {
+        const explicitAgentId = Option.getOrUndefined(agent)
+        if (explicitAgentId !== undefined && !storedAgentIdShape.test(explicitAgentId)) {
           return yield* new UsageError({
             message: "--agent takes a machine name: 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit",
           })
@@ -3482,6 +3485,7 @@ const forwarderConfinementWhyCommand = Command.make(
         const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find(
           (v) => v !== undefined && v !== "",
         )
+        const inheritedEndpoint = parseForwarderProxyUrl(inheritedProxy)
         const rawActiveProfile = machine.env[CONFINEMENT_PROFILE_ENV]?.trim()
         const activeProfile: "command" | "whole-agent" | undefined =
           rawActiveProfile === "whole-agent"
@@ -3496,17 +3500,30 @@ const forwarderConfinementWhyCommand = Command.make(
         const inferredActiveProfile: "command" | "whole-agent" | undefined = inActiveSession
           ? (activeProfile ?? "command")
           : undefined
+        const rawActiveAgentId = machine.env[CONFINEMENT_AGENT_ID_ENV]?.trim()
+        const activeAgentId: string | undefined = inActiveSession
+          ? rawActiveAgentId !== undefined && rawActiveAgentId !== "" && storedAgentIdShape.test(rawActiveAgentId)
+            ? rawActiveAgentId
+            : inheritedEndpoint !== undefined && storedAgentIdShape.test(inheritedEndpoint.agentId)
+              ? inheritedEndpoint.agentId
+              : undefined
+          : undefined
+        const targetAgentId = explicitAgentId ?? activeAgentId
         const explicitProfile = Option.getOrUndefined(profile)
         const effectiveProfile: "command" | "whole-agent" =
           explicitProfile ?? inferredActiveProfile ?? "command"
+        const agentMatchesActive =
+          inActiveSession &&
+          (explicitAgentId === undefined || (activeAgentId !== undefined && explicitAgentId === activeAgentId))
         const matchesActiveSession =
-          inferredActiveProfile !== undefined && effectiveProfile === inferredActiveProfile
+          inferredActiveProfile !== undefined &&
+          effectiveProfile === inferredActiveProfile &&
+          agentMatchesActive
         const context: PolicyContext = matchesActiveSession ? "active-session" : "prospective"
-        const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, agentId))
+        const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, targetAgentId))
         const envText = yield* readEnvFile(envPath)
-        const endpoint =
-          parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText)) ??
-          (agentId === undefined ? parseForwarderProxyUrl(inheritedProxy) : undefined)
+        const envEndpoint = parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText))
+        const endpoint = matchesActiveSession ? (inheritedEndpoint ?? envEndpoint) : envEndpoint
         const managementPort =
           endpoint !== undefined && !endpoint.isSession && !matchesActiveSession ? endpoint.port : undefined
         const status =

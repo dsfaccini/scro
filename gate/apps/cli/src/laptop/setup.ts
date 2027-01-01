@@ -6,7 +6,7 @@
 import { createHash, createPrivateKey, randomBytes, X509Certificate } from "node:crypto"
 import { lookup as dnsLookup } from "node:dns/promises"
 import { constants as fsConstants } from "node:fs"
-import { chmod, chown, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, rmdir, symlink } from "node:fs/promises"
+import { chmod, chown, copyFile, cp, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, rmdir, symlink } from "node:fs/promises"
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
@@ -388,9 +388,12 @@ export const writeTlsPairAtomically = async (input: {
 
 /**
  * Atomically flips `<surface>-current` back to `activation.previousTarget` (or
- * removes it on fresh install rollback) and deletes `activation.stagedDir`.
+ * removes it on fresh install rollback) and optionally deletes `activation.stagedDir`.
  */
-export const restoreTlsPairSymlink = async (activation: TlsPairActivationResult): Promise<void> => {
+export const restoreTlsPairSymlink = async (
+  activation: TlsPairActivationResult,
+  options?: { readonly keepStaged?: boolean | undefined },
+): Promise<void> => {
   const parentDir = dirname(activation.currentLinkPath)
   const linkName = basename(activation.currentLinkPath)
   if (activation.previousTarget !== undefined) {
@@ -406,7 +409,9 @@ export const restoreTlsPairSymlink = async (activation: TlsPairActivationResult)
   } else {
     await rm(activation.currentLinkPath, { force: true }).catch(() => undefined)
   }
-  await rm(activation.stagedDir, { recursive: true, force: true }).catch(() => undefined)
+  if (options?.keepStaged !== true) {
+    await rm(activation.stagedDir, { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 /** Prunes a superseded TLS version directory after readiness passes. */
@@ -462,28 +467,59 @@ export class GateTreeSwap {
     this._state = "activated"
   }
 
-  async rollback(renameFn: (oldPath: string, newPath: string) => Promise<void>): Promise<void> {
+  async rollback(
+    renameFn: (oldPath: string, newPath: string) => Promise<void>,
+    options?: { readonly keepBackup?: boolean | undefined },
+  ): Promise<void> {
     if (this._state === "idle" || this._state === "rolled_back" || this._state === "committed") return
     const prior = this._state
     this._state = "rolled_back"
-    await rm(this.nextDir, { recursive: true, force: true }).catch(() => undefined)
-    if (prior === "activated") {
-      await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
-      if (this._hadPrevious && (await pathExists(this.prevDir))) {
-        await renameFn(this.prevDir, this.liveDir)
+    const keepBackup = options?.keepBackup === true
+    const restorePrevToLive = async (removeExistingLive: boolean) => {
+      if (!this._hadPrevious || !(await pathExists(this.prevDir))) {
+        if (removeExistingLive) {
+          await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+        }
+        return
       }
-    } else if (prior === "backed_up") {
-      if (this._hadPrevious && (await pathExists(this.prevDir))) {
+      if (keepBackup) {
+        const tempRestore = `${this.liveDir}.restore.${randomBytes(6).toString("hex")}`
+        try {
+          await cp(this.prevDir, tempRestore, { recursive: true, verbatimSymlinks: true })
+          if (removeExistingLive) {
+            await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+          }
+          await renameFn(tempRestore, this.liveDir)
+        } catch (error) {
+          await rm(tempRestore, { recursive: true, force: true }).catch(() => undefined)
+          throw error
+        }
+      } else {
+        if (removeExistingLive) {
+          await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+        }
         await renameFn(this.prevDir, this.liveDir)
       }
     }
+    if (!keepBackup) {
+      await rm(this.nextDir, { recursive: true, force: true }).catch(() => undefined)
+    }
+    if (prior === "activated") {
+      await restorePrevToLive(true)
+    } else if (prior === "backed_up") {
+      await restorePrevToLive(false)
+    }
+  }
+
+  async cleanupSnapshots(): Promise<void> {
+    await rm(this.nextDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(this.prevDir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   async commit(): Promise<void> {
     if (this._state === "committed") return
     this._state = "committed"
-    await rm(this.nextDir, { recursive: true, force: true }).catch(() => undefined)
-    await rm(this.prevDir, { recursive: true, force: true }).catch(() => undefined)
+    await this.cleanupSnapshots()
   }
 }
 
@@ -800,7 +836,12 @@ export class LaptopSystem extends Context.Service<
       readonly owner: FileOwner
       readonly keepPrevious?: boolean | undefined
     }) => Effect.Effect<TlsPairActivationResult, string>
-    readonly restoreTlsPair?: ((activation: TlsPairActivationResult) => Effect.Effect<void, string>) | undefined
+    readonly restoreTlsPair?:
+      | ((
+          activation: TlsPairActivationResult,
+          options?: { readonly keepStaged?: boolean | undefined },
+        ) => Effect.Effect<void, string>)
+      | undefined
     readonly renamePath?: ((oldPath: string, newPath: string) => Effect.Effect<void, string>) | undefined
     readonly probeNodeRuntime?: ((runtimePath: string) => Effect.Effect<{ readonly major: number; readonly version: string } | undefined>) | undefined
     readonly writeRootFile: (path: string, content: string, mode: number) => Effect.Effect<void, string>
@@ -875,9 +916,9 @@ export class LaptopSystem extends Context.Service<
           try: () => writeTlsPairAtomically(input),
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
-      restoreTlsPair: (activation) =>
+      restoreTlsPair: (activation, options) =>
         Effect.tryPromise({
-          try: () => restoreTlsPairSymlink(activation),
+          try: () => restoreTlsPairSymlink(activation, options),
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
       renamePath: (oldPath, newPath) =>
@@ -1200,50 +1241,118 @@ const readAndValidateTlsPairFiles = (
     return { certPem, keyPem }
   })
 
+const terminalSystemdStopStates: ReadonlySet<string> = new Set(["inactive", "failed", "not-found"])
+
+const stopAndVerifySystemdUnits = (
+  run: (argv: ReadonlyArray<string>) => Effect.Effect<CommandResult>,
+  units: ReadonlyArray<string>,
+  context: string,
+): Effect.Effect<void, UsageError> =>
+  Effect.gen(function* () {
+    if (units.length === 0) return
+    const stopRes = yield* run(["systemctl", "stop", ...units])
+    const activeRes = yield* run(["systemctl", "is-active", ...units])
+    const trimmed = activeRes.stdout.trim()
+    const states = trimmed === "" ? [] : trimmed.split("\n").map((s) => s.trim())
+    const allTerminal =
+      states.length === units.length && states.every((state) => terminalSystemdStopStates.has(state))
+    if (!allTerminal) {
+      const stateSummary =
+        states.length === 0
+          ? "empty/indeterminate status"
+          : units.map((unit, i) => `${unit}=${states[i] ?? "missing"}`).join(", ")
+      const stopDetail = stopRes.code !== 0 ? ` (stop exited ${stopRes.code}: ${outputOf(stopRes).trim()})` : ""
+      return yield* new UsageError({
+        message: `could not confirm terminal stopped state ${context}: ${stateSummary}${stopDetail}`,
+      })
+    }
+  })
+
+type StateVersionRead =
+  | { readonly status: "missing"; readonly statePath: string }
+  | { readonly status: "ok"; readonly version: number; readonly statePath: string }
+  | { readonly status: "invalid"; readonly reason: string; readonly statePath: string }
+
+const readStateJsonVersion = (
+  sys: Context.Service.Shape<typeof LaptopSystem>,
+): Effect.Effect<StateVersionRead> =>
+  Effect.gen(function* () {
+    const statePath = join(sys.paths.proxyDataDir, "state.json")
+    const statRes = yield* Effect.result(
+      Effect.tryPromise({
+        try: async () => {
+          try {
+            return await lstat(statePath)
+          } catch (error) {
+            if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+              return undefined
+            }
+            throw error
+          }
+        },
+        catch: (error) => (error instanceof Error ? error.message : String(error)),
+      }),
+    )
+    if (statRes._tag === "Failure") {
+      return {
+        status: "invalid",
+        statePath,
+        reason: `could not inspect existing vault state at ${statePath}: ${statRes.failure}`,
+      }
+    }
+    const st = statRes.success
+    if (st === undefined) {
+      return { status: "missing", statePath }
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return {
+        status: "invalid",
+        statePath,
+        reason: `existing vault state at ${statePath} is not a regular file`,
+      }
+    }
+    const rawRes = yield* Effect.result(sys.readRegularNoFollow(statePath))
+    if (rawRes._tag === "Failure") {
+      return {
+        status: "invalid",
+        statePath,
+        reason: `could not inspect existing vault state at ${statePath}: ${rawRes.failure}`,
+      }
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawRes.success)
+    } catch {
+      return {
+        status: "invalid",
+        statePath,
+        reason: `existing vault state at ${statePath} is not valid JSON`,
+      }
+    }
+    const version = isJsonObject(parsed) ? parsed["version"] : undefined
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      return {
+        status: "invalid",
+        statePath,
+        reason: `existing vault state at ${statePath} has invalid version`,
+      }
+    }
+    return { status: "ok", version, statePath }
+  })
+
 const checkStateVersionPreflight = (
   sys: Context.Service.Shape<typeof LaptopSystem>,
   maxStateVersion: number,
 ): Effect.Effect<void, UsageError> =>
   Effect.gen(function* () {
-    const statePath = join(sys.paths.proxyDataDir, "state.json")
-    const st = yield* Effect.tryPromise({
-      try: async () => {
-        try {
-          return await lstat(statePath)
-        } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-            return undefined
-          }
-          throw error
-        }
-      },
-      catch: (error) =>
-        new UsageError({
-          message: `refused: could not inspect existing vault state at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
-        }),
-    })
-    if (st === undefined) return
-    if (st.isSymbolicLink() || !st.isFile()) {
+    const state = yield* readStateJsonVersion(sys)
+    if (state.status === "missing") return
+    if (state.status === "invalid") {
+      return yield* new UsageError({ message: `refused: ${state.reason}` })
+    }
+    if (state.version > maxStateVersion) {
       return yield* new UsageError({
-        message: `refused: existing vault state at ${statePath} is not a regular file`,
-      })
-    }
-    const raw = yield* sys.readRegularNoFollow(statePath).pipe(
-      Effect.mapError((m) => new UsageError({ message: `refused: could not inspect existing vault state at ${statePath}: ${m}` })),
-    )
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return yield* new UsageError({ message: `refused: existing vault state at ${statePath} is not valid JSON` })
-    }
-    const version = isJsonObject(parsed) ? parsed["version"] : undefined
-    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
-      return yield* new UsageError({ message: `refused: existing vault state at ${statePath} has invalid version` })
-    }
-    if (version > maxStateVersion) {
-      return yield* new UsageError({
-        message: `refused: existing vault state at ${statePath} is version ${version}, but incoming bundle supports up to version ${maxStateVersion}; upgrade to a newer bundle instead of downgrading`,
+        message: `refused: existing vault state at ${state.statePath} is version ${state.version}, but incoming bundle supports up to version ${maxStateVersion}; upgrade to a newer bundle instead of downgrading`,
       })
     }
   })
@@ -1337,8 +1446,9 @@ const autoDetectGateRuntime = (
       return candidate
     }
     const detail = rejected.length > 0 ? ` Rejected candidates: ${rejected.join("; ")}.` : ""
+    const rootGroup = sys.platform === "darwin" ? "wheel" : "root"
     return yield* new UsageError({
-      message: `could not find a root-owned Node ${minGateNodeMajor}+ runtime for gate/dist/server/server.js.${detail} Stage a root-owned Node ${minGateNodeMajor}+ binary (for example: sudo install -o 0 -g 0 -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node) and pass --gate-runtime /usr/local/lib/scro-runtime/node`,
+      message: `could not find a root-owned Node ${minGateNodeMajor}+ runtime for gate/dist/server/server.js.${detail} Stage a root-owned Node ${minGateNodeMajor}+ binary (for example: sudo install -d -o root -g ${rootGroup} -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g ${rootGroup} -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node) and pass --gate-runtime /usr/local/lib/scro-runtime/node`,
     })
   })
 
@@ -1755,6 +1865,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
 
     // Prepare root-owned backup dir and single-owner transactional handles for rollback.
     let backupDir: string | undefined
+    const backupProxyMaxStateVersion = existingConfig?.max_proxy_state_version ?? defaultBundleMaxStateVersion
     const fileBackups: Array<BackupEntry> = []
     const tlsActivations: Array<TlsPairActivationResult> = []
     let gateTreeSwap: GateTreeSwap | undefined
@@ -1816,6 +1927,19 @@ export const setupLaptop = (input: LaptopSetupInput) =>
         catch: (error) =>
           new UsageError({ message: `could not snapshot existing laptop deployment: ${error instanceof Error ? error.message : String(error)}` }),
       })
+      yield* sys
+        .writeOwnedJson(
+          join(backupDir, "backup-meta.json"),
+          {
+            version: 1,
+            max_proxy_state_version: backupProxyMaxStateVersion,
+            incoming_max_state_version: resolvedBundle.maxStateVersion,
+            created_at: sys.nowIso(),
+          },
+          0o600,
+          rootOwner,
+        )
+        .pipe(Effect.mapError((m) => new UsageError({ message: `could not write upgrade backup metadata: ${m}` })))
     }
 
     const cleanupBackup = (committed: boolean) =>
@@ -1830,21 +1954,57 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           for (const legacyFile of migratedLegacyTlsFiles) {
             await rm(legacyFile, { force: true }).catch(() => undefined)
           }
+        } else {
+          if (gateTreeSwap !== undefined) {
+            await gateTreeSwap.cleanupSnapshots().catch(() => undefined)
+          }
+          for (const activation of tlsActivations) {
+            await rm(activation.stagedDir, { recursive: true, force: true }).catch(() => undefined)
+          }
         }
         if (backupDir !== undefined) {
           await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
         }
       })
 
-    const restoreTlsPairs = () =>
+    const allLinuxUnits = [
+      "scro-proxy-proxy.socket",
+      "scro-proxy-vault.socket",
+      "scro-proxy-fetch.socket",
+      "scro-proxy.service",
+      "scro-gate-ui.socket",
+      "scro-gate-seam.socket",
+      "scro-gate.service",
+    ] as const
+
+    const quiesceAllServices = (context: string): Effect.Effect<ReadonlyArray<string>> =>
+      Effect.gen(function* () {
+        const failures: Array<string> = []
+        if (sys.platform === "darwin") {
+          for (const label of ["system/dev.scro.proxy", "system/dev.scro.gate"]) {
+            const unloadRes = yield* Effect.result(unloadLaunchdJob(sys.run, label))
+            if (unloadRes._tag === "Failure") {
+              failures.push(`unload ${label} failed: ${unloadRes.failure.message}`)
+            }
+          }
+        } else {
+          const stopRes = yield* Effect.result(stopAndVerifySystemdUnits(sys.run, allLinuxUnits, context))
+          if (stopRes._tag === "Failure") {
+            failures.push(stopRes.failure.message)
+          }
+        }
+        return failures
+      })
+
+    const restoreTlsPairs = (options?: { readonly keepStaged?: boolean | undefined }) =>
       Effect.gen(function* () {
         const failures: Array<string> = []
         for (const activation of [...tlsActivations].reverse()) {
           const res = yield* Effect.result(
             sys.restoreTlsPair !== undefined
-              ? sys.restoreTlsPair(activation)
+              ? sys.restoreTlsPair(activation, options)
               : Effect.tryPromise({
-                  try: () => restoreTlsPairSymlink(activation),
+                  try: () => restoreTlsPairSymlink(activation, options),
                   catch: (error) => (error instanceof Error ? error.message : String(error)),
                 }),
           )
@@ -1863,7 +2023,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           const swap = gateTreeSwap
           const swapRes = yield* Effect.result(
             Effect.tryPromise({
-              try: () => swap.rollback(renameFn),
+              try: () => swap.rollback(renameFn, { keepBackup: true }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
           )
@@ -1871,7 +2031,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             rollbackFailures.push(`gate tree rollback failed: ${swapRes.failure}`)
           }
         }
-        rollbackFailures.push(...(yield* restoreTlsPairs()))
+        rollbackFailures.push(...(yield* restoreTlsPairs({ keepStaged: true })))
         for (const entry of fileBackups) {
           if (!entry.existed) {
             yield* Effect.promise(() => rm(entry.path, { force: true }).catch(() => undefined))
@@ -1895,25 +2055,9 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             }
           })
         if (sys.platform === "darwin") {
-          for (const label of ["system/dev.scro.proxy", "system/dev.scro.gate"]) {
-            const unloadRes = yield* Effect.result(unloadLaunchdJob(sys.run, label))
-            if (unloadRes._tag === "Failure") {
-              rollbackFailures.push(`unload ${label} failed: ${unloadRes.failure.message}`)
-            }
-          }
           yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
           yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
         } else {
-          const allUnits = [
-            "scro-proxy.service",
-            "scro-gate.service",
-            "scro-proxy-proxy.socket",
-            "scro-proxy-vault.socket",
-            "scro-proxy-fetch.socket",
-            "scro-gate-ui.socket",
-            "scro-gate-seam.socket",
-          ]
-          yield* sys.run(["systemctl", "stop", ...allUnits])
           yield* checkRollbackCmd(["systemctl", "daemon-reload"])
           for (const socketUnit of [
             "scro-proxy-proxy.socket",
@@ -1932,11 +2076,6 @@ export const setupLaptop = (input: LaptopSetupInput) =>
 
     const teardownFreshInstall = () =>
       Effect.gen(function* () {
-        if (gateTreeSwap !== undefined) {
-          const swap = gateTreeSwap
-          yield* Effect.promise(() => swap.rollback(renameFn).catch(() => undefined))
-        }
-        yield* restoreTlsPairs()
         if (sys.platform === "darwin") {
           yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
           yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
@@ -1944,17 +2083,8 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             if (p !== undefined) yield* Effect.promise(() => rm(p, { force: true }).catch(() => undefined))
           }
         } else {
-          const units = [
-            "scro-proxy-proxy.socket",
-            "scro-proxy-vault.socket",
-            "scro-proxy-fetch.socket",
-            "scro-proxy.service",
-            "scro-gate-ui.socket",
-            "scro-gate-seam.socket",
-            "scro-gate.service",
-          ]
-          yield* stopSystemdUnits(sys.run, ["systemctl"], units)
-          yield* sys.run(["systemctl", "disable", ...units])
+          yield* stopSystemdUnits(sys.run, ["systemctl"], allLinuxUnits)
+          yield* sys.run(["systemctl", "disable", ...allLinuxUnits])
           for (const unitPath of [
             sys.paths.proxyProxySocketUnitPath,
             sys.paths.proxyVaultSocketUnitPath,
@@ -1971,7 +2101,15 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           }
           yield* sys.run(["systemctl", "daemon-reload"])
         }
+        if (gateTreeSwap !== undefined) {
+          const swap = gateTreeSwap
+          yield* Effect.promise(() => swap.rollback(renameFn).catch(() => undefined))
+        }
+        yield* restoreTlsPairs()
       })
+
+    let stoppedProxyForUpgrade = false
+    let incomingProxyStarted = false
 
     // Stage binaries, seam secret, TLS pairs, and units inside one rollback-protected block.
     const commitUpgrade = Effect.gen(function* () {
@@ -1988,23 +2126,9 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             "scro-proxy-fetch.socket",
             "scro-proxy.service",
           ]
-          const stopRes = yield* sys.run(["systemctl", "stop", ...proxyUnits])
-          if (stopRes.code !== 0) {
-            const activeUnits: Array<string> = []
-            for (const unit of proxyUnits) {
-              const activeRes = yield* sys.run(["systemctl", "is-active", unit])
-              const state = activeRes.stdout.trim()
-              if (activeRes.code === 0 || state === "active" || state === "activating") {
-                activeUnits.push(unit)
-              }
-            }
-            if (activeUnits.length > 0) {
-              return yield* new UsageError({
-                message: `could not stop ${activeUnits.join(", ")} before upgrade (${stopRes.code}): ${outputOf(stopRes).trim()}`,
-              })
-            }
-          }
+          yield* stopAndVerifySystemdUnits(sys.run, proxyUnits, "before upgrade")
         }
+        stoppedProxyForUpgrade = true
         yield* checkStateVersionPreflight(sys, resolvedBundle.maxStateVersion)
       }
 
@@ -2166,6 +2290,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
         yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
         yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
         yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.gateServicePath])
+        incomingProxyStarted = true
         yield* runOrFail(sys.run, ["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
       } else {
         const ipv6 = yield* sys.canBindIPv6()
@@ -2241,8 +2366,16 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           gateSockets.seam.filename,
         ]
         if (input.upgrade || socketChanged.length > 0) {
-          yield* sys.run(["systemctl", "stop", "scro-proxy.service", "scro-gate.service", ...socketChanged])
+          yield* stopAndVerifySystemdUnits(
+            sys.run,
+            ["scro-proxy.service", "scro-gate.service", ...socketChanged],
+            "before restarting services",
+          )
         }
+        // Starting any proxy activation socket can socket-activate the newly
+        // staged scro-proxy binary immediately, so mark incomingProxyStarted
+        // before enabling/starting sockets.
+        incomingProxyStarted = true
         for (const socketUnit of socketUnits) {
           yield* startSystemdUnit(sys.run, ["systemctl"], socketUnit)
         }
@@ -2273,18 +2406,78 @@ export const setupLaptop = (input: LaptopSetupInput) =>
     const { proxySha, gateSha } = yield* commitUpgrade.pipe(
       Effect.catch((err) =>
         Effect.gen(function* () {
-          let rollbackFailures: ReadonlyArray<string> = []
-          if (input.upgrade) {
-            rollbackFailures = yield* restoreUpgradeBackup()
-          } else {
+          if (!input.upgrade) {
             yield* teardownFreshInstall()
+            yield* cleanupBackup(false)
+            return yield* err
           }
-          yield* cleanupBackup(false)
-          if (rollbackFailures.length > 0) {
+          if (!stoppedProxyForUpgrade) {
+            yield* cleanupBackup(false)
+            return yield* err
+          }
+
+          // Quiesce services and activation sockets BEFORE inspecting final
+          // state.json or restoring TLS symlinks, gate assets, binaries, or units.
+          const quiesceFailures = yield* quiesceAllServices("before upgrade rollback")
+          const retainedPath = backupDir ?? sys.paths.baseDir
+          if (quiesceFailures.length > 0) {
             return yield* new UsageError({
-              message: `${err.message}; rollback also encountered errors: ${rollbackFailures.join("; ")}`,
+              message: `${err.message}; could not quiesce services before rollback (${quiesceFailures.join("; ")}); backup snapshots retained at ${retainedPath}`,
             })
           }
+
+          if (incomingProxyStarted) {
+            const postState = yield* readStateJsonVersion(sys)
+            if (postState.status === "ok" && postState.version > backupProxyMaxStateVersion) {
+              return yield* new UsageError({
+                message: `${err.message}; vault state at ${postState.statePath} advanced to version ${postState.version}, which exceeds the backup proxy max_proxy_state_version (${backupProxyMaxStateVersion}); refused to restore or start the incompatible older proxy binary. Retained the state-compatible proxy binary with services stopped and kept all backup snapshots at ${retainedPath}`,
+              })
+            }
+            if (postState.status === "invalid") {
+              return yield* new UsageError({
+                message: `${err.message}; could not verify vault state compatibility before rollback (${postState.reason}); refused to restore or start the older proxy binary. Left services stopped and kept all backup snapshots at ${retainedPath}`,
+              })
+            }
+          }
+
+          const rollbackFailures = yield* restoreUpgradeBackup()
+          if (rollbackFailures.length > 0) {
+            return yield* new UsageError({
+              message: `${err.message}; rollback also encountered errors: ${rollbackFailures.join("; ")}; backup snapshots retained at ${retainedPath}`,
+            })
+          }
+
+          const restoredMode: LaptopMode = existingConfig?.mode ?? mode
+          const restoredProxyPort = existingConfig?.proxy_port ?? proxyPort
+          const restoredUiPort = existingConfig?.ui_port ?? uiPort
+          let restoredUiHost = uiOriginCheck.host
+          if (existingConfig?.ui_origin !== undefined) {
+            try {
+              restoredUiHost = new URL(existingConfig.ui_origin).hostname
+            } catch {
+              restoredUiHost = uiOriginCheck.host
+            }
+          }
+          const restoredUiTlsCertPem =
+            restoredMode === "two-domain"
+              ? yield* sys.readTextFile(sys.paths.uiTlsCertPath)
+              : undefined
+          const recoveryReadiness = yield* sys.awaitServicesReady({
+            mode: restoredMode,
+            proxyPort: restoredProxyPort,
+            uiPort: restoredUiPort,
+            uiHost: restoredUiHost,
+            gateSeamSocketPath: sys.paths.gateSeamSocketPath,
+            seamSecret: seamSecretValue,
+            ...(restoredUiTlsCertPem === undefined ? {} : { uiTlsCertPem: restoredUiTlsCertPem }),
+          })
+          if (!recoveryReadiness.ok) {
+            return yield* new UsageError({
+              message: `${err.message}; restored services failed readiness after rollback: ${formatReadinessFailure(recoveryReadiness)}; backup snapshots retained at ${retainedPath}`,
+            })
+          }
+
+          yield* cleanupBackup(false)
           return yield* err
         }),
       ),
@@ -2304,6 +2497,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       ui_port: uiPort,
       ...(tailnetIp === undefined ? {} : { tailnet_ip: tailnetIp }),
       ...(gateRuntimePath === undefined ? {} : { gate_runtime: gateRuntimePath }),
+      max_proxy_state_version: resolvedBundle.maxStateVersion,
       proxy_binary_sha256: proxySha,
       gate_entry_sha256: gateSha,
       installed_at: sys.nowIso(),

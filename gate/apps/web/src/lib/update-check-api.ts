@@ -232,15 +232,22 @@ export const upgradeCommandFor = (version: string, deployment?: UpdateDeployment
   const tag = `v${version}`
   if (deployment === "laptop") {
     return [
-      `SCRO_VERSION=${tag}`,
-      `PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"`,
-      `BUNDLE="scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz"`,
-      `URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION"`,
-      `curl -fL --remote-name-all "$URL/$BUNDLE" "$URL/SHA256SUMS"`,
-      `grep -F "  $BUNDLE" SHA256SUMS | shasum -a 256 -c - || rm -f "$BUNDLE"`,
-      `sudo install -d -o 0 -g 0 -m 0755 "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
-      `sudo tar -xzf "$BUNDLE" -C "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
-      `sudo scro setup laptop --upgrade --bundle "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
+      `(`,
+      `  set -euo pipefail`,
+      `  SCRO_VERSION=${tag}`,
+      `  PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"`,
+      `  BUNDLE="scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz"`,
+      `  URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION"`,
+      `  DEST="/usr/local/lib/scro-releases/$SCRO_VERSION"`,
+      `  tmp="$(mktemp -d)"`,
+      `  trap 'rm -rf "$tmp"' EXIT`,
+      `  curl -fL -o "$tmp/$BUNDLE" "$URL/$BUNDLE"`,
+      `  curl -fL -o "$tmp/SHA256SUMS" "$URL/SHA256SUMS"`,
+      `  ( cd "$tmp" && grep -F "  $BUNDLE" SHA256SUMS | shasum -a 256 -c - ) || { rm -f "$tmp/$BUNDLE"; exit 1; }`,
+      `  sudo install -d -o 0 -g 0 -m 0755 "$DEST"`,
+      `  sudo tar -xzf "$tmp/$BUNDLE" -C "$DEST"`,
+      `  sudo scro setup laptop --upgrade --bundle "$DEST"`,
+      `)`,
     ].join("\n")
   }
   return [

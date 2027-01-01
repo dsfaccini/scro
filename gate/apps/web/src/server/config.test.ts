@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { chmodSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempDisposableSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -7,7 +7,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
 import { isCookieFreeOriginUrl } from "../lib/cookie-free"
-import { WebConfig } from "./config"
+import { loadTlsKeyPair, WebConfig } from "./config"
 import { retryKey } from "./crypto"
 
 const fromEnv = (env: Record<string, string>) =>
@@ -375,6 +375,50 @@ describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
       assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
     }),
   )
+
+  it("resolves shared TLS parent directory once so concurrent symlink rotation never mixes cert and key generations", () => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-atomic-"))
+    const v1Dir = join(dir.path, "ui-v1")
+    const v2Dir = join(dir.path, "ui-v2")
+    mkdirSync(v1Dir, { mode: 0o700 })
+    mkdirSync(v2Dir, { mode: 0o700 })
+    const certV1 = "-----BEGIN CERTIFICATE-----\nCERT-V1\n-----END CERTIFICATE-----\n"
+    const keyV1 = "-----BEGIN PRIVATE KEY-----\nKEY-V1\n-----END PRIVATE KEY-----\n"
+    const certV2 = "-----BEGIN CERTIFICATE-----\nCERT-V2\n-----END CERTIFICATE-----\n"
+    const keyV2 = "-----BEGIN PRIVATE KEY-----\nKEY-V2\n-----END PRIVATE KEY-----\n"
+    writeFileSync(join(v1Dir, "cert.pem"), certV1, { mode: 0o644 })
+    writeFileSync(join(v1Dir, "key.pem"), keyV1, { mode: 0o600 })
+    writeFileSync(join(v2Dir, "cert.pem"), certV2, { mode: 0o644 })
+    writeFileSync(join(v2Dir, "key.pem"), keyV2, { mode: 0o600 })
+
+    const currentLink = join(dir.path, "ui-current")
+    const flipTo = (target: string) => {
+      const tmpLink = join(dir.path, ".ui-current.tmp")
+      symlinkSync(target, tmpLink)
+      renameSync(tmpLink, currentLink)
+    }
+
+    // Flip interleaved right after resolving parent dir -> both cert and key still read from v1.
+    symlinkSync("ui-v1", currentLink)
+    const afterResolvePair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"), {
+      onAfterResolveDir: () => flipTo("ui-v2"),
+    })
+    assert.strictEqual(afterResolvePair.cert, certV1)
+    assert.strictEqual(afterResolvePair.key, keyV1)
+
+    // Flip interleaved between opening cert and opening key -> both still read from v1 (never cert v1 + key v2 or cert v2 + key v1).
+    flipTo("ui-v1")
+    const afterCertPair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"), {
+      onAfterReadCert: () => flipTo("ui-v2"),
+    })
+    assert.strictEqual(afterCertPair.cert, certV1)
+    assert.strictEqual(afterCertPair.key, keyV1)
+
+    // Subsequent read observes coherent v2 pair.
+    const nextPair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"))
+    assert.strictEqual(nextPair.cert, certV2)
+    assert.strictEqual(nextPair.key, keyV2)
+  })
 
   it.effect("accepts http://scro-gate.localhost with cookieFreeSession defaulted to true and rejects invalid combinations", () =>
     Effect.gen(function* () {

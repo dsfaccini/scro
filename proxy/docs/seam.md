@@ -1025,13 +1025,20 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   allow either consumed the approval or had none.
   - The table lives in memory. Each record lives 1 h plus
     `SCRO_PROXY_GATE_TIMEOUT` from its call on both wall time and the
-    suspend-aware continuous clock, so it outlives every approval the call
-    opened while never surviving past its continuous-time lifetime across an
-    NTP rollback: the gate opens one during the call, and a pending approval
-    lives 1 h. When a later call joins the approval, the approval names that
-    call instead (C21), whose record is younger. Records aged out by TTL in
-    the current proxy process are remembered in a bounded in-memory set so the
-    request record read (§11) distinguishes TTL expiry from a proxy restart.
+    suspend-aware continuous clock, so under monotonic wall time it outlives
+    every approval the call opened (the gate opens one during the call, and a
+    pending approval lives 1 h). Under a backward NTP step, however, the
+    continuous clock can expire the record before the gate's wall-clock
+    approval deadline passes; when that happens, the request record read (§11)
+    answers `{"kept": false, "reason": "expired"}` so the gate expires the
+    approval as a normal deadline expiry rather than claiming a proxy restart.
+    When a later call joins the approval, the approval names that call instead
+    (C21), whose record is younger. Records aged out by TTL in the current
+    proxy process are remembered in a bounded in-memory FIFO ring of at most
+    `MaxRecords` (16 384) expired request IDs so §11 distinguishes TTL expiry
+    from a proxy restart; if more than 16 384 records age out by TTL before the
+    gate polls an older expired ID, that ID rolls off the ring and falls back
+    to `{"kept": false}` without `reason` (§11).
   - The table holds at most 16 384 records and 32 MiB of them, measured as
     the length of the URL, the header names and values, and the other
     strings, plus 256 bytes each. Past either bound it evicts the oldest
