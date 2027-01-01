@@ -46,6 +46,8 @@ describe("scro bundle CLI helpers", () => {
       const c = `apr_${"c".repeat(16)}`
       assert.deepStrictEqual(yield* parseReplacesIds([`${a},${b}`, c]), [a, b, c])
       assert.strictEqual((yield* Effect.flip(parseReplacesIds(["not-an-id"])))._tag, "UsageError")
+      assert.strictEqual((yield* Effect.flip(parseReplacesIds([""])))._tag, "UsageError")
+      assert.strictEqual((yield* Effect.flip(parseReplacesIds([`${a},`])))._tag, "UsageError")
       assert.strictEqual((yield* Effect.flip(parseReplacesIds([a, a])))._tag, "UsageError")
     }),
   )

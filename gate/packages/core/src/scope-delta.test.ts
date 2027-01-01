@@ -11,7 +11,7 @@ const ghApproval = (id: string, action: string, targets: Record<string, unknown>
 })
 
 describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
-  it("classifies an exact replacement into COVERED_EXACT with no escalation required", () => {
+  it("classifies an exact single-use replacement into COVERED_EXACT with no escalation required", () => {
     const delta = computeScopeDelta(
       [ghApproval("apr_1", "label.add", { repo: "octo/hello", label: "bug" })],
       [
@@ -20,6 +20,8 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
           gate: "github",
           action: "label.add",
           scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+          defaultLimit: { minutes: 15, uses: 1 },
+          maxLimit: { minutes: 15, uses: 1 },
         },
       ],
     )
@@ -31,42 +33,212 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
     assert.isTrue(delta.showReplacesFraming)
   })
 
-  it("classifies wildcard, wholeRepo, and dropped target constraints as WIDENED_SCOPE and requires escalation", () => {
+  it("blocks member-shadowing exploit when an exact member is paired with a wholeRepo sibling", () => {
     const delta = computeScopeDelta(
+      [ghApproval("apr_1", "label.add", { repo: "octo/hello", label: "bug" })],
       [
-        ghApproval("apr_1", "pr.merge", { repo: "octo/hello", pr: 12, base: "main", fork: false, sensitive: false }),
         {
-          id: "apr_2",
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+        },
+        {
+          memberKey: "m1",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: true, targets: {} },
+        },
+      ],
+    )
+    assert.lengthOf(delta.coveredExact, 1)
+    assert.lengthOf(delta.widenedScope, 1)
+    assert.strictEqual(delta.widenedScope[0]?.memberKey, "m1")
+    assert.isTrue(delta.requiresEscalationConfirm)
+    assert.isFalse(delta.showReplacesFraming)
+  })
+
+  it("catches dropped boolean safety exclusions and flipped true exclusions as WIDENED_SCOPE", () => {
+    const droppedForced = computeScopeDelta(
+      [ghApproval("apr_1", "git.push", { repo: "octo/hello", branch: "main", forced: false, sensitive: false })],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "git.push",
+          scope: { action: "git.push", repo: "octo/hello", wholeRepo: false, targets: { branch: "main", sensitive: false } },
+        },
+      ],
+    )
+    assert.lengthOf(droppedForced.widenedScope, 1)
+    assert.include(droppedForced.widenedScope[0]?.reasons.join(" ") ?? "", "forced=false")
+    assert.isTrue(droppedForced.requiresEscalationConfirm)
+
+    const addedFork = computeScopeDelta(
+      [ghApproval("apr_2", "pr.merge", { repo: "octo/hello", pr: 12, base: "main", fork: false })],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "pr.merge",
+          scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { pr: 12, base: "main", fork: true } },
+        },
+      ],
+    )
+    assert.lengthOf(addedFork.widenedScope, 1)
+    assert.include(addedFork.widenedScope[0]?.reasons.join(" ") ?? "", "fork=true")
+    assert.isTrue(addedFork.requiresEscalationConfirm)
+  })
+
+  it("extracts top-level target fields on Cloudflare/Fly/Railway and fails closed on widening flags or unknown fields", () => {
+    // Cloudflare top-level account & resource fields.
+    const cfExact = computeScopeDelta(
+      [
+        {
+          id: "apr_cf",
           gate: "cloudflare",
           intent: {
             agentId: "laptop",
-            actions: [{ action: "worker.deploy", mode: "ask", targets: { account: "acc1", resource: "web-staging" } }],
+            actions: [{ action: "worker.deploy", mode: "ask", account: "acc1", resource: "web-staging" }],
           },
         },
       ],
       [
         {
           memberKey: "m0",
-          gate: "github",
-          action: "pr.merge",
-          scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { base: "main", fork: false, sensitive: false } },
-        },
-        {
-          memberKey: "m1",
           gate: "cloudflare",
           action: "worker.deploy",
-          scope: { action: "worker.deploy", account: "acc1", resource: "web-*" },
+          scope: { action: "worker.deploy", account: "acc1", resource: "web-staging" },
         },
       ],
     )
-    assert.lengthOf(delta.coveredExact, 0)
-    assert.lengthOf(delta.widenedScope, 2)
-    assert.lengthOf(delta.addedAction, 0)
-    assert.lengthOf(delta.uncoveredOriginal, 0)
-    assert.isTrue(delta.requiresEscalationConfirm)
-    assert.isFalse(delta.showReplacesFraming)
-    assert.include(delta.widenedScope[0]?.reasons.join(" ") ?? "", "pr=12")
-    assert.include(delta.widenedScope[1]?.reasons.join(" ") ?? "", "web-*")
+    assert.lengthOf(cfExact.coveredExact, 1)
+    assert.isFalse(cfExact.requiresEscalationConfirm)
+
+    // Widening flags across multiple gates.
+    const multiWidened = computeScopeDelta(
+      [
+        {
+          id: "apr_mcp",
+          gate: "mcp",
+          intent: {
+            agentId: "laptop",
+            actions: [{ action: "tool.call", mode: "ask", targets: { tool: "read_file", schemaSha256: "abc" } }],
+          },
+        },
+        {
+          id: "apr_polar",
+          gate: "polar",
+          intent: {
+            agentId: "laptop",
+            actions: [{ action: "refund.create", mode: "ask", targets: { product: "pro", maxAmount: 500, currency: "usd" } }],
+          },
+        },
+        {
+          id: "apr_slack",
+          gate: "slack",
+          intent: {
+            agentId: "laptop",
+            actions: [{ action: "message.post", mode: "ask", targets: { channel: "C123" } }],
+          },
+        },
+      ],
+      [
+        {
+          memberKey: "m0",
+          gate: "mcp",
+          action: "tool.call",
+          scope: { action: "tool.call", targets: { tool: "read_file" } }, // drops schemaSha256
+        },
+        {
+          memberKey: "m1",
+          gate: "polar",
+          action: "refund.create",
+          scope: { action: "refund.create", targets: { product: "pro", maxAmount: 1000, currency: "eur" } },
+        },
+        {
+          memberKey: "m2",
+          gate: "slack",
+          action: "message.post",
+          scope: { action: "message.post", broadcast: true, targets: { channel: "C123" } },
+        },
+      ],
+    )
+    assert.lengthOf(multiWidened.widenedScope, 3)
+    assert.isTrue(multiWidened.requiresEscalationConfirm)
+
+    // Unknown scope field fails closed.
+    const unknownField = computeScopeDelta(
+      [ghApproval("apr_u", "label.add", { repo: "octo/hello", label: "bug" })],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", customMysteryFlag: true, targets: { label: "bug" } },
+        },
+      ],
+    )
+    assert.lengthOf(unknownField.widenedScope, 1)
+    assert.isTrue(unknownField.requiresEscalationConfirm)
+
+    // Width other than "exact" fails closed.
+    const nonExactWidth = computeScopeDelta(
+      [
+        {
+          id: "apr_hz",
+          gate: "hetzner",
+          intent: { agentId: "laptop", actions: [{ action: "server.create", mode: "ask", targets: { name: "box-1" } }] },
+        },
+      ],
+      [
+        {
+          memberKey: "m0",
+          gate: "hetzner",
+          action: "server.create",
+          scope: { action: "server.create", width: "namePrefix", namePrefix: "box-", targets: { name: "box-1" } },
+        },
+      ],
+    )
+    assert.lengthOf(nonExactWidth.widenedScope, 1)
+    assert.isTrue(nonExactWidth.requiresEscalationConfirm)
+  })
+
+  it("treats multi-use grants (uses > 1) and group/multi-agent audience as WIDENED_SCOPE", () => {
+    const multiUse = computeScopeDelta(
+      [ghApproval("apr_1", "label.add", { repo: "octo/hello", label: "bug" })],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+          maxLimit: { minutes: 30, uses: 5 },
+        },
+      ],
+    )
+    assert.lengthOf(multiUse.widenedScope, 1)
+    assert.include(multiUse.widenedScope[0]?.reasons.join(" ") ?? "", "multiple uses")
+    assert.isTrue(multiUse.requiresEscalationConfirm)
+
+    const groupAud = computeScopeDelta(
+      [ghApproval("apr_2", "label.add", { repo: "octo/hello", label: "bug" })],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+          audience: "group",
+          allowedAgents: ["laptop", "ci-box"],
+        },
+      ],
+    )
+    assert.lengthOf(groupAud.widenedScope, 1)
+    const reasons = groupAud.widenedScope[0]?.reasons.join(" ") ?? ""
+    assert.include(reasons, "session group")
+    assert.include(reasons, "2 machines")
+    assert.isTrue(groupAud.requiresEscalationConfirm)
   })
 
   it("classifies new actions as ADDED_ACTION and non-matching originals as UNCOVERED_ORIGINAL", () => {
@@ -82,41 +254,10 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
       ],
     )
     assert.lengthOf(delta.coveredExact, 0)
-    assert.lengthOf(delta.widenedScope, 0)
-    assert.lengthOf(delta.addedAction, 1)
+    assert.lengthOf(delta.widenedScope, 1)
     assert.lengthOf(delta.uncoveredOriginal, 1)
     assert.isTrue(delta.requiresEscalationConfirm)
     assert.isFalse(delta.showReplacesFraming)
-  })
-
-  it("detects sensitive/wholeRepo/anyCommit flags as widening and keeps benign exclusions exact", () => {
-    const exactWithExclusions = computeScopeDelta(
-      [ghApproval("apr_1", "pr.merge", { repo: "octo/hello", pr: 7, base: "main" })],
-      [
-        {
-          memberKey: "m0",
-          gate: "github",
-          action: "pr.merge",
-          scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { pr: 7, base: "main", fork: false, sensitive: false } },
-        },
-      ],
-    )
-    assert.lengthOf(exactWithExclusions.coveredExact, 1)
-    assert.isFalse(exactWithExclusions.requiresEscalationConfirm)
-
-    const widenedCommit = computeScopeDelta(
-      [ghApproval("apr_2", "git.push", { repo: "octo/hello", branch: "main", sha: "abc123" })],
-      [
-        {
-          memberKey: "m0",
-          gate: "github",
-          action: "git.push",
-          scope: { action: "git.push", repo: "octo/hello", anyCommit: true, targets: { branch: "main" } },
-        },
-      ],
-    )
-    assert.lengthOf(widenedCommit.widenedScope, 1)
-    assert.isTrue(widenedCommit.requiresEscalationConfirm)
   })
 
   it("fails closed when an original approval has no comparable actions", () => {

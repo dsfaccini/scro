@@ -26,6 +26,7 @@ import { AuditExports } from "./audit-exports/store"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { GrantBundles } from "./bundles/store"
 import { applyBundleActivationSideEffects, endorseBundleTemplateMembers } from "./vault/bundles"
+import { evaluateReplacesForBundle, withdrawReplacedApprovalsInTx } from "./bundles/replaces"
 import { WebConfig } from "./config"
 import { isDPlus, parseStrictJsonObject, sha256Hex } from "./device-proof"
 import {
@@ -315,7 +316,7 @@ const ApprovalFinishRedoSchema = Schema.Struct({
 
 const ApprovalGroupFinishRedoSchema = Schema.Struct({
   decided_at: Schema.Int,
-  decision: Schema.Literal("approve_group"),
+  decision: Schema.Literals(["approve_group", "approve_batch"]),
   group: Schema.String,
   members: Schema.Array(
     Schema.Struct({
@@ -366,6 +367,7 @@ const BundleTemplateFinishRedoSchema = Schema.Struct({
   name: Schema.String,
   nonce: Schema.String,
   proposal_id: Schema.String,
+  replaces_approval_ids: Schema.optionalKey(Schema.Array(Schema.String)),
   signature: Schema.String,
   signer: RedoSignerSchema,
   template_digest: Schema.String,
@@ -384,6 +386,7 @@ const BundleActivateFinishRedoSchema = Schema.Struct({
       policySha256: Schema.String,
     }),
   ),
+  replaces_approval_ids: Schema.optionalKey(Schema.Array(Schema.String)),
   signature: Schema.String,
   signer: RedoSignerSchema,
   template_digest: Schema.String,
@@ -760,34 +763,42 @@ export const createGateStartupCallbacks = (options?: {
             return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
           }
           const signer = toSigner(data.signer)
-          for (const member of data.members) {
-            const found = yield* findApprovalOn(member.approval_id, (gate, record) =>
-              applyRecoveredOrdinaryApproval(
-                gate,
-                record,
-                {
-                  commitId: entry.commit_id,
-                  intentText: member.intent_text,
-                  fingerprint: member.fingerprint,
-                  grant: null,
-                  expectedGrantScopeText: "null",
-                  signer,
-                  nonce: member.nonce,
-                  signature: data.signature,
-                  decidedAt: data.decided_at,
-                  ...(member.policy_version === undefined ? {} : { policyVersion: member.policy_version }),
-                  group: data.group,
-                  ...(mode === "apply" ? { deferWakes: deferredWakes } : {}),
-                },
-                mode,
-              ),
-            ).pipe(Effect.provide(redoServices))
-            if (Option.isNone(found)) {
-              return yield* redoApplyFailed(
-                `Group approval ${member.approval_id} not found while applying redo ${entry.commit_id}.`,
+          const applyAllMembers = Effect.gen(function* () {
+            for (const member of data.members) {
+              const found = yield* findApprovalOn(member.approval_id, (gate, record) =>
+                applyRecoveredOrdinaryApproval(
+                  gate,
+                  record,
+                  {
+                    commitId: entry.commit_id,
+                    intentText: member.intent_text,
+                    fingerprint: member.fingerprint,
+                    grant: null,
+                    expectedGrantScopeText: "null",
+                    signer,
+                    nonce: member.nonce,
+                    signature: data.signature,
+                    decidedAt: data.decided_at,
+                    ...(member.policy_version === undefined ? {} : { policyVersion: member.policy_version }),
+                    group: data.group,
+                    ...(mode === "apply" ? { deferWakes: deferredWakes } : {}),
+                  },
+                  mode,
+                ),
               )
+              if (Option.isNone(found)) {
+                return yield* redoApplyFailed(
+                  `Group approval ${member.approval_id} not found while applying redo ${entry.commit_id}.`,
+                )
+              }
             }
-          }
+          })
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            return yield* (data.decision === "approve_batch"
+              ? applyAllMembers.pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+              : applyAllMembers)
+          }).pipe(Effect.provide(redoServices))
           return { resultJson: JSON.stringify({ ok: true }), wakeApprovalIds: [...deferredWakes] }
         }
 
@@ -1047,6 +1058,38 @@ export const createGateStartupCallbacks = (options?: {
                 allowedAgents: sc.allowedAgents,
                 at: data.decided_at,
               })
+              const replacesIds = data.replaces_approval_ids ?? sc.replacesApprovalIds ?? []
+              if (replacesIds.length > 0) {
+                const evaluatedReplaces = yield* evaluateReplacesForBundle({
+                  replacesApprovalIds: replacesIds,
+                  bundleMembers: sc.members.map((m) => ({
+                    memberKey: m.memberKey,
+                    gate: m.gate,
+                    action: m.action,
+                    scope: m.scope,
+                    defaultLimit: m.defaultLimit,
+                    maxLimit: m.maxLimit,
+                    allowedAgents: sc.allowedAgents,
+                  })),
+                  redo: true,
+                }).pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle template replaces evaluation for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+                yield* withdrawReplacedApprovalsInTx({
+                  replacesApprovalIds: replacesIds,
+                  scopeDelta: evaluatedReplaces.scopeDelta,
+                  replacedBy: sc.proposalId,
+                  now: data.decided_at,
+                  deferWakes: deferredWakes,
+                  redo: true,
+                }).pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle template replaces for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+              }
               return JSON.stringify({
                 ok: true,
                 name: sc.name,
@@ -1129,6 +1172,40 @@ export const createGateStartupCallbacks = (options?: {
                     redoApplyFailed(`Bundle activation ${data.activation_id} for redo ${entry.commit_id}: ${err.message}`),
                   ),
                 )
+              const replacesIds = data.replaces_approval_ids ?? sc.replacesApprovalIds ?? []
+              if (replacesIds.length > 0) {
+                const evaluatedReplaces = yield* evaluateReplacesForBundle({
+                  replacesApprovalIds: replacesIds,
+                  bundleMembers: sc.members
+                    .filter((m) => m.disposition === "mint" && m.scope !== null)
+                    .map((m) => ({
+                      memberKey: m.memberKey,
+                      gate: m.gate,
+                      action: m.action,
+                      scope: m.scope ?? {},
+                      limit: m.limit,
+                      audience: sc.groupId === null ? "machine" : "group",
+                      groupId: sc.groupId,
+                    })),
+                  redo: true,
+                }).pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle activation replaces evaluation for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+                yield* withdrawReplacedApprovalsInTx({
+                  replacesApprovalIds: replacesIds,
+                  scopeDelta: evaluatedReplaces.scopeDelta,
+                  replacedBy: data.activation_id,
+                  now: data.decided_at,
+                  deferWakes: deferredWakes,
+                  redo: true,
+                }).pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle activation replaces for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+              }
               yield* applyBundleActivationSideEffects({
                 gates,
                 agentId: sc.agentId,

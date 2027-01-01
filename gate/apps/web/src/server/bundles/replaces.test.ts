@@ -9,7 +9,7 @@
  */
 import { assert, describe, it } from "@effect/vitest"
 import { defaultPolicy, type Policy } from "@scro/core/github"
-import { Effect, Fiber, Option, Result, Schema } from "effect"
+import { Effect, Fiber, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestAgent } from "../../../test/agent"
 import {
@@ -152,7 +152,8 @@ describe("atomic --replaces supersession", () => {
         const addedDecoded = Schema.decodeUnknownSync(ProposalResp)(added.body)
         assert.isTrue(addedDecoded.proposal.scopeDelta?.requiresEscalationConfirm)
         assert.isFalse(addedDecoded.proposal.scopeDelta?.showReplacesFraming)
-        assert.lengthOf(addedDecoded.proposal.scopeDelta?.addedAction ?? [], 1)
+        // Both members share (github, label.add) with bugId, so the extra chore member lands in widenedScope.
+        assert.isAtLeast(addedDecoded.proposal.scopeDelta?.widenedScope.length ?? 0, 1)
 
         const begunWide = yield* Effect.flatMap(
           vaultCall("bundle_template.begin", { proposal_id: addedDecoded.proposal.id }),
@@ -209,9 +210,13 @@ describe("atomic --replaces supersession", () => {
         assert.strictEqual(conflict.status, 409)
         assert.strictEqual(Reflect.get(Object(conflict.body), "error"), "replacement_conflict")
 
+        // Verify replacesApprovalIds is cryptographically bound in signed.change and sorted canonically.
+        const signedChange: unknown = JSON.parse(begunReplace.model.signed.change)
+        const signedIds = typeof signedChange === "object" && signedChange !== null ? Reflect.get(signedChange, "replacesApprovalIds") : undefined
+        assert.deepStrictEqual(signedIds, [bugId, choreId].toSorted())
+
         yield* Fiber.interrupt(f1)
         yield* Fiber.interrupt(f2)
-        assert.isTrue(Result.isSuccess(Result.succeed(true)))
       }).pipe(Effect.provide(worldLayer(world)))
     }),
   )

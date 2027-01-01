@@ -194,6 +194,22 @@ export const bundleTemplateBegin = vaultCall(
         baseRecord === null ? null : baseRecord.allowedAgents,
         prop.allowedAgents,
       )
+      const sortedReplacesIds = prop.replacesApprovalIds.length === 0 ? [] : [...prop.replacesApprovalIds].toSorted()
+      const replacesDelta =
+        sortedReplacesIds.length === 0
+          ? null
+          : yield* evaluateReplacesForBundle({
+              replacesApprovalIds: sortedReplacesIds,
+              bundleMembers: validatedMembers.map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope,
+                defaultLimit: m.defaultLimit,
+                maxLimit: m.maxLimit,
+                allowedAgents: prop.allowedAgents,
+              })),
+            }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
       const { change: changeJson, nonce } = yield* signableChange((n) => ({
         kind: "bundle.template",
         name: prop.name,
@@ -204,6 +220,7 @@ export const bundleTemplateBegin = vaultCall(
         allowedAgents: prop.allowedAgents,
         members: validatedMembers,
         highImpact,
+        ...(sortedReplacesIds.length === 0 ? {} : { replacesApprovalIds: sortedReplacesIds }),
         nonce: n,
       }))
       const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(BundleTemplateSignedChange))(changeJson)
@@ -228,18 +245,6 @@ export const bundleTemplateBegin = vaultCall(
       if (highImpact) {
         context.push(contextLine("High impact", "Contains high-impact actions. Confirm before signing.", "danger"))
       }
-      const replacesDelta =
-        prop.replacesApprovalIds.length === 0
-          ? null
-          : yield* evaluateReplacesForBundle({
-              replacesApprovalIds: prop.replacesApprovalIds,
-              bundleMembers: validatedMembers.map((m) => ({
-                memberKey: m.memberKey,
-                gate: m.gate,
-                action: m.action,
-                scope: m.scope,
-              })),
-            }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
       if (replacesDelta !== null) {
         const d = replacesDelta.scopeDelta
         if (d.showReplacesFraming) {
@@ -261,7 +266,10 @@ export const bundleTemplateBegin = vaultCall(
         gate: null,
         ceremony: "bundle.template",
         signed: { change: changeJson, nonce },
-        view: bundleTemplateView({ members: validatedMembers }),
+        view: bundleTemplateView({
+          members: validatedMembers,
+          ...(sortedReplacesIds.length === 0 ? {} : { replacesApprovalIds: sortedReplacesIds }),
+        }),
         context: context.slice(0, renderBounds.context),
         summary: {
           loosens: diff.loosens,
@@ -269,6 +277,9 @@ export const bundleTemplateBegin = vaultCall(
           added_count: diff.addedCount,
           removed_count: diff.removedCount,
           changed_count: diff.changedCount,
+          ...(replacesDelta?.scopeDelta.requiresEscalationConfirm === true
+            ? { requires_escalation_confirm: true }
+            : {}),
         },
         base:
           baseRecord === null
@@ -295,10 +306,10 @@ export const bundleTemplateBegin = vaultCall(
           members: validatedMembers,
           allowedAgents: [...prop.allowedAgents],
           description: prop.description,
-          ...(prop.replacesApprovalIds.length === 0
+          ...(sortedReplacesIds.length === 0
             ? {}
             : {
-                replacesApprovalIds: [...prop.replacesApprovalIds],
+                replacesApprovalIds: sortedReplacesIds,
                 requiresEscalationConfirm: replacesDelta?.scopeDelta.requiresEscalationConfirm ?? false,
               }),
         },
@@ -435,6 +446,7 @@ export const bundleTemplateFinish = vaultCall(
           name: data.name,
           nonce: data.nonce,
           proposal_id: data.proposalId,
+          ...(replacesApprovalIds.length === 0 ? {} : { replaces_approval_ids: replacesApprovalIds }),
           signature: signatureText,
           signer: {
             alg: signer.alg,
@@ -473,6 +485,20 @@ export const bundleTemplateFinish = vaultCall(
             `Bundle template ${data.name} v${data.baseVersion} is waiting for another passkey commit to finish.`,
           )
         }
+        if (replacesApprovalIds.length > 0) {
+          yield* evaluateReplacesForBundle({
+            replacesApprovalIds,
+            bundleMembers: members.map((m) => ({
+              memberKey: m.memberKey,
+              gate: m.gate,
+              action: m.action,
+              scope: m.scope,
+              defaultLimit: m.defaultLimit,
+              maxLimit: m.maxLimit,
+              allowedAgents: data.allowedAgents,
+            })),
+          }).pipe(Effect.mapError((err) => vaultErrorToFence(err.code, err.message)))
+        }
       })
 
       const applyEffect = bundles
@@ -503,6 +529,9 @@ export const bundleTemplateFinish = vaultCall(
                     gate: m.gate,
                     action: m.action,
                     scope: m.scope,
+                    defaultLimit: m.defaultLimit,
+                    maxLimit: m.maxLimit,
+                    allowedAgents: data.allowedAgents,
                   })),
                 }).pipe(
                   Effect.flatMap(({ scopeDelta }) =>
@@ -550,6 +579,7 @@ export const bundleTemplateFinish = vaultCall(
         signerCredentialId: signer.credentialId,
         payloadJson: redoPayloadJson,
         payloadSha256: sha256Hex(redoPayloadJson),
+        ...(replacesApprovalIds.length === 0 ? {} : { reservedApprovalIds: replacesApprovalIds }),
         validatePrepareInTx,
         applyEffect,
         serializeResult: JSON.stringify,
@@ -688,6 +718,7 @@ export const bundleActivateBegin = vaultCall(
       }
       const { members, policySnapshots } = evaluated.success
       const highImpact = members.some((m) => m.highImpact)
+      const sortedReplacesIds = act.replacesApprovalIds.length === 0 ? [] : [...act.replacesApprovalIds].toSorted()
       const { change: changeJson, nonce } = yield* signableChange((n) => ({
         kind: "bundle.activate",
         version: 1,
@@ -700,6 +731,7 @@ export const bundleActivateBegin = vaultCall(
         description: tmpl.description,
         members,
         highImpact,
+        ...(sortedReplacesIds.length === 0 ? {} : { replacesApprovalIds: sortedReplacesIds }),
         nonce: n,
       }))
       const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(BundleActivateSignedChange))(changeJson)
@@ -712,10 +744,10 @@ export const bundleActivateBegin = vaultCall(
         context.push(contextLine("Session label (untrusted)", revealInvisible(act.displayHint), "info"))
       }
       const replacesDelta =
-        act.replacesApprovalIds.length === 0
+        sortedReplacesIds.length === 0
           ? null
           : yield* evaluateReplacesForBundle({
-              replacesApprovalIds: act.replacesApprovalIds,
+              replacesApprovalIds: sortedReplacesIds,
               bundleMembers: members
                 .filter((m) => m.disposition === "mint" && m.scope !== null)
                 .map((m) => ({
@@ -723,6 +755,9 @@ export const bundleActivateBegin = vaultCall(
                   gate: m.gate,
                   action: m.action,
                   scope: m.scope ?? {},
+                  limit: m.limit,
+                  audience: act.groupId === null ? "machine" : "group",
+                  groupId: act.groupId,
                 })),
             }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
       if (replacesDelta !== null) {
@@ -769,9 +804,16 @@ export const bundleActivateBegin = vaultCall(
         gate: null,
         ceremony: "bundle.activate",
         signed: { change: changeJson, nonce },
-        view: bundleActivateView({ groupId: act.groupId, members }),
+        view: bundleActivateView({
+          groupId: act.groupId,
+          members,
+          ...(sortedReplacesIds.length === 0 ? {} : { replacesApprovalIds: sortedReplacesIds }),
+        }),
         context: context.slice(0, renderBounds.context),
         high_impact: highImpact,
+        ...(replacesDelta?.scopeDelta.requiresEscalationConfirm === true
+          ? { requires_escalation_confirm: true }
+          : {}),
       }
       yield* checkedModel(model)
       const ceremonyId = yield* (yield* Ceremonies).begin({
@@ -788,10 +830,10 @@ export const bundleActivateBegin = vaultCall(
           nonce,
           highImpact,
           policySnapshots,
-          ...(act.replacesApprovalIds.length === 0
+          ...(sortedReplacesIds.length === 0
             ? {}
             : {
-                replacesApprovalIds: [...act.replacesApprovalIds],
+                replacesApprovalIds: sortedReplacesIds,
                 requiresEscalationConfirm: replacesDelta?.scopeDelta.requiresEscalationConfirm ?? false,
               }),
         },
@@ -842,6 +884,7 @@ export const bundleActivateFinish = vaultCall(
           decided_at: now,
           nonce: data.nonce,
           policy_snapshots: data.policySnapshots,
+          ...(replacesApprovalIds.length === 0 ? {} : { replaces_approval_ids: replacesApprovalIds }),
           signature: signatureText,
           signer: {
             alg: signer.alg,
@@ -902,6 +945,22 @@ export const bundleActivateFinish = vaultCall(
             return yield* vaultErrorToFence("policy_changed", `Gate ${snap.gate} policy changed before activation committed. Open the activation again.`)
           }
         }
+        if (replacesApprovalIds.length > 0) {
+          yield* evaluateReplacesForBundle({
+            replacesApprovalIds,
+            bundleMembers: signedChange.members
+              .filter((m) => m.disposition === "mint" && m.scope !== null)
+              .map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope ?? {},
+                limit: m.limit,
+                audience: data.groupId === null ? "machine" : "group",
+                groupId: data.groupId,
+              })),
+          }).pipe(Effect.mapError((err) => vaultErrorToFence(err.code, err.message)))
+        }
       })
 
       const applyEffect = Effect.gen(function* () {
@@ -938,6 +997,9 @@ export const bundleActivateFinish = vaultCall(
                 gate: m.gate,
                 action: m.action,
                 scope: m.scope ?? {},
+                limit: m.limit,
+                audience: data.groupId === null ? "machine" : "group",
+                groupId: data.groupId,
               })),
           }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
           yield* withdrawReplacedApprovalsInTx({
@@ -973,6 +1035,7 @@ export const bundleActivateFinish = vaultCall(
         signerCredentialId: signer.credentialId,
         payloadJson: redoPayloadJson,
         payloadSha256: sha256Hex(redoPayloadJson),
+        ...(replacesApprovalIds.length === 0 ? {} : { reservedApprovalIds: replacesApprovalIds }),
         validatePrepareInTx,
         applyEffect,
         serializeResult: JSON.stringify,

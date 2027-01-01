@@ -306,6 +306,8 @@ export function WaitingSection({
     else groups.push({ agentId: item.agentId, items: [item] })
   }
   const [escalationConfirmed, setEscalationConfirmed] = useState<ReadonlySet<string>>(() => new Set())
+  const [burstBusyKey, setBurstBusyKey] = useState<string | null>(null)
+  const [burstError, setBurstError] = useState<string | null>(null)
   const toggleEscalation = (id: string, checked: boolean) => {
     setEscalationConfirmed((prev) => {
       const next = new Set(prev)
@@ -608,6 +610,36 @@ export function WaitingSection({
     const p = parts(item)
     const ends = viewedKinds.includes(item.kind)
     const wasSeen = seen.has(item.id)
+    const hasScopeDelta =
+      (item.kind === "bundle_template" || item.kind === "bundle_activate") && item.scopeDelta !== undefined
+    const defaultOpen =
+      (item.kind === "bundle_template" || item.kind === "bundle_activate") &&
+      item.scopeDelta?.requiresEscalationConfirm === true
+    if (hasScopeDelta) {
+      return (
+        <li
+          key={item.id}
+          ref={ends && !wasSeen ? viewed : undefined}
+          data-waiting-id={item.id}
+          className={wasSeen ? "list-row now-row now-row-stacked now-seen" : "list-row now-row now-row-stacked"}
+        >
+          <span className="list-main">
+            <details className="now-details" open={defaultOpen || undefined}>
+              <summary className="list-title">
+                <span>
+                  {lead(item)}
+                  {p.sentence}
+                </span>
+              </summary>
+              <div className="now-more small">{p.details}</div>
+            </details>
+            <span className="list-meta">{wasSeen ? `${p.meta} · seen` : p.meta}</span>
+            {p.decline}
+          </span>
+          <div className="now-stacked-actions">{p.button}</div>
+        </li>
+      )
+    }
     return (
       <li
         key={item.id}
@@ -640,13 +672,19 @@ export function WaitingSection({
         <p className="muted">Nothing is waiting for you.</p>
       ) : (
         <div className="stack stack-sm">
+          {burstError !== null && <ErrorBanner>{burstError}</ErrorBanner>}
           {groups.map((group, n) => {
-            const approvalIds = group.items
-              .filter((it): it is Extract<WaitingItem, { readonly kind: "approval" }> => it.kind === "approval")
-              .map((it) => it.approval.id)
-              .slice(0, maxGroupSize)
+            const allApprovals = group.items.filter(
+              (it): it is Extract<WaitingItem, { readonly kind: "approval" }> => it.kind === "approval",
+            )
+            const sliced = allApprovals.slice(0, maxGroupSize)
+            const approvalIds = sliced.map((it) => it.approval.id)
+            const isTruncated = allApprovals.length > maxGroupSize
+            const batchHasHighImpact = sliced.some((it) => it.approval.highImpact === true)
+            const groupKey = `${group.agentId ?? "vault"}-${n}`
+            const burstBusy = burstBusyKey !== null
             return (
-              <div key={`${group.agentId ?? "vault"}-${n}`} className="now-agent">
+              <div key={groupKey} className="now-agent">
                 {((grouped && group.agentId !== null) || approvalIds.length >= 2) && (
                   <div className="now-agent-head">
                     {grouped && group.agentId !== null && (
@@ -660,13 +698,23 @@ export function WaitingSection({
                     {approvalIds.length >= 2 && (
                       <Button
                         size="sm"
-                        className="now-burst-btn"
-                        disabled={busy}
+                        className={batchHasHighImpact ? "now-burst-btn is-high-impact" : "now-burst-btn"}
+                        disabled={busy || burstBusy}
+                        aria-busy={burstBusyKey === groupKey || undefined}
                         onClick={() => {
-                          void approveGroupOnVault(approvalIds, "batch")
+                          setBurstError(null)
+                          setBurstBusyKey(groupKey)
+                          approveGroupOnVault(approvalIds, "batch").then(
+                            () => setBurstBusyKey(null),
+                            (cause: unknown) => {
+                              setBurstBusyKey(null)
+                              setBurstError(errorMessage(cause))
+                            },
+                          )
                         }}
                       >
-                        Review &amp; approve all {approvalIds.length}
+                        Review &amp; approve {isTruncated ? `first ${maxGroupSize} of ${allApprovals.length}` : `all ${approvalIds.length}`}
+                        {batchHasHighImpact ? " · high\u2011impact" : ""}
                       </Button>
                     )}
                   </div>

@@ -6778,8 +6778,31 @@ html:has(.ask) {
 }
 
 .now-burst-btn {
-  min-height: 44px;
+  min-height: var(--tap);
   white-space: nowrap;
+}
+
+.now-burst-btn.is-high-impact {
+  border-color: var(--ask-border);
+  background: var(--ask-soft);
+  color: var(--ask-fg);
+}
+
+.now-row-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.now-stacked-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.now-stacked-actions > .btn {
+  width: 100%;
+  min-height: var(--tap);
 }
 
 .scope-delta {
@@ -6794,7 +6817,7 @@ html:has(.ask) {
 }
 
 .scope-delta.is-escalation {
-  border-color: var(--deny-border);
+  border-color: var(--border);
 }
 
 .scope-delta-banner {
@@ -6821,22 +6844,22 @@ html:has(.ask) {
   gap: var(--space-1);
   padding: var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface);
 }
 
 .scope-delta-bucket.is-danger {
-  border-color: var(--deny-border);
+  border-color: var(--border);
   background: var(--deny-soft);
 }
 
 .scope-delta-bucket.is-warn {
-  border-color: var(--ask-border);
+  border-color: var(--border);
   background: var(--ask-soft);
 }
 
 .scope-delta-bucket.is-ok {
-  border-color: var(--allow-border);
+  border-color: var(--border);
   background: var(--allow-soft);
 }
 
@@ -6875,10 +6898,10 @@ html:has(.ask) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 44px;
+  min-height: var(--tap);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
-  border: 1px solid var(--deny-border);
+  border: 1px solid var(--border);
   background: var(--surface);
   font-size: var(--text-sm);
   font-weight: 600;

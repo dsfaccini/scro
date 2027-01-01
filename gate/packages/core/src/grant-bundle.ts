@@ -146,6 +146,7 @@ export const BundleTemplateSignedChange = Schema.Struct({
     Schema.isMaxLength(maxBundleMembers),
   ),
   highImpact: Schema.Boolean,
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
   nonce: Nonce16,
 })
 export type BundleTemplateSignedChange = typeof BundleTemplateSignedChange.Type
@@ -166,6 +167,7 @@ export const BundleActivateSignedChange = Schema.Struct({
     Schema.isMaxLength(maxBundleMembers),
   ),
   highImpact: Schema.Boolean,
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
   nonce: Nonce16,
 })
 export type BundleActivateSignedChange = typeof BundleActivateSignedChange.Type

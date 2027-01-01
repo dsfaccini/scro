@@ -1,13 +1,17 @@
 /**
- * Real-Chromium Playwright browser suite for Wave B Phase 2:
- * - Generalized burst signing button (`Review & approve all N`) on Approval screen
- *   and `Now` queue view (with `.ask-foot` hard-bottom-anchored: zero elements below).
- * - 4-bucket `ScopeDelta` on bundle review: strips `"Replaces N requests"` framing
- *   when `requiresEscalationConfirm: true`, renders all 4 buckets, and gates the
- *   `Review` button behind the explicit escalation confirmation checkbox.
+ * Real-Chromium Playwright browser suite for generalized burst signing and
+ * replacement bundle ScopeDelta review:
+ * - Burst signing button (`Review & approve all N · high‑impact`) on Approval
+ *   screen (with `.ask-foot` hard-bottom-anchored: zero elements below) and
+ *   `Now` queue view.
+ * - 4-bucket `ScopeDelta` on bundle review: defaults escalated `<details>` open,
+ *   stacks full-width above the confirmation checkbox and `Review` button on
+ *   390px phone screens, strips `"Replaces N requests"` framing when
+ *   `requiresEscalationConfirm: true`, renders all 4 buckets (including amber
+ *   `Uncovered original`), and gates `Review` behind the confirmation checkbox.
  *
- * When `SCRO_WAVE_B2_SHOTS_DIR` is set, writes Desktop (1280x800) and Phone (390x844)
- * PNG screenshots in Light and Dark modes.
+ * When `SCRO_BURST_REPLACES_SHOTS_DIR` is set, writes Desktop (1280x800) and
+ * Phone (390x844) PNG screenshots in Light and Dark modes.
  */
 import type { ChildProcess } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
@@ -34,7 +38,7 @@ import { clearRoute, setRoute } from "./route"
 
 const phone = { width: 390, height: 844 }
 const desktop = { width: 1280, height: 800 }
-const shotsDir = process.env["SCRO_WAVE_B2_SHOTS_DIR"] ?? ""
+const shotsDir = process.env["SCRO_BURST_REPLACES_SHOTS_DIR"] ?? ""
 
 const saveShot = async (page: Page, name: string) => {
   if (shotsDir === "") return
@@ -126,7 +130,7 @@ const makeBurstApproval = (id: string): ApprovalDetail => {
 const makeWaitingWithBurstAndDelta = (): WaitingReply => {
   const now = Date.now()
   return {
-    count: 3,
+    count: 4,
     unread: [],
     holding: [],
     items: [
@@ -142,6 +146,7 @@ const makeWaitingWithBurstAndDelta = (): WaitingReply => {
           title: "Merge staging release",
           createdAt: now - 40_000,
           waiting: true,
+          highImpact: true,
         },
       },
       {
@@ -159,6 +164,20 @@ const makeWaitingWithBurstAndDelta = (): WaitingReply => {
         },
       },
       {
+        kind: "approval",
+        id: "approval:apr_lo00000000000003",
+        agentId: "laptop",
+        at: now - 25_000,
+        approval: {
+          id: "apr_lo00000000000003",
+          gate: "github",
+          summary: "label.add octo/hello#12 chore",
+          title: null,
+          createdAt: now - 25_000,
+          waiting: true,
+        },
+      },
+      {
         kind: "bundle_template",
         id: "bundle-template:bdp_AAAAAAAAAAAAAAAAAAAAAA",
         agentId: "laptop",
@@ -170,7 +189,7 @@ const makeWaitingWithBurstAndDelta = (): WaitingReply => {
         gates: ["cloudflare", "github"],
         highImpact: false,
         displayHint: null,
-        replacesApprovalIds: ["apr_hi00000000000001", "apr_lo00000000000002"],
+        replacesApprovalIds: ["apr_hi00000000000001", "apr_lo00000000000002", "apr_lo00000000000003"],
         scopeDelta: {
           coveredExact: [
             {
@@ -204,17 +223,26 @@ const makeWaitingWithBurstAndDelta = (): WaitingReply => {
               reasons: ["Not present in any replaced request"],
             },
           ],
-          uncoveredOriginal: [],
+          uncoveredOriginal: [
+            {
+              bucket: "UNCOVERED_ORIGINAL",
+              approvalId: "apr_lo00000000000003",
+              gate: "github",
+              action: "label.add",
+              summary: "github label.add (repo=octo/hello, pr=12, label=chore)",
+              reasons: ["Not covered by any bundle member; stays pending"],
+            },
+          ],
           requiresEscalationConfirm: true,
           showReplacesFraming: false,
-          replacedCount: 2,
+          replacedCount: 3,
         },
       },
     ],
   }
 }
 
-describe("wave b2 burst signing and scope delta browser checks", () => {
+describe("burst signing and scope delta browser checks", () => {
   let dir = ""
   let port = 0
   let origin = ""
@@ -223,7 +251,7 @@ describe("wave b2 burst signing and scope delta browser checks", () => {
   let vault: VaultPlayer
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "scro-wave-b2-browser-"))
+    dir = mkdtempSync(join(tmpdir(), "scro-burst-replaces-browser-"))
     port = await freePort()
     origin = `http://localhost:${port}`
     const started = await startServer(port, join(dir, "scro.db"))
@@ -253,7 +281,7 @@ describe("wave b2 burst signing and scope delta browser checks", () => {
     await page.goto(`${origin}/approvals/${id}`, { waitUntil: "networkidle" })
     // Batch signing approves each request once (no grant), so switch the Cloudflare deploy pick from "for 15 min" to "just once".
     await pickWord(page, "How long", /just once/i)
-    const burstBtn = page.getByRole("button", { name: /Review & approve all 3/ })
+    const burstBtn = page.getByRole("button", { name: /Review & approve all 3 · high‑impact/ })
     await burstBtn.waitFor({ state: "visible" })
     const footAnchorOk = await page.evaluate(() => {
       const foot = document.querySelector(".ask-foot")
@@ -274,7 +302,7 @@ describe("wave b2 burst signing and scope delta browser checks", () => {
     await context.close()
   })
 
-  it("renders Now burst button and 4-bucket ScopeDelta with escalation gating and captures shots", async () => {
+  it("renders Now burst button and stacked default-open 4-bucket ScopeDelta with escalation gating", async () => {
     assert.isDefined(browser)
     const context = await browser.newContext({ viewport: phone, colorScheme: "light", reducedMotion: "reduce" })
     const page = await context.newPage()
@@ -286,19 +314,34 @@ describe("wave b2 burst signing and scope delta browser checks", () => {
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ seq: 1, changed: false }) }),
     )
     await page.goto(`${origin}/approvals`, { waitUntil: "networkidle" })
-    await page.getByRole("button", { name: /Review & approve all 2/ }).waitFor({ state: "visible" })
-    // Expand the bundle template details to view the 4-bucket ScopeDelta.
-    await page.locator("summary.list-title", { hasText: /Sign bundle template:/ }).click()
+    await page.getByRole("button", { name: /Review & approve all 3 · high‑impact/ }).waitFor({ state: "visible" })
+
+    // Escalated ScopeDelta details must be open by default without clicking summary.
     await page.getByTestId("scope-delta").waitFor({ state: "visible" })
     await page.getByTestId("bucket-widened").waitFor({ state: "visible" })
     await page.getByTestId("bucket-added").waitFor({ state: "visible" })
+    await page.getByTestId("bucket-uncovered").waitFor({ state: "visible" })
     await page.getByTestId("bucket-exact").waitFor({ state: "visible" })
     const bodyText = await page.getByTestId("scope-delta").innerText()
-    assert.notMatch(bodyText, /Replaces 2 pending requests/i)
+    assert.notMatch(bodyText, /Replaces 3 pending requests/i)
     assert.match(bodyText, /Scope expands beyond/i)
 
     const reviewBtn = page.getByRole("button", { name: /Review bundle template release-prep/ })
     assert.isTrue(await reviewBtn.isDisabled(), "Review button must remain disabled until escalation is confirmed")
+
+    // On 390px phone, ScopeDelta must be stacked full-width above the Review button with zero horizontal overflow.
+    const layout = await page.evaluate(() => {
+      const delta = document.querySelector("[data-testid='scope-delta']")?.getBoundingClientRect()
+      const btn = document.querySelector(".now-stacked-actions > button")?.getBoundingClientRect()
+      return {
+        overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        deltaWidth: delta?.width ?? 0,
+        btnBelowDelta: delta !== undefined && btn !== undefined && btn.top >= delta.bottom - 1,
+      }
+    })
+    assert.isFalse(layout.overflowX, "expected no horizontal overflow on 390px phone")
+    assert.isAbove(layout.deltaWidth, 300, "expected full-width ScopeDelta panel on 390px phone")
+    assert.isTrue(layout.btnBelowDelta, "expected Review button stacked directly below ScopeDelta")
 
     await saveShot(page, "now-scopedelta-phone-light.png")
     await page.emulateMedia({ colorScheme: "dark" })

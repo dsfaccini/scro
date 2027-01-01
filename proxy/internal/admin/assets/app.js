@@ -11225,8 +11225,13 @@ const CEREMONY_TEXT = {
     lede: "",
     approve: "Approve once with passkey",
   },
-  // An approval group (C487): its title and button name the count.
+  // An approval group (C487) or generalized batch: its title and button name the count.
   "approval.group": {
+    title: "Approve requests",
+    lede: "",
+    approve: "Approve all with passkey",
+  },
+  "approval.batch": {
     title: "Approve requests",
     lede: "",
     approve: "Approve all with passkey",
@@ -11275,6 +11280,7 @@ const CEREMONY_TEXT = {
 const AFTER_UNLOCK = {
   approval: "approve",
   "approval.group": "approve them",
+  "approval.batch": "approve them",
   "policy.version": "change the policy",
   "branch.unfreeze": "unfreeze",
   "audit.export": "approve this audit export",
@@ -12317,7 +12323,7 @@ async function beginHandoff(flow) {
     if (status.setup_needed || !passkeyIds().length) return refuse("The vault is not set up, so no passkey can sign.");
     if (ho0.kind === "unlock" && status.vault === "unlocked") return sendHandoff("unlocked");
     if (ho0.kind === "unlock" || !status.passkeys_verified) return sendHandoff("locked");
-    if (ho0.ceremony === "approval.group") {
+    if (ho0.ceremony === "approval.group" || ho0.ceremony === "approval.batch") {
       const why = await beginGroup(c, live);
       if (!live()) return;
       if (why) return refuse(why);
@@ -12439,16 +12445,19 @@ function renderHandoffSignIn(c) {
   prepare().finally(() => { button.disabled = false; });
 }
 
-// beginGroup runs an approval group's begin (vault-relay.md §3, C487): each
-// member a valid approval model to approve once, in the hand-off's order,
-// all of one group key, each checked against its request record as an
-// approval is; then the approval group challenge. It returns why the page refuses the
-// tap, or null, and puts a member's failed check in c.refusals.
+// beginGroup runs an approval group or generalized batch begin (vault-relay.md §3, C487):
+// each member a valid approval model to approve once, each checked against its
+// proxy request record across all gates; then the canonical group or batch challenge.
+// Returns why the page refuses the tap, or null, and puts a member's failed check in c.refusals.
 async function beginGroup(c, live) {
   const ids = c.handoff.body.approval_ids;
-  const begun = rm.groupBeginAnswer(await relayCall(c.handoff.begin, c.handoff.body), ids);
+  const begun = rm.groupBeginAnswer(await relayCall(c.handoff.begin, c.handoff.body), ids, c.handoff.body.mode);
   if (!live()) return null;
+  const isBatch = begun.batch_kind === "approval.batch";
   c.id = begun.ceremony_id;
+  c.batchKind = isBatch ? "approval.batch" : "approval.group";
+  c.heterogeneous = isBatch ? Boolean(begun.heterogeneous) : false;
+  c.autoReturnAllowed = isBatch ? Boolean(begun.auto_return_allowed) : true;
   c.members = [];
   for (const m of begun.members) {
     let val;
@@ -12459,13 +12468,33 @@ async function beginGroup(c, live) {
       throw err;
     }
     if (val.ceremony !== "approval" || m.model.grant !== null) return "The gate process answered a request that is not to approve once.";
-    c.members.push({ id: m.approval_id, model: m.model, v: val, checks: null, record: null });
+    if (isBatch && m.gate !== m.model.gate) return "The gate process sent a member gate that does not match its signed model.";
+    const ctxHighImpact = Array.isArray(m.model.context) && m.model.context.some((entry) => entry && entry.tone === "danger");
+    c.members.push({
+      id: m.approval_id,
+      model: m.model,
+      v: val,
+      checks: null,
+      record: null,
+      highImpact: isBatch ? Boolean(m.high_impact || ctxHighImpact) : false,
+    });
   }
-  const key = rm.groupKey(c.members[0].v.change);
-  if (key === null || c.members.some((m) => rm.groupKey(m.v.change) !== key)) {
-    return "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them.";
+  if (isBatch) {
+    const agentKey = (intent) => (intent && typeof intent.agentId === "string" && intent.agentId.trim() !== "" ? intent.agentId.trim().toLowerCase() : null);
+    const firstAgent = agentKey(c.members[0].v.change);
+    if (firstAgent === null || c.members.some((m) => agentKey(m.v.change) !== firstAgent)) {
+      return "These requests are not all from the same agent, so one batch tap cannot approve them.";
+    }
+    c.highImpactNeeded = Boolean(begun.has_high_impact || c.members.some((m) => m.highImpact));
+    c.v = { ceremony: "approval.batch" };
+  } else {
+    const key = rm.groupKey(c.members[0].v.change);
+    if (key === null || c.members.some((m) => rm.groupKey(m.v.change) !== key)) {
+      return "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them.";
+    }
+    c.highImpactNeeded = false;
+    c.v = { ceremony: "approval.group" };
   }
-  c.v = { ceremony: "approval.group" };
   for (const [i, m] of c.members.entries()) {
     await approvalChecks(c, m, `Request ${i + 1}: `);
     if (!live()) return null;
@@ -12473,7 +12502,7 @@ async function beginGroup(c, live) {
   if (c.refusals.length) return null;
   const digests = [];
   for (const m of c.members) digests.push({ id: m.id, digest: await rm.digest(m.model, null) });
-  c.digest = await rm.approvalGroupChallenge(digests);
+  c.digest = isBatch ? await rm.approvalBatchChallenge(digests) : await rm.approvalGroupChallenge(digests);
   return null;
 }
 
@@ -12575,6 +12604,14 @@ function bundleTargetSummary(scope) {
   return parts.join(" · ");
 }
 
+function renderBundleReplaces(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  return h("section", { class: "signed-box bundle-replaces", "aria-label": "Replaced pending approvals" },
+    h("h2", null, `Replaces ${ids.length} pending ${ids.length === 1 ? "approval" : "approvals"}`),
+    h("ul", { class: "plain bundle-replaces-list" },
+      ids.map((id) => h("li", null, h("code", { translate: "no" }, rm.reveal(id))))));
+}
+
 function renderBundleTemplate(c, unlocked, rows) {
   const ch = c.v.change;
   const isNew = ch.baseVersion === null;
@@ -12584,6 +12621,7 @@ function renderBundleTemplate(c, unlocked, rows) {
   );
   c.confirmNeeded = Boolean(isNew || c.model.summary.loosens || !c.baseVerified);
   c.highImpactNeeded = Boolean(ch.highImpact);
+  c.escalationNeeded = Boolean(c.model.summary.requires_escalation_confirm === true);
   const memberItems = ch.members.map((m, i) =>
     h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
       h("div", { class: "bundle-member-head" },
@@ -12594,11 +12632,14 @@ function renderBundleTemplate(c, unlocked, rows) {
       m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
   );
   const hiCount = ch.members.filter((m) => m.highImpact).length;
-  const confirmBox = (c.confirmNeeded || c.highImpactNeeded)
+  const confirmBox = (c.confirmNeeded || c.highImpactNeeded || c.escalationNeeded)
     ? h("div", { class: "bundle-confirms" },
+        c.escalationNeeded ? h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-escalation", onchange: () => updateTap(c) }),
+          h("span", null, "I confirm the widened or added actions beyond the replaced request(s)")) : null,
         c.highImpactNeeded ? h("label", { class: "check bundle-hi-check" },
           h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
-          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)) : null,
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact member" : `all ${hiCount} high\u2011impact members`}`)) : null,
         c.confirmNeeded ? h("label", { class: "check" },
           h("input", { type: "checkbox", id: "ceremony-confirm", onchange: () => updateTap(c) }),
           h("span", null, isNew ? "I reviewed this new bundle template" : "I reviewed this bundle template change")) : null)
@@ -12608,6 +12649,7 @@ function renderBundleTemplate(c, unlocked, rows) {
   fill($("ceremony-main"),
     unlocked,
     c.checks ? checkList(c.checksTitle, c.checks) : null,
+    renderBundleReplaces(ch.replacesApprovalIds),
     h("section", { class: "signed-box", "aria-label": "Bundle template members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),
@@ -12658,6 +12700,7 @@ function renderBundleActivate(c, unlocked, rows) {
   );
   c.confirmNeeded = false;
   c.highImpactNeeded = Boolean(ch.highImpact);
+  c.escalationNeeded = Boolean(c.model.requires_escalation_confirm === true);
   const memberItems = ch.members.map((m, i) =>
     h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
       h("div", { class: "bundle-member-head" },
@@ -12672,16 +12715,20 @@ function renderBundleActivate(c, unlocked, rows) {
       m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
   );
   const hiCount = ch.members.filter((m) => m.highImpact).length;
-  const confirmBox = c.highImpactNeeded
+  const confirmBox = (c.highImpactNeeded || c.escalationNeeded)
     ? h("div", { class: "bundle-confirms" },
-        h("label", { class: "check bundle-hi-check" },
+        c.escalationNeeded ? h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-escalation", onchange: () => updateTap(c) }),
+          h("span", null, "I confirm the widened or added actions beyond the replaced request(s)")) : null,
+        c.highImpactNeeded ? h("label", { class: "check bundle-hi-check" },
           h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
-          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)))
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact member" : `all ${hiCount} high\u2011impact members`}`)) : null)
     : null;
   const details = foldDialog("ceremony-signed", "Everything the passkey signs",
     h("div", { class: "signed-box" }, signedRows(rows)));
   fill($("ceremony-main"),
     unlocked,
+    renderBundleReplaces(ch.replacesApprovalIds),
     h("section", { class: "signed-box", "aria-label": "Bundle activation members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),
@@ -13652,11 +13699,12 @@ function renderReady(c) {
   const unlocked = c.unlockedFor
     ? h("p", { class: "banner ok", role: "status", id: "ceremony-unlocked" }, `The vault is unlocked for ${fmtDuration(c.unlockedFor)}. Next: ${AFTER_UNLOCK[kind]}.`)
     : null;
+  const isGroupOrBatch = kind === "approval.group" || kind === "approval.batch";
   const changed = c.changed
     ? h("p", { class: "banner warn", role: "alert", tabindex: "-1", id: "ceremony-changed" },
-      kind === "approval.group" ? "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." : "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again.")
+      isGroupOrBatch ? "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." : "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again.")
     : null;
-  if (kind === "approval.group") {
+  if (isGroupOrBatch) {
     renderGroup(c, [changed, unlocked]);
     updateTap(c);
     return;
@@ -13765,33 +13813,33 @@ function renderReady(c) {
   updateTap(c);
 }
 
-// A group shares source and action eligibility. Other facts move out of a
-// member only when each request shows the same value.
+// A group shares source and action eligibility. A generalized batch shares the
+// agent identity and may span heterogeneous gates and actions, with high-impact
+// members pinned to the top and zero agent-written text rendered on the vault origin.
 function renderGroup(c, notices) {
   const n = c.members.length;
-  ceremonyHeading(CEREMONY_TEXT["approval.group"].title);
+  const isBatch = c.batchKind === "approval.batch";
+  ceremonyHeading(CEREMONY_TEXT[isBatch ? "approval.batch" : "approval.group"].title);
   const reviews = c.members.map((m) => requestReview(m, rm.rowsOf(m.v.change, "change", m.v.sections)));
   const first = reviews[0];
   const sameTitle = reviews.every((r) => r.title === first.title);
   const sameAddressNotice = reviews.every((r) => r.address?.textContent === first.address?.textContent);
-  const shared = first.facts.filter((row) => [`${first.prefix}/targets/repo`, `${first.prefix}/targets/base`].includes(row.ref)
+  const shared = isBatch ? [] : first.facts.filter((row) => [`${first.prefix}/targets/repo`, `${first.prefix}/targets/base`].includes(row.ref)
     && reviews.every((r) => r.facts.some((f) => f.ref === r.prefix + row.ref.slice(first.prefix.length)
       && f.value === row.value && f.label === row.label && f.style === row.style)));
-  const sharedCredentials = first.facts.filter((row) => ["/credential/id", "/credential/owner"].includes(row.ref)
+  const sharedCredentials = isBatch ? [] : first.facts.filter((row) => ["/credential/id", "/credential/owner"].includes(row.ref)
     && reviews.every((r) => r.facts.some((f) => f.ref === row.ref && f.value === row.value)));
   const sharedFirstTime = first.warnings.find((w) => w.label === "First time" && reviews.every((r) =>
     r.warnings.some((x) => x.label === w.label && x.tone === w.tone && x.text === w.text)));
-  const pulls = sameTitle && reviews.every((r) => r.change.actions.length === 1
+  const pulls = !isBatch && sameTitle && reviews.every((r) => r.change.actions.length === 1
     && Number.isSafeInteger(r.change.actions[0]?.targets?.pr)) && ["repo", "base"].every((key) => reviews.every((r) =>
     r.change.actions[0].targets[key] === first.change.actions[0].targets[key]));
-  // One member's words stand for all only when every member's are the same: a
-  // group shares its action and repo, not its branch, base or label.
   const each = c.members.map((m, i) => requestWords(m, reviews[i], pulls ? n : null));
   const spoken = (parts) => h("span", null, parts).textContent;
-  const same = each.every((parts) => spoken(parts) === spoken(each[0]));
+  const same = !isBatch && each.every((parts) => spoken(parts) === spoken(each[0]));
   const words = same ? each[0] : titleOnly(c.members[0], first);
   const counted = same && pulls && ["pr.merge", "pr.auto_merge"].includes(first.actionId);
-  const sentence = sentenceOf(first.machine, sameTitle ? words : [said(`make these ${n} requests`)], !sameTitle || counted ? ", each once" : `, once for each of these ${n} requests`);
+  const sentence = sentenceOf(first.machine, sameTitle && !isBatch ? words : [said(`make these ${n} requests`)], !sameTitle || isBatch || counted ? ", each once" : `, once for each of these ${n} requests`);
   const sharedUnsaid = shared.filter((row) => !sameTitle || !saidRow(c.members[0], first, row, words));
   const items = c.members.map((m, i) => {
     const r = reviews[i];
@@ -13799,13 +13847,18 @@ function renderGroup(c, notices) {
     const facts = r.facts.filter((f) => f !== pr
       && !shared.some((row) => f.ref === r.prefix + row.ref.slice(first.prefix.length))
       && !sharedCredentials.some((row) => f.ref === row.ref));
-    // A shared repo can cover many distinct resources, such as comments.
     if (!pr) includeRequestDestination(facts, m.v.change);
     const warnings = r.warnings.filter((w) => !sharedFirstTime || w.label !== sharedFirstTime.label
       || w.tone !== sharedFirstTime.tone || w.text !== sharedFirstTime.text);
-    return h("li", { class: "group-member", id: `ceremony-member-${i + 1}` },
-      h("h2", null, pr ? `Pull request ${pr.value}` : `Request ${i + 1} of ${n}`),
-      sameTitle ? null : h("p", null, r.title),
+    const memberHead = isBatch
+      ? h("div", { class: "batch-member-head" },
+          h("h2", null, `${i + 1}. `, h("code", { translate: "no" }, rm.reveal(m.model.gate)), " · ", pr ? `Pull request ${pr.value}` : r.title),
+          m.highImpact ? h("span", { class: "batch-hi-pill" }, "high\u2011impact") : null)
+      : h("h2", null, pr ? `Pull request ${pr.value}` : `Request ${i + 1} of ${n}`);
+    return h("li", { class: m.highImpact ? "group-member is-high-impact" : "group-member", id: `ceremony-member-${i + 1}` },
+      memberHead,
+      sameTitle || isBatch ? null : h("p", null, r.title),
+      isBatch ? h("p", { class: "meta sign-meta" }, callerSurfacePrefix(m.model.gate, m.record, r.change), requestAction(r.actionId)) : null,
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
@@ -13815,24 +13868,38 @@ function renderGroup(c, notices) {
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
   const groupGate = c.members[0]?.model?.gate;
   const homogeneousGate = Boolean(groupGate) && c.members.every((m) => m?.model?.gate === groupGate);
+  const hiCount = c.members.filter((m) => m.highImpact).length;
+  const batchHiConfirm = isBatch && c.highImpactNeeded
+    ? h("div", { class: "bundle-confirms" },
+        h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact request" : `all ${hiCount} high\u2011impact requests`} in this batch`)))
+    : null;
   fill($("ceremony-main"), notices,
-    h("section", { class: "group-summary", "aria-label": "Shared request facts" },
+    h("section", { class: "group-summary", "aria-label": isBatch ? "Batch request summary" : "Shared request facts" },
       sentence,
       sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
-      h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
+      isBatch
+        ? h("p", { class: "meta sign-meta" }, `${n} requests · ${c.heterogeneous ? "multiple actions" : "same action"}${c.highImpactNeeded ? " · includes high\u2011impact" : ""}`)
+        : h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
       requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),
     sameAddressNotice ? first.address : null,
     sharedFirstTime ? gateLines([sharedFirstTime]) : null,
+    batchHiConfirm,
     tapFoot(c, { denyHref }));
 }
 
-// tapReady: the digest is computed and the loosening confirm, if any, ticked.
+// tapReady: the digest is computed and every required confirmation checkbox ticked.
 function tapReady(c) {
   const confirm = $("ceremony-confirm");
   const confirmHi = $("bundle-confirm-hi");
-  return Boolean(c.digest) && !(c.confirmNeeded && !(confirm && confirm.checked)) && !(c.highImpactNeeded && !(confirmHi && confirmHi.checked));
+  const confirmEscalation = $("bundle-confirm-escalation");
+  return Boolean(c.digest)
+    && !(c.confirmNeeded && !(confirm && confirm.checked))
+    && !(c.highImpactNeeded && !(confirmHi && confirmHi.checked))
+    && !(c.escalationNeeded && !(confirmEscalation && confirmEscalation.checked));
 }
 
 function updateTap(c) {
@@ -14049,6 +14116,7 @@ async function tapCeremony() {
   const { digest, grant } = c;
   const confirmed = Boolean(c.confirmNeeded && $("ceremony-confirm") && $("ceremony-confirm").checked);
   const confirmedHi = Boolean(c.highImpactNeeded && $("bundle-confirm-hi") && $("bundle-confirm-hi").checked);
+  const confirmedEscalation = Boolean(c.escalationNeeded && $("bundle-confirm-escalation") && $("bundle-confirm-escalation").checked);
   c.error = null;
   sendHandoff("tap");
   let cred;
@@ -14065,13 +14133,18 @@ async function tapCeremony() {
   sendHandoff("signed");
   const body = { ceremony_id: c.id, assertion: relayAssertionJSON(cred) };
   if (ho0.kind === "approval") body.grant = grant;
+  if (ho0.kind === "approvals" && c.batchKind === "approval.batch" && c.highImpactNeeded) {
+    body.confirm_high_impact = confirmedHi;
+  }
   if (ho0.kind === "policy") body.confirm_loosening = confirmed;
   if (ho0.kind === "bundle-template") {
     body.confirm_loosening = confirmed;
     body.confirm_high_impact = confirmedHi;
+    if (c.escalationNeeded) body.confirm_escalation = confirmedEscalation;
   }
   if (ho0.kind === "bundle-activate") {
     body.confirm_high_impact = confirmedHi;
+    if (c.escalationNeeded) body.confirm_escalation = confirmedEscalation;
   }
   if (ho0.kind === "signin" && ho0.gateCeremonyMac) {
     body.gate_ceremony_mac = ho0.gateCeremonyMac;
@@ -14131,7 +14204,7 @@ async function tapCeremony() {
   // Sign-in always returns at once to /signin; approval signings return at once
   // to /approvals/<id>/next when the person enabled skip_approval_done.
   const isApproval = ho0.kind === "approval" || ho0.kind === "approvals";
-  if (ho0.kind === "signin" || (isApproval && c.res?.auto_return === true)) sendHandoff("back");
+  if (ho0.kind === "signin" || (isApproval && c.res?.auto_return === true && c.autoReturnAllowed !== false)) sendHandoff("back");
 }
 
 // backHref is where the hand-off goes back to on SCRO_PROXY_UI_ORIGIN, never

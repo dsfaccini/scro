@@ -41,6 +41,7 @@ import { ApprovalSignals } from "../approvals/signals"
 import { Ceremonies } from "../ceremonies"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
+import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { PersonSettings } from "../person-settings"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, VaultError, vaultError } from "./http"
 import {
@@ -80,6 +81,18 @@ const notOneGroup = vaultError(
 
 /** The begin answer's bound: under the relay's 1 MiB with room for its envelope. */
 const maxAnswerBytes = 960 * 1024
+
+const isIntentRequestHighImpact = (gate: string, intent: unknown): boolean => {
+  if (typeof intent !== "object" || intent === null) return false
+  if ("request" in intent && typeof intent.request === "object" && intent.request !== null) {
+    const req = intent.request
+    if ("bodyTruncated" in req && req.bodyTruncated === true) return true
+    if (gate === "route" && "method" in req && typeof req.method === "string" && req.method.toUpperCase() === "DELETE") {
+      return true
+    }
+  }
+  return false
+}
 
 const isModelHighImpact = (model: unknown): boolean => {
   if (typeof model !== "object" || model === null || !("context" in model)) return false
@@ -123,9 +136,9 @@ export const approvalsBegin = vaultCall(
           Effect.map(approvalModel(gate, record, false), ({ model, nonce }) => {
             const gKey = approvalGroupKey(record.intent)
             const bKey = approvalBatchKey(record.intent)
-            const actionHighImpact = intentActionNames(record.intent).some((action) =>
-              gate.policyPages.agentGuide.highImpact(action),
-            )
+            const actionHighImpact =
+              intentActionNames(record.intent).some((action) => gate.policyPages.agentGuide.highImpact(action)) ||
+              isIntentRequestHighImpact(gate.module.id, record.intent)
             return {
               gate: gate.module.id,
               groupKey: gKey === null ? null : `${gate.module.id}\n${gKey}`,
@@ -149,6 +162,13 @@ export const approvalsBegin = vaultCall(
       }
       const firstGroupKey = loaded[0]?.groupKey ?? null
       const homogeneous = firstGroupKey !== null && loaded.every((m) => m.groupKey === firstGroupKey)
+      // Explicit mode="group" must refuse heterogeneous approval sets fail-closed.
+      if (mode === "group" && !homogeneous) {
+        return yield* vaultError(
+          "not_one_group",
+          "These requests are not all the same action of the same agent on the same repo, so one group tap cannot approve them. Use batch mode or approve each on its own.",
+        )
+      }
       const isBatch = mode === "batch" || !homogeneous
       const heterogeneous = !homogeneous
       const ordered = isBatch ? sortBatchMembers(loaded) : loaded
@@ -436,9 +456,21 @@ export const approvalsFinish = vaultCall(
         deserializeResult: (raw) => Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(true) }))(JSON.parse(raw)),
         mapFenceError,
       })
-      // Wake batch waiters strictly after the SQLite transaction commits.
+      // Wake batch waiters and emit silent settlement strictly after the SQLite transaction commits.
       if (deferredWakes.size > 0) {
         yield* Effect.forEach(deferredWakes, signals.wake, { discard: true })
+        const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+        if (Option.isSome(emitterOpt)) {
+          const decidedAtMs = String(Math.trunc(decidedAt))
+          const approvedIds = new Set(members.map((m) => m.approvalId))
+          yield* emitterOpt.value.emitDecisions(
+            [...deferredWakes].map((id) => ({
+              approval_id: id,
+              state: approvedIds.has(id) ? ("approved" as const) : ("settled_grant" as const),
+              decided_at_ms: decidedAtMs,
+            })),
+          )
+        }
       }
       yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
       const skipDone = yield* (yield* PersonSettings).skipApprovalDone

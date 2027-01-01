@@ -91,10 +91,15 @@ export const extendApprovedOnce = <I, G>(
  */
 export const hasActiveApprovalReservation = (sql: SqlClient.SqlClient, approvalId: string): Effect.Effect<boolean> =>
   sql`
-    SELECT target_scope, approval_id
+    SELECT target_scope, approval_id, op_kind, payload_json
     FROM pending_commits
     WHERE state IN ('prepared', 'staged_unpublished')
-      AND (approval_id = ${approvalId} OR target_scope = ${`approval:${approvalId}`} OR target_scope LIKE 'approvals:%')
+      AND (
+        approval_id = ${approvalId}
+        OR target_scope = ${`approval:${approvalId}`}
+        OR target_scope LIKE 'approvals:%'
+        OR op_kind IN ('bundle_template.finish', 'bundle_activate.finish')
+      )
   `.pipe(
     Effect.flatMap(
       Schema.decodeUnknownEffect(
@@ -102,6 +107,8 @@ export const hasActiveApprovalReservation = (sql: SqlClient.SqlClient, approvalI
           Schema.Struct({
             target_scope: Schema.String,
             approval_id: Schema.NullOr(Schema.String),
+            op_kind: Schema.String,
+            payload_json: Schema.String,
           }),
         ),
       ),
@@ -110,7 +117,19 @@ export const hasActiveApprovalReservation = (sql: SqlClient.SqlClient, approvalI
       rows.some((r) => {
         if (r.approval_id === approvalId || r.target_scope === `approval:${approvalId}`) return true
         if (r.target_scope.startsWith("approvals:")) {
-          return r.target_scope.slice("approvals:".length).split(",").includes(approvalId)
+          if (r.target_scope.slice("approvals:".length).split(",").includes(approvalId)) return true
+        }
+        if (r.op_kind === "bundle_template.finish" || r.op_kind === "bundle_activate.finish") {
+          try {
+            const parsed: unknown = JSON.parse(r.payload_json)
+            if (typeof parsed === "object" && parsed !== null && "replaces_approval_ids" in parsed) {
+              const ids = parsed.replaces_approval_ids
+              if (Array.isArray(ids) && ids.includes(approvalId)) return true
+            }
+          } catch {
+            // Fail closed if an active bundle commit payload is malformed.
+            return true
+          }
         }
         return false
       }),

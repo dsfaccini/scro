@@ -2862,26 +2862,51 @@ export class GateFence extends Context.Service<
                   Schema.Struct({
                     target_scope: Schema.String,
                     approval_id: Schema.NullOr(Schema.String),
+                    op_kind: Schema.String,
+                    payload_json: Schema.String,
                   }),
                 ),
               )(
                 yield* sql`
-                  SELECT target_scope, approval_id
+                  SELECT target_scope, approval_id, op_kind, payload_json
                   FROM pending_commits
                   WHERE state IN ('prepared', 'staged_unpublished')
-                    AND (approval_id IS NOT NULL OR target_scope LIKE 'approval:%' OR target_scope LIKE 'approvals:%')
+                    AND (
+                      approval_id IS NOT NULL
+                      OR target_scope LIKE 'approval:%'
+                      OR target_scope LIKE 'approvals:%'
+                      OR op_kind IN ('bundle_template.finish', 'bundle_activate.finish')
+                    )
                 `.pipe(Effect.orDie),
               ).pipe(Effect.orDie)
               const hasOverlap = activeScopes.some((r) => {
                 if (r.approval_id !== null && wanted.has(r.approval_id)) return true
                 if (r.target_scope.startsWith("approval:")) {
-                  return wanted.has(r.target_scope.slice("approval:".length))
+                  if (wanted.has(r.target_scope.slice("approval:".length))) return true
                 }
                 if (r.target_scope.startsWith("approvals:")) {
-                  return r.target_scope
-                    .slice("approvals:".length)
-                    .split(",")
-                    .some((id) => wanted.has(id))
+                  if (
+                    r.target_scope
+                      .slice("approvals:".length)
+                      .split(",")
+                      .some((id) => wanted.has(id))
+                  ) {
+                    return true
+                  }
+                }
+                if (r.op_kind === "bundle_template.finish" || r.op_kind === "bundle_activate.finish") {
+                  try {
+                    const parsed: unknown = JSON.parse(r.payload_json)
+                    if (typeof parsed === "object" && parsed !== null && "replaces_approval_ids" in parsed) {
+                      const ids = parsed.replaces_approval_ids
+                      if (Array.isArray(ids) && ids.some((id) => typeof id === "string" && wanted.has(id))) {
+                        return true
+                      }
+                    }
+                  } catch {
+                    // Fail closed if an active bundle commit payload is malformed.
+                    return true
+                  }
                 }
                 return false
               })

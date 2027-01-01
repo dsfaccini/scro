@@ -339,6 +339,12 @@ describe("generalized burst batching (approval.batch)", () => {
         assert.strictEqual(detail.batchIds?.length, 2)
         assert.isTrue(detail.batchHeterogeneous)
 
+        // Explicit mode="group" must refuse heterogeneous approval sets with 409 not_one_group.
+        assert.deepStrictEqual(
+          refusal(yield* vaultCall("approvals.begin", { approval_ids: [firstId, secondId], mode: "group" })),
+          [409, "not_one_group"],
+        )
+
         const begun = yield* vaultCall("approvals.begin", { approval_ids: [firstId, secondId], mode: "batch" }).pipe(
           Effect.flatMap(decode(BatchBegun)),
         )

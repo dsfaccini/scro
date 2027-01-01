@@ -138,9 +138,14 @@ export const parseReplacesIds = (values: ReadonlyArray<string>): Effect.Effect<R
     const out: Array<string> = []
     const seen = new Set<string>()
     for (const raw of values) {
+      if (raw.trim() === "") {
+        return yield* new UsageError({ message: "--replaces requires at least one approval id (apr_…)." })
+      }
       for (const piece of raw.split(",")) {
         const id = piece.trim()
-        if (id === "") continue
+        if (id === "") {
+          return yield* new UsageError({ message: `Empty approval id in --replaces: ${raw}` })
+        }
         if (!approvalIdPattern.test(id)) {
           return yield* new UsageError({ message: `Invalid approval id for --replaces: ${id}` })
         }

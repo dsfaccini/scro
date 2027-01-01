@@ -33,9 +33,11 @@ export const evaluateReplacesForBundle = (input: {
   readonly replacesApprovalIds: ReadonlyArray<string>
   readonly bundleMembers: ReadonlyArray<BundleScopeInput>
   readonly expectedOwner?: { readonly agentId: string; readonly instanceId: string | null }
+  readonly redo?: boolean
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const isRedo = input.redo === true
     const loaded: Array<ReplacedApprovalInput> = []
     for (const approvalId of input.replacesApprovalIds) {
       const found = yield* findApprovalOn(approvalId, (gate, record) =>
@@ -71,14 +73,14 @@ export const evaluateReplacesForBundle = (input: {
           message: `No such pending approval for this agent: ${approvalId}.`,
         })
       }
-      if (yield* hasActiveApprovalReservation(sql, approvalId)) {
+      if (!isRedo && (yield* hasActiveApprovalReservation(sql, approvalId))) {
         return yield* new ReplacementError({
           status: 409,
           code: "approval_in_flight",
           message: `Approval ${approvalId} has a signing ceremony in progress and cannot be replaced right now.`,
         })
       }
-      if (rec.status !== "pending") {
+      if (rec.status !== "pending" && !(isRedo && rec.status === "withdrawn")) {
         return yield* new ReplacementError({
           status: 409,
           code: "replacement_conflict",
@@ -115,15 +117,17 @@ export const withdrawReplacedApprovalsInTx = (input: {
   readonly replacedBy: string
   readonly now: number
   readonly deferWakes: Set<string>
+  readonly redo?: boolean
 }) =>
   Effect.gen(function* () {
     if (input.replacesApprovalIds.length === 0) return []
     const sql = yield* SqlClient.SqlClient
     const audit = yield* Audit
 
+    const isRedo = input.redo === true
     // Check ALL referenced approvals first (fail-closed, atomic).
     for (const approvalId of input.replacesApprovalIds) {
-      if (yield* hasActiveApprovalReservation(sql, approvalId)) {
+      if (!isRedo && (yield* hasActiveApprovalReservation(sql, approvalId))) {
         return yield* new ReplacementError({
           status: 409,
           code: "approval_in_flight",
@@ -131,12 +135,18 @@ export const withdrawReplacedApprovalsInTx = (input: {
         })
       }
       const found = yield* findApprovalOn(approvalId, (_gate, record) => Effect.succeed(statusOf(record.state)))
-      if (Option.isNone(found) || found.value !== "pending") {
-        const statusLabel = Option.isNone(found) ? "missing" : found.value
+      if (Option.isNone(found)) {
         return yield* new ReplacementError({
           status: 409,
           code: "replacement_conflict",
-          message: `Approval ${approvalId} is already ${statusLabel} and cannot be replaced.`,
+          message: `Approval ${approvalId} is missing and cannot be replaced.`,
+        })
+      }
+      if (found.value !== "pending" && !(isRedo && found.value === "withdrawn")) {
+        return yield* new ReplacementError({
+          status: 409,
+          code: "replacement_conflict",
+          message: `Approval ${approvalId} is already ${found.value} and cannot be replaced.`,
         })
       }
     }
@@ -151,8 +161,9 @@ export const withdrawReplacedApprovalsInTx = (input: {
     const withdrawnIds: Array<string> = []
 
     for (const approvalId of coveredIds) {
-      const done = yield* findApprovalOn(approvalId, (gate) =>
+      const done = yield* findApprovalOn(approvalId, (gate, record) =>
         Effect.gen(function* () {
+          if (isRedo && statusOf(record.state) === "withdrawn") return false
           const store = yield* gate.approvals
           const applied = yield* store.apply(approvalId, { _tag: "Withdraw", at: input.now }).pipe(
             Effect.mapError(
@@ -181,8 +192,10 @@ export const withdrawReplacedApprovalsInTx = (input: {
           message: `Approval ${approvalId} vanished before withdrawal.`,
         })
       }
-      withdrawnIds.push(approvalId)
-      input.deferWakes.add(approvalId)
+      if (done.value) {
+        withdrawnIds.push(approvalId)
+        input.deferWakes.add(approvalId)
+      }
     }
 
     return withdrawnIds

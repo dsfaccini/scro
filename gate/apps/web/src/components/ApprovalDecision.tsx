@@ -776,7 +776,7 @@ export function ApprovalDecision({
               const count = useBatch ? batchIds.length : detail.group.length
               if (count <= 1) return null
               const label = useBatch
-                ? `Review & approve all ${count}${detail.batchHasHighImpact === true ? " (includes high-impact)" : ""}`
+                ? `Review & approve all ${count}${detail.batchHasHighImpact === true ? " · high\u2011impact" : ""}`
                 : `Review and approve all ${count}`
               return (
                 <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>

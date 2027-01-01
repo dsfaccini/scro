@@ -56,6 +56,7 @@ const MAX_BUNDLE_ALLOWED_AGENTS = 32;
 const MAX_BUNDLE_DESCRIPTION = 200;
 const MAX_BUNDLE_REASON = 200;
 const MAX_BUNDLE_LOOPHOLE = 512;
+const MAX_BUNDLE_REPLACES = 15;
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
 // The page's own boxes; a gate title may not pass for one.
@@ -314,7 +315,19 @@ export function validateModel(raw, { skipSize = false } = {}) {
     "bundle.activate": ["high_impact"],
     "bundle.remove": [],
   };
-  const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
+  const optionalKeys = {
+    "bundle.activate": ["requires_escalation_confirm"],
+  };
+  const extraKeys = extra[ceremony];
+  const optKeys = optionalKeys[ceremony] || [];
+  if (!isObject(raw)) fail("shape", " is not an object");
+  const baseKeys = ["v", "gate", "ceremony", "signed", "view", "context", ...extraKeys];
+  for (const k of Object.keys(raw)) if (!baseKeys.includes(k) && !optKeys.includes(k)) fail("shape", ` has the unknown member ${k}`);
+  for (const k of baseKeys) if (!has(raw, k)) fail("shape", ` lacks ${k}`);
+  const m = raw;
+  if (ceremony === "bundle.activate" && has(m, "requires_escalation_confirm")) {
+    bool(m.requires_escalation_confirm, "/requires_escalation_confirm");
+  }
   if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate" || ceremony === "bundle.remove") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
@@ -519,12 +532,21 @@ export function validateModel(raw, { skipSize = false } = {}) {
       if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi) {
         fail("binding", "bundle.template highImpact mismatch");
       }
-      const s = obj(m.summary, "/summary", ["loosens", "high_impact", "added_count", "removed_count", "changed_count"]);
+      if (has(change, "replacesApprovalIds")) checkReplacesApprovalIds(change.replacesApprovalIds, "bundle.template");
+      if (!isObject(m.summary)) fail("shape", "/summary is not an object");
+      const summaryReq = ["loosens", "high_impact", "added_count", "removed_count", "changed_count"];
+      const summaryOpt = ["requires_escalation_confirm"];
+      for (const k of Object.keys(m.summary)) {
+        if (!summaryReq.includes(k) && !summaryOpt.includes(k)) fail("shape", `/summary has the unknown member ${k}`);
+      }
+      for (const k of summaryReq) if (!has(m.summary, k)) fail("shape", `/summary lacks ${k}`);
+      const s = m.summary;
       bool(s.loosens, "/summary/loosens");
       bool(s.high_impact, "/summary/high_impact");
       int(s.added_count, "/summary/added_count", 0);
       int(s.removed_count, "/summary/removed_count", 0);
       int(s.changed_count, "/summary/changed_count", 0);
+      if (has(s, "requires_escalation_confirm")) bool(s.requires_escalation_confirm, "/summary/requires_escalation_confirm");
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch");
     }
     if (ceremony === "bundle.remove") {
@@ -582,6 +604,7 @@ export function validateModel(raw, { skipSize = false } = {}) {
       if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi || m.high_impact !== anyHi) {
         fail("binding", "bundle.activate highImpact mismatch");
       }
+      if (has(change, "replacesApprovalIds")) checkReplacesApprovalIds(change.replacesApprovalIds, "bundle.activate");
     }
   }
 
@@ -702,6 +725,20 @@ export async function digest(model, grant = null) {
 export const MAX_GROUP = 10;
 const APPROVAL_ID = /^apr_[A-Za-z0-9_-]{16}$/;
 
+function checkReplacesApprovalIds(ids, label) {
+  if (!isArray(ids) || ids.length === 0 || ids.length > MAX_BUNDLE_REPLACES) {
+    fail("binding", `${label} replacesApprovalIds invalid`);
+  }
+  for (let i = 0; i < ids.length; i++) {
+    if (typeof ids[i] !== "string" || !APPROVAL_ID.test(ids[i])) {
+      fail("binding", `${label} replacesApprovalIds entry invalid`);
+    }
+    if (i > 0 && ids[i] <= ids[i - 1]) {
+      fail("binding", `${label} replacesApprovalIds must be sorted and unique`);
+    }
+  }
+}
+
 // groupKey is the key two approvals share when one tap may approve both, as
 // gate/packages/core/src/approval-group.ts approvalGroupKey builds it from a
 // signed intent: its agent id, the one action it asks for and the one repo
@@ -725,6 +762,13 @@ export function groupKey(intent) {
 // member's approval id and D50 digest in order (testdata/approval_group.json).
 export async function approvalGroupChallenge(members) {
   const change = canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.group" });
+  return sha256(utf8.encode(change));
+}
+
+// approvalBatchChallenge is what a generalized same-agent burst batch tap signs:
+// SHA-256 of the canonical approval.batch change, each member's approval id and D50 digest in order.
+export async function approvalBatchChallenge(members) {
+  const change = canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.batch" });
   return sha256(utf8.encode(change));
 }
 
@@ -780,9 +824,20 @@ export function parseHandoff(hash) {
     case "approval":
       return APPROVAL_ID.test(value) ? handoff("approval", { approval_id: value }) : { kind, invalid: true };
     case "approvals": {
+      const modeAt = value.indexOf("&mode=");
+      let mode;
+      if (modeAt !== -1) {
+        const rawMode = value.slice(modeAt + "&mode=".length);
+        value = value.slice(0, modeAt);
+        if (rawMode !== "group" && rawMode !== "batch") return { kind, invalid: true };
+        mode = rawMode;
+      }
       const ids = value.split(",");
       const ok = ids.length >= 2 && ids.length <= MAX_GROUP && new Set(ids).size === ids.length && ids.every((id) => APPROVAL_ID.test(id));
-      return ok ? handoff("approval.group", { approval_ids: ids }) : { kind, invalid: true };
+      if (!ok) return { kind, invalid: true };
+      const ceremony = mode === "batch" ? "approval.batch" : "approval.group";
+      const body = mode === undefined ? { approval_ids: ids } : { approval_ids: ids, mode };
+      return handoff(ceremony, body);
     }
     case "policy":
       return ID_16.test(value) ? handoff("policy.version", { draft_id: value }) : { kind, invalid: true };
@@ -873,12 +928,55 @@ export function beginAnswer(data) {
   return data;
 }
 
-// groupBeginAnswer checks an approvals.begin answer: exactly {ceremony_id,
-// members}, one member {approval_id, model} for each id of the hand-off, in
-// its order. The page validates each model itself.
-export function groupBeginAnswer(data, ids) {
-  const ok = exactly(data, ["ceremony_id", "members"]) && typeof data.ceremony_id === "string" && ID_16.test(data.ceremony_id)
-    && isArray(data.members) && data.members.length === ids.length
+// groupBeginAnswer checks an approvals.begin answer:
+// - Legacy approval.group: exactly {ceremony_id, members}, each member
+//   {approval_id, model} in the hand-off's exact order.
+// - Generalized approval.batch: {ceremony_id, batch_kind: "approval.batch",
+//   heterogeneous, has_high_impact, auto_return_allowed, members} where each
+//   member is {approval_id, gate, high_impact, model} and the returned
+//   approval_id set is an exact permutation of ids (no missing, added, or
+//   duplicate ids). When mode === "group", batch answers are refused.
+// The page validates each model itself.
+export function groupBeginAnswer(data, ids, mode = undefined) {
+  if (!isObject(data) || typeof data.ceremony_id !== "string" || !ID_16.test(data.ceremony_id) || !isArray(data.members) || data.members.length !== ids.length) {
+    throw new Invalid("shape", "the begin answer is not a valid approvals.begin response");
+  }
+  const isBatch = has(data, "batch_kind");
+  if (isBatch) {
+    if (mode === "group") {
+      throw new Invalid("shape", "the gate process answered approval.batch for an explicit group hand-off");
+    }
+    const ok = exactly(data, ["ceremony_id", "batch_kind", "heterogeneous", "has_high_impact", "auto_return_allowed", "members"])
+      && data.batch_kind === "approval.batch"
+      && typeof data.heterogeneous === "boolean"
+      && typeof data.has_high_impact === "boolean"
+      && typeof data.auto_return_allowed === "boolean";
+    if (!ok) throw new Invalid("shape", "the approval.batch begin answer has the wrong members");
+    const expected = new Set(ids);
+    const seen = new Set();
+    for (const m of data.members) {
+      if (
+        !exactly(m, ["approval_id", "gate", "high_impact", "model"])
+        || typeof m.approval_id !== "string"
+        || !expected.has(m.approval_id)
+        || seen.has(m.approval_id)
+        || typeof m.gate !== "string"
+        || !GATE_ID.test(m.gate)
+        || typeof m.high_impact !== "boolean"
+      ) {
+        throw new Invalid("shape", "the approval.batch begin answer members do not match the requested set");
+      }
+      seen.add(m.approval_id);
+    }
+    if (seen.size !== expected.size) {
+      throw new Invalid("shape", "the approval.batch begin answer members do not match the requested set");
+    }
+    return data;
+  }
+  if (mode === "batch") {
+    throw new Invalid("shape", "the gate process did not answer approval.batch for a batch hand-off");
+  }
+  const ok = exactly(data, ["ceremony_id", "members"])
     && data.members.every((m, i) => exactly(m, ["approval_id", "model"]) && m.approval_id === ids[i]);
   if (!ok) throw new Invalid("shape", "the begin answer is not {ceremony_id, members} with one member for each approval, in order");
   return data;

@@ -32,6 +32,8 @@ export const ApprovalSummary = Schema.Struct({
   turnState: Schema.optionalKey(TurnState),
   interactive: Schema.optionalKey(Schema.Boolean),
   hasAgentNote: Schema.optionalKey(Schema.Boolean),
+  /** Optional additive high-impact cue for burst review parity. */
+  highImpact: Schema.optionalKey(Schema.Boolean),
 })
 export type ApprovalSummary = typeof ApprovalSummary.Type
 

@@ -72,12 +72,27 @@ export const outcomeWaitMillis = 15_000
 const notFound = new ApiError({ status: 404, message: "No such approval" })
 const notPending = new ApiError({ status: 409, message: "This approval is no longer pending" })
 
+const isIntentRequestHighImpact = (gateId: string, intent: unknown): boolean => {
+  if (typeof intent !== "object" || intent === null) return false
+  if ("request" in intent && typeof intent.request === "object" && intent.request !== null) {
+    const req = intent.request
+    if ("bodyTruncated" in req && req.bodyTruncated === true) return true
+    if (gateId === "route" && "method" in req && typeof req.method === "string" && req.method.toUpperCase() === "DELETE") {
+      return true
+    }
+  }
+  return false
+}
+
 /** One approval of `gate` as the queue lists it. */
 export const summaryOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
   Effect.gen(function* () {
     const waiting = yield* ApprovalSignals.use((signals) => signals.held(record.id))
     const comms = yield* readCommsSnapshot("approval", record.id)
     const targetChips = gate.pages.targetChips?.(record.intent)
+    const highImpact =
+      intentActionNames(record.intent).some((action) => gate.policyPages.agentGuide.highImpact(action)) ||
+      isIntentRequestHighImpact(gate.module.id, record.intent)
     return {
       id: record.id,
       gate: gate.module.id,
@@ -91,6 +106,7 @@ export const summaryOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>
       turnState: comms.turnState,
       interactive: comms.interactive,
       hasAgentNote: comms.agentNote !== null,
+      ...(highImpact ? { highImpact: true } : {}),
     } satisfies ApprovalSummary
   })
 
@@ -253,25 +269,39 @@ const detailOf = <T extends GateTypes>(
             .slice(0, maxGroupSize - 1)
             .map((r) => r.id)
     // Collect all pending approvals for this agent across every gate for generalized burst signing (`approval.batch`).
-    const batchCandidates = yield* everyGate((g) =>
-      Effect.flatMap(g.approvals, (s) =>
-        Effect.map(s.listPending, (rows) =>
-          rows
-            .filter((r) => r.agentId.toLowerCase() === record.agentId.toLowerCase())
-            .map((r) => {
-              const gKey = approvalGroupKey(r.intent)
-              return {
-                id: r.id,
-                gate: g.module.id,
-                fullGroupKey: gKey === null ? null : `${g.module.id}\n${gKey}`,
-                createdAt: r.state.createdAt,
-                highImpact: intentActionNames(r.intent).some((action) => g.policyPages.agentGuide.highImpact(action)),
-              }
-            }),
-        ),
-      ),
-    )
-    const sortedBatch = sortBatchMembers(batchCandidates.flat()).slice(0, maxGroupSize)
+    const batchCandidates =
+      record.state._tag !== "Pending"
+        ? []
+        : (
+            yield* everyGate((g) =>
+              Effect.flatMap(g.approvals, (s) =>
+                Effect.map(s.listPending, (rows) =>
+                  rows
+                    .filter((r) => r.agentId.toLowerCase() === record.agentId.toLowerCase())
+                    .map((r) => {
+                      const gKey = approvalGroupKey(r.intent)
+                      return {
+                        id: r.id,
+                        gate: g.module.id,
+                        fullGroupKey: gKey === null ? null : `${g.module.id}\n${gKey}`,
+                        createdAt: r.state.createdAt,
+                        highImpact:
+                          intentActionNames(r.intent).some((action) => g.policyPages.agentGuide.highImpact(action)) ||
+                          isIntentRequestHighImpact(g.module.id, r.intent),
+                      }
+                    }),
+                ),
+              ),
+            )
+          ).flat()
+    const sortedAllBatch = sortBatchMembers(batchCandidates)
+    // Always include the current approval in the bounded `maxGroupSize` slice when more than 10 wait.
+    const sortedBatch = (() => {
+      const top = sortedAllBatch.slice(0, maxGroupSize)
+      if (top.some((m) => m.id === record.id)) return top
+      const current = sortedAllBatch.find((m) => m.id === record.id)
+      return current === undefined ? top : sortBatchMembers([...top.slice(0, Math.max(0, maxGroupSize - 1)), current])
+    })()
     const batchIds = sortedBatch.length >= 2 ? sortedBatch.map((m) => m.id) : []
     const batchHasHighImpact = sortedBatch.some((m) => m.highImpact)
     const firstFullKey = sortedBatch[0]?.fullGroupKey ?? null

@@ -218,6 +218,9 @@ export const createBundleProposal = (call: AgentCall) =>
               gate: m.gate,
               action: m.action,
               scope: m.scope,
+              defaultLimit: m.defaultLimit,
+              maxLimit: m.maxLimit,
+              allowedAgents: normalizedAgents.success,
             })),
             expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
           }).pipe(
@@ -466,6 +469,9 @@ export const requestBundleActivation = (call: AgentCall, name: string) =>
                 gate: m.gate,
                 action: m.action,
                 scope: m.scope ?? {},
+                limit: m.limit,
+                audience: body.audience ?? "machine",
+                groupId,
               })),
             expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
           }).pipe(
