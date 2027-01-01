@@ -107,18 +107,31 @@ func Run(ctx context.Context, cfg config.Config, o Options) error {
 	return run(ctx, cfg, o, shutdownTimeout)
 }
 
+func splitRawParent(filePath string) (rawParent, baseName string, ok bool) {
+	dir, file := filepath.Split(filePath)
+	if dir == "" || file == "" || file == "." || file == ".." {
+		return "", "", false
+	}
+	end := len(dir)
+	for end > 1 && os.IsPathSeparator(dir[end-1]) {
+		end--
+	}
+	return dir[:end], file, true
+}
+
 // loadAdminTLSKeyPair loads a certificate and private key pair. When both paths
-// share a parent directory, it resolves the parent directory once via
-// filepath.EvalSymlinks so a concurrent <surface>-current symlink flip between
-// opening the cert and key never mixes generations.
+// share the exact same uncleaned parent directory path, it resolves that parent
+// directory once via filepath.EvalSymlinks (preserving symlink + ".." traversal
+// semantics) so a concurrent <surface>-current symlink flip between opening the
+// cert and key never mixes generations.
 func loadAdminTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 	return loadAdminTLSKeyPairWithHooks(certPath, keyPath, nil, nil)
 }
 
 func loadAdminTLSKeyPairWithHooks(certPath, keyPath string, afterResolveDir, afterReadCert func()) (tls.Certificate, error) {
-	certDir := filepath.Dir(certPath)
-	keyDir := filepath.Dir(keyPath)
-	if certDir == keyDir {
+	certDir, certBase, certOK := splitRawParent(certPath)
+	keyDir, keyBase, keyOK := splitRawParent(keyPath)
+	if certOK && keyOK && certDir == keyDir {
 		resolvedDir, err := filepath.EvalSymlinks(certDir)
 		if err != nil {
 			return tls.Certificate{}, err
@@ -126,8 +139,8 @@ func loadAdminTLSKeyPairWithHooks(certPath, keyPath string, afterResolveDir, aft
 		if afterResolveDir != nil {
 			afterResolveDir()
 		}
-		certPath = filepath.Join(resolvedDir, filepath.Base(certPath))
-		keyPath = filepath.Join(resolvedDir, filepath.Base(keyPath))
+		certPath = filepath.Join(resolvedDir, certBase)
+		keyPath = filepath.Join(resolvedDir, keyBase)
 	}
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {

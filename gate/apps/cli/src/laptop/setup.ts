@@ -407,7 +407,7 @@ export const restoreTlsPairSymlink = async (
     }
     await fsyncDirBestEffort(parentDir)
   } else {
-    await rm(activation.currentLinkPath, { force: true }).catch(() => undefined)
+    await rm(activation.currentLinkPath, { force: true })
   }
   if (options?.keepStaged !== true) {
     await rm(activation.stagedDir, { recursive: true, force: true }).catch(() => undefined)
@@ -432,7 +432,7 @@ export class GateTreeSwap {
   readonly nextDir: string
   readonly prevDir: string
   private _state: GateTreeSwapState = "idle"
-  private _hadPrevious = false
+  private _backedUpPrevious = false
 
   constructor(installDir: string, suffix: string = randomBytes(6).toString("hex")) {
     this.liveDir = join(installDir, "gate")
@@ -452,10 +452,11 @@ export class GateTreeSwap {
     isUpgrade: boolean,
     renameFn: (oldPath: string, newPath: string) => Promise<void>,
   ): Promise<void> {
-    this._hadPrevious = await pathExists(this.liveDir)
-    if (!this._hadPrevious) return
+    const hadPrevious = await pathExists(this.liveDir)
+    if (!hadPrevious) return
     if (isUpgrade) {
       await renameFn(this.liveDir, this.prevDir)
+      this._backedUpPrevious = true
       this._state = "backed_up"
     } else {
       await rm(this.liveDir, { recursive: true, force: true })
@@ -476,18 +477,21 @@ export class GateTreeSwap {
     this._state = "rolled_back"
     const keepBackup = options?.keepBackup === true
     const restorePrevToLive = async (removeExistingLive: boolean) => {
-      if (!this._hadPrevious || !(await pathExists(this.prevDir))) {
+      if (!this._backedUpPrevious) {
         if (removeExistingLive) {
-          await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+          await rm(this.liveDir, { recursive: true, force: true })
         }
         return
+      }
+      if (!(await pathExists(this.prevDir))) {
+        throw new Error(`previous gate tree backup at ${this.prevDir} is missing`)
       }
       if (keepBackup) {
         const tempRestore = `${this.liveDir}.restore.${randomBytes(6).toString("hex")}`
         try {
           await cp(this.prevDir, tempRestore, { recursive: true, verbatimSymlinks: true })
           if (removeExistingLive) {
-            await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+            await rm(this.liveDir, { recursive: true, force: true })
           }
           await renameFn(tempRestore, this.liveDir)
         } catch (error) {
@@ -496,7 +500,7 @@ export class GateTreeSwap {
         }
       } else {
         if (removeExistingLive) {
-          await rm(this.liveDir, { recursive: true, force: true }).catch(() => undefined)
+          await rm(this.liveDir, { recursive: true, force: true })
         }
         await renameFn(this.prevDir, this.liveDir)
       }
@@ -1864,8 +1868,14 @@ export const setupLaptop = (input: LaptopSetupInput) =>
     }
 
     // Prepare root-owned backup dir and single-owner transactional handles for rollback.
+    // Re-read laptop.json under the system lock so proxy_sha256 and
+    // max_proxy_state_version reflect the authoritative locked installation.
+    const lockedExistingConfig = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+    const effectiveExistingConfig = lockedExistingConfig ?? existingConfig
+    const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex")
     let backupDir: string | undefined
-    const backupProxyMaxStateVersion = existingConfig?.max_proxy_state_version ?? defaultBundleMaxStateVersion
+    let backupProxySha256: string | undefined
+    let backupProxyMaxStateVersion = defaultBundleMaxStateVersion
     const fileBackups: Array<BackupEntry> = []
     const tlsActivations: Array<TlsPairActivationResult> = []
     let gateTreeSwap: GateTreeSwap | undefined
@@ -1893,22 +1903,33 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           new UsageError({ message: `could not create upgrade backup directory: ${error instanceof Error ? error.message : String(error)}` }),
       })
 
-      const snapshotFile = async (filePath: string, mode: number, fileOwner: FileOwner): Promise<void> => {
-        if (backupDir === undefined) return
+      const snapshotFile = async (filePath: string, mode: number, fileOwner: FileOwner): Promise<BackupEntry> => {
+        if (backupDir === undefined) {
+          const entry: BackupEntry = { path: filePath, existed: false, mode, owner: fileOwner }
+          fileBackups.push(entry)
+          return entry
+        }
         const existed = await pathExists(filePath)
         if (!existed) {
-          fileBackups.push({ path: filePath, existed: false, mode, owner: fileOwner })
-          return
+          const entry: BackupEntry = { path: filePath, existed: false, mode, owner: fileOwner }
+          fileBackups.push(entry)
+          return entry
         }
         const backupFile = join(backupDir, `bak-${randomBytes(6).toString("hex")}`)
         await copyFile(filePath, backupFile)
         await chmod(backupFile, 0o600)
-        fileBackups.push({ path: filePath, existed: true, backupFile, mode, owner: fileOwner })
+        const entry: BackupEntry = { path: filePath, existed: true, backupFile, mode, owner: fileOwner }
+        fileBackups.push(entry)
+        return entry
       }
 
-      yield* Effect.tryPromise({
+      backupProxySha256 = yield* Effect.tryPromise({
         try: async () => {
-          await snapshotFile(sys.paths.proxyBinaryPath, 0o755, rootOwner)
+          const proxyEntry = await snapshotFile(sys.paths.proxyBinaryPath, 0o755, rootOwner)
+          const archivedProxySha =
+            proxyEntry.existed && proxyEntry.backupFile !== undefined
+              ? sha256Hex(await readFile(proxyEntry.backupFile))
+              : undefined
           await snapshotFile(sys.paths.gateBinaryPath, 0o755, rootOwner)
           const unitPaths = [
             sys.paths.proxyServicePath,
@@ -1923,16 +1944,34 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           for (const unitPath of unitPaths) {
             if (unitPath !== undefined) await snapshotFile(unitPath, 0o644, rootOwner)
           }
+          return archivedProxySha
         },
         catch: (error) =>
           new UsageError({ message: `could not snapshot existing laptop deployment: ${error instanceof Error ? error.message : String(error)}` }),
       })
+
+      const recordedProxySha = effectiveExistingConfig?.proxy_sha256
+      const recordedMaxState = effectiveExistingConfig?.max_proxy_state_version
+      const proxyDigestVerified =
+        recordedProxySha !== undefined &&
+        backupProxySha256 !== undefined &&
+        backupProxySha256 === recordedProxySha
+      backupProxyMaxStateVersion =
+        proxyDigestVerified && recordedMaxState !== undefined
+          ? recordedMaxState
+          : recordedMaxState !== undefined
+            ? Math.min(recordedMaxState, defaultBundleMaxStateVersion)
+            : defaultBundleMaxStateVersion
+
       yield* sys
         .writeOwnedJson(
           join(backupDir, "backup-meta.json"),
           {
             version: 1,
             max_proxy_state_version: backupProxyMaxStateVersion,
+            ...(backupProxySha256 === undefined ? {} : { proxy_sha256: backupProxySha256 }),
+            ...(recordedProxySha === undefined ? {} : { recorded_proxy_sha256: recordedProxySha }),
+            proxy_sha256_verified: proxyDigestVerified,
             incoming_max_state_version: resolvedBundle.maxStateVersion,
             created_at: sys.nowIso(),
           },
@@ -2015,7 +2054,104 @@ export const setupLaptop = (input: LaptopSetupInput) =>
         return failures
       })
 
-    const restoreUpgradeBackup = (): Effect.Effect<ReadonlyArray<string>> =>
+    type VerifiedBackupCeiling =
+      | {
+          readonly ok: true
+          readonly maxStateVersion: number
+          readonly expectedProxySha256?: string | undefined
+          readonly unverifiedReason?: string | undefined
+        }
+      | { readonly ok: false; readonly reason: string }
+
+    const verifyBackupProxyCeiling = (): Effect.Effect<VerifiedBackupCeiling> =>
+      Effect.gen(function* () {
+        if (backupDir === undefined) {
+          return { ok: false, reason: "upgrade backup directory is missing" }
+        }
+        const metaPath = join(backupDir, "backup-meta.json")
+        const metaRawRes = yield* Effect.result(
+          Effect.tryPromise({
+            try: () => readRegularNoFollowSafely(metaPath),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }),
+        )
+        if (metaRawRes._tag === "Failure") {
+          return { ok: false, reason: `could not read backup metadata at ${metaPath}: ${metaRawRes.failure}` }
+        }
+        let parsedMeta: unknown
+        try {
+          parsedMeta = JSON.parse(metaRawRes.success)
+        } catch {
+          return { ok: false, reason: `backup metadata at ${metaPath} is not valid JSON` }
+        }
+        if (!isJsonObject(parsedMeta)) {
+          return { ok: false, reason: `backup metadata at ${metaPath} must be a JSON object` }
+        }
+        const rawMetaMax = parsedMeta["max_proxy_state_version"]
+        if (typeof rawMetaMax !== "number" || !Number.isSafeInteger(rawMetaMax) || rawMetaMax < 1) {
+          return { ok: false, reason: `backup metadata at ${metaPath} has invalid max_proxy_state_version` }
+        }
+        const rawMetaSha = parsedMeta["proxy_sha256"]
+        if (rawMetaSha !== undefined && typeof rawMetaSha !== "string") {
+          return { ok: false, reason: `backup metadata at ${metaPath} has invalid proxy_sha256` }
+        }
+
+        const proxyEntry = fileBackups.find((e) => e.path === sys.paths.proxyBinaryPath)
+        let actualBackupSha: string | undefined
+        if (proxyEntry?.existed === true) {
+          if (proxyEntry.backupFile === undefined) {
+            return { ok: false, reason: "archived scro-proxy backup file path is missing" }
+          }
+          const backupFile = proxyEntry.backupFile
+          const bytesRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () => readFile(backupFile),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (bytesRes._tag === "Failure") {
+            return { ok: false, reason: `could not read archived scro-proxy binary at ${backupFile}: ${bytesRes.failure}` }
+          }
+          actualBackupSha = sha256Hex(bytesRes.success)
+          if (rawMetaSha === undefined || actualBackupSha !== rawMetaSha) {
+            return {
+              ok: false,
+              reason: `archived scro-proxy binary SHA-256 (${actualBackupSha}) does not match backup-meta.json proxy_sha256 (${rawMetaSha ?? "missing"})`,
+            }
+          }
+        }
+
+        const currentConfig = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+        const configProxySha = currentConfig?.proxy_sha256
+        const configMaxState = currentConfig?.max_proxy_state_version
+        if (
+          actualBackupSha !== undefined &&
+          configProxySha !== undefined &&
+          actualBackupSha === configProxySha &&
+          configMaxState !== undefined
+        ) {
+          return {
+            ok: true,
+            maxStateVersion: Math.min(rawMetaMax, configMaxState),
+            expectedProxySha256: actualBackupSha,
+          }
+        }
+
+        const unverifiedReason =
+          actualBackupSha === undefined
+            ? "no archived scro-proxy binary"
+            : configProxySha === undefined
+              ? "laptop.json lacks proxy_sha256"
+              : `archived scro-proxy SHA-256 (${actualBackupSha}) disagrees with laptop.json proxy_sha256 (${configProxySha})`
+        return {
+          ok: true,
+          maxStateVersion: Math.min(rawMetaMax, defaultBundleMaxStateVersion),
+          ...(actualBackupSha === undefined ? {} : { expectedProxySha256: actualBackupSha }),
+          unverifiedReason,
+        }
+      })
+
+    const restoreUpgradeBackup = (expectedProxySha256?: string | undefined): Effect.Effect<ReadonlyArray<string>> =>
       Effect.gen(function* () {
         if (!input.upgrade) return []
         const rollbackFailures: Array<string> = []
@@ -2034,16 +2170,49 @@ export const setupLaptop = (input: LaptopSetupInput) =>
         rollbackFailures.push(...(yield* restoreTlsPairs({ keepStaged: true })))
         for (const entry of fileBackups) {
           if (!entry.existed) {
-            yield* Effect.promise(() => rm(entry.path, { force: true }).catch(() => undefined))
-          } else if (entry.backupFile !== undefined) {
-            const bytes = yield* Effect.promise(() => readFile(entry.backupFile ?? "").catch(() => undefined))
-            if (bytes !== undefined) {
-              const writeRes = yield* Effect.result(sys.writeOwnedBytes(entry.path, bytes, entry.mode, entry.owner))
-              if (writeRes._tag === "Failure") {
-                rollbackFailures.push(`restore ${entry.path} failed: ${writeRes.failure}`)
-              }
+            const rmRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => rm(entry.path, { force: true }),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (rmRes._tag === "Failure") {
+              rollbackFailures.push(`remove ${entry.path} failed: ${rmRes.failure}`)
+            }
+          } else if (entry.backupFile === undefined) {
+            rollbackFailures.push(`restore ${entry.path} failed: backup file path is missing`)
+          } else {
+            const backupFile = entry.backupFile
+            const readRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => readFile(backupFile),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (readRes._tag === "Failure") {
+              rollbackFailures.push(`read backup for ${entry.path} failed: ${readRes.failure}`)
+              continue
+            }
+            if (
+              entry.path === sys.paths.proxyBinaryPath &&
+              expectedProxySha256 !== undefined &&
+              sha256Hex(readRes.success) !== expectedProxySha256
+            ) {
+              rollbackFailures.push(
+                `restore ${entry.path} failed: archived binary SHA-256 changed before restore`,
+              )
+              continue
+            }
+            const writeRes = yield* Effect.result(sys.writeOwnedBytes(entry.path, readRes.success, entry.mode, entry.owner))
+            if (writeRes._tag === "Failure") {
+              rollbackFailures.push(`restore ${entry.path} failed: ${writeRes.failure}`)
             }
           }
+        }
+        // Do not start or restart any service when file, gate-tree, or TLS
+        // restoration did not complete cleanly; keep all backups intact.
+        if (rollbackFailures.length > 0) {
+          return rollbackFailures
         }
         const checkRollbackCmd = (argv: ReadonlyArray<string>) =>
           Effect.map(sys.run(argv), (res) => {
@@ -2059,6 +2228,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           yield* checkRollbackCmd(["launchctl", "bootstrap", "system", sys.paths.proxyServicePath])
         } else {
           yield* checkRollbackCmd(["systemctl", "daemon-reload"])
+          if (rollbackFailures.length > 0) return rollbackFailures
           for (const socketUnit of [
             "scro-proxy-proxy.socket",
             "scro-proxy-vault.socket",
@@ -2068,22 +2238,24 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           ]) {
             yield* checkRollbackCmd(["systemctl", "start", socketUnit])
           }
+          if (rollbackFailures.length > 0) return rollbackFailures
           yield* checkRollbackCmd(["systemctl", "restart", "scro-gate.service"])
           yield* checkRollbackCmd(["systemctl", "restart", "scro-proxy.service"])
         }
         return rollbackFailures
       })
 
-    const teardownFreshInstall = () =>
+    const teardownFreshInstall = (): Effect.Effect<ReadonlyArray<string>> =>
       Effect.gen(function* () {
+        const stopFailures = yield* quiesceAllServices("during fresh-install teardown")
+        if (stopFailures.length > 0) {
+          return stopFailures
+        }
         if (sys.platform === "darwin") {
-          yield* unloadLaunchdJob(sys.run, "system/dev.scro.proxy")
-          yield* unloadLaunchdJob(sys.run, "system/dev.scro.gate")
           for (const p of [sys.paths.proxyServicePath, sys.paths.gateServicePath, sys.paths.proxyLogPath, sys.paths.gateLogPath]) {
             if (p !== undefined) yield* Effect.promise(() => rm(p, { force: true }).catch(() => undefined))
           }
         } else {
-          yield* stopSystemdUnits(sys.run, ["systemctl"], allLinuxUnits)
           yield* sys.run(["systemctl", "disable", ...allLinuxUnits])
           for (const unitPath of [
             sys.paths.proxyProxySocketUnitPath,
@@ -2106,9 +2278,11 @@ export const setupLaptop = (input: LaptopSetupInput) =>
           yield* Effect.promise(() => swap.rollback(renameFn).catch(() => undefined))
         }
         yield* restoreTlsPairs()
+        return []
       })
 
     let stoppedProxyForUpgrade = false
+    let proxyBinaryReplaced = false
     let incomingProxyStarted = false
 
     // Stage binaries, seam secret, TLS pairs, and units inside one rollback-protected block.
@@ -2133,6 +2307,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       }
 
       yield* sys.ensureRootDir(sys.paths.installDir).pipe(Effect.mapError((m) => new UsageError({ message: m })))
+      proxyBinaryReplaced = true
       yield* sys.copyBinary(resolvedBundle.proxySrc, sys.paths.proxyBinaryPath, targetUser).pipe(
         Effect.mapError((m) => new UsageError({ message: `could not install ${sys.paths.proxyBinaryPath}: ${m}` })),
       )
@@ -2407,7 +2582,12 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       Effect.catch((err) =>
         Effect.gen(function* () {
           if (!input.upgrade) {
-            yield* teardownFreshInstall()
+            const teardownFailures = yield* teardownFreshInstall()
+            if (teardownFailures.length > 0) {
+              return yield* new UsageError({
+                message: `${err.message}; fresh-install teardown could not stop services (${teardownFailures.join("; ")})`,
+              })
+            }
             yield* cleanupBackup(false)
             return yield* err
           }
@@ -2426,11 +2606,22 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             })
           }
 
-          if (incomingProxyStarted) {
-            const postState = yield* readStateJsonVersion(sys)
-            if (postState.status === "ok" && postState.version > backupProxyMaxStateVersion) {
+          let expectedProxySha256: string | undefined
+          if (proxyBinaryReplaced || incomingProxyStarted) {
+            const verifiedBackup = yield* verifyBackupProxyCeiling()
+            if (!verifiedBackup.ok) {
               return yield* new UsageError({
-                message: `${err.message}; vault state at ${postState.statePath} advanced to version ${postState.version}, which exceeds the backup proxy max_proxy_state_version (${backupProxyMaxStateVersion}); refused to restore or start the incompatible older proxy binary. Retained the state-compatible proxy binary with services stopped and kept all backup snapshots at ${retainedPath}`,
+                message: `${err.message}; could not verify backup proxy binary before rollback (${verifiedBackup.reason}); refused to restore or start services. Kept all backup snapshots at ${retainedPath}`,
+              })
+            }
+            expectedProxySha256 = verifiedBackup.expectedProxySha256
+
+            const postState = yield* readStateJsonVersion(sys)
+            if (postState.status === "ok" && postState.version > verifiedBackup.maxStateVersion) {
+              const digestDetail =
+                verifiedBackup.unverifiedReason === undefined ? "" : ` (${verifiedBackup.unverifiedReason})`
+              return yield* new UsageError({
+                message: `${err.message}; vault state at ${postState.statePath} is version ${postState.version}, which exceeds the backup proxy max_proxy_state_version (${verifiedBackup.maxStateVersion})${digestDetail}; refused to restore or start the incompatible older proxy binary. Retained the state-compatible proxy binary with services stopped and kept all backup snapshots at ${retainedPath}`,
               })
             }
             if (postState.status === "invalid") {
@@ -2440,20 +2631,20 @@ export const setupLaptop = (input: LaptopSetupInput) =>
             }
           }
 
-          const rollbackFailures = yield* restoreUpgradeBackup()
+          const rollbackFailures = yield* restoreUpgradeBackup(expectedProxySha256)
           if (rollbackFailures.length > 0) {
             return yield* new UsageError({
               message: `${err.message}; rollback also encountered errors: ${rollbackFailures.join("; ")}; backup snapshots retained at ${retainedPath}`,
             })
           }
 
-          const restoredMode: LaptopMode = existingConfig?.mode ?? mode
-          const restoredProxyPort = existingConfig?.proxy_port ?? proxyPort
-          const restoredUiPort = existingConfig?.ui_port ?? uiPort
+          const restoredMode: LaptopMode = effectiveExistingConfig?.mode ?? mode
+          const restoredProxyPort = effectiveExistingConfig?.proxy_port ?? proxyPort
+          const restoredUiPort = effectiveExistingConfig?.ui_port ?? uiPort
           let restoredUiHost = uiOriginCheck.host
-          if (existingConfig?.ui_origin !== undefined) {
+          if (effectiveExistingConfig?.ui_origin !== undefined) {
             try {
-              restoredUiHost = new URL(existingConfig.ui_origin).hostname
+              restoredUiHost = new URL(effectiveExistingConfig.ui_origin).hostname
             } catch {
               restoredUiHost = uiOriginCheck.host
             }
@@ -2498,6 +2689,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       ...(tailnetIp === undefined ? {} : { tailnet_ip: tailnetIp }),
       ...(gateRuntimePath === undefined ? {} : { gate_runtime: gateRuntimePath }),
       max_proxy_state_version: resolvedBundle.maxStateVersion,
+      proxy_sha256: proxySha,
       proxy_binary_sha256: proxySha,
       gate_entry_sha256: gateSha,
       installed_at: sys.nowIso(),

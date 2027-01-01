@@ -23,9 +23,21 @@ export const runOrFail = (run: Run, argv: ReadonlyArray<string>): Effect.Effect<
 const launchdUnloadMillis = 25_000
 
 /**
- * Boots a job out of launchd and waits until launchd no longer lists it, so
- * its process has ended. What launchd lists tells, not the exit code of
- * `bootout`, which also fails on a job that is not loaded.
+ * Whether `launchctl print <target>` confirmed the job is absent from launchd.
+ * Arbitrary nonzero exit codes (such as `127` command-spawn errors or
+ * permission/indeterminate failures) must not be treated as proof of unload.
+ */
+export const isLaunchdServiceAbsent = (res: CommandResult): boolean => {
+  if (res.code === 0 || res.code === 126 || res.code === 127) return false
+  if (res.code === 113) return true
+  const combined = `${res.stderr}\n${res.stdout}`
+  return /could not find service/i.test(combined)
+}
+
+/**
+ * Boots a job out of launchd and waits until launchd explicitly confirms it is
+ * no longer loaded, so its process has ended. What launchd lists tells, not the
+ * exit code of `bootout`, which also fails on a job that is not loaded.
  */
 export const unloadLaunchdJob = (run: Run, target: string, timeoutMillis = launchdUnloadMillis): Effect.Effect<void, UsageError> =>
   Effect.gen(function* () {
@@ -33,7 +45,12 @@ export const unloadLaunchdJob = (run: Run, target: string, timeoutMillis = launc
     const deadline = Date.now() + timeoutMillis
     for (;;) {
       const listed = yield* run(["launchctl", "print", target])
-      if (listed.code !== 0) return
+      if (isLaunchdServiceAbsent(listed)) return
+      if (listed.code !== 0) {
+        return yield* new UsageError({
+          message: `launchctl print ${target} could not confirm service is unloaded (exit ${listed.code}): ${outputOf(listed)} (bootout exited ${bootout.code}: ${outputOf(bootout)})`,
+        })
+      }
       if (Date.now() >= deadline) break
       yield* Effect.promise(() => new Promise<void>((r) => setTimeout(r, 150)))
     }

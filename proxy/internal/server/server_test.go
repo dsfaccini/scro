@@ -390,6 +390,64 @@ func TestLoadAdminTLSKeyPairAtomicDirResolve(t *testing.T) {
 	}
 }
 
+func TestLoadAdminTLSKeyPairSymlinkDotDotParent(t *testing.T) {
+	root := t.TempDir()
+	decoyDir := filepath.Join(root, "entry")
+	realV1Parent := filepath.Join(root, "real-v1")
+	realV1Nested := filepath.Join(realV1Parent, "nested")
+	realV2Parent := filepath.Join(root, "real-v2")
+	realV2Nested := filepath.Join(realV2Parent, "nested")
+	for _, d := range []string{decoyDir, realV1Nested, realV2Nested} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestSelfSignedPair(t, realV1Parent, "dotdot-v1.example")
+	writeTestSelfSignedPair(t, realV2Parent, "dotdot-v2.example")
+	// Decoy pair in lexical parent `entry/` must NOT be loaded by `entry/symlink/../cert.pem`.
+	writeTestSelfSignedPair(t, decoyDir, "decoy.example")
+
+	symLink := filepath.Join(decoyDir, "symlink")
+	flipTo := func(target string) {
+		tmpLink := filepath.Join(decoyDir, ".symlink.tmp")
+		_ = os.Remove(tmpLink)
+		if err := os.Symlink(target, tmpLink); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmpLink, symLink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flipTo(realV1Nested)
+
+	certPath := symLink + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "cert.pem"
+	keyPath := symLink + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "key.pem"
+
+	cert1, err := loadAdminTLSKeyPairWithHooks(certPath, keyPath, nil, func() { flipTo(realV2Nested) })
+	if err != nil {
+		t.Fatalf("symlink/../ pair load failed: %v", err)
+	}
+	leaf1, err := x509.ParseCertificate(cert1.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf1.Subject.CommonName != "dotdot-v1.example" {
+		t.Fatalf("symlink/../ CN = %q, want dotdot-v1.example", leaf1.Subject.CommonName)
+	}
+
+	cert2, err := loadAdminTLSKeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("post-flip symlink/../ pair load failed: %v", err)
+	}
+	leaf2, err := x509.ParseCertificate(cert2.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf2.Subject.CommonName != "dotdot-v2.example" {
+		t.Fatalf("post-flip symlink/../ CN = %q, want dotdot-v2.example", leaf2.Subject.CommonName)
+	}
+}
+
 // The vault listener answers 404 for /.well-known/webauthn and for every
 // relay name, as production lists none; the fetch listener serves the
 // passkey read, 503 before the first unlock (docs/seam.md §4, §5).

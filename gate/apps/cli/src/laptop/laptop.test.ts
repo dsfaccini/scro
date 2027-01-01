@@ -1,6 +1,7 @@
-import { constants as fsConstants } from "node:fs"
 import { execFileSync } from "node:child_process"
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { constants as fsConstants } from "node:fs"
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { rename } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -2307,6 +2308,319 @@ describe("setupLaptop lifecycle", () => {
       assert.strictEqual(readFileSync(sys.paths.vaultTlsKeyPath, "utf8"), origVaultKey)
       assert.strictEqual(readFileSync(sys.paths.uiTlsCertPath, "utf8"), origUiCert)
       assert.strictEqual(readFileSync(sys.paths.uiTlsKeyPath, "utf8"), origUiKey)
+    }),
+  )
+
+  it.effect("binds max_proxy_state_version to proxy_sha256 across an interrupted downgrade and subsequent v6 recovery", () =>
+    Effect.gen(function* () {
+      const bundleV5 = makeBundle("entry", "v5.js", { withNodeModules: true, manifestMaxStateVersion: 5 })
+      const bundleV6Initial = makeBundle("entry", "v6.js", { withNodeModules: true, manifestMaxStateVersion: 6 })
+      const bundleV6Retry = makeBundle("entry", "v6-retry.js", { withNodeModules: true, manifestMaxStateVersion: 6 })
+      writeFileSync(join(bundleV5, "scro-proxy"), "proxy-binary-v5-interrupted")
+      writeFileSync(join(bundleV6Initial, "scro-proxy"), "proxy-binary-v6-initial")
+      writeFileSync(join(bundleV6Retry, "scro-proxy"), "proxy-binary-v6-retry-compatible")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let phase: "install" | "attempt1" | "attempt2" = "install"
+      let attempt1FailedReadiness = false
+      let advanceStateOnAttempt2ProxyStart = false
+      let attempt2ProxyStarts: Array<string> = []
+      let statePath = ""
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (phase === "attempt1" && attempt1FailedReadiness && argv[0] === "systemctl" && argv[1] === "is-active") {
+            // Simulate recovery quiesce stop failure during attempt 1 so rollback aborts
+            // with the staged v5 executable left on disk while laptop.json still records v6.
+            return { code: 1, stdout: "", stderr: "systemd bus unavailable during recovery stop" }
+          }
+          if (
+            phase === "attempt2" &&
+            argv[0] === "systemctl" &&
+            argv[1] === "restart" &&
+            argv[2] === "scro-proxy.service" &&
+            existsSync(sys.paths.proxyBinaryPath)
+          ) {
+            attempt2ProxyStarts.push(readFileSync(sys.paths.proxyBinaryPath, "utf8"))
+            if (advanceStateOnAttempt2ProxyStart) {
+              writeFileSync(statePath, JSON.stringify({ version: 6 }) + "\n")
+              advanceStateOnAttempt2ProxyStart = false
+            }
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (phase === "attempt1") {
+            attempt1FailedReadiness = true
+            return { ok: false, reason: "attempt 1 v5 readiness failed" }
+          }
+          if (phase === "attempt2") {
+            return { ok: false, reason: "attempt 2 v6 gate readiness failed (exit 78)" }
+          }
+          return { ok: true }
+        },
+      })
+      statePath = join(sys.paths.proxyDataDir, "state.json")
+
+      // Initial v6 install persists both max_proxy_state_version: 6 and proxy_sha256.
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV6Initial,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert,
+        vaultTlsKey: tls.vaultKey,
+        uiTlsCert: tls.uiCert,
+        uiTlsKey: tls.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      const expectedV6Sha = createHash("sha256").update("proxy-binary-v6-initial").digest("hex")
+      const expectedV5Sha = createHash("sha256").update("proxy-binary-v5-interrupted").digest("hex")
+      const initialCfg = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+      assert.strictEqual(initialCfg?.max_proxy_state_version, 6)
+      assert.strictEqual(initialCfg?.proxy_sha256, expectedV6Sha)
+      writeFileSync(statePath, JSON.stringify({ version: 5 }) + "\n")
+
+      // Attempt 1: stage a v5 downgrade (preflight allows while state.json is 5), fail readiness,
+      // and fail recovery stop -> leaves v5 binary on disk while laptop.json still says ceiling 6.
+      phase = "attempt1"
+      const attempt1Res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV5,
+          gateRuntime: "/usr/local/bin/node",
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(attempt1Res))
+      assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), "proxy-binary-v5-interrupted")
+      const cfgAfterAttempt1 = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+      assert.strictEqual(cfgAfterAttempt1?.max_proxy_state_version, 6)
+      assert.strictEqual(cfgAfterAttempt1?.proxy_sha256, expectedV6Sha)
+
+      // Attempt 2: run v6 upgrade again, advance state.json to 6 on proxy start, fail gate readiness.
+      // Recovery MUST notice archived v5 binary digest != laptop.json proxy_sha256, cap its ceiling
+      // at 5, refuse to restore/start the mismatched v5 archive on v6 state, and preserve backups.
+      phase = "attempt2"
+      attempt2ProxyStarts = []
+      advanceStateOnAttempt2ProxyStart = true
+      const attempt2Res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV6Retry,
+          gateRuntime: "/usr/local/bin/node",
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(attempt2Res))
+      if (Result.isFailure(attempt2Res)) {
+        assert.include(attempt2Res.failure.message, "version 6")
+        assert.include(attempt2Res.failure.message, "max_proxy_state_version (5)")
+        assert.include(attempt2Res.failure.message, "proxy_sha256")
+        assert.include(attempt2Res.failure.message, ".upgrade-backup-")
+      }
+      assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), "proxy-binary-v6-retry-compatible")
+      assert.deepStrictEqual(attempt2ProxyStarts, ["proxy-binary-v6-retry-compatible"])
+      const backupDirs = readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-"))
+      assert.isAtLeast(backupDirs.length, 2)
+      const latestMeta = backupDirs
+        .map((d) => readFileSync(join(sys.paths.baseDir, d, "backup-meta.json"), "utf8"))
+        .find((m) => m.includes(expectedV5Sha))
+      assert.isDefined(latestMeta)
+      assert.include(latestMeta ?? "", '"max_proxy_state_version": 5')
+      assert.include(latestMeta ?? "", '"proxy_sha256_verified": false')
+    }),
+  )
+
+  it.effect("does not restart services and preserves backups when GateTreeSwap.rollback fails with a rename error", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2.js", { withNodeModules: true })
+      writeFileSync(join(bundleV1, "scro-proxy"), "proxy-v1")
+      writeFileSync(join(bundleV2, "scro-proxy"), "proxy-v2")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let inRollbackPhase = false
+      const rollbackStartCommands: Array<string> = []
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        renamePath: async (oldPath, newPath) => {
+          if (oldPath.includes(".restore.")) {
+            throw new Error("EXDEV: simulated gate tree rollback rename failure")
+          }
+          await rename(oldPath, newPath)
+        },
+        onRun: (argv) => {
+          if (
+            inRollbackPhase &&
+            argv[0] === "systemctl" &&
+            (argv[1] === "restart" || argv[1] === "start" || argv[1] === "daemon-reload")
+          ) {
+            rollbackStartCommands.push(argv.join(" "))
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (inRollbackPhase) {
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert,
+        vaultTlsKey: tls.vaultKey,
+        uiTlsCert: tls.uiCert,
+        uiTlsKey: tls.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      inRollbackPhase = true
+      const res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(res))
+      if (Result.isFailure(res)) {
+        assert.include(res.failure.message, "forward v2 readiness failed")
+        assert.include(res.failure.message, "gate tree rollback failed")
+        assert.include(res.failure.message, "simulated gate tree rollback rename failure")
+        assert.include(res.failure.message, ".upgrade-backup-")
+      }
+      // Zero service start/restart commands issued after gate tree rollback failed!
+      const postFailureStarts = rollbackStartCommands.slice(
+        rollbackStartCommands.lastIndexOf("systemctl restart scro-proxy.service") + 1,
+      )
+      // Specifically verify no restart occurred AFTER the forward attempt's restart.
+      assert.strictEqual(
+        rollbackStartCommands.filter((c) => c === "systemctl restart scro-gate.service").length,
+        1,
+      )
+      assert.strictEqual(
+        rollbackStartCommands.filter((c) => c === "systemctl restart scro-proxy.service").length,
+        1,
+      )
+      assert.deepStrictEqual(postFailureStarts, [])
+      // Backups remain intact on disk.
+      assert.strictEqual(
+        readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.strictEqual(
+        readdirSync(sys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        1,
+      )
+    }),
+  )
+
+  it.effect("aborts macOS rollback before touching TLS symlinks when launchctl returns exit 127", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("binary")
+      const bundleV2 = makeBundle("binary")
+      writeFileSync(join(bundleV1, "scro-proxy"), "proxy-darwin-v1")
+      writeFileSync(join(bundleV2, "scro-proxy"), "proxy-darwin-v2")
+      const tlsV1 = makeTlsFixtures()
+      const tlsV2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let upgradeStarted = false
+      let failDarwinLaunchctl = false
+      let restoreTlsCalled = 0
+      let rollbackBootstrapCalled = 0
+      const sys = makeTestLaptopSystem({
+        platform: "darwin",
+        users,
+        onRun: (argv) => {
+          if (upgradeStarted && failDarwinLaunchctl && argv[0] === "launchctl" && (argv[1] === "bootout" || argv[1] === "print")) {
+            return { code: 127, stdout: "", stderr: "launchctl: command not found" }
+          }
+          if (upgradeStarted && failDarwinLaunchctl && argv[0] === "launchctl" && argv[1] === "bootstrap") {
+            rollbackBootstrapCalled += 1
+          }
+          return undefined
+        },
+        onRestoreTlsPair: () => {
+          restoreTlsCalled += 1
+        },
+        readinessResult: () => {
+          if (upgradeStarted) {
+            failDarwinLaunchctl = true
+            return { ok: false, reason: "forward darwin readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      const origVaultTarget = readlinkSync(dirname(sys.paths.vaultTlsCertPath))
+      assert.isTrue(origVaultTarget.startsWith("vault-v"))
+
+      upgradeStarted = true
+      const res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(res))
+      if (Result.isFailure(res)) {
+        assert.include(res.failure.message, "forward darwin readiness failed")
+        assert.include(res.failure.message, "could not quiesce services before rollback")
+        assert.include(res.failure.message, "exit 127")
+        assert.include(res.failure.message, ".upgrade-backup-")
+      }
+      // Rollback aborted before changing TLS symlinks or restarting services; backups kept intact.
+      assert.strictEqual(restoreTlsCalled, 0)
+      assert.strictEqual(rollbackBootstrapCalled, 0)
+      const currentVaultTarget = readlinkSync(dirname(sys.paths.vaultTlsCertPath))
+      assert.notStrictEqual(currentVaultTarget, origVaultTarget)
+      assert.strictEqual(readFileSync(sys.paths.vaultTlsCertPath, "utf8"), readFileSync(tlsV2.vaultCert, "utf8"))
+      assert.strictEqual(
+        readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.isAtLeast(
+        readdirSync(sys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        2,
+      )
     }),
   )
 })

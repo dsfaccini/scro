@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
@@ -179,11 +179,13 @@ describe("upgrade commands", () => {
     assert.strictEqual(decoded.deployment, "laptop")
   })
 
-  it("executes the laptop upgrade snippet fail-closed on checksum mismatch and tar extraction failure without invoking sudo scro setup laptop", () => {
+  it("executes the laptop upgrade snippet fail-closed under POSIX /bin/sh and dash with fresh per-attempt staging and clean retry", () => {
     using root = mkdtempDisposableSync(join(tmpdir(), "scro-upgrade-snippet-"))
     const binDir = join(root.path, "bin")
     const fixturesDir = join(root.path, "fixtures")
+    const releasesDir = join(root.path, "scro-releases")
     const sudoLog = join(root.path, "sudo.log")
+    const seenFilesLog = join(root.path, "seen-files.log")
     mkdirSync(binDir, { mode: 0o755 })
     mkdirSync(fixturesDir, { mode: 0o755 })
 
@@ -222,8 +224,56 @@ describe("upgrade commands", () => {
         'esac',
       ].join("\n"),
     )
-    writeStub("install", "exit 0")
-    writeStub("tar", 'if [ "${TEST_TAR_FAIL:-0}" = "1" ]; then echo "corrupt archive" >&2; exit 2; fi\nexit 0')
+    // Stub install creates directories without chowning to uid 0 in unprivileged tests.
+    writeStub(
+      "install",
+      [
+        'dest=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    -o|-g|-m) shift 2 ;;',
+        '    -d) shift ;;',
+        '    *) dest="$1"; shift ;;',
+        '  esac',
+        'done',
+        'mkdir -p "$dest"',
+      ].join("\n"),
+    )
+    // Stub tar writes a stray file on partial failure or clean files on success into `-C <dir>`.
+    writeStub(
+      "tar",
+      [
+        'dest=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    -C) dest="$2"; shift 2 ;;',
+        '    *) shift ;;',
+        '  esac',
+        'done',
+        'if [ "${TEST_TAR_FAIL:-0}" = "1" ]; then',
+        '  printf "partial-corrupt" > "$dest/stray-partial.bin"',
+        '  echo "corrupt archive" >&2',
+        '  exit 2',
+        'fi',
+        'printf "proxy-bin" > "$dest/scro-proxy"',
+        'exit 0',
+      ].join("\n"),
+    )
+    // Stub scro records every filename present in `--bundle <dir>` so the test verifies zero stray files.
+    writeStub(
+      "scro",
+      [
+        'bundle=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    --bundle) bundle="$2"; shift 2 ;;',
+        '    *) shift ;;',
+        '  esac',
+        'done',
+        `ls -A "$bundle" | sort > "${seenFilesLog}"`,
+        'exit 0',
+      ].join("\n"),
+    )
     writeStub(
       "sudo",
       [
@@ -232,19 +282,25 @@ describe("upgrade commands", () => {
         'case "$cmd" in',
         `  install) "${binDir}/install" "$@" ;;`,
         `  tar) "${binDir}/tar" "$@" ;;`,
-        '  scro) exit 0 ;;',
+        `  scro) "${binDir}/scro" "$@" ;;`,
+        '  mktemp|chmod|rm|mv) "$cmd" "$@" ;;',
         '  *) echo "unexpected sudo cmd: $cmd" >&2; exit 99 ;;',
         'esac',
       ].join("\n"),
     )
 
-    const snippet = upgradeCommandFor("0.14.1", "laptop").replace(
-      'PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"',
-      'PLATFORM="linux-x64"',
-    )
+    const rawSnippet = upgradeCommandFor("0.14.1", "laptop")
+    assert.notInclude(rawSnippet, "pipefail", "laptop upgrade snippet must stay POSIX-portable without pipefail")
+
+    const snippet = rawSnippet
+      .replace('PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"', 'PLATFORM="linux-x64"')
+      .replace('RELEASES="/usr/local/lib/scro-releases"', `RELEASES="${releasesDir}"`)
     const testPath = `${binDir}:/usr/bin:/bin`
 
-    for (const shell of ["bash", "sh"] as const) {
+    const shells: Array<string> = ["bash", "/bin/sh"]
+    if (existsSync("/bin/dash")) shells.push("/bin/dash")
+
+    for (const shell of shells) {
       // 1. Checksum mismatch: exits nonzero and NEVER invokes sudo at all.
       writeFileSync(sudoLog, "")
       const badSumRun = spawnSync(shell, ["-c", snippet], {
@@ -255,7 +311,8 @@ describe("upgrade commands", () => {
       const badSumLog = readFileSync(sudoLog, "utf8")
       assert.strictEqual(badSumLog.trim(), "", `${shell} checksum mismatch must not run sudo`)
 
-      // 2. Archive extraction failure: exits nonzero and NEVER invokes `sudo scro setup laptop`.
+      // 2. Partial tar extraction failure writes a stray file, fails closed without invoking
+      //    `sudo scro setup laptop`, and cleans up the partial staging directory.
       writeFileSync(sudoLog, "")
       const badTarRun = spawnSync(shell, ["-c", snippet], {
         env: { PATH: testPath, HOME: root.path, TMPDIR: root.path, TEST_SUMS_FILE: "SHA256SUMS.good", TEST_TAR_FAIL: "1" },
@@ -264,16 +321,23 @@ describe("upgrade commands", () => {
       assert.notStrictEqual(badTarRun.status, 0, `${shell} tar extraction failure must fail`)
       const badTarLog = readFileSync(sudoLog, "utf8")
       assert.notInclude(badTarLog, "scro setup laptop", `${shell} tar failure must not run sudo scro setup laptop`)
+      const leftoverStages = existsSync(releasesDir)
+        ? readdirSync(releasesDir).filter((name) => name.startsWith("v0.14.1."))
+        : []
+      assert.deepStrictEqual(leftoverStages, [], `${shell} failed staging dir must be removed on exit`)
 
-      // 3. Valid checksum + extraction: exits 0 and runs `sudo scro setup laptop --upgrade --bundle ...`.
+      // 3. Successful retry of the same version sees zero stray partial files from the failed attempt.
       writeFileSync(sudoLog, "")
+      writeFileSync(seenFilesLog, "")
       const okRun = spawnSync(shell, ["-c", snippet], {
         env: { PATH: testPath, HOME: root.path, TMPDIR: root.path, TEST_SUMS_FILE: "SHA256SUMS.good", TEST_TAR_FAIL: "0" },
         encoding: "utf8",
       })
-      assert.strictEqual(okRun.status, 0, `${shell} happy path failed: ${okRun.stderr}`)
+      assert.strictEqual(okRun.status, 0, `${shell} retry happy path failed: ${okRun.stderr}`)
       const okLog = readFileSync(sudoLog, "utf8")
-      assert.include(okLog, "scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.1")
+      assert.include(okLog, `scro setup laptop --upgrade --bundle ${releasesDir}/v0.14.1`)
+      const seenFiles = readFileSync(seenFilesLog, "utf8").trim().split("\n").filter(Boolean)
+      assert.deepStrictEqual(seenFiles, ["scro-proxy"], `${shell} retry must see zero stray partial files`)
     }
   })
 })

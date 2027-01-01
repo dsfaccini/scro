@@ -197,14 +197,16 @@ After restarting services, `scro setup laptop` waits for service liveness and
 cold-start seam readiness (`GET /v1/status` over the gate seam socket and
 `GET /api/session` reporting vault state). If readiness fails on `--upgrade`,
 `scro setup laptop` stops and quiesces the incoming services and activation
-sockets, then re-checks `state.json` against the previous proxy's
-`max_proxy_state_version`. If `state.json` has already advanced past that
-version, it refuses to restore or start the incompatible older proxy binary
-and leaves services stopped with the state-compatible proxy binary and all
-backup snapshots retained on disk. When `state.json` remains compatible,
-previous binaries, gate assets, TLS symlink targets, and unit files are
-restored, the previous services are restarted, and backup snapshots are
-removed only after the restored services pass readiness.
+sockets, verifies the archived `scro-proxy` binary's SHA-256 against the
+`proxy_sha256` recorded in `laptop.json` and `backup-meta.json`, and re-checks
+`state.json` against the previous proxy's verified `max_proxy_state_version`
+(capping an unverified or legacy binary at version `5`). If `state.json` has
+already advanced past that version, or if any file, gate-tree, or TLS rollback
+step fails, it refuses to restore or restart the previous services and leaves
+the backup snapshots retained on disk. When `state.json` remains compatible and
+all files, gate assets, TLS symlink targets, and unit files restore cleanly,
+the previous services are restarted and backup snapshots are removed only after
+the restored services pass readiness.
 
 Stop and remove the services while keeping vault data, the gate database, and
 the dedicated OS user:
@@ -310,12 +312,15 @@ boolean flags `gate_uds_seam` (when `SCRO_GATE_SEAM_SOCKET` is set) and
 - **Automated CI qualification scope vs. host release testing:**
   - `.github/workflows/seam-e2e.yml` (`gate/e2e/src/whole-agent-qualification.test.ts`)
     qualifies Unix-socket gate+proxy (`gate.sock` and `fetch.sock`, mode `0600`),
-    `setupLaptop` staging, unit rendering (including rendered `ExecStart` runtime
-    and entrypoint existence and `node --check` syntax validation), atomic TLS
-    symlink activation, live UDS readiness, `scro doctor` checks, nested
-    global-npm `scro`, active `scro forwarder confinement why`, PTY `SIGINT`
-    (`130`), and Linux `bwrap --unshare-net` whole-agent `gh` + MCP + passkey
-    approval plus escape probes.
+    `setupLaptop` staging, unit rendering, atomic TLS symlink activation,
+    `scro doctor` checks, nested global-npm `scro`, active
+    `scro forwarder confinement why`, PTY `SIGINT` (`130`), and Linux
+    `bwrap --unshare-net` whole-agent `gh` + MCP + passkey approval plus escape
+    probes. This CI test syntax-checks the staged launch paths/entrypoints
+    (including `ExecStart` / `ProgramArguments` existence and `node --check`)
+    and verifies live socket readiness against the test harness's running gate
+    and proxy processes rather than booting the staged `launchd`/`systemd`
+    units under a root service manager.
   - `.github/workflows/macos-se-check.yml`
     (`gate/apps/cli/src/confinement/macos-whole-agent.test.ts`) qualifies macOS
     deny-default `system.sb` Seatbelt (`403` lease probe, `.git`/hook write

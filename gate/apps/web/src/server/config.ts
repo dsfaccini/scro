@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
-import { basename, dirname, isAbsolute, join, posix } from "node:path"
+import { isAbsolute, join, posix } from "node:path"
 import { deployments, networks } from "@scro/core/telemetry"
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { isCookieFreeOriginUrl } from "../lib/cookie-free"
@@ -297,9 +297,23 @@ const parseBooleanOption = (name: string, option: Option.Option<string>): Effect
   return Effect.fail(new InvalidWebConfig({ message: `${name} must be "true" or "false"` }))
 }
 
+const splitRawParent = (
+  filePath: string,
+): { readonly rawParent: string; readonly baseName: string } | undefined => {
+  const idx = filePath.lastIndexOf("/")
+  if (idx === -1) return undefined
+  const baseName = filePath.slice(idx + 1)
+  if (baseName === "" || baseName === "." || baseName === "..") return undefined
+  let end = idx
+  while (end > 0 && filePath[end - 1] === "/") end -= 1
+  const rawParent = end === 0 ? "/" : filePath.slice(0, end)
+  return { rawParent, baseName }
+}
+
 /**
- * Loads a TLS certificate and private key pair. When both paths share a parent
- * directory, resolves `realpath` of that parent directory once into an
+ * Loads a TLS certificate and private key pair. When both paths share the exact
+ * same uncleaned parent directory path, resolves `realpath` of that parent
+ * directory once (preserving symlink + `..` traversal semantics) into an
  * immutable directory path before opening both basenames so a concurrent
  * `<surface>-current` symlink switch never mixes generations.
  */
@@ -311,15 +325,15 @@ export const loadTlsKeyPair = (
     readonly onAfterReadCert?: (() => void) | undefined
   },
 ): { readonly cert: string; readonly key: string } => {
-  const certDir = dirname(certPath)
-  const keyDir = dirname(keyPath)
+  const certSplit = splitRawParent(certPath)
+  const keySplit = splitRawParent(keyPath)
   let resolvedCertPath = certPath
   let resolvedKeyPath = keyPath
-  if (certDir === keyDir) {
-    const resolvedDir = realpathSync(certDir)
+  if (certSplit !== undefined && keySplit !== undefined && certSplit.rawParent === keySplit.rawParent) {
+    const resolvedDir = realpathSync(certSplit.rawParent)
     hooks?.onAfterResolveDir?.()
-    resolvedCertPath = join(resolvedDir, basename(certPath))
-    resolvedKeyPath = join(resolvedDir, basename(keyPath))
+    resolvedCertPath = join(resolvedDir, certSplit.baseName)
+    resolvedKeyPath = join(resolvedDir, keySplit.baseName)
   }
   const cert = readPemFile(resolvedCertPath, false, "SCRO_GATE_TLS_CERT")
   hooks?.onAfterReadCert?.()

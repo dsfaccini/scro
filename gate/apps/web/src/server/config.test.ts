@@ -420,6 +420,52 @@ describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
     assert.strictEqual(nextPair.key, keyV2)
   })
 
+  it("preserves uncleaned parent symlink + '..' traversal before realpath when loading TLS pairs", () => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-dotdot-"))
+    const decoyDir = join(dir.path, "entry")
+    const realV1Parent = join(dir.path, "real-v1")
+    const realV1Nested = join(realV1Parent, "nested")
+    const realV2Parent = join(dir.path, "real-v2")
+    const realV2Nested = join(realV2Parent, "nested")
+    mkdirSync(decoyDir, { mode: 0o700 })
+    mkdirSync(realV1Nested, { recursive: true, mode: 0o700 })
+    mkdirSync(realV2Nested, { recursive: true, mode: 0o700 })
+
+    const certV1 = "-----BEGIN CERTIFICATE-----\nDOTDOT-V1\n-----END CERTIFICATE-----\n"
+    const keyV1 = "-----BEGIN PRIVATE KEY-----\nDOTDOT-KEY-V1\n-----END PRIVATE KEY-----\n"
+    const certV2 = "-----BEGIN CERTIFICATE-----\nDOTDOT-V2\n-----END CERTIFICATE-----\n"
+    const keyV2 = "-----BEGIN PRIVATE KEY-----\nDOTDOT-KEY-V2\n-----END PRIVATE KEY-----\n"
+    const certDecoy = "-----BEGIN CERTIFICATE-----\nDECOY\n-----END CERTIFICATE-----\n"
+    const keyDecoy = "-----BEGIN PRIVATE KEY-----\nDECOY-KEY\n-----END PRIVATE KEY-----\n"
+    writeFileSync(join(realV1Parent, "cert.pem"), certV1, { mode: 0o644 })
+    writeFileSync(join(realV1Parent, "key.pem"), keyV1, { mode: 0o600 })
+    writeFileSync(join(realV2Parent, "cert.pem"), certV2, { mode: 0o644 })
+    writeFileSync(join(realV2Parent, "key.pem"), keyV2, { mode: 0o600 })
+    // Decoy pair in lexical parent `entry/` must NOT be selected when resolving `entry/symlink/../cert.pem`.
+    writeFileSync(join(decoyDir, "cert.pem"), certDecoy, { mode: 0o644 })
+    writeFileSync(join(decoyDir, "key.pem"), keyDecoy, { mode: 0o600 })
+
+    const symLink = join(decoyDir, "symlink")
+    const flipTo = (target: string) => {
+      const tmpLink = join(decoyDir, ".symlink.tmp")
+      symlinkSync(target, tmpLink)
+      renameSync(tmpLink, symLink)
+    }
+    symlinkSync(realV1Nested, symLink)
+
+    const certPath = `${symLink}/../cert.pem`
+    const keyPath = `${symLink}/../key.pem`
+    const loaded = loadTlsKeyPair(certPath, keyPath, {
+      onAfterReadCert: () => flipTo(realV2Nested),
+    })
+    assert.strictEqual(loaded.cert, certV1)
+    assert.strictEqual(loaded.key, keyV1)
+
+    const next = loadTlsKeyPair(certPath, keyPath)
+    assert.strictEqual(next.cert, certV2)
+    assert.strictEqual(next.key, keyV2)
+  })
+
   it.effect("accepts http://scro-gate.localhost with cookieFreeSession defaulted to true and rejects invalid combinations", () =>
     Effect.gen(function* () {
       const magic = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444" })

@@ -26,6 +26,7 @@ export const LaptopConfigSchema = Schema.Struct({
   tailnet_ip: Schema.optionalKey(Schema.String),
   gate_runtime: Schema.optionalKey(Schema.String),
   max_proxy_state_version: Schema.optionalKey(Schema.Int),
+  proxy_sha256: Schema.optionalKey(Schema.String),
   proxy_binary_sha256: Schema.String,
   gate_entry_sha256: Schema.String,
   installed_at: Schema.String,
