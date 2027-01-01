@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 )
 
 const dataDirPollInterval = 200 * time.Millisecond
@@ -36,7 +37,7 @@ func waitForMountedDataDir(ctx context.Context, cfg config.Config, logger *slog.
 	if mountPoint == "" {
 		mountPoint = cfg.DataDir
 	}
-	ctx, cancel := context.WithTimeout(ctx, cfg.DataDirWaitTimeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, vault.SystemClock(), cfg.DataDirWaitTimeout)
 	defer cancel()
 	logger.Info("waiting for a writable vault data mount")
 	// Filesystem calls can stall when backing storage stops responding.

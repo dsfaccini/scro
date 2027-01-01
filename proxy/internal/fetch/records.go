@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/dsfaccini/scro/proxy/internal/requests"
 )
 
 // RequestRecordsPath prefixes the request record read (docs/seam.md §11).
@@ -48,9 +50,24 @@ func (h *Handler) serveRequestRecord(w http.ResponseWriter, r *http.Request) {
 		h.requestRecordFail(w, http.StatusServiceUnavailable, "vault locked", false)
 		return
 	}
-	body, err := json.Marshal(struct {
-		Kept bool `json:"kept"`
-	}{h.cfg.Requests.Holds(id)})
+	type requestRecordReply struct {
+		Kept   bool   `json:"kept"`
+		Reason string `json:"reason,omitempty"`
+	}
+	var reply requestRecordReply
+	if checker, ok := h.cfg.Requests.(interface {
+		Check(string) requests.RecordStatus
+	}); ok {
+		switch checker.Check(id) {
+		case requests.StatusKept:
+			reply.Kept = true
+		case requests.StatusExpired:
+			reply.Reason = "expired"
+		}
+	} else {
+		reply.Kept = h.cfg.Requests.Holds(id)
+	}
+	body, err := json.Marshal(reply)
 	if err != nil {
 		h.requestRecordFail(w, http.StatusInternalServerError, "internal error", true)
 		return

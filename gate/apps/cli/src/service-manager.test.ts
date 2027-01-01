@@ -30,6 +30,37 @@ describe("unloadLaunchdJob", () => {
       assert.strictEqual(error.message, "launchctl bootout system/x did not unload the service (5): Boot-out failed: 5: Input/output error")
     }),
   )
+
+  it.effect("refuses indeterminate nonzero launchctl print exit codes (such as 127 or permission errors) as proof of unload", () =>
+    Effect.gen(function* () {
+      for (const badPrint of [
+        result(127, "", "launchctl: command not found"),
+        result(126, "", "launchctl: permission denied"),
+        result(1, "", "Operation not permitted"),
+        result(1, "", ""),
+      ]) {
+        const err = yield* Effect.flip(
+          unloadLaunchdJob(
+            (argv) => Effect.succeed(argv[1] === "bootout" ? result(127, "", "launchctl: command not found") : badPrint),
+            "system/x",
+            200,
+          ),
+        )
+        assert.include(err.message, `could not confirm service is unloaded (exit ${badPrint.code})`)
+      }
+
+      // Explicit "Could not find service" diagnostic on nonzero non-spawn exit code confirms absence.
+      yield* unloadLaunchdJob(
+        (argv) =>
+          Effect.succeed(
+            argv[1] === "bootout"
+              ? result(3, "", "Boot-out failed: 3: No such process")
+              : result(3, "", 'Could not find service "x" in domain for system'),
+          ),
+        "system/x",
+      )
+    }),
+  )
 })
 
 describe("startSystemdUnit", () => {

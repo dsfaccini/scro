@@ -41,6 +41,7 @@ import {
   type AuthorizeResponse,
   agentTime,
   allowRequestHash,
+  approvalDeadline,
   authorizeRequestBody,
   bodyHmac,
   callBodyDigest,
@@ -80,6 +81,7 @@ import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
 import { findTeardown, recordTeardownCreate, spendTeardown, type TeardownCall } from "../teardown/store"
+import { awaitUntilWallClockDeadline } from "../wall-clock"
 import type { ApprovalRecordOf, ServedGate } from "./served-gate"
 
 /**
@@ -351,9 +353,26 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     credential: T["credential"],
     signal: AbortSignal,
     commitFreeze: Effect.Effect<void, never, R>,
+    holdGuard?: {
+      readonly deadlineMs: number
+      readonly onExpired: Effect.Effect<Outcome, never, ApprovalSignals>
+    },
   ) =>
     Effect.gen(function* () {
       if (!module.intentMatchesCredential(record.intent, credential)) return Option.none<Outcome>()
+      if (holdGuard !== undefined) {
+        const now = yield* Clock.currentTimeMillis
+        const deadline = approvalDeadline(record.state)
+        if (deadline !== undefined && now >= deadline) {
+          yield* gate.expireOverdue
+          return Option.some(
+            deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+          )
+        }
+        if (now >= holdGuard.deadlineMs) {
+          return Option.some(yield* holdGuard.onExpired)
+        }
+      }
       const changed = yield* recheck(call, policy, module.signedActions(record.intent), gate.withFreshLookups)
       const sql = yield* SqlClient.SqlClient
       if (Option.isSome(changed)) {
@@ -364,12 +383,31 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           return Option.some(deny(409, "changed", `${message}\n${askAgain}`, record.id))
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       }
+      const expiredResult = { value: false }
       const consumedOutcome = yield* Effect.gen(function* () {
         const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion, record.id)
         if (refusal !== undefined) return Option.some(refusal)
         const now = yield* Clock.currentTimeMillis
-        const applied = yield* Effect.option((yield* gate.approvals).apply(record.id, { _tag: "Consume", at: now }))
-        if (Option.isNone(applied)) return Option.none<Outcome>()
+        const deadline = approvalDeadline(record.state)
+        if (deadline !== undefined && now >= deadline) {
+          expiredResult.value = true
+          return Option.some(
+            deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+          )
+        }
+        if (holdGuard !== undefined && now >= holdGuard.deadlineMs) {
+          return Option.some(yield* holdGuard.onExpired)
+        }
+        const applied = yield* Effect.result((yield* gate.approvals).apply(record.id, { _tag: "Consume", at: now }))
+        if (Result.isFailure(applied)) {
+          if (applied.failure._tag === "DeadlinePassed") {
+            expiredResult.value = true
+            return Option.some(
+              deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+            )
+          }
+          return Option.none<Outcome>()
+        }
         yield* (yield* Audit).record({
           kind: "approval.consume",
           gate: module.id,
@@ -386,6 +424,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           allow("approval", credential, { approvalId: record.id, ...(Option.isNone(createdIdPath) ? {} : { createdIdPath: createdIdPath.value }) }),
         )
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+      if (expiredResult.value) {
+        yield* gate.expireOverdue
+      }
       if (
         Option.isSome(consumedOutcome) &&
         consumedOutcome.value._tag === "Allow" &&
@@ -634,14 +675,22 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (preRegistered !== undefined) yield* signals.announceListen
         const before = yield* store.find(id)
         const effectiveHold = clampHoldMillis(holdMillisOverride, module.holdMillis)
-        if (effectiveHold > 0 && Option.isSome(before) && before.value.state._tag === "Pending") {
+        const holdDeadlineMs = effectiveHold > 0 ? (yield* Clock.currentTimeMillis) + effectiveHold : undefined
+        let timedOut = false
+        if (holdDeadlineMs !== undefined && Option.isSome(before) && before.value.state._tag === "Pending") {
           const comms = yield* readCommsSnapshot("approval", id)
           if (comms.turnState !== "waiting_for_agent") {
-            yield* Effect.raceFirst(Deferred.await(woken), callAborted(signal)).pipe(Effect.timeoutOption(effectiveHold))
+            const waitResult = yield* awaitUntilWallClockDeadline(
+              holdDeadlineMs,
+              Effect.raceFirst(Deferred.await(woken), callAborted(signal)),
+            )
+            yield* gate.expireOverdue
+            timedOut = !signal.aborted && (Option.isNone(waitResult) || (yield* Clock.currentTimeMillis) >= holdDeadlineMs)
           }
         }
         const after = yield* store.find(id)
-        return Option.isSome(after) ? after.value : yield* Effect.die(`approval ${id} vanished`)
+        const record = Option.isSome(after) ? after.value : yield* Effect.die(`approval ${id} vanished`)
+        return { record, timedOut, holdDeadlineMs }
       }),
     )
 
@@ -793,7 +842,56 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const { record, created, warning } = opened.success
       const link = approvalUrl(origin, record.id)
       const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
-      const after = yield* Effect.scoped(
+      const plainWaitingOutcome = (): Effect.Effect<Outcome, never, ApprovalSignals> =>
+        Effect.gen(function* () {
+          if (yield* (yield* ApprovalSignals).stopping) {
+            const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
+            return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+          }
+          // With no hold this is the ask refusal: no call waited on the approval, so approving lets the next retry through.
+          // It names each action that asks, with its operation and targets (aws-gate.md §5).
+          const asked = decision.actions.filter((d) => d.mode === "ask").map((d) => module.describe(d.action))
+          const subject = asked.length > 1 ? `a request with ${asked.join(" and ")}` : (asked[0] ?? summary)
+          // owner addition 4: a loosening only the person makes is theirs to draft, from the approval page.
+          const theirs = decision.actions.some((d) => d.mode === "ask" && module.onlyThePerson?.(d.action) === true)
+          const stop = theirs
+            ? `\nIf the person wants such requests to stop asking, "Stop asking" on that page drafts the rule for them to sign; do not hand them rule JSON.`
+            : ""
+          const notes = (module.askNotes?.(decision) ?? []).map((note) => `\n${note}`).join("")
+          const effectiveHold = clampHoldMillis(call.hold_millis, module.holdMillis)
+          const message =
+            effectiveHold === 0
+              ? `scro: ${subject} is waiting for approval (approval ${record.id})${notes}\nApprove it at ${link}, then run the same request again within 15 minutes.${stop}`
+              : `scro: ${summary} is waiting for approval${notes}\nApprove it at ${link} (approval ${record.id}), then retry the same command within 15 minutes.${stop}`
+          return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+        })
+
+      const pendingWaitingOutcome = () =>
+        Effect.gen(function* () {
+          if (yield* (yield* ApprovalSignals).stopping) {
+            const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
+            return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+          }
+          const comms = yield* readCommsSnapshot("approval", record.id)
+          if (comms.turnState === "waiting_for_agent" && comms.question !== null) {
+            yield* stampQuestionDelivered("approval", record.id)
+            const sessionPendingIds = yield* listSessionPendingIds(call.agent_id, call.instance_id ?? null, record.id)
+            const siblingsNote =
+              sessionPendingIds.length === 0
+                ? ""
+                : `\nOther pending approvals in this session: ${sessionPendingIds.join(" ")}`
+            const message = `scro: the person asked a question about approval ${record.id}: "${comms.question}"\nReply with: scro approval reply ${record.id} "<answer>"${siblingsNote}`
+            return pendingDeny(403, "waiting", message, record.id, {
+              ...(warning === undefined ? {} : { warning }),
+              question: comms.question,
+              turnState: "waiting_for_agent",
+              sessionPendingIds,
+            })
+          }
+          return yield* plainWaitingOutcome()
+        })
+
+      const { record: after, timedOut, holdDeadlineMs } = yield* Effect.scoped(
         Effect.gen(function* () {
           // Register listener silently before `gate.opened` so a sibling `personAsk` during `opened`
           // cannot miss a wakeup, while `nextListen` still fires only once `gate.opened` completes.
@@ -816,6 +914,15 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       )
       switch (after.state._tag) {
         case "Approved": {
+          const now = yield* Clock.currentTimeMillis
+          const deadline = approvalDeadline(after.state)
+          if (deadline !== undefined && now >= deadline) {
+            yield* gate.expireOverdue
+            return deny(403, "expired", `scro: approval ${record.id} for ${summary} expired\nRetry to ask again.`, record.id)
+          }
+          if (timedOut) {
+            return yield* plainWaitingOutcome()
+          }
           // A later request that joined may have moved the approval to its own fingerprint: the tap was for that one.
           if (after.fingerprint !== fingerprint) {
             const another = deny(
@@ -829,7 +936,11 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
               () => another,
             )
           }
-          const outcome = yield* consumeApproved(call, policy, capturedVersion, decision, after, credential, signal, commitFreeze)
+          const holdGuard =
+            holdDeadlineMs === undefined
+              ? undefined
+              : { deadlineMs: holdDeadlineMs, onExpired: plainWaitingOutcome() }
+          const outcome = yield* consumeApproved(call, policy, capturedVersion, decision, after, credential, signal, commitFreeze, holdGuard)
           if (Option.isSome(outcome)) return outcome.value
           return Option.getOrElse(
             yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
@@ -837,48 +948,13 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           )
         }
         case "Consumed":
+          if (timedOut) return used
           return Option.getOrElse(
             yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
             () => used,
           )
-        case "Pending": {
-          if (yield* (yield* ApprovalSignals).stopping) {
-            const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
-            return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
-          }
-          const comms = yield* readCommsSnapshot("approval", record.id)
-          if (comms.turnState === "waiting_for_agent" && comms.question !== null) {
-            yield* stampQuestionDelivered("approval", record.id)
-            const sessionPendingIds = yield* listSessionPendingIds(call.agent_id, call.instance_id ?? null, record.id)
-            const siblingsNote =
-              sessionPendingIds.length === 0
-                ? ""
-                : `\nOther pending approvals in this session: ${sessionPendingIds.join(" ")}`
-            const message = `scro: the person asked a question about approval ${record.id}: "${comms.question}"\nReply with: scro approval reply ${record.id} "<answer>"${siblingsNote}`
-            return pendingDeny(403, "waiting", message, record.id, {
-              ...(warning === undefined ? {} : { warning }),
-              question: comms.question,
-              turnState: "waiting_for_agent",
-              sessionPendingIds,
-            })
-          }
-          // With no hold this is the ask refusal: no call waited on the approval, so approving lets the next retry through.
-          // It names each action that asks, with its operation and targets (aws-gate.md §5).
-          const asked = decision.actions.filter((d) => d.mode === "ask").map((d) => module.describe(d.action))
-          const subject = asked.length > 1 ? `a request with ${asked.join(" and ")}` : (asked[0] ?? summary)
-          // owner addition 4: a loosening only the person makes is theirs to draft, from the approval page.
-          const theirs = decision.actions.some((d) => d.mode === "ask" && module.onlyThePerson?.(d.action) === true)
-          const stop = theirs
-            ? `\nIf the person wants such requests to stop asking, "Stop asking" on that page drafts the rule for them to sign; do not hand them rule JSON.`
-            : ""
-          const notes = (module.askNotes?.(decision) ?? []).map((note) => `\n${note}`).join("")
-          const effectiveHold = clampHoldMillis(call.hold_millis, module.holdMillis)
-          const message =
-            effectiveHold === 0
-              ? `scro: ${subject} is waiting for approval (approval ${record.id})${notes}\nApprove it at ${link}, then run the same request again within 15 minutes.${stop}`
-              : `scro: ${summary} is waiting for approval${notes}\nApprove it at ${link} (approval ${record.id}), then retry the same command within 15 minutes.${stop}`
-          return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
-        }
+        case "Pending":
+          return yield* pendingWaitingOutcome()
         case "Denied":
           return deny(403, "denied-by-person", deniedMessage(after, summary, yield* Clock.currentTimeMillis), record.id)
         case "Expired":

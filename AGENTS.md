@@ -277,15 +277,16 @@ These rules are for the maintainers' agents. An outside contributor follows
   `.github/aw/actions-lock.json`. When `gh aw version` prints another version,
   run both commands with `XDG_DATA_HOME` set to a directory of their own, so
   the installed version stays.
-- `cli-release.yml` releases the CLI (C143, C146). It publishes only on a
-  `v<X.Y.Z>` tag, then its `registry` job installs the published version from
-  npm and PyPI on each platform. A dispatch builds and installs but publishes
-  nothing. A push to `main` that changes the packaging (its `paths` list)
-  builds and installs on linux-x64 only. Its `npm` and `pypi` jobs run in the
-  GitHub environments of those names. The registries' trusted publishers name
-  the workflow file and the environment, so renaming either breaks publishing.
-  The command and package names live only in
-  `gate/apps/cli/packaging/names.json`.
+- `cli-release.yml` releases the CLI and laptop bundles (C143, C146). It
+  publishes only on a `v<X.Y.Z>` tag (with merged CLI and laptop-bundle
+  `SHA256SUMS` on the GitHub release), then its `registry` job installs the
+  published CLI version from npm and PyPI on each platform. A dispatch builds
+  and verifies both CLI and laptop bundles without publishing. A push to `main`
+  that changes the packaging (its `paths` list) builds and installs the CLI on
+  linux-x64 only. Its `npm` and `pypi` jobs run in the GitHub environments of
+  those names. The registries' trusted publishers name the workflow file and
+  the environment, so renaming either breaks publishing. The command and
+  package names live only in `gate/apps/cli/packaging/names.json`.
 - When your change adds a CI job or step, or a test much slower than the rest
   of its suite, name it and its runtime in your report. Every push waits on
   CI.

@@ -7,6 +7,7 @@ import { runScro } from "./cli"
 import { ScroClient } from "./client"
 import { ForwarderSystem } from "./forwarder/setup"
 import { ServiceSystem } from "./gateway/setup"
+import { LaptopSystem } from "./laptop/setup"
 import { Ask, AskError } from "./intake/ask"
 import { AgentMachine } from "./intake/source"
 import { Clipboard, KeyInput, KeyInputError } from "./keys/key-input"
@@ -195,6 +196,70 @@ export const inertForwarderSystem = Layer.succeed(
   }),
 )
 
+/** Default test LaptopSystem: points at a nonexistent path so tests never inspect the real host. */
+export const inertLaptopSystem = Layer.succeed(
+  LaptopSystem,
+  LaptopSystem.of({
+    platform: "darwin",
+    paths: {
+      user: "_scro",
+      baseDir: "/nonexistent-scro-test-laptop",
+      installDir: "/nonexistent-scro-test-laptop/laptop",
+      proxyBinaryPath: "/nonexistent-scro-test-laptop/laptop/scro-proxy",
+      gateBinaryPath: "/nonexistent-scro-test-laptop/laptop/scro-gate",
+      proxyDataDir: "/nonexistent-scro-test-laptop/proxy",
+      gateDataDir: "/nonexistent-scro-test-laptop/gate",
+      runDir: "/nonexistent-scro-test-laptop/run",
+      gateSeamSocketPath: "/nonexistent-scro-test-laptop/run/gate.sock",
+      proxyFetchSocketPath: "/nonexistent-scro-test-laptop/run/fetch.sock",
+      configPath: "/nonexistent-scro-test-laptop/laptop.json",
+      launchConfigPath: "/nonexistent-scro-test-laptop/laptop-launch.json",
+      seamSecretPath: "/nonexistent-scro-test-laptop/laptop-seam.secret",
+      tlsDir: "/nonexistent-scro-test-laptop/tls",
+      vaultTlsCertPath: "/nonexistent-scro-test-laptop/tls/vault-current/cert.pem",
+      vaultTlsKeyPath: "/nonexistent-scro-test-laptop/tls/vault-current/key.pem",
+      uiTlsCertPath: "/nonexistent-scro-test-laptop/tls/ui-current/cert.pem",
+      uiTlsKeyPath: "/nonexistent-scro-test-laptop/tls/ui-current/key.pem",
+      proxyServicePath: "/nonexistent-scro-test-laptop/dev.scro.proxy.plist",
+      gateServicePath: "/nonexistent-scro-test-laptop/dev.scro.gate.plist",
+    },
+    forwarderPaths: {
+      user: "_scro",
+      baseDir: "/nonexistent-scro-test-forwarder",
+      storeDir: "/nonexistent-scro-test-forwarder/tokens",
+      binaryPath: "/nonexistent-scro-test-forwarder/scro",
+      statusPath: "/nonexistent-scro-test-forwarder/status.json",
+      servicePath: "/nonexistent-scro-test-forwarder/dev.scro.forwarder.plist",
+    },
+    euid: () => 501,
+    env: () => ({}),
+    execPath: () => "/nonexistent-scro-test-laptop/scro",
+    run: () => Effect.succeed({ code: 1, stdout: "", stderr: "not mocked" }),
+    lookupUser: () => Effect.succeed(undefined),
+    checkSourceBinary: () => Effect.succeed("not mocked"),
+    readRegularNoFollow: () => Effect.fail("not mocked"),
+    inspectPrivateFile: () => Effect.succeed(undefined),
+    ensureRootDir: () => Effect.fail("not mocked"),
+    copyBinary: () => Effect.fail("not mocked"),
+    copyAsset: () => Effect.fail("not mocked"),
+    writeOwnedFile: () => Effect.fail("not mocked"),
+    writeOwnedBytes: () => Effect.fail("not mocked"),
+    writeOwnedJson: () => Effect.fail("not mocked"),
+    writeTlsPair: () => Effect.fail("not mocked"),
+    writeRootFile: () => Effect.fail("not mocked"),
+    readTextFile: () => Effect.succeed(undefined),
+    fileSha256: () => Effect.succeed(undefined),
+    chown: () => Effect.succeed(undefined),
+    chmod: () => Effect.succeed(undefined),
+    mkdirOwned: () => Effect.fail("not mocked"),
+    canBindIPv6: () => Effect.succeed(true),
+    issueTailscaleCert: () => Effect.fail("not mocked"),
+    awaitServicesReady: () => Effect.succeed({ ok: false, reason: "not mocked" }),
+    resolvesLoopback: () => Effect.succeed(true),
+    nowIso: () => "2026-01-01T00:00:00.000Z",
+  }),
+)
+
 /** Runs `scro ...args` against `url`; `machine`, `network`, `ask` and `terminal` stand in for the agent machine and the person. */
 export const runCli = (
   options: {
@@ -207,6 +272,7 @@ export const runCli = (
     readonly self?: Layer.Layer<SelfCommand>
     readonly serviceSystem?: Layer.Layer<ServiceSystem>
     readonly forwarderSystem?: Layer.Layer<ForwarderSystem>
+    readonly laptopSystem?: Layer.Layer<LaptopSystem>
     readonly attestationTransport?: Layer.Layer<AttestationTransport>
     readonly terminal?: Layer.Layer<Terminal.Terminal>
   },
@@ -234,6 +300,7 @@ export const runCli = (
     Effect.provide(options.self ?? failingSelf),
     Effect.provide(options.serviceSystem ?? inertServiceSystem),
     Effect.provide(options.forwarderSystem ?? inertForwarderSystem),
+    Effect.provide(options.laptopSystem ?? inertLaptopSystem),
     Effect.provide(options.attestationTransport ?? AttestationTransport.layer),
     Effect.provide(options.terminal === undefined ? BunServices.layer : Layer.merge(BunServices.layer, options.terminal)),
   )

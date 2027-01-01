@@ -137,6 +137,12 @@ jobs:
       - name: CLI packaging and RC release gate tests
         run: python3 -B -m unittest discover -s apps/cli/packaging -p 'test_*.py'
       - run: bun run --filter @scro/web build
+      - name: Laptop release bundle reproducibility and clean-host boot test (real scro-proxy + gate)
+        run: |
+          proxy_tmp="$(mktemp -d)"
+          trap 'rm -rf "$proxy_tmp"' EXIT
+          (cd ../proxy && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v0.14.0 -X main.build=${GITHUB_SHA}" -o "$proxy_tmp/scro-proxy" ./cmd/scro-proxy)
+          SCRO_TEST_PROXY_BIN="$proxy_tmp/scro-proxy" node --test ../scripts/build-laptop-bundle.test.mjs
       - run: bun run --filter @scro/cli build
       - name: Generated files are committed
         run: git diff --exit-code

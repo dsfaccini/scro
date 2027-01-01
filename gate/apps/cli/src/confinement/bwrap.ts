@@ -2,6 +2,9 @@
  * Linux `bwrap` (bubblewrap) mount-precedence argument builder for opt-in
  * local confinement.
  *
+ * Derives all workspace binds, protective read-only overlays, secret masks,
+ * and public CA re-binds from the canonical `ConfinementPolicy` IR (`policy.ts`).
+ *
  * Mount order matters:
  * 1. Read-only root + private `/dev`, `/proc`, user/PID namespaces, tmpfs `/tmp`.
  * 2. When `realpath(home)` is under `/tmp/`, restore it read-only immediately
@@ -9,30 +12,33 @@
  * 3. Writable `--bind` for `checkoutRoot` (never `realHome` or `/`) and
  *    external linked-worktree `commonGitDir`.
  * 4. Protective `--ro-bind` overlays after all writable binds for
- *    `<gitHooksDir>` and high-value shell/git/ssh/systemd targets.
+ *    `.git/config*`, `<gitHooksDir>`, and high-value shell/git/ssh/systemd targets.
  * 5. Trailing `--tmpfs <realScroDir>` mask plus `--ro-bind` for public CA
  *    files (`ca.pem`, `ca-bundle.pem`, `certs/`).
  */
-import { lstat, readlink, realpath } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { lstat, realpath } from "node:fs/promises"
+import { dirname, isAbsolute, join } from "node:path"
 import { writeAtomically } from "../intake/rewrite"
-import { resolveGitLayout } from "./git-layout"
+import {
+  assertSafeWholeAgentRoBind,
+  buildConfinementPolicy,
+  type ConfinementPolicy,
+  type ConfinementProfile,
+  isWithin,
+  WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+} from "./policy"
 
 export interface BwrapArgsInput {
   readonly home: string
   readonly cwd: string
   readonly command: ReadonlyArray<string>
   readonly realpathFn?: (path: string) => Promise<string>
-}
-
-const isWithin = (child: string, parent: string): boolean =>
-  parent === "/" ? child.startsWith("/") : child === parent || child.startsWith(`${parent}/`)
-
-const canonicalExisting = async (path: string): Promise<string | undefined> => {
-  const real = await realpath(path).catch(() => undefined)
-  if (real === undefined) return undefined
-  const st = await lstat(real).catch(() => undefined)
-  return st === undefined ? undefined : real
+  readonly policy?: ConfinementPolicy
+  readonly profile?: ConfinementProfile
+  readonly bridgeSocketDir?: string
+  readonly sandboxHomeDir?: string
+  readonly sandboxSkillDir?: string
+  readonly extraRoBinds?: ReadonlyArray<string>
 }
 
 const ensureEmptyReadOnlyFile = async (realScroDir: string): Promise<string> => {
@@ -54,42 +60,214 @@ const ensureEmptyReadOnlyFile = async (realScroDir: string): Promise<string> => 
   return emptyPath
 }
 
-const resolveScroDir = async (
-  home: string,
-  realHome: string,
-  realpathFn: (path: string) => Promise<string>,
-): Promise<string> => {
-  const candidate = join(home, ".config", "scro")
-  const direct = await realpathFn(candidate).catch(() => undefined)
-  if (direct !== undefined) return direct
-  const configDir = join(realHome, ".config")
-  const realConfig = (await realpathFn(configDir).catch(() => undefined)) ?? configDir
-  return join(realConfig, "scro")
-}
-
 /**
  * Builds the `bwrap` argument list in exact mount-precedence order.
  * Refuses `realCwd === "/"` and any `realCwd` equal to or inside `~/.config/scro`.
  */
 export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArray<string>> => {
-  const realpathFn = input.realpathFn ?? realpath
-  const realHome = await realpathFn(input.home).catch((error: unknown) => {
-    throw new Error(`scro: cannot resolve HOME (${input.home}): ${error instanceof Error ? error.message : String(error)}`)
-  })
-  const realCwd = await realpathFn(input.cwd).catch((error: unknown) => {
-    throw new Error(`scro: cannot resolve working directory (${input.cwd}): ${error instanceof Error ? error.message : String(error)}`)
-  })
-  const realScroDir = await resolveScroDir(input.home, realHome, realpathFn)
+  const requestedProfile: ConfinementProfile = input.profile ?? input.policy?.profile ?? "command"
+  const policy =
+    input.policy ??
+    (await buildConfinementPolicy({
+      home: input.home,
+      cwd: input.cwd,
+      backend: "linux-bwrap",
+      profile: requestedProfile,
+      ...(input.extraRoBinds === undefined ? {} : { extraRoBinds: input.extraRoBinds }),
+      realpathFn: input.realpathFn ?? realpath,
+      refuseUnsafeCwd: true,
+    }))
 
-  if (realCwd === "/") {
-    throw new Error("scro: refusing to start confined run with working directory '/'")
-  }
-  if (isWithin(realCwd, realScroDir)) {
-    throw new Error("scro: refusing to start confined run inside ~/.config/scro")
-  }
+  if (requestedProfile === "whole-agent" || policy.profile === "whole-agent") {
+    const bridgeSocketDir = input.bridgeSocketDir
+    if (bridgeSocketDir === undefined || bridgeSocketDir === "") {
+      throw new Error("scro: whole-agent bwrap profile requires bridgeSocketDir")
+    }
+    if (!isAbsolute(bridgeSocketDir) || bridgeSocketDir === "/" || bridgeSocketDir === policy.realHome) {
+      throw new Error(`scro: refusing unsafe bridgeSocketDir (${bridgeSocketDir})`)
+    }
+    if (policy.realCwd === "/") {
+      throw new Error("scro: refusing to start whole-agent confined run with working directory '/'")
+    }
+    if (policy.realCwd === policy.realHome) {
+      throw new Error("scro: refusing to start whole-agent confined run with working directory equal to HOME")
+    }
+    if (isWithin(policy.realCwd, policy.realScroDir)) {
+      throw new Error("scro: refusing to start whole-agent confined run inside ~/.config/scro")
+    }
+    if (isWithin(policy.realScroDir, policy.realCwd)) {
+      throw new Error("scro: refusing to start whole-agent confined run with working directory containing ~/.config/scro")
+    }
+    if (policy.gitLayout.checkoutRoot === "/" || policy.gitLayout.checkoutRoot === policy.realHome) {
+      throw new Error(
+        `scro: refusing to bind unsafe checkout root (${policy.gitLayout.checkoutRoot}) writable in whole-agent confinement`,
+      )
+    }
+    if (
+      isWithin(policy.realScroDir, policy.gitLayout.checkoutRoot) ||
+      isWithin(policy.gitLayout.checkoutRoot, policy.realScroDir)
+    ) {
+      throw new Error(
+        `scro: refusing to bind checkout root overlapping ~/.config/scro (${policy.gitLayout.checkoutRoot}) writable in whole-agent confinement`,
+      )
+    }
 
-  const gitLayout = await resolveGitLayout(realCwd, realHome)
-  const checkoutRoot = gitLayout.checkoutRoot
+    const args: Array<string> = [
+      "--ro-bind",
+      "/",
+      "/",
+      "--dev",
+      "/dev",
+      "--proc",
+      "/proc",
+      "--unshare-user",
+      "--unshare-pid",
+      "--unshare-net",
+      "--unshare-ipc",
+      "--unshare-uts",
+      "--new-session",
+      "--die-with-parent",
+      "--tmpfs",
+      "/tmp",
+      "--tmpfs",
+      "/dev/shm",
+      "--tmpfs",
+      "/run",
+      "--dir",
+      WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+      "--ro-bind",
+      bridgeSocketDir,
+      WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+    ]
+
+    if (input.sandboxHomeDir !== undefined && input.sandboxHomeDir !== "") {
+      if (
+        !isAbsolute(input.sandboxHomeDir) ||
+        input.sandboxHomeDir === "/" ||
+        input.sandboxHomeDir === policy.realHome ||
+        isWithin(input.sandboxHomeDir, policy.realScroDir)
+      ) {
+        throw new Error(`scro: refusing unsafe sandboxHomeDir (${input.sandboxHomeDir})`)
+      }
+      args.push("--bind", input.sandboxHomeDir, policy.realHome)
+    } else {
+      args.push("--tmpfs", policy.realHome)
+    }
+
+    if (input.sandboxSkillDir !== undefined && input.sandboxSkillDir !== "") {
+      if (
+        !isAbsolute(input.sandboxSkillDir) ||
+        input.sandboxSkillDir === "/" ||
+        input.sandboxSkillDir === policy.realHome ||
+        isWithin(input.sandboxSkillDir, policy.realScroDir)
+      ) {
+        throw new Error(`scro: refusing unsafe sandboxSkillDir (${input.sandboxSkillDir})`)
+      }
+      for (const rel of [".agents/skills/scro", ".claude/skills/scro"]) {
+        args.push("--ro-bind", join(input.sandboxSkillDir, rel), join(policy.realHome, rel))
+      }
+    }
+
+    const seenExtraRo = new Set<string>()
+    const realpathFn = input.realpathFn ?? realpath
+    for (const roPath of input.extraRoBinds ?? []) {
+      if (roPath === "") continue
+      assertSafeWholeAgentRoBind(roPath, policy.realHome, policy.realScroDir)
+      const resolvedRo = await realpathFn(roPath).catch(() => undefined)
+      if (resolvedRo !== undefined) {
+        assertSafeWholeAgentRoBind(resolvedRo, policy.realHome, policy.realScroDir)
+      }
+      const targetRo = resolvedRo ?? roPath
+      if (!seenExtraRo.has(targetRo)) {
+        seenExtraRo.add(targetRo)
+        args.push("--ro-bind", targetRo, targetRo)
+      }
+    }
+
+    // Writable checkout root and external linked-worktree git dirs (never /, realHome, or overlapping realScroDir).
+    for (const rule of policy.filesystem) {
+      if (rule.category === "workspace") {
+        if (
+          rule.path === "/" ||
+          rule.path === policy.realHome ||
+          isWithin(policy.realScroDir, rule.path) ||
+          isWithin(rule.path, policy.realScroDir)
+        ) {
+          throw new Error(`scro: refusing to bind unsafe workspace path (${rule.path}) writable`)
+        }
+        args.push("--bind", rule.path, rule.path)
+      }
+    }
+
+    // Trailing protective overlays on git config/hooks and existing workspace persistence entries.
+    // Never re-bind host persistence dotfiles/dirs inside the isolated sandbox HOME, and never
+    // materialize 0-byte placeholders for absent workspace persistence entries.
+    const roOverlays = new Set<string>()
+    const absentFileOverlays = new Set<string>()
+    const absentDirOverlays = new Set<string>()
+    for (const rule of policy.filesystem) {
+      if (rule.category === "workspace-persistence") {
+        if (rule.exists === true) {
+          roOverlays.add(rule.path)
+        }
+        continue
+      }
+      if (rule.category === "git-config" || rule.category === "git-hooks") {
+        if (rule.exists === true) {
+          roOverlays.add(rule.path)
+        } else if (rule.parentInWorkspace === true) {
+          if (rule.isDir === true || rule.category === "git-hooks") {
+            absentDirOverlays.add(rule.path)
+          } else {
+            absentFileOverlays.add(rule.path)
+          }
+        }
+      }
+    }
+    for (const p of roOverlays) {
+      const st = await lstat(p).catch(() => undefined)
+      if (st === undefined || st.isSymbolicLink()) continue
+      args.push("--ro-bind", p, p)
+    }
+    if (absentFileOverlays.size > 0) {
+      const emptyFile = await ensureEmptyReadOnlyFile(policy.realScroDir)
+      for (const p of absentFileOverlays) {
+        args.push("--ro-bind", emptyFile, p)
+      }
+    }
+    for (const p of absentDirOverlays) {
+      args.push("--tmpfs", p, "--remount-ro", p)
+    }
+
+    // Always mask ~/.config/scro with a fresh tmpfs before re-binding public CA artifacts.
+    args.push("--tmpfs", policy.realScroDir)
+    for (const rule of policy.filesystem) {
+      if (rule.category !== "scro-ca" || rule.sourcePath === undefined) continue
+      if (rule.sourcePath === join(policy.realScroDir, "certs")) continue
+      args.push("--ro-bind", rule.path, rule.sourcePath)
+    }
+
+    if (policy.certsLink !== undefined) {
+      const { entryPath, target, realPath } = policy.certsLink
+      const destTarget = isWithin(realPath, policy.realScroDir) ? realPath : join(policy.realScroDir, target)
+      if (dirname(destTarget) === policy.realScroDir || isWithin(destTarget, policy.realScroDir)) {
+        args.push("--ro-bind", realPath, destTarget)
+        args.push("--symlink", target, entryPath)
+      } else {
+        args.push("--ro-bind", realPath, entryPath)
+      }
+    } else if (policy.certsIsDir === true) {
+      const certsRule = policy.filesystem.find(
+        (r) => r.category === "scro-ca" && r.sourcePath === join(policy.realScroDir, "certs") && r.isDir === true,
+      )
+      if (certsRule !== undefined) {
+        args.push("--ro-bind", certsRule.path, certsRule.sourcePath ?? join(policy.realScroDir, "certs"))
+      }
+    }
+
+    args.push("--", ...input.command)
+    return args
+  }
 
   const args: Array<string> = [
     "--ro-bind",
@@ -109,29 +287,16 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   ]
 
   // Keep temp HOME visible read-only when HOME lives under /tmp/.
-  if (realHome.startsWith("/tmp/")) {
-    args.push("--ro-bind", realHome, realHome)
+  for (const rule of policy.filesystem) {
+    if (rule.category === "home-ro") {
+      args.push("--ro-bind", rule.path, rule.path)
+    }
   }
 
-  // Writable checkout root (never bind all of realHome or / writable).
-  // Trailing --tmpfs <realScroDir> masks scro secrets even if checkoutRoot is an ancestor.
-  const writableRoots: Array<string> = []
-  if (checkoutRoot !== realHome && checkoutRoot !== "/") {
-    args.push("--bind", checkoutRoot, checkoutRoot)
-    writableRoots.push(checkoutRoot)
-  }
-
-  // External linked-worktree commonGitDir and gitDir.
-  for (const extraGitDir of [gitLayout.commonGitDir, gitLayout.gitDir]) {
-    if (
-      extraGitDir !== undefined &&
-      extraGitDir !== "/" &&
-      extraGitDir !== realHome &&
-      !writableRoots.some((root) => isWithin(extraGitDir, root)) &&
-      !isWithin(realScroDir, extraGitDir)
-    ) {
-      args.push("--bind", extraGitDir, extraGitDir)
-      writableRoots.push(extraGitDir)
+  // Writable checkout root and external linked-worktree git dirs.
+  for (const rule of policy.filesystem) {
+    if (rule.category === "workspace") {
+      args.push("--bind", rule.path, rule.path)
     }
   }
 
@@ -139,55 +304,20 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   const roOverlays = new Set<string>()
   const absentConfigOverlays = new Set<string>()
   const absentHooksOverlays = new Set<string>()
-  for (const cfgFile of gitLayout.configFiles) {
-    const cfgReal = await canonicalExisting(cfgFile)
-    if (cfgReal !== undefined) {
-      if (cfgReal !== "/" && !isWithin(cfgReal, realScroDir)) {
-        roOverlays.add(cfgReal)
-      }
-      continue
-    }
-    const parentReal = await canonicalExisting(dirname(cfgFile))
+  for (const rule of policy.filesystem) {
     if (
-      parentReal !== undefined &&
-      writableRoots.some((root) => isWithin(parentReal, root)) &&
-      !isWithin(parentReal, realScroDir)
+      rule.category === "git-config" ||
+      rule.category === "git-hooks" ||
+      rule.category === "persistence-dotfile" ||
+      rule.category === "persistence-dir"
     ) {
-      absentConfigOverlays.add(join(parentReal, basename(cfgFile)))
-    }
-  }
-  for (const hooksCandidate of [gitLayout.defaultHooksDir, gitLayout.hooksDir]) {
-    if (hooksCandidate === undefined) continue
-    const hooksReal = await canonicalExisting(hooksCandidate)
-    if (hooksReal !== undefined) {
-      if (hooksReal !== "/" && !isWithin(realScroDir, hooksReal)) {
-        roOverlays.add(hooksReal)
+      if (rule.exists === true) {
+        roOverlays.add(rule.path)
+      } else if (rule.category === "git-config" && rule.parentInWorkspace === true) {
+        absentConfigOverlays.add(rule.path)
+      } else if (rule.category === "git-hooks" && rule.parentInWorkspace === true) {
+        absentHooksOverlays.add(rule.path)
       }
-      continue
-    }
-    const parentReal = await canonicalExisting(dirname(hooksCandidate))
-    if (
-      parentReal !== undefined &&
-      writableRoots.some((root) => isWithin(parentReal, root)) &&
-      !isWithin(realScroDir, join(parentReal, basename(hooksCandidate)))
-    ) {
-      absentHooksOverlays.add(join(parentReal, basename(hooksCandidate)))
-    }
-  }
-  const protectedPaths = [
-    ".zshrc",
-    ".zshenv",
-    ".bashrc",
-    ".bash_profile",
-    ".profile",
-    ".gitconfig",
-    ".ssh",
-    join(".config", "systemd"),
-  ]
-  for (const rel of protectedPaths) {
-    const target = await canonicalExisting(join(realHome, rel))
-    if (target !== undefined && target !== "/" && !isWithin(target, realScroDir)) {
-      roOverlays.add(target)
     }
   }
   for (const p of roOverlays) {
@@ -195,7 +325,7 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   }
   if (absentConfigOverlays.size > 0) {
     // Bind a 0-byte regular mode-0444 file (not /dev/null, which git rejects inside --unshare-user).
-    const emptyFile = await ensureEmptyReadOnlyFile(realScroDir)
+    const emptyFile = await ensureEmptyReadOnlyFile(policy.realScroDir)
     for (const p of absentConfigOverlays) {
       args.push("--ro-bind", emptyFile, p)
     }
@@ -205,34 +335,28 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   }
 
   // Trailing scro secret mask + read-only public CA re-binds.
-  args.push("--tmpfs", realScroDir)
-  for (const name of ["ca.pem", "ca-bundle.pem"]) {
-    const caPath = join(realScroDir, name)
-    const caReal = await canonicalExisting(caPath)
-    if (caReal !== undefined) {
-      args.push("--ro-bind", caReal, caPath)
-    }
+  args.push("--tmpfs", policy.realScroDir)
+  for (const rule of policy.filesystem) {
+    if (rule.category !== "scro-ca" || rule.sourcePath === undefined) continue
+    if (rule.sourcePath === join(policy.realScroDir, "certs")) continue
+    args.push("--ro-bind", rule.path, rule.sourcePath)
   }
-  const certsPath = join(realScroDir, "certs")
-  const certsStat = await lstat(certsPath).catch(() => undefined)
-  if (certsStat !== undefined) {
-    if (certsStat.isSymbolicLink()) {
-      const linkTarget = await readlink(certsPath).catch(() => undefined)
-      const certsReal = await canonicalExisting(certsPath)
-      if (linkTarget !== undefined && certsReal !== undefined) {
-        const destTarget = isWithin(certsReal, realScroDir) ? certsReal : join(realScroDir, linkTarget)
-        if (dirname(destTarget) === realScroDir || isWithin(destTarget, realScroDir)) {
-          args.push("--ro-bind", certsReal, destTarget)
-          args.push("--symlink", linkTarget, certsPath)
-        } else {
-          args.push("--ro-bind", certsReal, certsPath)
-        }
-      }
-    } else if (certsStat.isDirectory()) {
-      const certsReal = await canonicalExisting(certsPath)
-      if (certsReal !== undefined) {
-        args.push("--ro-bind", certsReal, certsPath)
-      }
+
+  if (policy.certsLink !== undefined) {
+    const { entryPath, target, realPath } = policy.certsLink
+    const destTarget = isWithin(realPath, policy.realScroDir) ? realPath : join(policy.realScroDir, target)
+    if (dirname(destTarget) === policy.realScroDir || isWithin(destTarget, policy.realScroDir)) {
+      args.push("--ro-bind", realPath, destTarget)
+      args.push("--symlink", target, entryPath)
+    } else {
+      args.push("--ro-bind", realPath, entryPath)
+    }
+  } else if (policy.certsIsDir === true) {
+    const certsRule = policy.filesystem.find(
+      (r) => r.category === "scro-ca" && r.sourcePath === join(policy.realScroDir, "certs") && r.isDir === true,
+    )
+    if (certsRule !== undefined) {
+      args.push("--ro-bind", certsRule.path, certsRule.sourcePath ?? join(policy.realScroDir, "certs"))
     }
   }
 

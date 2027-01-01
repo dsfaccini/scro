@@ -340,9 +340,12 @@ agent and on the page.
   page approves against. A proxy restart drops every record. At its start
   and every 15 s, the gate asks the proxy process, for each pending approval,
   whether it still holds that record (the request record read,
-  `proxy/docs/seam.md` §11), and ends each one whose record is gone:
-  `expired` with reason `restart` and an `approval.expire` audit record,
-  unless a retry joined it since the read or its hour ran out, which its
+  `proxy/docs/seam.md` §11). When the proxy reports TTL expiry in the same
+  process (`{"kept": false, "reason": "expired"}`), the gate expires the
+  approval normally without reason `restart`; otherwise it ends each one whose
+  record is gone as `expired` with reason `restart` and an `approval.expire`
+  audit record, unless a retry joined it since the read or its hour ran out,
+  which its
   deadline ends (`approvals/restart-check.ts`).
   The read answers only while the vault is unlocked, and every proxy start
   locks it, so such an approval ends within one poll of the unlock. The

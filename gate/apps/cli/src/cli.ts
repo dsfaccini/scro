@@ -39,16 +39,30 @@ import {
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
+  buildConfinementPolicy,
+  CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_AGENT_ID_ENV,
+  CONFINEMENT_PROFILE_ENV,
   confinementConfigDisplayPath,
+  defaultDarwinLeasePoolEnd,
+  defaultDarwinLeasePoolStart,
+  deriveSandboxTempDirFromEnv,
   detectConfinementBackend,
   detectNetworkBoundary,
+  evaluatePolicyHost,
+  evaluatePolicyPath,
+  parseConfinementRoBindsFromEnv,
+  type PolicyContext,
   readConfinementConfig,
+  resolveEnvFileForPreflight,
   runConfinementPreflight,
   writeConfinementConfig,
 } from "./confinement"
+import { readForwarderStatus } from "./forwarder/store"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
 import {
   endForwarderSession,
+  isForwarderSessionUrl,
   listForwarderSessions,
   mintForwarderSession,
   parseCredentialRestriction,
@@ -56,9 +70,10 @@ import {
   setForwarderStandingDefaults,
 } from "./forwarder/session-client"
 import { detectActiveConfinedSession, envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
-import { proxyUrlOf, readEnvFile } from "./keys/env-file"
+import { proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { type ServiceCheck, checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import { setupLaptop } from "./laptop/setup"
 import {
   formatActions,
   formatActionsTable,
@@ -1977,9 +1992,152 @@ const setupFlyCommand = Command.make(
   ]),
 )
 
+const setupLaptopCommand = Command.make(
+  "laptop",
+  {
+    user: Flag.String("user").pipe(
+      Flag.withDescription("The OS user whose agents connect to the local proxy listener (cannot be root or _scro/scro)"),
+      Flag.optional,
+    ),
+    bundle: Flag.String("bundle").pipe(
+      Flag.withDescription("Directory holding scro-proxy and scro-gate (or gate/dist/server/server.js)"),
+      Flag.optional,
+    ),
+    magicDns: Flag.Boolean("magicdns").pipe(
+      Flag.withDescription("Use zero-custom-domain Tailscale MagicDNS mode (https://<host>.ts.net vault + loopback cookie-free http://scro-gate.localhost:<ui-port> UI)"),
+      Flag.withDefault(false),
+    ),
+    renewCert: Flag.Boolean("renew-cert").pipe(
+      Flag.withDescription("In --magicdns mode, re-issue the vault TLS certificate via tailscale cert even when existing files are present"),
+      Flag.withDefault(false),
+    ),
+    vaultOrigin: Flag.String("vault-origin").pipe(
+      Flag.withDescription("Dedicated HTTPS origin for the vault page (rejects localhost, *.localhost, IP literals, single labels)"),
+      Flag.optional,
+    ),
+    uiOrigin: Flag.String("ui-origin").pipe(
+      Flag.withDescription("HTTPS origin for the gate UI (must differ from and not sit under the vault host)"),
+      Flag.optional,
+    ),
+    proxyPort: Flag.Int("proxy-port").pipe(
+      Flag.withDescription("Loopback port for the proxy listener (1024..65535, default 8080)"),
+      Flag.optional,
+    ),
+    vaultPort: Flag.Int("vault-port").pipe(
+      Flag.withDescription("Port for the vault HTTPS listener (443 or 1024..65535, default 8443)"),
+      Flag.optional,
+    ),
+    uiPort: Flag.Int("ui-port").pipe(
+      Flag.withDescription("Port for the gate UI HTTPS listener (443 or 1024..65535, default 8444)"),
+      Flag.optional,
+    ),
+    tailnetIp: Flag.String("tailnet-ip").pipe(
+      Flag.withDescription("Optional tailnet IPv4/IPv6 address to bind browser listeners for phone approvals (never loopback or unspecified)"),
+      Flag.optional,
+    ),
+    vaultTlsCert: Flag.String("vault-tls-cert").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    vaultTlsKey: Flag.String("vault-tls-key").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    uiTlsCert: Flag.String("ui-tls-cert").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    uiTlsKey: Flag.String("ui-tls-key").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    caPath: Flag.String("ca-path").pipe(
+      Flag.withDescription("Public proxy CA path recorded in laptop-launch.json"),
+      Flag.optional,
+    ),
+    gateRuntime: Flag.String("gate-runtime").pipe(
+      Flag.withDescription("Root-owned Node 24+ binary path when --bundle provides gate/dist/server/server.js (auto-detected if omitted; reused from laptop.json on --upgrade)"),
+      Flag.optional,
+    ),
+    upgrade: Flag.Boolean("upgrade").pipe(
+      Flag.withDescription("Replace staged binaries from --bundle while keeping existing seam secret and data directories"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Stop and remove laptop deployment services, preserving _scro/scro when the forwarder is still installed"),
+      Flag.withDefault(false),
+    ),
+    purgeData: Flag.Boolean("purge-data").pipe(
+      Flag.withDescription("With --remove: also delete the vault data directory and gate database"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({
+    user,
+    bundle,
+    magicDns,
+    renewCert,
+    vaultOrigin,
+    uiOrigin,
+    proxyPort,
+    vaultPort,
+    uiPort,
+    tailnetIp,
+    vaultTlsCert,
+    vaultTlsKey,
+    uiTlsCert,
+    uiTlsKey,
+    caPath,
+    gateRuntime,
+    upgrade,
+    remove,
+    purgeData,
+  }) =>
+    reported(
+      Effect.gen(function* () {
+        const result = yield* setupLaptop({
+          user: Option.getOrUndefined(user),
+          bundle: Option.getOrUndefined(bundle),
+          magicDns,
+          renewCert,
+          vaultOrigin: Option.getOrUndefined(vaultOrigin),
+          uiOrigin: Option.getOrUndefined(uiOrigin),
+          proxyPort: Option.getOrUndefined(proxyPort),
+          vaultPort: Option.getOrUndefined(vaultPort),
+          uiPort: Option.getOrUndefined(uiPort),
+          tailnetIp: Option.getOrUndefined(tailnetIp),
+          vaultTlsCert: Option.getOrUndefined(vaultTlsCert),
+          vaultTlsKey: Option.getOrUndefined(vaultTlsKey),
+          uiTlsCert: Option.getOrUndefined(uiTlsCert),
+          uiTlsKey: Option.getOrUndefined(uiTlsKey),
+          caPath: Option.getOrUndefined(caPath),
+          gateRuntime: Option.getOrUndefined(gateRuntime),
+          upgrade,
+          remove,
+          purgeData,
+        })
+        if (!(yield* Json)) yield* warn(result.warnings)
+        yield* output(result, (r) => r.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run as root from your own terminal: installs, upgrades, or removes scro-proxy and scro-gate system services for laptop deployment sharing _scro (macOS) / scro (Linux). Refuses to run inside confinement (SCRO_CONFINEMENT_ACTIVE=1).",
+  ),
+  Command.withExamples([
+    {
+      command:
+        "sudo scro setup laptop --user alice --bundle /usr/local/lib/scro-releases/v0.14.0 --gate-runtime /usr/local/bin/node --vault-origin https://vault.example.com:8443 --ui-origin https://gate.example.com:8444 --vault-tls-cert /usr/local/lib/scro-tls/vault.crt --vault-tls-key /usr/local/lib/scro-tls/vault.key --ui-tls-cert /usr/local/lib/scro-tls/ui.crt --ui-tls-key /usr/local/lib/scro-tls/ui.key",
+      description: "Install laptop deployment services from a root-owned verified bundle and root-owned Node 24 runtime",
+    },
+    { command: "sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0", description: "Upgrade binaries while keeping the seam secret, runtime path, and data" },
+    { command: "sudo scro setup laptop --remove", description: "Remove laptop services while keeping vault data (add --purge-data to delete it)" },
+  ]),
+)
+
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder, laptop scro-proxy and scro-gate system services for laptop deployment. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -1996,6 +2154,7 @@ const setupCommand = Command.make("setup").pipe(
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
+    setupLaptopCommand,
   ]),
 )
 
@@ -3370,8 +3529,8 @@ const runCommand = Command.make(
       Flag.withDescription("Hard lifetime for this command's session (e.g. 30m, 2h)"),
       Flag.optional,
     ),
-    confinement: Flag.Literals("confinement", ["none", "sandbox"]).pipe(
-      Flag.withDescription("Override saved local confinement mode for this run only (none or sandbox)"),
+    confinement: Flag.Literals("confinement", ["none", "sandbox", "whole-agent"]).pipe(
+      Flag.withDescription("Override saved local confinement mode for this run only (none, sandbox, or whole-agent)"),
       Flag.optional,
       Param.annotate(Question, { need: () => "skip" }),
     ),
@@ -3592,12 +3751,195 @@ const forwarderConfinementSetCommand = Command.make(
     ),
 ).pipe(Command.withDescription("Save the default local confinement mode (none or sandbox) without touching machine keys."))
 
+const looksLikePathTarget = async (target: string, cwd: string): Promise<boolean> => {
+  if (
+    target === "~" ||
+    target.startsWith("~/") ||
+    target.startsWith("/") ||
+    target.startsWith("./") ||
+    target.startsWith("../")
+  ) {
+    return true
+  }
+  if (target.includes("/") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
+    return true
+  }
+  const { lstat } = await import("node:fs/promises")
+  const { resolve } = await import("node:path")
+  return lstat(resolve(cwd, target)).then(
+    () => true,
+    () => false,
+  )
+}
+
+const forwarderConfinementWhyCommand = Command.make(
+  "why",
+  {
+    target: Argument.String("target").pipe(
+      Argument.withDescription("Path, host, host:port, [::1]:port, or URL to explain against the confinement policy"),
+    ),
+    kind: Flag.Literals("kind", ["path", "host"]).pipe(
+      Flag.withDescription("Treat target as a path or host (auto-detected when omitted)"),
+      Flag.optional,
+    ),
+    op: Flag.Literals("op", ["read", "write"]).pipe(
+      Flag.withDescription("Filesystem operation to evaluate for path targets (default: read)"),
+      Flag.withDefault("read"),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription(
+        "Machine name whose forwarder configuration to inspect (defaults to active session agent or active env file)",
+      ),
+      Flag.optional,
+    ),
+    cwd: Flag.String("cwd").pipe(
+      Flag.withDescription("Working directory to evaluate against (defaults to current working directory)"),
+      Flag.optional,
+    ),
+    profile: Flag.Literals("profile", ["command", "whole-agent"]).pipe(
+      Flag.withDescription(
+        "Confinement profile to evaluate (command or whole-agent; defaults to the active session profile inside confinement, or command outside a session)",
+      ),
+      Flag.optional,
+    ),
+    namespace: Flag.Literals("namespace", ["host", "sandbox"]).pipe(
+      Flag.withDescription("Loopback namespace for host targets under Linux whole-agent (host or sandbox; default: host)"),
+      Flag.withDefault("host"),
+    ),
+  },
+  ({ target, kind, op, agent, cwd, profile, namespace }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const forwarderSys = yield* ForwarderSystem
+        const explicitAgentId = Option.getOrUndefined(agent)
+        if (explicitAgentId !== undefined && !storedAgentIdShape.test(explicitAgentId)) {
+          return yield* new UsageError({
+            message: "--agent takes a machine name: 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit",
+          })
+        }
+        const effectiveCwd = Option.getOrUndefined(cwd) ?? machine.cwd
+        const resolvedKind: "path" | "host" = Option.isSome(kind)
+          ? kind.value
+          : (yield* Effect.promise(() => looksLikePathTarget(target, effectiveCwd)))
+            ? "path"
+            : "host"
+        const backend = detectConfinementBackend(forwarderSys.platform)
+        const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find(
+          (v) => v !== undefined && v !== "",
+        )
+        const inheritedEndpoint = parseForwarderProxyUrl(inheritedProxy)
+        const rawActiveProfile = machine.env[CONFINEMENT_PROFILE_ENV]?.trim()
+        const activeProfile: "command" | "whole-agent" | undefined =
+          rawActiveProfile === "whole-agent"
+            ? "whole-agent"
+            : rawActiveProfile === "command"
+              ? "command"
+              : undefined
+        const inActiveSession =
+          machine.env[CONFINEMENT_ACTIVE_ENV]?.trim() === "1" ||
+          activeProfile !== undefined ||
+          (inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy))
+        const inferredActiveProfile: "command" | "whole-agent" | undefined = inActiveSession
+          ? (activeProfile ?? "command")
+          : undefined
+        const rawActiveAgentId = machine.env[CONFINEMENT_AGENT_ID_ENV]?.trim()
+        const activeAgentId: string | undefined = inActiveSession
+          ? rawActiveAgentId !== undefined && rawActiveAgentId !== "" && storedAgentIdShape.test(rawActiveAgentId)
+            ? rawActiveAgentId
+            : inheritedEndpoint !== undefined && storedAgentIdShape.test(inheritedEndpoint.agentId)
+              ? inheritedEndpoint.agentId
+              : undefined
+          : undefined
+        const targetAgentId = explicitAgentId ?? activeAgentId
+        const explicitProfile = Option.getOrUndefined(profile)
+        const effectiveProfile: "command" | "whole-agent" =
+          explicitProfile ?? inferredActiveProfile ?? "command"
+        const agentMatchesActive =
+          inActiveSession &&
+          (explicitAgentId === undefined || (activeAgentId !== undefined && explicitAgentId === activeAgentId))
+        const matchesActiveSession =
+          inferredActiveProfile !== undefined &&
+          effectiveProfile === inferredActiveProfile &&
+          agentMatchesActive
+        const context: PolicyContext = matchesActiveSession ? "active-session" : "prospective"
+        const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, targetAgentId))
+        const envText = yield* readEnvFile(envPath)
+        const envEndpoint = parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText))
+        const endpoint = matchesActiveSession ? (inheritedEndpoint ?? envEndpoint) : envEndpoint
+        const managementPort =
+          endpoint !== undefined && !endpoint.isSession && !matchesActiveSession ? endpoint.port : undefined
+        const status =
+          backend === "darwin-seatbelt"
+            ? yield* readForwarderStatus(forwarderSys.paths.statusPath)
+            : undefined
+        const leasePool =
+          backend === "darwin-seatbelt"
+            ? (status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd })
+            : undefined
+        const bridgePort =
+          effectiveProfile === "whole-agent" && matchesActiveSession && endpoint !== undefined
+            ? endpoint.port
+            : undefined
+        const sandboxTempDir =
+          backend === "darwin-seatbelt" && effectiveProfile === "whole-agent" && matchesActiveSession
+            ? deriveSandboxTempDirFromEnv(machine.env)
+            : undefined
+        const extraRoBinds =
+          effectiveProfile === "whole-agent" && matchesActiveSession
+            ? parseConfinementRoBindsFromEnv(machine.env)
+            : []
+        const policy = yield* Effect.tryPromise({
+          try: () =>
+            buildConfinementPolicy({
+              home: machine.home,
+              cwd: effectiveCwd,
+              backend,
+              profile: effectiveProfile,
+              ...(bridgePort === undefined ? {} : { bridgePort }),
+              ...(managementPort === undefined ? {} : { managementPort }),
+              ...(leasePool === undefined ? {} : { leasePool }),
+              ...(sandboxTempDir === undefined ? {} : { sandboxTempDir }),
+              ...(extraRoBinds.length === 0 ? {} : { extraRoBinds }),
+            }),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        const rawResult =
+          resolvedKind === "path"
+            ? yield* Effect.promise(() => evaluatePolicyPath(policy, target, op))
+            : evaluatePolicyHost(policy, target, { namespace })
+        const result = { ...rawResult, profile: effectiveProfile, context }
+        yield* output(result, (r) => [
+          `Allowed: ${r.allowed ? "yes" : "no"}`,
+          `Kind: ${r.kind}`,
+          `Profile: ${r.profile}`,
+          `Target: ${escapeTerminal(r.target)}`,
+          `Resolved: ${escapeTerminal(r.resolved)}`,
+          ...(r.op === undefined ? [] : [`Operation: ${r.op}`]),
+          ...(r.namespace === undefined ? [] : [`Namespace: ${r.namespace}`]),
+          r.context === "active-session"
+            ? "Context: active-session"
+            : "Context: prospective (no matching active sandbox session; ephemeral sandbox HOME/TMPDIR, runtime launcher binds, and leased port are assigned at launch)",
+          `Backend: ${r.backend}`,
+          `Network boundary: ${r.network_boundary}`,
+          `Category: ${r.category}`,
+          `Reason: ${escapeTerminal(r.reason)}`,
+        ])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Explain whether local confinement allows or denies a path or host/port/URL and why.",
+  ),
+)
+
 const forwarderConfinementCommand = Command.make("confinement").pipe(
-  Command.withDescription("Inspect, check, or set opt-in local confinement mode for scro run."),
+  Command.withDescription("Inspect, check, set, or explain opt-in local confinement policy for scro run."),
   Command.withSubcommands([
     forwarderConfinementStatusCommand,
     forwarderConfinementCheckCommand,
     forwarderConfinementSetCommand,
+    forwarderConfinementWhyCommand,
   ]),
 )
 

@@ -194,6 +194,37 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         witness TrackedTeardown 'Fault = "none"' "$predicate"
     done
 
+    check SuspendDeadline SuspendDeadlineGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        NoOverdueOpenOrWriteOnWake NoExtensionOnBackwardClockStep NoFreshHoldBudgetOnWake NoOverdueApprovalConsume NoExpiredHoldConsume NoLateHoldWake SleepDoesNotTriggerRestartExpiry
+    check SuspendDeadline SuspendDeadline_monoOnlyVault 'Fault = "monoOnlyVault"' 12 \
+        'Error: Invariant NoOverdueOpenOrWriteOnWake is violated.' NoOverdueOpenOrWriteOnWake
+    check SuspendDeadline SuspendDeadline_wallOnlyVault 'Fault = "wallOnlyVault"' 12 \
+        'Error: Invariant NoExtensionOnBackwardClockStep is violated.' NoExtensionOnBackwardClockStep
+    check SuspendDeadline SuspendDeadline_freshHoldAfterSleep 'Fault = "freshHoldAfterSleep"' 12 \
+        'Error: Invariant NoFreshHoldBudgetOnWake is violated.' NoFreshHoldBudgetOnWake
+    check SuspendDeadline SuspendDeadline_skipConsumeDeadline 'Fault = "skipConsumeDeadline"' 12 \
+        'Error: Invariant NoOverdueApprovalConsume is violated.' NoOverdueApprovalConsume
+    check SuspendDeadline SuspendDeadline_skipHoldDeadlineOnConsume 'Fault = "skipHoldDeadlineOnConsume"' 12 \
+        'Error: Invariant NoExpiredHoldConsume is violated.' NoExpiredHoldConsume
+    check SuspendDeadline SuspendDeadline_signalBeforeClockCheck 'Fault = "signalBeforeClockCheck"' 12 \
+        'Error: Invariant NoLateHoldWake is violated.' NoLateHoldWake
+    check SuspendDeadline SuspendDeadline_sleepTriggersRestart 'Fault = "sleepTriggersRestart"' 12 \
+        'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
+    check SuspendDeadline SuspendDeadline_expiredRecordTriggersRestart 'Fault = "expiredRecordTriggersRestart"' 12 \
+        'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
+    for predicate in \
+        WitnessNormalUnlockApproveConsume \
+        WitnessSleepPastVaultExpiryLocksBeforeOpen \
+        WitnessBackwardNtpStillExpiresOnCont \
+        WitnessSleepWithinPendingTtlSurvivesRestartCheck \
+        WitnessHoldTimeoutAcrossSleep \
+        WitnessLateApproveTimeoutThenRetryConsume \
+        WitnessRecordTtlExpiryAfterRollbackNotRestart \
+        WitnessRealProxyRestartExpiresPending
+    do
+        witness SuspendDeadline 'Fault = "none"' "$predicate"
+    done
+
     check ApprovalCoordination ApprovalCoordinationGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
         ZeroStrandedApprovedWaiter NoSiblingHoldDeadlock NoWithdrawUnderReservation AtomicBatchCommit NoLostHumanApproval AtMostOneExecutionPerRequest WholeBundleTurnAtomicity
     witness ApprovalCoordination 'Fault = "fireAndForgetReply"' ZeroStrandedApprovedWaiter

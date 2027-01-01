@@ -13,6 +13,7 @@ import { Clock, Context, Deferred, Effect, FiberMap, Layer } from "effect"
 import { ApprovalStore } from "../approvals/store"
 import { waitingId } from "../../lib/waiting-api"
 import { WebConfig } from "../config"
+import { awaitUntilWallClock } from "../wall-clock"
 import { Notifier } from "./notifier"
 
 /**
@@ -97,7 +98,7 @@ export class ApprovalNotices extends Context.Service<
             const now = yield* Clock.currentTimeMillis
             const wait = batchDueAt(sent.get(agentId) ?? [], batch.values()) - now
             if (batch.size > 0 && wait > 0) {
-              yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait))
+              yield* awaitUntilWallClock(wait, Deferred.await(woken))
               continue
             }
             const announced = [...batch.keys()].filter((id) => pending.includes(id) && batch.delete(id))

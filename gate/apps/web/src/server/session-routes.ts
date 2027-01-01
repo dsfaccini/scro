@@ -81,6 +81,7 @@ const Empty = Schema.Struct({})
 export const sessionStatus = (request: Request) =>
   respond(
     Effect.gen(function* () {
+      const config = yield* WebConfig
       const [list, vault, meta] = yield* Effect.all(
         [Effect.option((yield* ProxyPasskeys).list), Effect.option((yield* ProxyVaultState).read), readLocalMeta],
         { concurrency: 3 },
@@ -103,7 +104,8 @@ export const sessionStatus = (request: Request) =>
           passkeysAvailable: Option.isSome(list),
           vault: Option.match(vault, { onNone: () => null, onSome: (state) => state.vault }),
           signedIn: Option.isSome(session),
-          vaultUrl: (yield* WebConfig).vaultUrl ?? null,
+          vaultUrl: config.vaultUrl ?? null,
+          ...(config.cookieFreeSession ? { sessionTransport: "header" as const } : {}),
           ...(meta.enforcementGeneration >= 1 || meta.enforcementMode !== "staged"
             ? {
                 vaultId: meta.vaultId,
@@ -120,7 +122,7 @@ export const sessionStatus = (request: Request) =>
           headers: {
             "cache-control": "no-store",
             pragma: "no-cache",
-            vary: "Cookie",
+            vary: config.cookieFreeSession ? "X-Scro-Session" : "Cookie",
           },
         },
       )
@@ -179,11 +181,12 @@ export const logout = (request: Request) =>
             .pipe(Effect.ignore)
         }
       }
+      const config = yield* WebConfig
       return Response.json(
         { ok: true },
         {
           headers: {
-            "set-cookie": yield* clearedSessionCookie,
+            ...(config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },
@@ -307,7 +310,7 @@ export const logoutEverywhere = (request: Request) =>
         { ok: true },
         {
           headers: {
-            ...(auth.enforced ? {} : { "set-cookie": yield* clearedSessionCookie }),
+            ...(auth.enforced || config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },
@@ -415,7 +418,7 @@ export const logoutEverywhereVaultWide = (request: Request) =>
             // sign-out reply cannot erase a replacement cookie installed at the same origin
             // (retired cookies fail server-side authority/epoch checks). Preserve the legacy
             // expiration header in pre-enforcement staged mode.
-            ...(auth.enforced ? {} : { "set-cookie": yield* clearedSessionCookie }),
+            ...(auth.enforced || config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },

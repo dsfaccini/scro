@@ -39,6 +39,7 @@ import { waitingId } from "../../lib/waiting-api"
 import { randomBase64Url } from "../crypto"
 import { ApiError } from "../http"
 import { Notifier } from "../notify/notifier"
+import { awaitUntilWallClock } from "../wall-clock"
 import { ApprovalSignals } from "./signals"
 
 export type CommsTargetKind = "approval" | "bundle_proposal" | "bundle_activation"
@@ -497,6 +498,7 @@ export const stampQuestionDelivered = (targetKind: CommsTargetKind, targetId: st
       UPDATE ${sql.literal(table)}
       SET question_delivered_at = ${now}
       WHERE id = ${targetId}
+        AND status = 'pending'
         AND turn_state = 'waiting_for_agent'
         AND question_delivered_at IS NULL
       RETURNING id
@@ -955,7 +957,7 @@ export const waitOnCliSignal = <E, R>(input: {
         }))
       if (!(yield* input.stillPending) || input.signal?.aborted) return
       if (input.signal === undefined) {
-        yield* Deferred.await(woken).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
+        yield* awaitUntilWallClock(input.waitSeconds * 1000, Deferred.await(woken))
         return
       }
       const aborted = Effect.callback<void>((resume) => {
@@ -967,7 +969,7 @@ export const waitOnCliSignal = <E, R>(input: {
         input.signal?.addEventListener("abort", onAbort, { once: true })
         return Effect.sync(() => input.signal?.removeEventListener("abort", onAbort))
       })
-      yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
+      yield* awaitUntilWallClock(input.waitSeconds * 1000, Effect.raceFirst(Deferred.await(woken), aborted))
     }),
   )
 

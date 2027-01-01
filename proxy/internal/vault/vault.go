@@ -122,15 +122,28 @@ type Clock interface {
 	AfterFunc(d time.Duration, f func()) (stop func() bool)
 }
 
-type systemClock struct{}
-
-func (systemClock) Now() time.Time { return time.Now() }
-func (systemClock) AfterFunc(d time.Duration, f func()) func() bool {
-	return time.AfterFunc(d, f).Stop
+type systemClock struct {
+	maxSlice time.Duration
 }
 
-// SystemClock is the wall clock with real timers.
-func SystemClock() Clock { return systemClock{} }
+// Now returns the current wall-clock time with Go's paused monotonic reading
+// stripped so sleep counts toward elapsed durations.
+func (systemClock) Now() time.Time { return time.Now().Round(0) }
+
+// ContinuousNow returns the OS continuous clock reading (CLOCK_BOOTTIME on
+// Linux, wall minus kern.boottime on Darwin). Returns 0 when unavailable.
+func (systemClock) ContinuousNow() time.Duration {
+	d, _ := continuousNow()
+	return d
+}
+
+func (c systemClock) AfterFunc(d time.Duration, f func()) func() bool {
+	return afterFuncBounded(c, d, c.maxSlice, f)
+}
+
+// SystemClock is the wall clock with OS continuous-time awareness and
+// bounded-slice wake timers so expiry fires promptly after laptop wake.
+func SystemClock() Clock { return systemClock{maxSlice: DefaultWakeSlice} }
 
 // Status is the vault at one instant, as the vault state read serves it
 // (docs/seam.md §7).
@@ -195,10 +208,12 @@ type Vault struct {
 	// sealKey and sealKeyPQ are the seal keys, derived from key at the unlock
 	// and dropped with it (docs/formats.md, "Seal key"). Go's ecdh keys cannot
 	// be zeroed in place; dropping the last reference is what it allows.
-	sealKey   hpke.PrivateKey
-	sealKeyPQ hpke.PrivateKey
-	expiresAt time.Time
-	stopTimer func() bool
+	sealKey          hpke.PrivateKey
+	sealKeyPQ        hpke.PrivateKey
+	expiresAt        time.Time
+	expiresAtCont    time.Duration
+	hasExpiresAtCont bool
+	stopTimer        func() bool
 	// onClose run each time a window closes, with mu held (OnClose).
 	onClose []func()
 }
@@ -272,7 +287,8 @@ func (v *Vault) SnapshotStatus(capture func(Status, time.Time)) {
 	for {
 		v.mu.Lock()
 		now := v.clock.Now()
-		v.expireDueAtLocked(now)
+		contNow, hasCont := readContinuous(v.clock)
+		v.expireDueAtLocked(now, contNow, hasCont)
 		if len(v.pendingExpires) > 0 && v.onExpire != nil {
 			ts := v.pendingExpires[0]
 			v.pendingExpires = v.pendingExpires[1:]
@@ -354,12 +370,14 @@ func (v *Vault) Unlock(vaultKey []byte, d time.Duration) error {
 		return err
 	}
 	now := v.clock.Now()
+	contNow, hasCont := readContinuous(v.clock)
 	v.setStateLocked(next, EventUnlock, now)
 	v.key = bytes.Clone(vaultKey)
 	v.macKey = macKey
 	v.sealKey = sealKey
 	v.sealKeyPQ = sealKeyPQ
 	v.expiresAt = now.Add(d)
+	v.expiresAtCont, v.hasExpiresAtCont = addContinuous(contNow, d, hasCont)
 	v.stopTimer = v.clock.AfterFunc(d, v.expireByTimer)
 	return nil
 }
@@ -383,8 +401,10 @@ func (v *Vault) Extend(d time.Duration) error {
 		v.stopTimer()
 	}
 	now := v.clock.Now()
+	contNow, hasCont := readContinuous(v.clock)
 	v.setStateLocked(next, EventExtend, now)
 	v.expiresAt = now.Add(d)
+	v.expiresAtCont, v.hasExpiresAtCont = addContinuous(contNow, d, hasCont)
 	v.stopTimer = v.clock.AfterFunc(d, v.expireByTimer)
 	return nil
 }
@@ -612,11 +632,17 @@ func (v *Vault) expireByTimer() {
 
 // expireDueLocked closes a window whose end has passed and returns its end time.
 func (v *Vault) expireDueLocked() *time.Time {
-	return v.expireDueAtLocked(v.clock.Now())
+	contNow, hasCont := readContinuous(v.clock)
+	return v.expireDueAtLocked(v.clock.Now(), contNow, hasCont)
 }
 
-func (v *Vault) expireDueAtLocked(now time.Time) *time.Time {
-	if v.state != Unlocked || now.Before(v.expiresAt) {
+func (v *Vault) expireDueAtLocked(wallNow time.Time, contNow time.Duration, hasCont bool) *time.Time {
+	if v.state != Unlocked {
+		return nil
+	}
+	wallExpired := !wallNow.Before(v.expiresAt)
+	contExpired := v.hasExpiresAtCont && hasCont && contNow >= v.expiresAtCont
+	if !wallExpired && !contExpired {
 		return nil
 	}
 	next, err := Transition(v.state, EventExpire)
@@ -668,6 +694,7 @@ func (v *Vault) closeWindowLocked(next State, e Event, at time.Time) {
 	}
 	v.key, v.macKey, v.sealKey, v.sealKeyPQ = nil, nil, nil, nil
 	v.expiresAt = time.Time{}
+	v.expiresAtCont, v.hasExpiresAtCont = 0, false
 	if v.stopTimer != nil {
 		v.stopTimer()
 		v.stopTimer = nil

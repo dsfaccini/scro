@@ -28,7 +28,8 @@ import {
   waitForApprovalComms,
   waitForBundleComms,
 } from "./comms"
-import { applyLabelToProxyUrl } from "./confinement/env-extract"
+import { applyLabelToProxyUrl, buildWholeAgentChildEnv } from "./confinement/env-extract"
+import { rewriteProxyUrlForLocalPort } from "./confinement/linux-bridge"
 import { secretShape } from "./doctor"
 import { formatApprovals, formatApprovalsTable } from "./format"
 import { createMachineKey, writeMachineKeyFile } from "./forwarder/keys"
@@ -1504,4 +1505,212 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
       }
     })
   })
+
+  it("preserves ~ctx_ through rewriteProxyUrlForLocalPort and drops request-option env vars in buildWholeAgentChildEnv", () => {
+    const withCtx = "http://box1+lbl~ctx_abc123:scrofw_s_tok@127.0.0.1:47200"
+    assert.strictEqual(
+      rewriteProxyUrlForLocalPort(withCtx, 49123),
+      "http://box1+lbl~ctx_abc123:scrofw_s_tok@localhost:49123",
+    )
+    const child = buildWholeAgentChildEnv({
+      parentEnv: {
+        PATH: "/usr/bin:/bin",
+        USER: "agent",
+        SCRO_NOTE: "leak-me",
+        SCRO_HOLD_TIMEOUT: "20s",
+        SCRO_REPLY_TIMEOUT: "45s",
+        PWD: "/tmp",
+      },
+      extracted: { caVars: {}, placeholders: {} },
+      sessionProxyUrl: withCtx,
+      realHome: "/tmp/scro-test-home",
+      realCwd: "/tmp",
+      caBundlePath: "/tmp/scro-test-home/.config/scro/ca-bundle.pem",
+      agentId: "box1",
+      certsDirExists: false,
+      writableRoots: ["/tmp"],
+    })
+    assert.strictEqual(child["HTTPS_PROXY"], withCtx)
+    assert.strictEqual(child["https_proxy"], withCtx)
+    assert.isUndefined(child["SCRO_NOTE"])
+    assert.isUndefined(child["SCRO_HOLD_TIMEOUT"])
+    assert.isUndefined(child["SCRO_REPLY_TIMEOUT"])
+  })
+
+  it.skipIf(process.platform !== "linux")(
+    "applies standing defaults and per-request options in whole-agent confinement without leaking env vars",
+    async () => {
+      await withTempDir(async (dir) => {
+        const storeDir = join(dir, "store")
+        const home = join(dir, "home")
+        const repo = join(dir, "repo")
+        mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+        mkdirSync(join(home, ".config", "scro"), { recursive: true, mode: 0o700 })
+        mkdirSync(repo, { recursive: true, mode: 0o755 })
+
+        const upstreamCa = testProxyCA(["IP:127.0.0.1"])
+        const leaf = upstreamCa.leaves[0]
+        if (leaf === undefined) throw new Error("missing test CA leaf")
+        const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
+          sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          sock.end()
+        })
+        await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+        const upstreamAddr = upstream.address()
+        if (upstreamAddr === null || typeof upstreamAddr === "string") throw new Error("upstream failed")
+
+        const created = await createMachineKey({ forceSoftware: true })
+        await Effect.runPromise(writeMachineKeyFile(storeDir, "box1", created.file))
+        const rootSecret = newForwarderSecret()
+        const tokenId = createHash("sha256").update("tok_wa").digest("base64url").slice(0, 11)
+        await Effect.runPromise(
+          writeJsonAtomically(
+            join(storeDir, "box1.json"),
+            {
+              agent_id: "box1",
+              proxy_host: "127.0.0.1",
+              proxy_port: upstreamAddr.port,
+              token: `scro_${tokenId}_${randomBytes(32).toString("base64url")}`,
+              ca_pem: upstreamCa.pem,
+              secret_sha256: hashForwarderSecret(rootSecret),
+              user: "agent",
+              key_tier: "forwarder",
+              key_file: "box1.key",
+              public_key: created.signer.publicKeyB64Url,
+              token_id: tokenId,
+            },
+            0o600,
+          ),
+        )
+
+        const fw = await startForwarderServer({
+          port: 0,
+          storeDir,
+          ipv4Only: true,
+          lookupPeerUid: async () => undefined,
+        })
+        const captured: Array<{ readonly path: string; readonly body: string }> = []
+        const spy = createHttpServer((req, res) => {
+          const chunks: Array<Buffer> = []
+          req.on("data", (c: Buffer) => chunks.push(c))
+          req.on("end", () => {
+            const payload = Buffer.concat(chunks)
+            captured.push({ path: req.url ?? "", body: payload.toString("utf8") })
+            const fwd = httpRequest(
+              {
+                host: "127.0.0.1",
+                port: fw.port,
+                method: req.method,
+                path: req.url,
+                headers: req.headers,
+              },
+              (upRes) => {
+                res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+                upRes.pipe(res)
+              },
+            )
+            fwd.on("error", () => {
+              res.writeHead(502)
+              res.end()
+            })
+            fwd.write(payload)
+            fwd.end()
+          })
+        })
+        await new Promise<void>((resolve) => spy.listen(0, "127.0.0.1", resolve))
+        const spyAddr = spy.address()
+        if (spyAddr === null || typeof spyAddr === "string") throw new Error("spy failed")
+        try {
+          writeFileSync(join(home, ".config", "scro", "ca.pem"), upstreamCa.pem, { mode: 0o644 })
+          writeFileSync(join(home, ".config", "scro", "ca-bundle.pem"), upstreamCa.pem, { mode: 0o644 })
+          writeFileSync(
+            join(home, ".config", "scro", "env"),
+            `export HTTPS_PROXY=http://box1:${rootSecret}@127.0.0.1:${spyAddr.port}\n`,
+            { mode: 0o600 },
+          )
+          writeFileSync(
+            cliConfigPath(home),
+            JSON.stringify({ version: 1, holdTimeout: "12s", replyTimeout: "30s" }),
+            { mode: 0o600 },
+          )
+
+          // Stub `scro` binary inside the bound repo dir so bwrap's isolated /tmp can exec it:
+          // handles `setup env` (no-op) and `__scro-sandbox-bridge` (execs command past `--`).
+          const selfStub = join(repo, "scro-stub")
+          writeFileSync(
+            selfStub,
+            `#!/bin/sh
+if [ "$1" = "__scro-sandbox-bridge" ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--" ]; then shift; break; fi
+    shift
+  done
+  exec "$@"
+fi
+exit 0
+`,
+            { mode: 0o755 },
+          )
+          const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: [selfStub] }))
+          const outFile = join(repo, "wa-out.json")
+          const res = await Effect.runPromise(
+            Effect.gen(function* () {
+              const { runWithEnvFile } = yield* Effect.promise(() => import("./run"))
+              return yield* runWithEnvFile(
+                [
+                  "/bin/sh",
+                  "-c",
+                  `printf '{"proxy":"%s","note":"%s","hold":"%s","reply":"%s"}' "$HTTPS_PROXY" "\${SCRO_NOTE-}" "\${SCRO_HOLD_TIMEOUT-}" "\${SCRO_REPLY_TIMEOUT-}" > "$1"`,
+                  "sh",
+                  outFile,
+                ],
+                undefined,
+                undefined,
+                { confinement: "whole-agent", note: "whole-agent note", holdTimeout: "20s", replyTimeout: "45s" },
+              )
+            }).pipe(
+              Effect.provide(
+                Layer.succeed(
+                  AgentMachine,
+                  AgentMachine.of({
+                    home,
+                    cwd: repo,
+                    etc: "/etc",
+                    env: { HOME: home, PWD: repo, PATH: "/usr/bin:/bin" },
+                  }),
+                ),
+              ),
+              Effect.provide(selfLayer),
+            ),
+          )
+          assert.deepStrictEqual(res, { _tag: "Exited", code: 0 })
+          const observed = Schema.decodeUnknownSync(
+            Schema.Struct({
+              proxy: Schema.String,
+              note: Schema.String,
+              hold: Schema.String,
+              reply: Schema.String,
+            }),
+          )(JSON.parse(readFileSync(outFile, "utf8")))
+          assert.include(observed.proxy, "~ctx_")
+          assert.strictEqual(observed.note, "")
+          assert.strictEqual(observed.hold, "")
+          assert.strictEqual(observed.reply, "")
+          const defaultsReq = captured.find((c) => c.path === "/_scro/v1/request-context" && c.body.includes('"standing":true'))
+          assert.isDefined(defaultsReq)
+          assert.include(defaultsReq?.body ?? "", "12000")
+          assert.include(defaultsReq?.body ?? "", "30000")
+          const ctxReq = captured.find((c) => c.path === "/_scro/v1/request-context" && !c.body.includes('"standing":true'))
+          assert.isDefined(ctxReq)
+          assert.include(ctxReq?.body ?? "", "whole-agent note")
+          assert.include(ctxReq?.body ?? "", "20000")
+          assert.include(ctxReq?.body ?? "", "45000")
+        } finally {
+          await new Promise<void>((resolve) => spy.close(() => resolve()))
+          await fw.close()
+          await new Promise<void>((resolve) => upstream.close(() => resolve()))
+        }
+      })
+    },
+  )
 })

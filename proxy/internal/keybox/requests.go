@@ -749,7 +749,7 @@ func (b *Box) openLocked(r Request) (Request, bool, error) {
 	if _, err := io.ReadFull(b.o.Rand, r.ID); err != nil {
 		return Request{}, false, err
 	}
-	r.AskedAt = b.o.Now()
+	r.AskedAt = b.o.Now().Round(0)
 	r.ExpiresAt, r.State = r.AskedAt.Add(RequestTTL), Asked
 	b.requests = append(b.requests, &r)
 	return r.copy(), true, nil
@@ -794,7 +794,7 @@ func (b *Box) recordReleasesLocked(tokenID string, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	now := b.o.Now()
+	now := b.o.Now().Round(0)
 	b.sweepReleasesLocked(now)
 	b.releases = slices.DeleteFunc(b.releases, func(r Release) bool {
 		return r.TokenID == tokenID && slices.Contains(ids, r.CredentialID)
@@ -809,7 +809,7 @@ func (b *Box) recordReleasesLocked(tokenID string, ids []string) {
 func (b *Box) ReleasesFor(tokenID string) []Release {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.o.Now()
+	now := b.o.Now().Round(0)
 	b.sweepReleasesLocked(now)
 	var out []Release
 	for i := len(b.releases) - 1; i >= 0; i-- {

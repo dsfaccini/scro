@@ -11,7 +11,7 @@ import { networkInterfaces } from "node:os"
 import { RouteLookupFailed, RouteResolver, unavailableRouteResolver } from "@scro/core/route"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -53,13 +53,13 @@ export const brokerRouteResolver = (
   })
 
 export const routeResolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret, vault } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableRouteResolver
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.match(url, {
+  const { brokerFetch, brokerFetchUrl, seamSecret, vault } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailableRouteResolver
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.match(target, {
     onNone: () => unavailableRouteResolver,
-    onSome: (u) =>
-      brokerRouteResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin]),
+    onSome: (t) =>
+      brokerRouteResolver({ target: t, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin]),
   })
 })
 

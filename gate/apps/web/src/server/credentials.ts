@@ -59,7 +59,7 @@ export const checkCredential = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(CredentialCheckRequest, request)
-      if ((yield* WebConfig).brokerFetchUrl === undefined) return Response.json({ status: "no-broker" })
+      if ((yield* WebConfig).brokerFetch === undefined) return Response.json({ status: "no-broker" })
       const resolver = yield* (yield* ReadThrough).resolver({ readCredential: body.credential })
       const login = yield* Effect.option(resolver.viewer())
       return Response.json(Option.match(login, { onNone: () => ({ status: "unknown" }), onSome: (l) => ({ status: "ok", login: l }) }))

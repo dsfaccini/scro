@@ -47,6 +47,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
 )
@@ -89,6 +90,10 @@ type Options struct {
 	// TestMappedHost is populated only in proxytest builds for explicitly mapped
 	// SCRO_PROXY_TEST_UPSTREAM hosts. Always nil in release builds.
 	TestMappedHost func(host string) bool
+	// ActivatedListeners provides pre-bound listeners for Proxy, Vault, and Fetch.
+	// When set, Run validates and serves these listeners directly without calling
+	// net.Listen or reading systemd activation environment variables.
+	ActivatedListeners *ActivatedListeners
 }
 
 // Addrs are the bound listener addresses.
@@ -101,6 +106,55 @@ type Addrs struct {
 // listener cannot start; it returns an error when a listener stops on its own.
 func Run(ctx context.Context, cfg config.Config, o Options) error {
 	return run(ctx, cfg, o, shutdownTimeout)
+}
+
+func splitRawParent(filePath string) (rawParent, baseName string, ok bool) {
+	dir, file := filepath.Split(filePath)
+	if dir == "" || file == "" || file == "." || file == ".." {
+		return "", "", false
+	}
+	end := len(dir)
+	for end > 1 && os.IsPathSeparator(dir[end-1]) {
+		end--
+	}
+	return dir[:end], file, true
+}
+
+// loadAdminTLSKeyPair loads a certificate and private key pair. When both paths
+// share the exact same uncleaned parent directory path, it resolves that parent
+// directory once via filepath.EvalSymlinks (preserving symlink + ".." traversal
+// semantics) so a concurrent <surface>-current symlink flip between opening the
+// cert and key never mixes generations.
+func loadAdminTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
+	return loadAdminTLSKeyPairWithHooks(certPath, keyPath, nil, nil)
+}
+
+func loadAdminTLSKeyPairWithHooks(certPath, keyPath string, afterResolveDir, afterReadCert func()) (tls.Certificate, error) {
+	certDir, certBase, certOK := splitRawParent(certPath)
+	keyDir, keyBase, keyOK := splitRawParent(keyPath)
+	if certOK && keyOK && certDir == keyDir {
+		resolvedDir, err := filepath.EvalSymlinks(certDir)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		if afterResolveDir != nil {
+			afterResolveDir()
+		}
+		certPath = filepath.Join(resolvedDir, certBase)
+		keyPath = filepath.Join(resolvedDir, keyBase)
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if afterReadCert != nil {
+		afterReadCert()
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
 func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.Duration) error {
@@ -135,11 +189,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err != nil {
 		return fmt.Errorf("SCRO_PROXY_UPSTREAM_CA_FILE: %w", err)
 	}
+	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
 	upstreamDial := o.Dial
 	jwksUpstreamDial := o.Dial
 	if o.Dial == nil && cfg.UpstreamProxyURL != nil {
-		upstreamDial = newUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, nil), nil)
-		jwksUpstreamDial = newUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), nil)
+		upstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, nil), blockedEndpoints, o.Resolver, nil)
+		jwksUpstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), blockedEndpoints, o.Resolver, nil)
 	}
 
 	var dataDir *os.File
@@ -233,7 +288,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 
 	var adminTLS *tls.Config
 	if cfg.AdminTLSCert != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.AdminTLSCert, cfg.AdminTLSKey)
+		cert, err := loadAdminTLSKeyPair(cfg.AdminTLSCert, cfg.AdminTLSKey)
 		if err != nil {
 			return fmt.Errorf("admin TLS certificate: %w", err)
 		}
@@ -250,7 +305,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		relay = gate.NewRelay(*cfg.GateProcess, cfg.AdminOrigin, 0, nil)
 	}
 	// The request record of each authorize call, for the vault page (docs/seam.md §5).
-	records := requests.New(o.Clock.Now, cfg.GateTimeout)
+	records := requests.NewWithClocks(o.Clock.Now, func() (time.Duration, bool) {
+		return vault.ContinuousNow(o.Clock)
+	}, cfg.GateTimeout)
 	// The intake lives in memory only and only while the vault is unlocked
 	// (docs/intake.md). scro import reaches it only through the agent host.
 	intakes, err := intake.NewBox(intake.Options{
@@ -363,7 +420,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		counterCanaries = canaryMgr
 	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
-	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClientWith(o, cfg, upstreamRoots, jwksUpstreamDial), Now: o.Clock.Now})
+	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClientWith(o, cfg, blockedEndpoints, upstreamRoots, jwksUpstreamDial), Now: o.Clock.Now})
 	if cfg.AdmissionKeyFile != "" {
 		ak, err := loadAdmissionKey(cfg.AdmissionKeyFile)
 		if err != nil {
@@ -450,6 +507,10 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if len(cfg.ProxyHosts) > 0 {
 		primaryProxyHost = cfg.ProxyHosts[0]
 	}
+	keycheckDial := upstreamDial
+	if keycheckDial == nil {
+		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil)
+	}
 	adminHandler, err := admin.New(admin.Options{
 		Counters:             counts,
 		HostedClaim:          cfg.HostedClaim,
@@ -480,7 +541,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
 		Intakes:                adminIntakes,
 		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),
+		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
 		JWTTrustChecker:        jwtVerifier,
 		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
@@ -515,7 +576,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return out
 		},
 		ReadCookieKey: readCookieKey,
-		HintClient:    hintClientWith(upstreamRoots, upstreamDial),
+		HintClient:    hintClientWith(upstreamRoots, upstreamDial, o.Resolver, o.Dial != nil, blockedEndpoints),
 		Version:       o.Version,
 		Build:         o.Build,
 		StartedAt:     startedAt,
@@ -641,12 +702,13 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 				ExpiresAt:      offer.ExpiresAt,
 			}, nil
 		},
-		SelfAddrs:     cfg.SelfAddrs,
-		Now:           o.Clock.Now,
-		Logger:        logger,
-		UpstreamRoots: upstreamRoots,
-		Resolver:      o.Resolver,
-		Dial:          upstreamDial,
+		SelfAddrs:        cfg.SelfAddrs,
+		BlockedEndpoints: blockedEndpoints,
+		Now:              o.Clock.Now,
+		Logger:           logger,
+		UpstreamRoots:    upstreamRoots,
+		Resolver:         o.Resolver,
+		Dial:             upstreamDial,
 	})
 	if err != nil {
 		return err
@@ -670,45 +732,58 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
-		Counters:       counterReads,
-		RedactorBudget: redactorBudget,
-		Credentials:    adapter,
-		PGTargets:      st,
-		Tokens:         adapter,
-		Notices:        notices,
-		PasskeyOffers:  adminHandler,
-		MachineOffers:  machineOffersAdapter{adminHandler},
-		Vault:          adapter,
-		Passkeys:       adminHandler,
-		VaultStates:    adapter,
-		Requests:       records,
-		Audit:          auditLog,
-		SeamSecret:     seamSecret,
-		Gates:          cfg.Gates,
-		Now:            o.Clock.Now,
-		Logger:         logger,
-		UpstreamRoots:  upstreamRoots,
-		Dial:           upstreamDial,
-		OnUpstream:     px.RecordUpstream,
-		DevicesSeam:    adminHandler,
-		GoogleTokens:   px,
-		CanaryEvents:   fetchCanaryEvents,
-		AzureTokens:    px,
+		Counters:         counterReads,
+		RedactorBudget:   redactorBudget,
+		Credentials:      adapter,
+		PGTargets:        st,
+		Tokens:           adapter,
+		Notices:          notices,
+		PasskeyOffers:    adminHandler,
+		MachineOffers:    machineOffersAdapter{adminHandler},
+		Vault:            adapter,
+		Passkeys:         adminHandler,
+		VaultStates:      adapter,
+		Requests:         records,
+		Audit:            auditLog,
+		SeamSecret:       seamSecret,
+		Gates:            cfg.Gates,
+		Now:              o.Clock.Now,
+		Logger:           logger,
+		UpstreamRoots:    upstreamRoots,
+		Dial:             upstreamDial,
+		Resolver:         o.Resolver,
+		BlockedEndpoints: blockedEndpoints,
+		OnUpstream:       px.RecordUpstream,
+		DevicesSeam:      adminHandler,
+		GoogleTokens:     px,
+		CanaryEvents:     fetchCanaryEvents,
+		AzureTokens:      px,
 	})
 	if err != nil {
 		return err
 	}
 
-	listeners, err := listen(cfg.ProxyAddr, cfg.AdminAddr, cfg.FetchAddr)
+	proxyLs, adminLs, fetchL, err := resolveListeners(cfg, o.ActivatedListeners)
 	if err != nil {
 		return err
 	}
-	for _, l := range listeners {
-		defer l.Close()
+	defer func() {
+		for _, l := range proxyLs {
+			_ = l.Close()
+		}
+		for _, l := range adminLs {
+			_ = l.Close()
+		}
+		_ = fetchL.Close()
+	}()
+	if err := validateAdminListenersTransport(adminLs, adminTLS != nil, cfg.AdminPlaintextPrivateNetwork); err != nil {
+		return err
 	}
-	proxyL, adminL, fetchL := listeners[0], listeners[1], listeners[2]
+	registerListenerAddrs(blockedEndpoints, proxyLs, adminLs, fetchL, cfg.FetchUnixSocket != "")
 	if adminTLS != nil {
-		adminL = tls.NewListener(adminL, adminTLS)
+		for i, l := range adminLs {
+			adminLs[i] = tls.NewListener(l, adminTLS)
+		}
 	}
 
 	// D102: SIGUSR1 is handled before the pid file names this process; its
@@ -727,7 +802,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	defer os.Remove(pidPath)
 
 	errLog := slog.NewLogLogger(logger.Handler(), slog.LevelDebug)
-	adminH, fetchH := listenerHandlers(adminHandler, fetchHandler, adminTLS != nil, logger)
+	adminH, fetchH := listenerHandlers(adminHandler, fetchHandler, adminTLS != nil, cfg.FetchUnixSocket != "", logger)
 	adminSrv := &http.Server{
 		Handler:           adminH,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -745,7 +820,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		ErrorLog:          errLog,
 	}
 
-	served := make(chan error, 4)
+	served := make(chan error, len(proxyLs)+len(adminLs)+2)
 	var claimSrv *http.Server
 	if cfg.HostedClaimSocket {
 		l, err := listenHostedClaims(dataDir, cfg.HostedClaimSocketPath)
@@ -762,13 +837,25 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		}
 		go func() { served <- fmt.Errorf("hosted claim listener: %w", claimSrv.Serve(l)) }()
 	}
-	go func() { served <- fmt.Errorf("proxy listener: %w", px.Serve(proxyL)) }()
-	go func() { served <- fmt.Errorf("vault listener: %w", adminSrv.Serve(adminL)) }()
+	for _, l := range proxyLs {
+		go func(ln net.Listener) { served <- fmt.Errorf("proxy listener: %w", px.Serve(ln)) }(l)
+	}
+	for _, l := range adminLs {
+		go func(ln net.Listener) { served <- fmt.Errorf("vault listener: %w", adminSrv.Serve(ln)) }(l)
+	}
 	go func() { served <- fmt.Errorf("fetch listener: %w", fetchSrv.Serve(fetchL)) }()
 
+	proxyAddrs := make([]string, len(proxyLs))
+	for i, l := range proxyLs {
+		proxyAddrs[i] = l.Addr().String()
+	}
+	adminAddrs := make([]string, len(adminLs))
+	for i, l := range adminLs {
+		adminAddrs[i] = l.Addr().String()
+	}
 	logger.Info("listening",
-		"proxy_addr", proxyL.Addr().String(), "proxy_tls", cfg.ProxyTLS, "require_proxy_protocol_v2", cfg.RequireProxyProtocolV2, "proxy_hosts", cfg.ProxyHosts,
-		"vault_addr", adminL.Addr().String(), "vault_tls", adminTLS != nil,
+		"proxy_addr", proxyAddrs[0], "proxy_addrs", proxyAddrs, "proxy_tls", cfg.ProxyTLS, "require_proxy_protocol_v2", cfg.RequireProxyProtocolV2, "proxy_hosts", cfg.ProxyHosts,
+		"vault_addr", adminAddrs[0], "vault_addrs", adminAddrs, "vault_tls", adminTLS != nil,
 		"fetch_addr", fetchL.Addr().String(), "vault", v.State().String())
 	if adminTLS == nil {
 		logger.Warn("vault listener serves plain HTTP: put it behind a TLS reverse proxy on this host, or set SCRO_PROXY_VAULT_TLS_CERT and SCRO_PROXY_VAULT_TLS_KEY; the unlock request carries the vault key")
@@ -786,7 +873,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		logger.Info("breach canaries are on (SCRO_PROXY_BREACH_CANARIES=on)")
 	}
 	if o.Ready != nil {
-		o.Ready(Addrs{Proxy: proxyL.Addr(), Admin: adminL.Addr(), Fetch: fetchL.Addr()})
+		o.Ready(Addrs{Proxy: proxyLs[0].Addr(), Admin: adminLs[0].Addr(), Fetch: fetchL.Addr()})
 	}
 
 	var sweepC <-chan time.Time
@@ -864,20 +951,41 @@ loop:
 	return runErr
 }
 
-// listen binds every address or none.
-func listen(addrs ...string) ([]net.Listener, error) {
-	var out []net.Listener
-	for _, a := range addrs {
-		l, err := net.Listen("tcp", a)
-		if err != nil {
-			for _, o := range out {
-				o.Close()
-			}
-			return nil, fmt.Errorf("listen on %s: %w", a, err)
+// listenAll binds the proxy and admin TCP listeners and either the TCP or
+// Unix-socket fetch listener. On any error, all previously bound listeners are
+// closed.
+func listenAll(proxyAddr, adminAddr, fetchAddr, fetchUnixSocket string) (proxyL, adminL, fetchL net.Listener, err error) {
+	var opened []net.Listener
+	closeOpened := func() {
+		for _, l := range opened {
+			_ = l.Close()
 		}
-		out = append(out, l)
 	}
-	return out, nil
+	proxyL, err = net.Listen("tcp", proxyAddr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("listen on %s: %w", proxyAddr, err)
+	}
+	opened = append(opened, proxyL)
+	adminL, err = net.Listen("tcp", adminAddr)
+	if err != nil {
+		closeOpened()
+		return nil, nil, nil, fmt.Errorf("listen on %s: %w", adminAddr, err)
+	}
+	opened = append(opened, adminL)
+	if fetchUnixSocket != "" {
+		fetchL, err = uds.Listen(fetchUnixSocket)
+		if err != nil {
+			closeOpened()
+			return nil, nil, nil, fmt.Errorf("listen on unix socket %s: %w", fetchUnixSocket, err)
+		}
+	} else {
+		fetchL, err = net.Listen("tcp", fetchAddr)
+		if err != nil {
+			closeOpened()
+			return nil, nil, nil, fmt.Errorf("listen on %s: %w", fetchAddr, err)
+		}
+	}
+	return proxyL, adminL, fetchL, nil
 }
 
 // adapter serves the store and the vault to the proxy and the fetch listener.
@@ -1167,13 +1275,14 @@ func (k *keys) SetCredentialsOff() bool { return k.setCredentialsOff }
 // cfg.JWKSAllowCIDRs), interface, self, and gate-process addresses, disables
 // redirects, and uses TLS 1.2+.
 func jwksClient(o Options, cfg config.Config) *http.Client {
-	return jwksClientWith(o, cfg, o.UpstreamRoots, o.Dial)
+	blocked := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
+	return jwksClientWith(o, cfg, blocked, o.UpstreamRoots, o.Dial)
 }
 
-func jwksClientWith(o Options, cfg config.Config, upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+func jwksClientWith(o Options, cfg config.Config, blocked *proxy.EndpointBlocker, upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 	var gateHost string
 	var gatePort uint16
-	if cfg.GateProcess != nil && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
+	if cfg.GateProcess != nil && cfg.GateProcess.UnixSocket == "" && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
 		u := cfg.GateProcess.URL
 		gateHost = u.Hostname()
 		p := u.Port()
@@ -1196,21 +1305,31 @@ func jwksClientWith(o Options, cfg config.Config, upstreamRoots *x509.CertPool, 
 		UpstreamRoots: upstreamRoots,
 		Timeout:       10 * time.Second,
 		IsPublic:      proxy.PublicAddr,
+		IsBlocked:     blocked.IsBlocked,
 		Dial:          dial,
 		OverrideDial:  o.Dial,
 	})
 }
 
 // hintClient is the admin handler's client for the key hint's provider reads
-// (C472): the fetch listener's upstream dial and roots, no redirects.
-func hintClient(o Options) *http.Client {
-	return hintClientWith(o.UpstreamRoots, o.Dial)
+// (C472): the fetch listener's upstream dial and roots, refusing blocked local
+// scro service endpoints, no redirects.
+func hintClient(o Options, blocked *proxy.EndpointBlocker) *http.Client {
+	return hintClientWith(o.UpstreamRoots, o.Dial, o.Resolver, o.Dial != nil, blocked)
 }
 
-func hintClientWith(upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+func hintClientWith(upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error), resolver proxy.Resolver, customDial bool, blocked *proxy.EndpointBlocker) *http.Client {
 	if dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		dial = d.DialContext
+		if resolver == nil && !customDial {
+			resolver = net.DefaultResolver
+		}
+		if blocked != nil {
+			dial = blocked.DialContext(dial, resolver)
+		}
+	} else if customDial && blocked != nil {
+		dial = blocked.DialContext(dial, resolver)
 	}
 	return &http.Client{
 		Transport: &http.Transport{

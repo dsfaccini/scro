@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -51,16 +51,28 @@ import {
 import { GateActionsReply, GatePolicyReply } from "@scro/core"
 import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { scro, version } from "./cli"
+import {
+  buildConfinedChildEnv,
+  buildWholeAgentChildEnv,
+  CONFINEMENT_AGENT_ID_ENV,
+  CONFINEMENT_PROFILE_ENV,
+  CONFINEMENT_RO_BINDS_ENV,
+  SANDBOX_TEMP_DIR_ENV,
+} from "./confinement"
 import { formatActions, formatCan, formatProposals } from "./format"
+import { ForwarderSystem } from "./forwarder/setup"
+import { defaultForwarderPaths, writeJsonAtomically, writeTextAtomically } from "./forwarder/store"
 import { fixture } from "./intake/fixtures"
+import { AgentMachine } from "./intake/source"
 import { TokenReply } from "./keys/wire"
 import { WhoamiOutput } from "./operations"
 import { type Run, runCli, scriptedKeys } from "./run-cli"
+import { defaultLaptopPaths } from "./system-services"
 import { escapeTerminal, terminalJson } from "./terminal"
 
 /** Runs `scro ...args` against `url` and returns its exit code and what it printed. */
@@ -1291,6 +1303,20 @@ describe("scro --json", () => {
             path: Schema.String,
           }),
         ],
+        [
+          "forwarder confinement why",
+          ["/etc/hosts"],
+          Schema.Struct({
+            allowed: Schema.Boolean,
+            kind: Schema.Literals(["path", "host"]),
+            target: Schema.String,
+            resolved: Schema.String,
+            backend: Schema.String,
+            network_boundary: Schema.String,
+            category: Schema.String,
+            reason: Schema.String,
+          }),
+        ],
       ]
       // run hands --json to the command it runs, mcp speaks MCP's JSON-RPC, and the rest print text.
       const noReply = [
@@ -1339,6 +1365,7 @@ describe("scro --json", () => {
         "setup forwarder",
         "setup gcloud",
         "setup google-workspace",
+        "setup laptop",
         "skill",
       ]
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
@@ -1466,6 +1493,625 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       const hzProposals = yield* run(url, "policy", "proposals", "--gate", "hetzner", "--json").pipe(Effect.flatMap(json(AgentProposals)))
       assert.strictEqual(hzProposals.gate, "hetzner")
       assert.deepStrictEqual(hzProposals.proposals.map((p) => p.gate), ["hetzner"])
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("forwarder confinement why explains path and host rules in plain text and JSON", () =>
+    Effect.gen(function* () {
+      const url = yield* serveAgentApi("laptop")
+      const machine = fixture()
+      chmodSync(machine.home, 0o700)
+      const scroDir = join(machine.home, ".config", "scro")
+      const { mkdirSync } = yield* Effect.promise(() => import("node:fs"))
+      mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(scroDir, "ca.pem"), "ca\n", { mode: 0o644 })
+      writeFileSync(join(scroDir, "env"), "export HTTPS_PROXY=http://laptop:scrofw_root@localhost:49050\n", { mode: 0o600 })
+
+      const envPlain = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        join(scroDir, "env"),
+      )
+      assert.strictEqual(envPlain.code, 0, envPlain.err.join("\n"))
+      assert.include(envPlain.out, "Allowed: no")
+      assert.include(envPlain.out, "Kind: path")
+      assert.include(envPlain.out, "Operation: read")
+      assert.include(envPlain.out, "Category: scro-secrets")
+
+      const WhyReply = Schema.Struct({
+        allowed: Schema.Boolean,
+        kind: Schema.Literals(["path", "host"]),
+        profile: Schema.optionalKey(Schema.Literals(["command", "whole-agent"])),
+        target: Schema.String,
+        resolved: Schema.String,
+        op: Schema.optionalKey(Schema.Literals(["read", "write"])),
+        namespace: Schema.optionalKey(Schema.Literals(["host", "sandbox"])),
+        context: Schema.optionalKey(Schema.Literals(["active-session", "prospective"])),
+        backend: Schema.String,
+        network_boundary: Schema.String,
+        category: Schema.String,
+        reason: Schema.String,
+      })
+
+      const caJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        join(scroDir, "ca.pem"),
+        "--op",
+        "read",
+        "--json",
+      )
+      assert.strictEqual(caJson.code, 0, caJson.err.join("\n"))
+      const parsedCa = yield* json(WhyReply)(caJson)
+      assert.strictEqual(parsedCa.allowed, true)
+      assert.strictEqual(parsedCa.category, "scro-ca")
+
+      // nonexistent relative paths containing '/' auto-detect as path (not host)
+      const relPathJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "src/new-file.ts",
+        "--op",
+        "write",
+        "--json",
+      )
+      assert.strictEqual(relPathJson.code, 0, relPathJson.err.join("\n"))
+      const parsedRel = yield* json(WhyReply)(relPathJson)
+      assert.strictEqual(parsedRel.kind, "path")
+
+      const badAgent = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49050",
+        "--agent",
+        "../bad",
+      )
+      assert.strictEqual(badAgent.code, 1)
+
+      const hostJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49050",
+        "--kind",
+        "host",
+        "--json",
+      )
+      assert.strictEqual(hostJson.code, 0, hostJson.err.join("\n"))
+      const parsedHost = yield* json(WhyReply)(hostJson)
+      assert.strictEqual(parsedHost.kind, "host")
+      assert.strictEqual(parsedHost.resolved, "localhost:49050")
+
+      const waFlagJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      assert.strictEqual(waFlagJson.code, 0, waFlagJson.err.join("\n"))
+      const parsedWa = yield* json(WhyReply)(waFlagJson)
+      assert.strictEqual(parsedWa.kind, "host")
+      assert.strictEqual(parsedWa.context, "prospective")
+      if (parsedWa.backend === "linux-bwrap") {
+        assert.strictEqual(parsedWa.allowed, false)
+        assert.strictEqual(parsedWa.network_boundary, "isolated-uds-bridge")
+      }
+
+      // Linux whole-agent distinguishes host vs in-namespace sandbox loopback.
+      const hostLoopback = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:8444",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      assert.strictEqual(hostLoopback.code, 0, hostLoopback.err.join("\n"))
+      const parsedHostLoop = yield* json(WhyReply)(hostLoopback)
+      assert.strictEqual(parsedHostLoop.allowed, false)
+      assert.strictEqual(parsedHostLoop.context, "prospective")
+      if (parsedHostLoop.backend === "linux-bwrap") {
+        assert.strictEqual(parsedHostLoop.namespace, "host")
+        assert.include(parsedHostLoop.reason, "--namespace sandbox")
+      }
+
+      const sandboxLoopback = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:3000",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+        "--namespace",
+        "sandbox",
+        "--json",
+      )
+      assert.strictEqual(sandboxLoopback.code, 0, sandboxLoopback.err.join("\n"))
+      const parsedSandboxLoop = yield* json(WhyReply)(sandboxLoopback)
+      if (parsedSandboxLoop.backend === "linux-bwrap") {
+        assert.strictEqual(parsedSandboxLoop.allowed, true)
+        assert.strictEqual(parsedSandboxLoop.namespace, "sandbox")
+        assert.strictEqual(parsedSandboxLoop.category, "loopback-port")
+      }
+
+      // Plain-text prospective context explains ephemeral assignment.
+      const prospectivePlain = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "127.0.0.1:8444",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+      )
+      assert.strictEqual(prospectivePlain.code, 0, prospectivePlain.err.join("\n"))
+      assert.include(prospectivePlain.out.join("\n"), "Context: prospective")
+
+      // Active-session relocated HOME, TMPDIR, omitted --profile default, runtime-bound launcher,
+      // and Linux host-vs-sandbox bridge port namespace parity.
+      const activeRoot = mkdtempSync(join(tmpdir(), "scro-why-active-"))
+      const hostToolsRoot = mkdtempSync(join(tmpdir(), "scro-why-host-tools-"))
+      const activeHome = join(activeRoot, "home")
+      const activeTmp = join(activeRoot, "tmp")
+      const activeRepo = join(activeRoot, "repo")
+      const boundLauncherDir = join(hostToolsRoot, "node_modules", "mycli", "bin")
+      const boundLauncherFile = join(boundLauncherDir, "launcher.mjs")
+      mkdirSync(activeHome, { recursive: true, mode: 0o700 })
+      mkdirSync(activeTmp, { recursive: true, mode: 0o700 })
+      mkdirSync(activeRepo, { recursive: true, mode: 0o700 })
+      mkdirSync(boundLauncherDir, { recursive: true, mode: 0o755 })
+      writeFileSync(boundLauncherFile, "export {}\n", { mode: 0o755 })
+      const roBindRoot = join(hostToolsRoot, "node_modules")
+      const activeLayer = Layer.succeed(
+        AgentMachine,
+        AgentMachine.of({
+          home: activeHome,
+          cwd: activeRepo,
+          etc: "/etc",
+          env: {
+            HOME: activeHome,
+            TMPDIR: activeTmp,
+            SCRO_CONFINEMENT_ACTIVE: "1",
+            SCRO_CONFINEMENT_PROFILE: "whole-agent",
+            SCRO_SANDBOX_TEMP_DIR: activeRoot,
+            SCRO_CONFINEMENT_RO_BINDS: JSON.stringify([roBindRoot]),
+            HTTPS_PROXY: "http://laptop:scrofw_s_tok@localhost:49101",
+            PATH: "/usr/bin:/bin",
+          },
+        }),
+      )
+      // 1. Omitting --profile inside active whole-agent session defaults to whole-agent + active-session.
+      const omittedProfileHost = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--kind",
+        "host",
+        "--json",
+      )
+      // 2. Explicitly requesting --profile command inside active whole-agent session is prospective.
+      const explicitCommandProfile = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--kind",
+        "host",
+        "--profile",
+        "command",
+        "--json",
+      )
+      // 3. Rewritten bridge port queried in host vs sandbox namespace.
+      const activeBridgeHostNs = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
+        "--json",
+      )
+      const activeBridgeSandboxNs = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
+        "--namespace",
+        "sandbox",
+        "--json",
+      )
+      // 4. Runtime-bound launcher reported allowed (read) and denied (write) without --profile.
+      const activeLauncherRead = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        boundLauncherFile,
+        "--op",
+        "read",
+        "--json",
+      )
+      const activeLauncherWrite = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        boundLauncherFile,
+        "--op",
+        "write",
+        "--json",
+      )
+      const activeHomeCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeHome, ".cache", "tool"),
+        "--op",
+        "write",
+        "--json",
+      )
+      const activeTmpCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeTmp, "scratch.txt"),
+        "--op",
+        "write",
+        "--json",
+      )
+      const activeSkillCheck = yield* runCli(
+        { url, machine: activeLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        join(activeHome, ".claude", "skills", "scro", "SKILL.md"),
+        "--op",
+        "read",
+        "--json",
+      )
+      rmSync(activeRoot, { recursive: true, force: true })
+      rmSync(hostToolsRoot, { recursive: true, force: true })
+      for (const r of [
+        omittedProfileHost,
+        explicitCommandProfile,
+        activeBridgeHostNs,
+        activeBridgeSandboxNs,
+        activeLauncherRead,
+        activeLauncherWrite,
+        activeHomeCheck,
+        activeTmpCheck,
+        activeSkillCheck,
+      ]) {
+        assert.strictEqual(r.code, 0, r.err.join("\n"))
+      }
+      const parsedOmitted = yield* json(WhyReply)(omittedProfileHost)
+      assert.strictEqual(parsedOmitted.profile, "whole-agent")
+      assert.strictEqual(parsedOmitted.context, "active-session")
+      assert.strictEqual(parsedOmitted.allowed, false)
+
+      const parsedExplicitCmd = yield* json(WhyReply)(explicitCommandProfile)
+      assert.strictEqual(parsedExplicitCmd.profile, "command")
+      assert.strictEqual(parsedExplicitCmd.context, "prospective")
+
+      // Inside a command-mode active session (SCRO_CONFINEMENT_ACTIVE=1 without SCRO_CONFINEMENT_PROFILE),
+      // querying --profile whole-agent must report prospective rather than active-session.
+      const cmdActiveLayer = Layer.succeed(
+        AgentMachine,
+        AgentMachine.of({
+          home: activeHome,
+          cwd: activeRepo,
+          etc: "/etc",
+          env: {
+            HOME: activeHome,
+            SCRO_CONFINEMENT_ACTIVE: "1",
+            HTTPS_PROXY: "http://laptop:scrofw_s_tok@localhost:49101",
+            PATH: "/usr/bin:/bin",
+          },
+        }),
+      )
+      const cmdAskingWa = yield* runCli(
+        { url, machine: cmdActiveLayer },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49101",
+        "--kind",
+        "host",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      assert.strictEqual(cmdAskingWa.code, 0, cmdAskingWa.err.join("\n"))
+      const parsedCmdAskingWa = yield* json(WhyReply)(cmdAskingWa)
+      assert.strictEqual(parsedCmdAskingWa.profile, "whole-agent")
+      assert.strictEqual(parsedCmdAskingWa.context, "prospective")
+
+      const parsedBridgeHost = yield* json(WhyReply)(activeBridgeHostNs)
+      const parsedBridgeSandbox = yield* json(WhyReply)(activeBridgeSandboxNs)
+      assert.strictEqual(parsedBridgeHost.profile, "whole-agent")
+      assert.strictEqual(parsedBridgeHost.context, "active-session")
+      if (parsedBridgeHost.backend === "linux-bwrap") {
+        // Under --unshare-net, host loopback port 49101 is NOT host-namespace reachable;
+        // sandbox namespace owns the active inner bridge listener.
+        assert.strictEqual(parsedBridgeHost.allowed, false)
+        assert.strictEqual(parsedBridgeHost.namespace, "host")
+        assert.strictEqual(parsedBridgeSandbox.allowed, true)
+        assert.strictEqual(parsedBridgeSandbox.namespace, "sandbox")
+        assert.strictEqual(parsedBridgeSandbox.category, "leased-endpoint")
+      } else if (parsedBridgeHost.backend === "darwin-seatbelt") {
+        assert.strictEqual(parsedBridgeHost.allowed, true)
+        assert.strictEqual(parsedBridgeHost.category, "leased-endpoint")
+      }
+
+      const parsedLauncherRead = yield* json(WhyReply)(activeLauncherRead)
+      const parsedLauncherWrite = yield* json(WhyReply)(activeLauncherWrite)
+      assert.strictEqual(parsedLauncherRead.profile, "whole-agent")
+      assert.strictEqual(parsedLauncherRead.context, "active-session")
+      assert.strictEqual(parsedLauncherRead.allowed, true)
+      assert.strictEqual(parsedLauncherWrite.allowed, false)
+
+      const parsedActiveHome = yield* json(WhyReply)(activeHomeCheck)
+      const parsedActiveTmp = yield* json(WhyReply)(activeTmpCheck)
+      const parsedActiveSkill = yield* json(WhyReply)(activeSkillCheck)
+      assert.strictEqual(parsedActiveHome.profile, "whole-agent")
+      assert.strictEqual(parsedActiveHome.context, "active-session")
+      assert.strictEqual(parsedActiveTmp.context, "active-session")
+      assert.strictEqual(parsedActiveSkill.context, "active-session")
+      if (parsedActiveHome.backend === "darwin-seatbelt") {
+        assert.strictEqual(parsedActiveHome.allowed, true)
+        assert.strictEqual(parsedActiveTmp.allowed, true)
+        assert.strictEqual(parsedActiveSkill.allowed, true)
+      }
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("matches SCRO_CONFINEMENT_AGENT_ID and SCRO_CONFINEMENT_PROFILE across both Darwin and Linux ForwarderSystem fixtures", () =>
+    Effect.gen(function* () {
+      const { mkdirSync } = yield* Effect.promise(() => import("node:fs"))
+      const url = yield* serveAgentApi("laptop-claude")
+      const WhyReply = Schema.Struct({
+        allowed: Schema.Boolean,
+        kind: Schema.String,
+        profile: Schema.String,
+        context: Schema.String,
+        backend: Schema.String,
+        category: Schema.String,
+        namespace: Schema.optionalKey(Schema.String),
+      })
+
+      const extracted = {
+        proxyUrl: "http://box-a:scrofw_s_tok@localhost:49101",
+        caVars: {},
+        placeholders: {},
+      }
+      // Launching a new command-mode or whole-agent session sets SCRO_CONFINEMENT_AGENT_ID
+      // and strips inherited stale profile/agent/bind/temp values.
+      const staleParentEnv = {
+        PATH: "/usr/bin:/bin",
+        SCRO_CONFINEMENT_ACTIVE: "1",
+        SCRO_CONFINEMENT_PROFILE: "whole-agent",
+        SCRO_CONFINEMENT_AGENT_ID: "stale-agent",
+        SCRO_CONFINEMENT_RO_BINDS: '["/tmp/stale-bind"]',
+        SCRO_SANDBOX_TEMP_DIR: "/tmp/stale-temp",
+      }
+      const cmdChild = buildConfinedChildEnv({
+        parentEnv: staleParentEnv,
+        extracted,
+        sessionProxyUrl: "http://box-b:scrofw_s_new@localhost:49102",
+        home: "/tmp/home-b",
+        caBundlePath: "/tmp/home-b/.config/scro/ca-bundle.pem",
+        agentId: "box-b",
+        isLinuxBwrap: true,
+      })
+      assert.strictEqual(cmdChild[CONFINEMENT_PROFILE_ENV], "command")
+      assert.strictEqual(cmdChild[CONFINEMENT_AGENT_ID_ENV], "box-b")
+      assert.isUndefined(cmdChild[CONFINEMENT_RO_BINDS_ENV])
+      assert.isUndefined(cmdChild[SANDBOX_TEMP_DIR_ENV])
+
+      const waChild = buildWholeAgentChildEnv({
+        parentEnv: staleParentEnv,
+        extracted,
+        sessionProxyUrl: "http://box-c:scrofw_s_new@localhost:49103",
+        realHome: "/tmp/home-c",
+        realCwd: tmpdir(),
+        caBundlePath: "/tmp/home-c/.config/scro/ca-bundle.pem",
+        agentId: "box-c",
+      })
+      assert.strictEqual(waChild[CONFINEMENT_PROFILE_ENV], "whole-agent")
+      assert.strictEqual(waChild[CONFINEMENT_AGENT_ID_ENV], "box-c")
+      assert.isUndefined(waChild[CONFINEMENT_RO_BINDS_ENV])
+      assert.isUndefined(waChild[SANDBOX_TEMP_DIR_ENV])
+
+      const makeForwarderFixture = (platform: "darwin" | "linux", root: string) =>
+        Layer.succeed(
+          ForwarderSystem,
+          ForwarderSystem.of({
+            platform,
+            paths: {
+              ...defaultForwarderPaths(platform),
+              baseDir: join(root, "fw-base"),
+              storeDir: join(root, "fw-store"),
+              statusPath: join(root, "fw-status.json"),
+            },
+            laptopPaths: defaultLaptopPaths(platform),
+            uid: () => 1000,
+            execPath: () => "/usr/local/bin/scro",
+            isCompiledBinary: () => true,
+            run: () => Effect.succeed({ code: 0, stdout: "", stderr: "" }),
+            lookupUser: () => Effect.succeed(undefined),
+            checkRootPath: () => Effect.succeed(undefined),
+            checkProtectedStore: () => Effect.succeed(undefined),
+            listPrivateRecords: () => Effect.succeed([]),
+            checkSourceBinary: () => Effect.succeed(undefined),
+            ensureRootDir: () => Effect.void,
+            copyBinary: () => Effect.succeed(false),
+            writeStoreJson: writeJsonAtomically,
+            writeRootFile: writeTextAtomically,
+            runUserHome: () => Effect.fail({ outcome: "refused", message: "unused" }),
+            chown: () => Effect.void,
+            chmod: () => Effect.void,
+            isServiceRunning: () => Effect.succeed(false),
+            waitForStart: () => Effect.succeed({ started: true }),
+            fetchSetupLines: () => Effect.succeed(undefined),
+            sudoUser: () => undefined,
+            readSystemFile: () => Effect.succeed(undefined),
+            tokenStatus: () => Effect.succeed("unknown"),
+          }),
+        )
+
+      for (const platform of ["darwin", "linux"] as const) {
+        const root = mkdtempSync(join(tmpdir(), `scro-why-agent-${platform}-`))
+        try {
+          const hostHome = join(root, "host-home")
+          const sandboxTemp = join(root, "sandbox")
+          const activeTmp = join(sandboxTemp, "tmp")
+          const activeRepo = join(root, "repo")
+          const roBindRoot = join(hostHome, ".npm-global", "lib", "node_modules")
+          const boundDir = join(roBindRoot, "mycli", "bin")
+          const boundFile = join(boundDir, "launcher.mjs")
+          mkdirSync(hostHome, { recursive: true, mode: 0o700 })
+          mkdirSync(join(sandboxTemp, "home"), { recursive: true, mode: 0o700 })
+          mkdirSync(activeTmp, { recursive: true, mode: 0o700 })
+          mkdirSync(activeRepo, { recursive: true, mode: 0o700 })
+          mkdirSync(boundDir, { recursive: true, mode: 0o755 })
+          writeFileSync(boundFile, "export {}\n", { mode: 0o755 })
+
+          const machineLayer = Layer.succeed(
+            AgentMachine,
+            AgentMachine.of({
+              home: hostHome,
+              cwd: activeRepo,
+              etc: "/etc",
+              env: {
+                HOME: hostHome,
+                TMPDIR: activeTmp,
+                SCRO_CONFINEMENT_ACTIVE: "1",
+                SCRO_CONFINEMENT_PROFILE: "whole-agent",
+                SCRO_CONFINEMENT_AGENT_ID: "box-a",
+                SCRO_SANDBOX_TEMP_DIR: sandboxTemp,
+                SCRO_CONFINEMENT_RO_BINDS: JSON.stringify([roBindRoot]),
+                HTTPS_PROXY: "http://box-a:scrofw_s_tok@localhost:49101",
+                PATH: "/usr/bin:/bin",
+              },
+            }),
+          )
+          const fwLayer = makeForwarderFixture(platform, root)
+          const hostArgs = platform === "linux" ? ["--namespace", "sandbox"] : []
+
+          // Case 1: active with no --agent -> active-session, preserves live endpoint and RO binds.
+          const noAgentHost = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", "localhost:49101", "--kind", "host", ...hostArgs, "--json",
+          )
+          const noAgentBind = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", boundFile, "--op", "read", "--json",
+          )
+          assert.strictEqual(noAgentHost.code, 0, noAgentHost.err.join("\n"))
+          assert.strictEqual(noAgentBind.code, 0, noAgentBind.err.join("\n"))
+          const p1Host = yield* json(WhyReply)(noAgentHost)
+          const p1Bind = yield* json(WhyReply)(noAgentBind)
+          assert.strictEqual(p1Host.context, "active-session")
+          assert.strictEqual(p1Host.profile, "whole-agent")
+          assert.strictEqual(p1Host.allowed, true)
+          assert.strictEqual(p1Host.category, "leased-endpoint")
+          assert.strictEqual(p1Bind.context, "active-session")
+          assert.strictEqual(p1Bind.allowed, true)
+
+          // Case 2: active with matching --agent box-a -> active-session, preserves live endpoint and RO binds.
+          const sameAgentHost = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", "localhost:49101", "--kind", "host", "--agent", "box-a", ...hostArgs, "--json",
+          )
+          const sameAgentBind = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", boundFile, "--op", "read", "--agent", "box-a", "--json",
+          )
+          assert.strictEqual(sameAgentHost.code, 0, sameAgentHost.err.join("\n"))
+          assert.strictEqual(sameAgentBind.code, 0, sameAgentBind.err.join("\n"))
+          const p2Host = yield* json(WhyReply)(sameAgentHost)
+          const p2Bind = yield* json(WhyReply)(sameAgentBind)
+          assert.strictEqual(p2Host.context, "active-session")
+          assert.strictEqual(p2Host.profile, "whole-agent")
+          assert.strictEqual(p2Host.allowed, true)
+          assert.strictEqual(p2Host.category, "leased-endpoint")
+          assert.strictEqual(p2Bind.context, "active-session")
+          assert.strictEqual(p2Bind.allowed, true)
+
+          // Case 3: active with different --agent box-b -> prospective, omits active endpoint and RO binds.
+          const diffAgentHost = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", "localhost:49101", "--kind", "host", "--agent", "box-b", ...hostArgs, "--json",
+          )
+          const diffAgentBind = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", boundFile, "--op", "read", "--agent", "box-b", "--json",
+          )
+          assert.strictEqual(diffAgentHost.code, 0, diffAgentHost.err.join("\n"))
+          assert.strictEqual(diffAgentBind.code, 0, diffAgentBind.err.join("\n"))
+          const p3Host = yield* json(WhyReply)(diffAgentHost)
+          const p3Bind = yield* json(WhyReply)(diffAgentBind)
+          assert.strictEqual(p3Host.context, "prospective")
+          assert.strictEqual(p3Host.profile, "whole-agent")
+          assert.notStrictEqual(p3Host.category, "leased-endpoint")
+          if (platform === "darwin") {
+            assert.strictEqual(p3Host.allowed, false)
+          }
+          assert.strictEqual(p3Bind.context, "prospective")
+          assert.strictEqual(p3Bind.allowed, false)
+
+          // Case 4: active with different --profile command -> prospective, omits active endpoint and RO binds.
+          const diffProfileHost = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", "localhost:49101", "--kind", "host", "--profile", "command", "--json",
+          )
+          const diffProfileBind = yield* runCli(
+            { url, machine: machineLayer, forwarderSystem: fwLayer },
+            "forwarder", "confinement", "why", boundFile, "--op", "read", "--profile", "command", "--json",
+          )
+          assert.strictEqual(diffProfileHost.code, 0, diffProfileHost.err.join("\n"))
+          assert.strictEqual(diffProfileBind.code, 0, diffProfileBind.err.join("\n"))
+          const p4Host = yield* json(WhyReply)(diffProfileHost)
+          const p4Bind = yield* json(WhyReply)(diffProfileBind)
+          assert.strictEqual(p4Host.context, "prospective")
+          assert.strictEqual(p4Host.profile, "command")
+          assert.notStrictEqual(p4Host.category, "leased-endpoint")
+          assert.strictEqual(p4Bind.context, "prospective")
+        } finally {
+          rmSync(root, { recursive: true, force: true })
+        }
+      }
     }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
   )
 })

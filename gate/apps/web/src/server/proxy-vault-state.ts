@@ -6,7 +6,7 @@
  */
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 import { countUsage } from "./telemetry/usage"
 
 /** RFC 3339 in UTC, in whole seconds, as the proxy process writes its times. */
@@ -212,20 +212,20 @@ export class ProxyVaultState extends Context.Service<
     ProxyVaultState,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyVaultState.of({
           read: Effect.fail(
             new VaultStateUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the vault state" }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/vault-state").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/vault-state").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.suspend(() => {
         const startSeq = allocateVaultStateReadSeq()
         return Effect.tryPromise({
           try: async (signal) => {
-            const response = await fetch(url, {
+            const response = await fetchProxySeam(target, {
               headers: { authorization: `Bearer ${Redacted.value(secret)}` },
               redirect: "manual",
               signal,

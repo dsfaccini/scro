@@ -598,6 +598,22 @@ export const resolveGateSessionKey = Effect.gen(function* () {
   return deriveSeamSubkey(secret, seamSubkeyLabels.gateSession)
 })
 
+/** Formats the signed v2 session string (`v2.<token>.<deviceId>.<gen>.<revVer>.<signoutEpoch>.<bindingId>.<mac>`). */
+export const sessionTokenValueV2 = (input: {
+  readonly token: string
+  readonly deviceId: string
+  readonly enforcementGeneration: string
+  readonly deviceRevocationVersion: string
+  readonly globalSignoutEpoch: string
+  readonly gateBindingId: string
+}) =>
+  Effect.gen(function* () {
+    const key = yield* resolveGateSessionKey
+    const value = formatGateSessionCookieV2(key, input)
+    if (value === undefined) return yield* Effect.die("invalid v2 session cookie parts")
+    return value
+  })
+
 /** Formats a signed `__Host-scro-session` v2 `Set-Cookie` header value. */
 export const sessionCookieV2 = (input: {
   readonly token: string
@@ -609,9 +625,7 @@ export const sessionCookieV2 = (input: {
 }) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
-    const key = yield* resolveGateSessionKey
-    const value = formatGateSessionCookieV2(key, input)
-    if (value === undefined) return yield* Effect.die("invalid v2 session cookie parts")
+    const value = yield* sessionTokenValueV2(input)
     return cookie(config.secureCookies, value, sessionMaxMillis / 1000)
   })
 
@@ -626,6 +640,17 @@ const rawSessionCookie = (request: Request, secure: boolean): Option.Option<stri
     if (key === name && value) return Option.some(value)
   }
   return Option.none()
+}
+
+const rawSessionToken = (
+  request: Request,
+  config: { readonly cookieFreeSession: boolean; readonly secureCookies: boolean },
+): Option.Option<string> => {
+  if (config.cookieFreeSession) {
+    const header = request.headers.get("x-scro-session")?.trim() ?? ""
+    return header === "" ? Option.none() : Option.some(header)
+  }
+  return rawSessionCookie(request, config.secureCookies)
 }
 
 export const readLocalMeta = Effect.gen(function* () {
@@ -676,7 +701,7 @@ export const readLocalMeta = Effect.gen(function* () {
   }
 })
 
-/** The session the request's cookie names, if it is live and valid for the active enforcement generation. */
+/** The session the request's cookie (or `X-Scro-Session` in cookie-free mode) names, if it is live and valid for the active enforcement generation. */
 export const currentSession = (request: Request, options?: { readonly touch?: boolean }) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
@@ -685,7 +710,10 @@ export const currentSession = (request: Request, options?: { readonly touch?: bo
     if (meta.enforcementMode === "fenced" || meta.enforcementMode === "reset_pending" || meta.enforcementMode === "uninitialized") {
       return Option.none<Session>()
     }
-    const raw = rawSessionCookie(request, config.secureCookies)
+    if (config.cookieFreeSession && meta.enforcementGeneration < 1) {
+      return Option.none<Session>()
+    }
+    const raw = rawSessionToken(request, config)
     if (Option.isNone(raw)) return Option.none<Session>()
     if (meta.enforcementGeneration >= 1) {
       // Legacy v1 cookies are immediately rejected once enforced (§1.5).
@@ -735,11 +763,11 @@ export const sessionBindingOf = (session: Session, vaultId: string | null): Sess
   }
 }
 
-/** The token hash of the session the request's cookie names, whether or not that session is live (handles both v1 and v2 cookies). */
+/** The token hash of the session the request's cookie (or `X-Scro-Session` in cookie-free mode) names, whether or not that session is live (handles both v1 and v2 values). */
 export const cookieSessionHash = (request: Request) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
-    const raw = rawSessionCookie(request, config.secureCookies)
+    const raw = rawSessionToken(request, config)
     if (Option.isNone(raw)) return Option.none<string>()
     if (raw.value.startsWith("v2.")) {
       const keyOpt = yield* Effect.option(resolveGateSessionKey)
@@ -792,8 +820,14 @@ export const authorizeGateRequest = (
       return yield* new ApiError({ status: 503, message: "Vault is not set up yet." })
     }
 
-    // Staged (gen === 0): preserve existing cookie-only auth.
+    // Staged (gen === 0): cookie-free mode strictly requires R21 enforced mode.
     if (meta.enforcementGeneration < 1) {
+      if (config.cookieFreeSession) {
+        return yield* new ApiError({
+          status: 403,
+          message: "cookie_free_requires_enforced: cookie-free session transport requires R21 enforced mode.",
+        })
+      }
       const session = yield* currentSession(request, { touch: options.touchSession !== false })
       if (Option.isNone(session)) {
         return yield* new ApiError({ status: 401, message: "Sign in on the vault page first" })
@@ -810,8 +844,8 @@ export const authorizeGateRequest = (
     const fence = fenceOpt.value
     const authority = authorityOpt.value
 
-    // 1. Verify v2 cookie & generation match.
-    const rawCookie = rawSessionCookie(request, config.secureCookies)
+    // 1. Verify v2 session value (from X-Scro-Session in cookie-free mode, else Cookie) & generation match.
+    const rawCookie = rawSessionToken(request, config)
     if (Option.isNone(rawCookie)) {
       return yield* new ApiError({ status: 401, message: "Sign in on the vault page first" })
     }

@@ -53,6 +53,7 @@ import type { GateServices } from "../gate-registry"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
 import { clientCapabilities } from "../health"
+import { awaitUntilWallClock } from "../wall-clock"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
 import { withChosen } from "./grant-offer"
 import { checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
@@ -594,7 +595,7 @@ const finish = <T extends GateTypes>(
       deserializeResult: (raw) => Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(true) }))(JSON.parse(raw)),
       mapFenceError,
     })
-    if (waiting) yield* signals.released(record.id).pipe(Effect.timeoutOption(outcomeWaitMillis))
+    if (waiting) yield* awaitUntilWallClock(outcomeWaitMillis, signals.released(record.id))
     const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
     return skipDone ? { ...res, auto_return: true as const } : res
   })

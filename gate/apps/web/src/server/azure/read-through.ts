@@ -11,7 +11,7 @@
 import { AzureLookupFailed, AzureResolver, unavailableAzureResolver } from "@scro/core/azure"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -24,12 +24,12 @@ export const brokerAzureResolver = (listener: FetchListener): AzureResolver["Ser
 
 /** The live resolver, from the gate process's settings; one that fails every lookup when no proxy process is configured. */
 export const azureResolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableAzureResolver
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.match(url, {
+  const { brokerFetch, seamSecret } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailableAzureResolver
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.match(target, {
     onNone: () => unavailableAzureResolver,
-    onSome: (u) => brokerAzureResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }),
+    onSome: (t) => brokerAzureResolver({ target: t, secret: seamSecret, timeout: defaultFetchTimeout }),
   })
 })
 

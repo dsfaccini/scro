@@ -128,10 +128,13 @@ const makeAppLayer = (opts: {
       vault: new URL("https://vault.example.test"),
       ...(opts.seamSecret === undefined
         ? {}
-        : { brokerFetchUrl: "http://127.0.0.1:9999", seamSecret: Redacted.make(opts.seamSecret) }),
+        : { brokerFetch: { _tag: "Tcp", url: "http://127.0.0.1:9999" }, brokerFetchUrl: "http://127.0.0.1:9999", seamSecret: Redacted.make(opts.seamSecret) }),
       pushRelayUrl: "https://relay.example.test",
       secureCookies: true,
       sessionIdleMillis: dayMs,
+      uiOnly: false,
+      trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   const fence = Layer.succeed(NoticeFence, NoticeFence.of({ current: Effect.sync(() => opts.fenceRef.current) }))

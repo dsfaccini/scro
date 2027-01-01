@@ -71,7 +71,12 @@ export const startNoticeLayer = Layer.effectDiscard(
     })
     yield* Effect.forkScoped(
       Effect.gen(function* () {
-        for (let waited = 0; waited < firstReadsMillis && !(yield* readsMade); waited += 1000) yield* Effect.sleep(1000)
+        const deadlineMs = (yield* Clock.currentTimeMillis) + firstReadsMillis
+        while (!(yield* readsMade)) {
+          const now = yield* Clock.currentTimeMillis
+          if (now >= deadlineMs) break
+          yield* Effect.sleep(Math.min(deadlineMs - now, 1000))
+        }
         yield* startNotices
       }),
     )
