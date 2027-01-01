@@ -25,7 +25,7 @@ import { dotenvSource } from "./intake/sources/dotenv"
 import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sources/gh"
 import { cargoSource, npmSource, pypiSource } from "./intake/sources/registries"
 import { isPlaceholder } from "./intake/wire"
-import { readLaptopLaunchConfig } from "./laptop/store"
+import { LaptopConfigSchema, readLaptopLaunchConfig } from "./laptop/store"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
 import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
@@ -3905,14 +3905,36 @@ export const laptopNotes = (
     }
 
     const out: Array<Finding> = []
+    const inaccessiblePrivatePaths: Array<string> = []
+    const noteInaccessible = (path: string) => {
+      if (!inaccessiblePrivatePaths.includes(path)) inaccessiblePrivatePaths.push(path)
+    }
     const upgradeHint = "sudo scro setup laptop --upgrade --bundle <dir>"
 
     // Read non-secret 0644 laptop-launch.json (when present as a regular non-symlink file)
     // to determine deployment mode and verify ca_path.
+    if (launchSt !== undefined && (launchSt.isSymbolicLink() || !launchSt.isFile())) {
+      out.push({
+        source: paths.launchConfigPath,
+        what: launchSt.isSymbolicLink()
+          ? "laptop-launch.json is a symlink (expected a regular file)"
+          : "laptop-launch.json is not a regular file",
+        fix: `Run ${upgradeHint} to regenerate laptop-launch.json.`,
+        note: true,
+      })
+    }
     const launchConfig =
       launchSt !== undefined && !launchSt.isSymbolicLink() && launchSt.isFile()
         ? await readLaptopLaunchConfig(paths.launchConfigPath)
         : undefined
+    if (launchSt !== undefined && !launchSt.isSymbolicLink() && launchSt.isFile() && launchConfig === undefined) {
+      out.push({
+        source: paths.launchConfigPath,
+        what: "laptop-launch.json is malformed or unreadable",
+        fix: `Run ${upgradeHint} to regenerate laptop-launch.json.`,
+        note: true,
+      })
+    }
     if (launchConfig !== undefined) {
       const caRes = await lstatClassified(launchConfig.ca_path, lstatFn)
       if (caRes._tag === "Missing") {
@@ -3922,6 +3944,8 @@ export const laptopNotes = (
           fix: `Start scro-proxy to generate ca.pem in ${paths.proxyDataDir}, or run ${upgradeHint}.`,
           note: true,
         })
+      } else if (caRes._tag === "Inaccessible") {
+        noteInaccessible(launchConfig.ca_path)
       } else if (caRes._tag === "Ok" && (caRes.stat.isSymbolicLink() || !caRes.stat.isFile())) {
         out.push({
           source: launchConfig.ca_path,
@@ -3932,7 +3956,6 @@ export const laptopNotes = (
           note: true,
         })
       }
-      // `Inaccessible` is expected when ca_path sits inside 0700 _scro/scro-owned proxyDataDir.
     }
 
     // 1. Expected directories must exist, be real non-symlink directories, and have exact mode 0700.
@@ -4002,7 +4025,7 @@ export const laptopNotes = (
       if (launchConfig?.mode === "magicdns" && filePath === paths.uiTlsKeyPath) continue
       const res = await lstatClassified(filePath, lstatFn)
       if (res._tag === "Inaccessible") {
-        // Expected for files inside a 0700 _scro/scro-owned directory (e.g. tlsDir) when run unprivileged.
+        noteInaccessible(filePath)
         continue
       }
       if (res._tag === "Missing") {
@@ -4047,9 +4070,47 @@ export const laptopNotes = (
           note: true,
         })
       }
+      // Validate laptop.json structure when readable by the current user (e.g. under sudo)
+      // without ever printing its contents; record EACCES/EPERM as an inaccessible private path.
+      if (filePath === paths.configPath) {
+        try {
+          const handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+          let raw: string
+          try {
+            const handleStat = await handle.stat()
+            if (handleStat.size > maxConfigBytes) {
+              out.push(tooLargeFinding(filePath))
+              continue
+            }
+            raw = await handle.readFile("utf8")
+          } finally {
+            await handle.close()
+          }
+          if (Option.isNone(Schema.decodeUnknownOption(Schema.fromJsonString(LaptopConfigSchema))(raw))) {
+            out.push({
+              source: filePath,
+              what: "laptop.json is malformed",
+              fix: `Run ${upgradeHint} to rewrite laptop.json.`,
+              note: true,
+            })
+          }
+        } catch (error) {
+          const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+          if (code === "EACCES" || code === "EPERM") {
+            noteInaccessible(filePath)
+          } else {
+            out.push({
+              source: filePath,
+              what: `could not read laptop.json (${code ?? "unknown"})`,
+              fix: `Re-run sudo scro doctor to inspect ${filePath}.`,
+              note: true,
+            })
+          }
+        }
+      }
     }
 
-    // 3. Seam Unix domain sockets (metadata only via lstat; skip cleanly on EACCES/EPERM inside 0700 runDir).
+    // 3. Seam Unix domain sockets (metadata only via lstat; record EACCES/EPERM inside 0700 runDir).
     const socketChecks: ReadonlyArray<readonly [string, string]> = [
       ["gate seam socket", paths.gateSeamSocketPath],
       ["proxy fetch socket", paths.proxyFetchSocketPath],
@@ -4057,6 +4118,7 @@ export const laptopNotes = (
     for (const [label, socketPath] of socketChecks) {
       const res = await lstatClassified(socketPath, lstatFn)
       if (res._tag === "Inaccessible") {
+        noteInaccessible(socketPath)
         continue
       }
       if (res._tag === "Missing") {
@@ -4206,6 +4268,16 @@ export const laptopNotes = (
           note: true,
         })
       }
+    }
+
+    if (inaccessiblePrivatePaths.length > 0) {
+      const count = inaccessiblePrivatePaths.length
+      out.push({
+        source: paths.baseDir,
+        what: `could not verify ${count} private laptop deployment path${count === 1 ? "" : "s"} without root (${inaccessiblePrivatePaths.join(", ")})`,
+        fix: "Run sudo scro doctor to verify 0600 key, config, and socket permissions.",
+        note: true,
+      })
     }
 
     return out

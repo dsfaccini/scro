@@ -65,10 +65,10 @@ const makePaths = (root: string, platform: "linux" | "darwin"): LaptopPaths => {
     launchConfigPath: join(baseDir, "laptop-launch.json"),
     seamSecretPath: join(baseDir, "laptop-seam.secret"),
     tlsDir,
-    vaultTlsCertPath: join(tlsDir, "vault.crt"),
-    vaultTlsKeyPath: join(tlsDir, "vault.key"),
-    uiTlsCertPath: join(tlsDir, "ui.crt"),
-    uiTlsKeyPath: join(tlsDir, "ui.key"),
+    vaultTlsCertPath: join(tlsDir, "vault-current", "cert.pem"),
+    vaultTlsKeyPath: join(tlsDir, "vault-current", "key.pem"),
+    uiTlsCertPath: join(tlsDir, "ui-current", "cert.pem"),
+    uiTlsKeyPath: join(tlsDir, "ui-current", "key.pem"),
     proxyServicePath: join(svcDir, platform === "darwin" ? "dev.scro.proxy.plist" : "scro-proxy.service"),
     gateServicePath: join(svcDir, platform === "darwin" ? "dev.scro.gate.plist" : "scro-gate.service"),
     ...(platform === "linux"
@@ -118,16 +118,40 @@ const seedHealthyInstall = async (paths: LaptopPaths, mode: "two-domain" | "magi
     writeFileSync(unitPath, "unit\n", { mode: 0o644 })
     chmodSync(unitPath, 0o644)
   }
-  // Place sentinel secrets in 0600 files that doctor must never read or print.
+  // Place sentinel secrets in 0600 files that doctor must never print.
   writeFileSync(paths.seamSecretPath, "SENTINEL_SEAM_SECRET_VALUE\n", { mode: 0o600 })
   chmodSync(paths.seamSecretPath, 0o600)
-  writeFileSync(paths.configPath, JSON.stringify({ secret: "SENTINEL_CONFIG_VALUE" }), { mode: 0o600 })
+  writeFileSync(
+    paths.configPath,
+    JSON.stringify({
+      version: 1,
+      mode,
+      user: "alice",
+      ui_origin: mode === "magicdns" ? "http://scro-gate.localhost:8444" : "https://gate.example.com:8444",
+      vault_origin: mode === "magicdns" ? "https://lap.example-tailnet.ts.net:8443" : "https://vault.example.com:8443",
+      proxy_port: 8080,
+      vault_port: 8443,
+      ui_port: 8444,
+      proxy_binary_sha256: "a".repeat(64),
+      gate_entry_sha256: "b".repeat(64),
+      installed_at: "2026-12-31T12:00:00.000Z",
+    }),
+    { mode: 0o600 },
+  )
   chmodSync(paths.configPath, 0o600)
-  writeFileSync(paths.vaultTlsKeyPath, "SENTINEL_TLS_KEY_VALUE\n", { mode: 0o600 })
-  chmodSync(paths.vaultTlsKeyPath, 0o600)
+  const vaultVersionDir = join(paths.tlsDir, "vault-v1")
+  mkdirSync(vaultVersionDir, { recursive: true, mode: 0o700 })
+  writeFileSync(join(vaultVersionDir, "cert.pem"), "CERT\n", { mode: 0o644 })
+  writeFileSync(join(vaultVersionDir, "key.pem"), "SENTINEL_TLS_KEY_VALUE\n", { mode: 0o600 })
+  chmodSync(join(vaultVersionDir, "key.pem"), 0o600)
+  symlinkSync("vault-v1", join(paths.tlsDir, "vault-current"))
   if (mode === "two-domain") {
-    writeFileSync(paths.uiTlsKeyPath, "SENTINEL_UI_TLS_KEY_VALUE\n", { mode: 0o600 })
-    chmodSync(paths.uiTlsKeyPath, 0o600)
+    const uiVersionDir = join(paths.tlsDir, "ui-v1")
+    mkdirSync(uiVersionDir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(uiVersionDir, "cert.pem"), "UI_CERT\n", { mode: 0o644 })
+    writeFileSync(join(uiVersionDir, "key.pem"), "SENTINEL_UI_TLS_KEY_VALUE\n", { mode: 0o600 })
+    chmodSync(join(uiVersionDir, "key.pem"), 0o600)
+    symlinkSync("ui-v1", join(paths.tlsDir, "ui-current"))
   }
   await createUnixSocket(paths.gateSeamSocketPath, 0o600)
   await createUnixSocket(paths.proxyFetchSocketPath, 0o600)
@@ -256,7 +280,7 @@ describe("laptopNotes (passive scro doctor checks)", () => {
     }),
   )
 
-  it.effect("flags absent runDir separately and skips inner EACCES files/sockets without false positives", () =>
+  it.effect("flags absent runDir and emits an explicit sudo note for EACCES private paths without false-missing errors", () =>
     Effect.gen(function* () {
       const root = makeTempDir("sdl-e-")
       const paths = makePaths(root, "darwin")
@@ -283,10 +307,51 @@ describe("laptopNotes (passive scro doctor checks)", () => {
           return lstatSync(p)
         },
       })
-      // Only missing runDir should be reported — EACCES on inner files/sockets/ca.pem must not falsely trigger.
-      assert.strictEqual(notes.length, 1)
+      // Reports missing runDir AND one informational note naming the EACCES private paths and instructing `sudo scro doctor`.
+      assert.strictEqual(notes.length, 2)
       assert.strictEqual(notes[0]?.source, paths.runDir)
       assert.include(notes[0]?.what ?? "", "directory is missing")
+      assert.strictEqual(notes[1]?.source, paths.baseDir)
+      assert.include(notes[1]?.what ?? "", "could not verify 5 private laptop deployment paths without root")
+      assert.include(notes[1]?.what ?? "", paths.vaultTlsKeyPath)
+      assert.include(notes[1]?.what ?? "", paths.gateSeamSocketPath)
+      assert.include(notes[1]?.fix ?? "", "sudo scro doctor")
+      assert.notInclude(JSON.stringify(notes), "key file is missing")
+      assert.notInclude(JSON.stringify(notes), "socket is missing")
+    }),
+  )
+
+  it.effect("flags malformed laptop-launch.json and malformed readable laptop.json without printing contents", () =>
+    Effect.gen(function* () {
+      const root = makeTempDir("sdl-mal-")
+      const paths = makePaths(root, "linux")
+      yield* Effect.promise(() => seedHealthyInstall(paths))
+      writeFileSync(paths.launchConfigPath, '{"broken":"SENTINEL_BAD_LAUNCH"}\n', { mode: 0o644 })
+      writeFileSync(paths.configPath, '{"secret":"SENTINEL_BAD_CONFIG"}\n', { mode: 0o600 })
+      chmodSync(paths.configPath, 0o600)
+
+      const notes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+      })
+      const text = JSON.stringify(notes)
+      assert.include(text, "laptop-launch.json is malformed")
+      assert.include(text, "laptop.json is malformed")
+      assert.notInclude(text, "SENTINEL_BAD_LAUNCH")
+      assert.notInclude(text, "SENTINEL_BAD_CONFIG")
+
+      // Symlinked laptop-launch.json is explicitly flagged.
+      const realLaunch = join(root, "real-launch.json")
+      writeFileSync(realLaunch, "{}\n", { mode: 0o644 })
+      rmSync(paths.launchConfigPath)
+      symlinkSync(realLaunch, paths.launchConfigPath)
+      const symNotes = yield* laptopNotes(machine, {
+        platform: "linux",
+        paths,
+        resolveBwrap: async () => "/usr/bin/bwrap",
+      })
+      assert.include(JSON.stringify(symNotes), "laptop-launch.json is a symlink")
     }),
   )
 
