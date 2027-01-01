@@ -1686,10 +1686,153 @@ EOF
   fi
 )
 
+# Deterministic offline regression test for the quiescent rollback state.json re-check and
+# automatic compatible-tree restoration in apply_restart.
+# Can run standalone without root/Docker via `bash gate/deploy/host/scro-host.test.sh --rollback-quiescent-only`,
+# and is also executed by --self-upgrade-only and the full sudo test suite.
+# shellcheck disable=SC2030,SC2034,SC2317,SC2329
+rollback_quiescent_controls() (
+  local kit=$1 fixture=$2 out='' rc=0
+  local proxy_dir=$fixture/proxy-data log_file=$fixture/events.log
+  mkdir -p "$fixture/scro/gate/deploy" "$fixture/scro.rolled-back/gate/deploy" "$proxy_dir" "$fixture/run"
+  # shellcheck source=/dev/null
+  source "$kit"
+
+  SCRO=$fixture/scro
+  DEPLOY=$SCRO/gate/deploy
+  HOST=$DEPLOY/host
+  KIT=$SCRO.rolled-back/gate/deploy/host
+  SELF_UPGRADE_NOTICE=$fixture/run/upgrade-notice
+  GATES_DIR=$fixture/gates
+  GATES_FILE=$GATES_DIR/proxy-gate.env
+  IMAGES=$fixture/run/images
+
+  # $SCRO starts as the swapped-in older tree (max stateVersion 4).
+  printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$SCRO/gate/deploy/release.json"
+  printf 'services: {}\n' >"$SCRO/gate/deploy/compose.yml"
+  printf 'SCRO_HOST_NETWORK=public\n' >"$SCRO/gate/deploy/.env"
+  printf 'services: {}\n' >"$SCRO/gate/deploy/compose.local.yml"
+  printf '{"pinned": true}\n' >"$SCRO/gate/deploy/versions.json"
+  printf 'SCRO_PROXY_GATES=none\n' >"$SCRO/gate/deploy/proxy-gate.env.example"
+
+  # $SCRO.rolled-back holds the compatible newer tree (base 4, max 5).
+  printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$SCRO.rolled-back/gate/deploy/release.json"
+  printf 'services: {}\n' >"$SCRO.rolled-back/gate/deploy/compose.yml"
+  printf 'SCRO_PROXY_GATES=none\n' >"$SCRO.rolled-back/gate/deploy/proxy-gate.env.example"
+
+  # Stub host/Docker helpers to simulate state.json advancing from v4 to v5 right as proxy stops.
+  r21_tree() { return 1; }
+  proxy_data_dir_strict() { printf '%s\n' "$proxy_dir"; }
+  service_needs_recreate() {
+    echo "its image changed"
+    return 0
+  }
+  write_planned_restart() { echo "planned-restart:$1" >>"$log_file"; }
+  setup_audit() { echo "setup-audit" >>"$log_file"; }
+  record_images() { echo "record-images:$(tree_version "$1")" >>"$log_file"; }
+  record_proxy_version() { echo "record-proxy-version" >>"$log_file"; }
+  backend_ready() { echo "backend-ready:$1" >>"$log_file"; }
+  restore_agent_route() {
+    [[ $KIT == "$HOST" ]] || fail "restore_agent_route saw stale KIT=$KIT (want $HOST)"
+    echo "restore-agent-route:$1:$2" >>"$log_file"
+  }
+  start_caddy() { echo "start-caddy" >>"$log_file"; }
+  wait_for_unlock() { echo "wait-for-unlock" >>"$log_file"; }
+  compose() {
+    local tree_ver
+    tree_ver=$(tree_version "$SCRO")
+    case "$*" in
+      "ps -q proxy") echo "cid-proxy" ;;
+      "ps -q gate") echo "cid-gate" ;;
+      "stop gate") echo "stop-gate:$tree_ver" >>"$log_file" ;;
+      "stop proxy")
+        echo "stop-proxy:$tree_ver" >>"$log_file"
+        # Simulate an in-flight write bumping state.json from v4 to v5 before quiescence.
+        printf '{"version": 5}\n' >"$proxy_dir/state.json"
+        ;;
+      "config --format json")
+        printf '{"services":{"proxy":{"image":"scro-proxy:local"},"gate":{"image":"scro-gate:local"}}}\n'
+        ;;
+      "up -d --no-build --force-recreate --no-deps proxy")
+        echo "up-downgraded-proxy:$tree_ver" >>"$log_file"
+        ;;
+      "up -d --no-build --no-deps proxy")
+        echo "up-restored-proxy:$tree_ver" >>"$log_file"
+        ;;
+      "up -d --no-build --no-deps gate")
+        echo "up-restored-gate:$tree_ver" >>"$log_file"
+        ;;
+      *)
+        echo "compose:$*:$tree_ver" >>"$log_file"
+        ;;
+    esac
+  }
+  docker() {
+    case "$1 $2" in
+      "tag sha256:compatproxy") echo "docker-tag:$2=$3" >>"$log_file" ;;
+      "tag sha256:compatgate") echo "docker-tag:$2=$3" >>"$log_file" ;;
+      "image inspect")
+        case "$5" in
+          scro-proxy:local) echo "sha256:compatproxy" ;;
+          scro-gate:local) echo "sha256:compatgate" ;;
+          *) echo "sha256:unknown" ;;
+        esac
+        ;;
+      *) echo "docker:$*" >>"$log_file" ;;
+    esac
+  }
+
+  # Pre-flight rollback_check saw state.json at version 4 (compatible with v0.9.1).
+  printf '{"version": 4}\n' >"$proxy_dir/state.json"
+  rollback_state_check "$SCRO.rolled-back" "$SCRO" || fail "pre-flight rollback_state_check failed on v4 state.json"
+
+  : >"$log_file"
+  SCRO_ROLLBACK_FROM=$SCRO.rolled-back
+  SCRO_ROLLBACK_SAVED_IMAGES=$'scro-proxy:local sha256:compatproxy\nscro-gate:local sha256:compatgate'
+  FINISH_PROXY_IMAGE=sha256:oldproxy
+  FINISH_GATE_IMAGE=sha256:oldgate
+  : >"$SELF_UPGRADE_NOTICE"
+
+  out=$(apply_restart 2>&1) || rc=$?
+  [[ $rc -ne 0 ]] || fail "quiescent rollback re-check unexpectedly succeeded: $out"
+  [[ $out == *"state.json is at version 5"* &&
+     $out == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored v0.9.2"* ]] ||
+    fail "unexpected quiescent rollback abort output: $out"
+  ! grep -q "up-downgraded-proxy" "$log_file" ||
+    fail "downgraded proxy was started despite incompatible state.json: $(cat "$log_file")"
+  grep -qx "stop-proxy:v0.9.1" "$log_file" ||
+    fail "proxy was not stopped before re-check: $(cat "$log_file")"
+  grep -qx "docker-tag:sha256:compatproxy=scro-proxy:local" "$log_file" ||
+    fail "saved proxy :local tag was not restored: $(cat "$log_file")"
+  grep -qx "docker-tag:sha256:compatgate=scro-gate:local" "$log_file" ||
+    fail "saved gate :local tag was not restored: $(cat "$log_file")"
+  grep -qx "up-restored-proxy:v0.9.2" "$log_file" ||
+    fail "compatible proxy was not restarted: $(cat "$log_file")"
+  grep -qx "up-restored-gate:v0.9.2" "$log_file" ||
+    fail "compatible gate was not restarted: $(cat "$log_file")"
+  grep -qx "planned-restart:v0.9.2" "$log_file" ||
+    fail "planned-restart.json was not refreshed with restored tree version: $(cat "$log_file")"
+  grep -qx "restore-agent-route:sha256:compatproxy:sha256:compatgate" "$log_file" ||
+    fail "agent route was not restored with compatible images: $(cat "$log_file")"
+  [[ $(tree_version "$SCRO") == v0.9.2 && $(tree_version "$SCRO.old") == v0.9.1 &&
+     ! -e $SCRO.old/gate/deploy/.env && -f $SCRO/gate/deploy/.env &&
+     -f $SCRO/gate/deploy/compose.local.yml && -f $SCRO/gate/deploy/versions.json ]] ||
+    fail "tree swap restoration left inconsistent files"
+  echo "ok: quiescent rollback re-check aborts after stopping proxy and restores the compatible tree"
+)
+
+if [[ ${1:-} == --rollback-quiescent-only ]]; then
+  t=$(mktemp -d)
+  trap 'rm -rf "$t"' EXIT
+  rollback_quiescent_controls "$deploy/host/scro-host" "$t/rollback-quiescent"
+  exit 0
+fi
+
 if [[ ${1:-} == --self-upgrade-only ]]; then
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
   self_upgrade_controls "$deploy/host/scro-host" "$t/self-upgrade"
+  rollback_quiescent_controls "$deploy/host/scro-host" "$t/rollback-quiescent"
   exit 0
 fi
 
@@ -2062,6 +2205,7 @@ upgrade_finish_controls "$kit" "$t/upgrade-finish"
 inspect_label_controls "$kit" "$t/inspect-labels"
 telemetry_controls "$kit" "$t/telemetry"
 self_upgrade_controls "$kit" "$t/self-upgrade"
+rollback_quiescent_controls "$kit" "$t/rollback-quiescent"
 (
   staged=$t/scro.new/gate/deploy
   mkdir -p "$staged/host" "$staged/admission-fence"
@@ -2272,10 +2416,37 @@ rb_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle without its migration
 rm -f "$release"
 rb_missing=$("$kit" upgrade --rollback 2>&1) && fail "a bundle missing release.json rolled back: $rb_missing"
 [[ $rb_missing == *"could not read the migrations or stateVersion"* ]] || fail "unexpected missing release.json refusal: $rb_missing"
-# Conditional stateVersion bump with live state.json at version 4 is allowed.
+# Boundary-write race regression on real Docker: state.json advances from v4 to v5 right as
+# `compose stop proxy` runs after pre-flight rollback_check already passed.
 sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5, "proxyBaseStateVersion": 4/' "$t/release.json" >"$release"
 printf '{"version": 4}\n' >"$proxy_dir/state.json"
 [[ $(ids) == "$bundle_ids" ]] || fail "a refused rollback changed a container"
+shim_dir=$t/docker-race-shim
+real_docker=$(command -v docker)
+mkdir -p "$shim_dir"
+cat >"$shim_dir/docker" <<EOF
+#!/usr/bin/env bash
+if [[ ! -e "$shim_dir/bumped" && \$* == *"compose "*"stop proxy"* ]]; then
+  : >"$shim_dir/bumped"
+  printf '{"version": 5}\n' >"$proxy_dir/state.json"
+fi
+exec "$real_docker" "\$@"
+EOF
+chmod 755 "$shim_dir/docker"
+rb_race=$(env PATH="$shim_dir:$(printenv PATH)" "$kit" upgrade --rollback 2>&1) &&
+  fail "a bundle rolled back despite state.json advancing to v5 during proxy stop: $rb_race"
+[[ -e $shim_dir/bumped &&
+   $rb_race == *"state.json is at version 5"* &&
+   $rb_race == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree"* &&
+   $(running proxy) == "$(pinned proxy) "* &&
+   $(running gate) == "$(pinned gate) "* &&
+   -f $t/scro/gate/deploy/.env &&
+   ! -e $t/scro.old/gate/deploy/.env ]] ||
+  fail "boundary-write rollback abort did not restore the compatible bundle containers and tree: $rb_race (proxy=$(running proxy), gate=$(running gate))"
+rm -rf "$shim_dir"
+# Conditional stateVersion bump with live state.json at version 4 is allowed.
+sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5, "proxyBaseStateVersion": 4/' "$t/release.json" >"$release"
+printf '{"version": 4}\n' >"$proxy_dir/state.json"
 rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback from a bundle failed: $rb_out"
 rm -f "$proxy_dir/state.json"
 [[ $(running proxy) == "$source_proxy" && $(running gate) == "$source_gate" ]] ||

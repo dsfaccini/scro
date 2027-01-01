@@ -628,9 +628,10 @@ export function isJwtPlaceholder(p) {
 // reads only A-Z, a-z, 0-9, _ and - (gatewayKeyHost), so there the id's dots
 // become dashes. When format is "jwt", wraps the base placeholder as the third
 // dot-separated segment of an unsigned JWT shell, replacing dots with dashes so
-// the result always has exactly three segments and appending "-A" when the
-// third segment length modulo 4 is 1 so all three segments are valid unpadded
-// base64url.
+// the result always has exactly three segments and padding the third segment to
+// a multiple of four characters with "-AA" (len%4==1), "-A" (len%4==2), or "-"
+// (len%4==3) so all three segments are canonical RFC 4648 §3.5 base64url with
+// zero unused trailing pad bits while preserving marker word boundaries.
 export function credentialPlaceholder(part, id, format = "") {
   const base = `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
   if (format !== "jwt") return base;
@@ -638,7 +639,11 @@ export function credentialPlaceholder(part, id, format = "") {
     throw new Error("placeholder base is already JWT-formatted");
   }
   let tail = base.replace(/\./g, "-");
-  if (tail.length % 4 === 1) tail += "-A";
+  switch (tail.length % 4) {
+    case 1: tail += "-AA"; break;
+    case 2: tail += "-A"; break;
+    case 3: tail += "-"; break;
+  }
   return `${JWT_PLACEHOLDER_PREFIX}${tail}`;
 }
 

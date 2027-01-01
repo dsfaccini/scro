@@ -185,9 +185,6 @@ func Open(dir string) (*Store, error) {
 	if st.Version >= 1 && st.Version < baseStateVersion {
 		st.Version = baseStateVersion
 	}
-	if req := st.requiredVersion(); st.Version >= baseStateVersion && st.Version < req {
-		st.Version = req
-	}
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}

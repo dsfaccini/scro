@@ -1270,6 +1270,14 @@ apply_restart() {
       fi
       proxy_restarted=1
     fi
+    if [[ -n ${SCRO_ROLLBACK_FROM:-} ]]; then
+      if [[ -n $proxy_id ]]; then
+        compose stop proxy
+      fi
+      if ! rollback_state_check "$SCRO_ROLLBACK_FROM" "$SCRO"; then
+        rollback_abort_restore "$SCRO_ROLLBACK_FROM" "$proxy_restarted"
+      fi
+    fi
     SCRO_IMAGE_TAG=local compose up -d --no-build --force-recreate --no-deps proxy || return
     backend_ready proxy 8081/v1/status "$r21"
     record_proxy_version
@@ -2280,15 +2288,14 @@ print(json.dumps({"migrations": migrations, "state": state, "base_state": base_s
 ' "$1"
 }
 
-# rollback_check CUR OLD: refuses rollback across a new gate migration, an incompatible proxy
-# stateVersion, or a missing image of OLD (Q10). When CUR raises stateVersion conditionally
-# (base_state <= OLD.state < CUR.state), inspects the live state.json version and refuses when
-# state.json exceeds OLD.state or cannot be read.
-rollback_check() {
-  local cur=$1 old=$2 cur_facts old_facts need_live_check data inputs cur_built svc img need
-  [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
-  cur_facts=$(schema_facts "$cur") || exit 1
-  old_facts=$(schema_facts "$old") || exit 1
+# rollback_state_check CUR OLD: validates gate migrations, proxy baseStateVersion, and (when CUR
+# raises stateVersion conditionally) the live state.json version. Prints the refusal to stderr and
+# returns non-zero instead of exiting, so callers can restore the compatible tree after stopping
+# proxy.
+rollback_state_check() {
+  local cur=$1 old=$2 cur_facts old_facts need_live_check data
+  cur_facts=$(schema_facts "$cur") || return 1
+  old_facts=$(schema_facts "$old") || return 1
   need_live_check=$(__CUR=$cur_facts __OLD=$old_facts __ROOT=$old python3 -c '
 import json, os, sys
 cur, old = json.loads(os.environ["__CUR"]), json.loads(os.environ["__OLD"])
@@ -2303,11 +2310,17 @@ if c is not None and o is not None and c > o:
     print("yes")
 else:
     print("no")
-') || exit 1
+') || return 1
   if [[ $need_live_check == "yes" ]]; then
-    data=$(proxy_data_dir_strict) || die "cannot roll back: could not locate proxy data directory to inspect state.json"
+    if ! data=$(proxy_data_dir_strict); then
+      echo "scro-host: cannot roll back: could not locate proxy data directory to inspect state.json" >&2
+      return 1
+    fi
     if [[ -n $data ]]; then
-      [[ -d $data && -r $data && -x $data ]] || die "cannot roll back: proxy data directory $data is not readable; fix forward instead"
+      if [[ ! -d $data || ! -r $data || ! -x $data ]]; then
+        echo "scro-host: cannot roll back: proxy data directory $data is not readable; fix forward instead" >&2
+        return 1
+      fi
       if [[ -e $data/state.json || -L $data/state.json ]]; then
         __STATE="$data/state.json" __OLD=$old_facts __ROOT=$old python3 -c '
 import json, os, sys
@@ -2322,10 +2335,91 @@ if type(ver) is not int or ver < 1:
     sys.exit(f"scro-host: cannot roll back: could not read state.json version at {path}; fix forward instead")
 if ver > old_max:
     sys.exit(f"scro-host: cannot roll back: state.json is at version {ver}, which {root} (max stateVersion {old_max}) cannot read; fix forward instead")
-' || exit 1
+' || return 1
       fi
     fi
   fi
+  return 0
+}
+
+# rollback_abort_restore ROLLED: restores the compatible tree from ROLLED after a quiescent
+# rollback re-check rejects state.json. Restores saved pre-rollback :local image tags, swaps the
+# trees back (preserving deploy/.env, compose.local.yml, and versions.json), starts the compatible
+# proxy and gate, restores the agent route when an upgrade notice is active, re-enables R21
+# ingress when applicable, starts Caddy, and dies without ever starting the downgraded tree.
+rollback_abort_restore() {
+  local rolled=$1 proxy_was_running=${2:-0} old=$SCRO.old img cur_id restored_r21=0 image_refs restored_proxy_img restored_gate_img
+  local model vault gate trust bridge gid i
+  if [[ -n ${SCRO_ROLLBACK_SAVED_IMAGES:-} ]]; then
+    while read -r img cur_id; do
+      [[ -n $img && -n $cur_id ]] || continue
+      docker tag "$cur_id" "$img" || die "rollback aborted, and could not restore image tag $img to $cur_id"
+    done <<<"$SCRO_ROLLBACK_SAVED_IMAGES"
+  fi
+  rm -rf "$old"
+  mv "$SCRO" "$old"
+  mv "$rolled" "$SCRO"
+  KIT=$HOST
+  chmod 700 "$SCRO"
+  install -m 600 "$old/gate/deploy/.env" "$DEPLOY/.env"
+  [[ ! -f $old/gate/deploy/compose.local.yml ]] || install -m 600 "$old/gate/deploy/compose.local.yml" "$DEPLOY/compose.local.yml"
+  [[ ! -f $old/gate/deploy/versions.json ]] || install -m 644 "$old/gate/deploy/versions.json" "$DEPLOY/versions.json"
+  rm -f "$old/gate/deploy/.env"
+  setup_audit
+  sync_gates_file "$SCRO"
+  record_images "$SCRO"
+  if r21_tree; then
+    restored_r21=1
+    r21_prepare_ingress
+    r21_reconcile_web_firewall "$(network)"
+    r21_legacy_caddy_stop
+  fi
+  image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["services"]
+print(s["proxy"]["image"], s["gate"]["image"])
+')
+  read -r restored_proxy_img restored_gate_img <<<"$image_refs"
+  restored_proxy_img=$(docker image inspect -f '{{.Id}}' "$restored_proxy_img")
+  restored_gate_img=$(docker image inspect -f '{{.Id}}' "$restored_gate_img")
+  if [[ $proxy_was_running == 1 ]]; then
+    write_planned_restart "$(tree_version "$SCRO")"
+  fi
+  SCRO_IMAGE_TAG=local compose up -d --no-build --no-deps proxy || die "rollback aborted, and could not restart restored proxy"
+  backend_ready proxy 8081/v1/status "$restored_r21"
+  record_proxy_version
+  SCRO_IMAGE_TAG=local compose up -d --no-build --no-deps gate || die "rollback aborted, and could not restart restored gate"
+  backend_ready gate 3000/api/health "$restored_r21"
+  if [[ -n ${FINISH_PROXY_IMAGE:-} ]]; then
+    restore_agent_route "$restored_proxy_img" "$restored_gate_img"
+  fi
+  if [[ $restored_r21 == 1 ]]; then
+    model=$(r21_model)
+    read -r vault gate trust bridge <<<"$model"
+    r21_check_bridge "$bridge" "$vault" "$gate" "$trust" || die "R21 bridge source does not match the Vault trusted peer"
+    systemctl enable scro-ingress-fence.service
+    systemctl restart scro-ingress-fence.service
+    gid=$(id -g caddy)
+    for ((i = 0; i < 50; i++)); do
+      r21_sockets_ok "$gid" && break
+      sleep 0.1
+    done
+    r21_sockets_ok "$gid" || die "R21 ingress did not create both owned Unix sockets"
+    r21_admission_ready
+  fi
+  start_caddy
+  trap - EXIT
+  die "rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored $(tree_version "$SCRO")"
+}
+
+# rollback_check CUR OLD: refuses rollback across a new gate migration, an incompatible proxy
+# stateVersion, or a missing image of OLD (Q10). When CUR raises stateVersion conditionally
+# (base_state <= OLD.state < CUR.state), inspects the live state.json version and refuses when
+# state.json exceeds OLD.state or cannot be read.
+rollback_check() {
+  local cur=$1 old=$2 inputs cur_built svc img need
+  [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
+  rollback_state_check "$cur" "$old" || exit 1
   inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
   cur_built=$(build_inputs "$cur") || die "cannot roll back: could not inspect $cur"
   while read -r svc img _; do
@@ -3711,13 +3805,19 @@ cmd_upgrade() {
       ;;
     --rollback)
       rollback_check "$SCRO" "$old"
-      local notice_image
+      local notice_image saved_images="" cur_id
       notice_image=$(compose ps -q proxy)
       if [[ -n $notice_image ]]; then
         notice_image=$(docker inspect -f '{{.Image}}' "$notice_image")
       fi
       inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
       cur_built=$(build_inputs "$SCRO") || die "cannot roll back: could not inspect $SCRO"
+      while read -r svc img _; do
+        [[ -n $svc && -n $img ]] || continue
+        if cur_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) && [[ -n $cur_id ]]; then
+          saved_images+="${saved_images:+$'\n'}$img $cur_id"
+        fi
+      done <<<"$cur_built"
       while read -r svc img _; do
         [[ -n $svc ]] || continue
         prev=$(rollback_image "$cur_built" "$svc" "$img")
@@ -3738,7 +3838,8 @@ cmd_upgrade() {
       rm -f "$SELF_UPGRADE_RECEIPT"
       log "rolling back to $(tree_version "$SCRO"); the rolled-back tree, without its deploy/.env, is in $rolled"
       # Keep the notice-capable kit when the previous tree predates the notice.
-      exec "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
+      exec env SCRO_ROLLBACK_FROM="$rolled" SCRO_ROLLBACK_SAVED_IMAGES="$saved_images" \
+        "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
       ;;
     --finish)
       # Audit watches follow the inode, so the rule on deploy/.env moved with the old tree.

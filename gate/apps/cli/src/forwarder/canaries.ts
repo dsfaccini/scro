@@ -112,7 +112,17 @@ export const samplePlaceholderDecoy = (preset = "api", format: PlaceholderFormat
     throw new Error("placeholder base is already JWT-formatted")
   }
   let tail = base.replace(/\./g, "-")
-  if (tail.length % 4 === 1) tail += "-A"
+  switch (tail.length % 4) {
+    case 1:
+      tail += "-AA"
+      break
+    case 2:
+      tail += "-A"
+      break
+    case 3:
+      tail += "-"
+      break
+  }
   return `${jwtPlaceholderPrefix}${tail}`
 }
 
