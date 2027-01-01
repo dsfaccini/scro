@@ -16,6 +16,8 @@ import {
   materializeCaBundle,
 } from "./env-extract"
 import { detectActiveConfinedSession } from "../run"
+import { startSshAgent } from "../ssh/agent-server"
+import { resolveBwrapBinary } from "./preflight"
 
 const execFileAsync = promisify(execFile)
 const tempDirs: Array<string> = []
@@ -318,5 +320,53 @@ describe("nested confined session enforcement in run.ts", () => {
         env: { HOME: home, PATH: "/usr/bin:/bin", SCRO_CONFINEMENT_ACTIVE: "1" },
       }),
     ).toBe(false)
+  })
+})
+
+describe("Linux bwrap SSH agent socket integration", () => {
+  it("connects to a --ro-bind session agent.sock inside --unshare-user --unshare-pid on Linux", async () => {
+    if (process.platform !== "linux") return
+    const bwrapBin = await resolveBwrapBinary()
+    if (bwrapBin === undefined) return
+    const probe = await execFileAsync(bwrapBin, ["--ro-bind", "/", "/", "--unshare-user", "--unshare-pid", "--proc", "/proc", "--", "/bin/true"]).then(
+      () => true,
+      () => false,
+    )
+    if (!probe) return
+
+    const home = await makeTempDir("scro-bwrap-ssh-")
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true, mode: 0o700 })
+    await writeFile(join(scroDir, "ca.pem"), "ca\n", { mode: 0o644 })
+    const agentDir = await makeTempDir("scro-bwrap-sock-")
+    await chmod(agentDir, 0o700)
+    const sockPath = join(agentDir, "agent.sock")
+    const agent = await startSshAgent({
+      socketPath: sockPath,
+      endpoint: () => Promise.resolve("scro: test-no-broker"),
+    })
+    try {
+      const realAgentDir = await realpath(agentDir)
+      const realSock = join(realAgentDir, "agent.sock")
+      // Ask the SSH agent for SSH_AGENTC_REQUEST_IDENTITIES (frame: len=1, type=11) from inside bwrap.
+      const script = [
+        'const net = require("node:net");',
+        `const s = net.connect(${JSON.stringify(realSock)});`,
+        's.on("connect", () => s.write(Buffer.from([0, 0, 0, 1, 11])));',
+        's.on("data", (d) => { process.stdout.write("TYPE=" + d[4]); s.destroy(); });',
+        's.on("error", (e) => { process.stderr.write(String(e)); process.exit(2); });',
+      ].join(" ")
+      const args = await buildBwrapArgs({
+        home,
+        cwd: home,
+        visibleDirs: [realAgentDir],
+        command: [process.execPath, "-e", script],
+      })
+      const { stdout } = await execFileAsync(bwrapBin, [...args], { timeout: 10_000 })
+      // SSH_AGENT_IDENTITIES_ANSWER = 12.
+      expect(stdout.trim()).toBe("TYPE=12")
+    } finally {
+      await agent.close()
+    }
   })
 })

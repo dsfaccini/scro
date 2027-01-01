@@ -1,15 +1,22 @@
 /** scro's SSH agent and `scro ssh dial`, over the agent protocol and a loopback TCP server. */
 import { execFile } from "node:child_process"
-import { generateKeyPairSync } from "node:crypto"
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
+import { createHash, generateKeyPairSync } from "node:crypto"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createServer as createTlsServer } from "node:https"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { afterAll, afterEach, assert, beforeEach, describe, it } from "vitest"
+import { createMachineKey, KEY_PROOF_HEADER, writeMachineKeyFile } from "../forwarder/keys"
+import { endForwarderSession, mintForwarderSession, parseForwarderProxyUrl } from "../forwarder/session-client"
+import { startForwarderServer } from "../forwarder/server"
+import { hashForwarderSecret, newForwarderSecret } from "../forwarder/store"
+import { testProxyCA } from "../keys/test-proxy-listener"
 import { agentMessage, extensionFrame, FrameReader, maxAgentFrame, sessionBindExtension } from "./agent-protocol"
 import { readSshAgentStatus, type RunningSshAgent, startSshAgent } from "./agent-server"
 import { dialSsh } from "./dial"
+import { sshDestination } from "./peer"
 import { publicKeyOf, sshFingerprint } from "./public-key"
 import { identityRow, listenOnLoopback, startTestBroker, type TestBroker } from "./test-broker"
 
@@ -267,5 +274,181 @@ describe("scro ssh dial", () => {
     await expectSoon(() => d.said.includes("scro: this server shows another host key"))
     d.input.end()
     assert.strictEqual(await d.exit, 0)
+  })
+})
+
+describe("sshDestination command line parsing", () => {
+  it("handles multiple spaces, --, ssh:// IPv6 URLs, and omits non-hostname aliases", () => {
+    assert.strictEqual(sshDestination("/usr/bin/ssh   -p   2222   deploy@Build.Example.com   ls"), "build.example.com")
+    assert.strictEqual(sshDestination("ssh -- build.example.com -v"), "build.example.com")
+    assert.strictEqual(sshDestination("ssh -- -flag-looking-alias"), undefined)
+    assert.strictEqual(sshDestination("ssh ssh://deploy@[2001:db8::1]:2222/foo"), "2001:db8::1")
+    assert.strictEqual(sshDestination("ssh ssh://deploy@build.example.com:2222"), "build.example.com")
+    assert.strictEqual(sshDestination("ssh 2001:0db8::1"), "2001:0db8::1")
+    assert.strictEqual(sshDestination("ssh prod:web"), undefined)
+    assert.strictEqual(sshDestination("ssh foo..bar"), undefined)
+    assert.strictEqual(sshDestination("ssh 2001:db8::1%en0"), undefined)
+    assert.strictEqual(sshDestination("/usr/bin/git fetch origin"), undefined)
+  })
+})
+
+describe("scro ssh dial via forwarder lifeline seam", () => {
+  it("gates TCP through upstream dial-check on root and confinement lease ports, and cuts on lock or session end", async () => {
+    const dir = mkdtempSync(join(realpathSync("/tmp"), "scro-fw-lifeline-"))
+    const storeDir = join(dir, "tokens")
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+
+    // Echo target server representing sshd.
+    const opened: Array<Socket> = []
+    const echo = createServer((sock) => {
+      opened.push(sock)
+      sock.on("error", () => sock.destroy())
+      sock.write("SSH-2.0-test\n")
+      sock.pipe(sock)
+    })
+    const echoPort = await listenOnLoopback(echo)
+
+    // TLS proxy listener serving CONNECT ssh.scro.agent:443 -> inner TLS /v1/dial-check.
+    const ca = testProxyCA(["DNS:ssh.scro.agent", "IP:127.0.0.1"])
+    const sshLeaf = ca.leaves[0]
+    const proxyLeaf = ca.leaves[1]
+    if (sshLeaf === undefined || proxyLeaf === undefined) throw new Error("missing test certs")
+    let dialAnswer: { readonly status: number; readonly body: unknown } = { status: 200, body: { ok: true, lease_ttl_ms: 15_000 } }
+    const inner = createTlsServer({ key: sshLeaf.key, cert: `${sshLeaf.cert}${ca.pem}` }, (req, res) => {
+      req.resume()
+      req.on("end", () => {
+        res.writeHead(dialAnswer.status, { "Content-Type": "application/json" })
+        res.end(JSON.stringify(dialAnswer.body))
+      })
+    })
+    const innerPort = await listenOnLoopback(inner)
+
+    const outerSockets = new Set<Socket>()
+    const seenKeyProofs: Array<string> = []
+    const outer = createTlsServer({ key: proxyLeaf.key, cert: `${proxyLeaf.cert}${ca.pem}`, minVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"] })
+    outer.on("connect", (req, client: Socket) => {
+      outerSockets.add(client)
+      client.on("error", () => client.destroy())
+      const proof = req.headers[KEY_PROOF_HEADER.toLowerCase()]
+      if (typeof proof === "string") seenKeyProofs.push(proof)
+      if (req.url !== "ssh.scro.agent:443") {
+        client.end("HTTP/1.1 403 Forbidden\r\n\r\n")
+        return
+      }
+      const up = connect(innerPort, "127.0.0.1", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+        client.pipe(up)
+        up.pipe(client)
+      })
+      up.on("error", () => client.destroy())
+      client.on("close", () => up.destroy())
+    })
+    const proxyPort = await listenOnLoopback(outer)
+
+    const created = await createMachineKey({ forceSoftware: true })
+    await Effect.runPromise(writeMachineKeyFile(storeDir, "laptop", created.file))
+    const secret = newForwarderSecret()
+    const tokenId = createHash("sha256").update("tok-ssh").digest("base64url").slice(0, 11)
+    writeFileSync(
+      join(storeDir, "laptop.json"),
+      JSON.stringify({
+        agent_id: "laptop",
+        user: process.env["USER"] ?? "user",
+        secret_sha256: hashForwarderSecret(secret),
+        token: `scro_${tokenId}_secretvalue1234567890abcdef`,
+        proxy_host: "127.0.0.1",
+        proxy_port: proxyPort,
+        ca_pem: ca.pem,
+        key_tier: "forwarder",
+        key_file: "laptop.key",
+        public_key: created.signer.publicKeyB64Url,
+        token_id: tokenId,
+      }),
+      { mode: 0o600 },
+    )
+
+    const fw = await startForwarderServer({
+      port: 0,
+      storeDir,
+      ipv4Only: true,
+      leasePool: { start: 49210, end: 49219 },
+      sshDialRecheckMillis: 25,
+      lookupPeerUid: async () => undefined,
+    })
+
+    try {
+      const rootProxyUrl = `http://laptop:${secret}@127.0.0.1:${fw.port}`
+
+      // 1. Refusal before TCP connect opens nothing.
+      dialAnswer = { status: 403, body: { error: "self_ssh_forbidden", message: "scro: SSH to this machine is off" } }
+      const refusedSaid: Array<string> = []
+      const refusedExit = await dialSsh({
+        host: "127.0.0.1",
+        port: echoPort,
+        endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
+        agentSocket: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+        say: (line) => refusedSaid.push(line),
+      })
+      assert.strictEqual(refusedExit, 1)
+      assert.include(refusedSaid.join("\n"), "scro: SSH to this machine is off")
+      assert.isEmpty(opened)
+
+      // 2. Allowed lifeline on a confinement lease port relays bytes and tears down on vault lock.
+      dialAnswer = { status: 200, body: { ok: true, lease_ttl_ms: 15_000 } }
+      const rootEp = parseForwarderProxyUrl(rootProxyUrl)
+      if (rootEp === undefined) throw new Error("bad root forwarder url")
+      const leased = await mintForwarderSession(rootEp, { mode: "init", lease: true })
+      const leaseProxyUrl = leased.proxy_url
+
+      const in1 = new PassThrough()
+      const out1 = new PassThrough()
+      const open1 = new Promise<string>((resolve) => out1.once("data", (c: Buffer) => resolve(c.toString("utf8"))))
+      const exit1 = dialSsh({
+        host: "127.0.0.1",
+        port: echoPort,
+        endpoint: () => Promise.resolve({ proxyUrl: leaseProxyUrl, caPem: ca.pem }),
+        agentSocket: undefined,
+        input: in1,
+        output: out1,
+        say: () => undefined,
+      })
+      assert.include(await open1, "SSH-2.0-test")
+
+      // Flip dial-check to vault locked: forwarder must destroy remote socket immediately.
+      dialAnswer = { status: 503, body: { error: "vault_locked", message: "scro: vault locked" } }
+      await expectSoon(() => opened[0]?.destroyed === true)
+      await exit1
+
+      // 3. Ending the session destroys an active lifeline on its lease port immediately.
+      dialAnswer = { status: 200, body: { ok: true, lease_ttl_ms: 15_000 } }
+      const leased2 = await mintForwarderSession(rootEp, { mode: "init", lease: true })
+      const in2 = new PassThrough()
+      const out2 = new PassThrough()
+      const open2 = new Promise<string>((resolve) => out2.once("data", (c: Buffer) => resolve(c.toString("utf8"))))
+      const exit2 = dialSsh({
+        host: "127.0.0.1",
+        port: echoPort,
+        endpoint: () => Promise.resolve({ proxyUrl: leased2.proxy_url, caPem: ca.pem }),
+        agentSocket: undefined,
+        input: in2,
+        output: out2,
+        say: () => undefined,
+      })
+      assert.include(await open2, "SSH-2.0-test")
+      await endForwarderSession(rootEp, { instanceSuffix: leased2.session.instance_suffix })
+      await expectSoon(() => opened[1]?.destroyed === true)
+      await exit2
+      assert.isAbove(seenKeyProofs.length, 0, "expected Scro-Key-Proof on upstream dial-check")
+    } finally {
+      await fw.close()
+      for (const s of opened) s.destroy()
+      for (const s of outerSockets) s.destroy()
+      inner.closeAllConnections()
+      outer.closeAllConnections()
+      await Promise.all([echo, inner, outer].map((srv) => new Promise<void>((resolve) => srv.close(() => resolve()))))
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

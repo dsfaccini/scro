@@ -5,7 +5,7 @@
  */
 import { execFile } from "node:child_process"
 import { readFile } from "node:fs/promises"
-import type { Socket } from "node:net"
+import { isIP, type Socket } from "node:net"
 
 type PeerPidOf = (fd: number) => number | undefined
 
@@ -90,27 +90,56 @@ export const commandLine = async (pid: number): Promise<string | undefined> => {
 /** The `ssh` options that take a value (`man ssh`). */
 const sshValued = new Set("BbcDEeFIiJLlmOoPpQRSWw")
 
+const validDialHost = (raw: string): string | undefined => {
+  const host = raw.toLowerCase()
+  if (host === "" || host.includes("%")) return undefined
+  if (isIP(host) !== 0) return host
+  return /^[a-z0-9_]([a-z0-9_.-]{0,251}[a-z0-9_])?$/.test(host) && !host.includes("..") ? host : undefined
+}
+
+const extractDialHost = (word: string): string | undefined => {
+  const url = /^ssh:\/\/(.*)$/i.exec(word)
+  if (url !== null) {
+    const authority = (url[1] ?? "").replace(/\/.*$/, "").replace(/^.*@/, "")
+    if (authority.startsWith("[")) {
+      const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(authority)
+      return bracketed === null ? undefined : validDialHost(bracketed[1] ?? "")
+    }
+    return validDialHost(authority.replace(/:\d+$/, ""))
+  }
+  const bare = word.replace(/^.*@/, "")
+  if (bare.startsWith("[") && bare.endsWith("]")) {
+    return validDialHost(bare.slice(1, -1))
+  }
+  return validDialHost(bare)
+}
+
 /**
  * The host an `ssh` command line names, lowercase, or `undefined` for another
- * program. An alias from `ssh_config` comes out as written: the proxy process
- * only compares it with the hosts of enrolled targets, to refuse one that
- * shows another host key.
+ * program or a non-hostname `~/.ssh/config` alias (such as `prod:web`). The
+ * proxy process only compares `dial_host` with enrolled targets to refuse one
+ * that shows another host key, so omitting an alias keeps valid logins working.
  */
 export const sshDestination = (command: string | undefined): string | undefined => {
-  const [program = "", ...words] = (command ?? "").split(" ")
+  const words = (command ?? "").trim().split(/\s+/).filter((w) => w !== "")
+  const [program = "", ...rest] = words
   if ((program.split("/").at(-1) ?? "") !== "ssh") return undefined
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i] ?? ""
-    if (word === "--") continue
-    if (/^-./.test(word)) {
-      // Flags cluster; the first one that takes a value takes the rest of the word, or the next word.
-      const at = [...word].findIndex((c, n) => n > 0 && sshValued.has(c))
-      if (at === word.length - 1) i++
-      continue
+  let afterDoubleDash = false
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i] ?? ""
+    if (!afterDoubleDash) {
+      if (word === "--") {
+        afterDoubleDash = true
+        continue
+      }
+      if (/^-./.test(word)) {
+        // Flags cluster; the first one that takes a value takes the rest of the word, or the next word.
+        const at = [...word].findIndex((c, n) => n > 0 && sshValued.has(c))
+        if (at === word.length - 1) i++
+        continue
+      }
     }
-    const url = /^ssh:\/\/(.*)$/.exec(word)
-    const host = (url?.[1] ?? word).replace(/^.*@/, "").replace(url === null ? /$^/ : /[:/].*$/, "").toLowerCase()
-    return /^[a-z0-9_:]([a-z0-9_.:-]{0,251}[a-z0-9_:])?$/.test(host) ? host : undefined
+    return extractDialHost(word)
   }
   return undefined
 }

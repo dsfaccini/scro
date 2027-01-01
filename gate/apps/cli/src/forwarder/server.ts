@@ -12,7 +12,8 @@ import { execFile } from "node:child_process"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
-import { createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
+import { request as httpRequest } from "node:http"
+import { connect as connectTcp, createServer as createTcpServer, isIP, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { connect as connectTls, type TLSSocket } from "node:tls"
 import { Effect, Result } from "effect"
@@ -397,6 +398,8 @@ export interface ForwarderServerOptions {
   readonly leasePool?: { readonly start: number; readonly end: number }
   /** Optional periodic expiry sweep interval for active leases (defaults to 1000 ms). */
   readonly leaseSweepIntervalMillis?: number
+  /** Optional recheck interval for forwarder-hosted SSH dial lifelines (defaults to 5000 ms). */
+  readonly sshDialRecheckMillis?: number
   /** Optional agent host (e.g. `scro.agent`) for authenticated canary reports & receipt checks. */
   readonly agentHost?: string
   /** Optional test/hook callback invoked when a local forwarder decoy is presented. */
@@ -1612,6 +1615,421 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     }
   }
 
+  type SshDialCheckResult =
+    | { readonly _tag: "Held"; readonly until: number }
+    | { readonly _tag: "Refused"; readonly status: number; readonly body: string; readonly isJson: boolean }
+    | { readonly _tag: "Unreachable"; readonly reason: string }
+
+  const runUpstreamSshDialCheck = async (params: {
+    readonly host: string
+    readonly port: number
+    readonly record: AgentTokenRecord
+    readonly activeSession: ForwarderSession | undefined
+    readonly label: string
+    readonly signer: MachineKeySigner | undefined
+  }): Promise<SshDialCheckResult> => {
+    const { host, port, record, activeSession, label, signer } = params
+    const askedAt = nowMs()
+    const dialTarget = "ssh.scro.agent:443"
+    const upstream = await new Promise<TLSSocket | Error>((resolve) => {
+      const sock = connectTls({
+        host: record.proxy_host,
+        port: record.proxy_port,
+        ...(isIP(record.proxy_host) === 0 ? { servername: record.proxy_host } : {}),
+        ca: [record.ca_pem],
+        rejectUnauthorized: true,
+        ALPNProtocols: ["http/1.1"],
+        ...(signer !== undefined ? { minVersion: "TLSv1.3" as const } : {}),
+      })
+      let done = false
+      const settle = (res: TLSSocket | Error) => {
+        if (done) return
+        done = true
+        sock.setTimeout(0)
+        sock.removeListener("error", onHandshakeError)
+        if (!(res instanceof Error)) sock.on("error", () => sock.destroy())
+        resolve(res)
+      }
+      const onHandshakeError = (err: Error) => settle(err)
+      sock.setTimeout(5_000, () => {
+        sock.destroy()
+        settle(new Error("proxy listener timed out during SSH dial-check"))
+      })
+      sock.once("error", onHandshakeError)
+      sock.once("secureConnect", () => settle(sock))
+    })
+    if (upstream instanceof Error) {
+      return { _tag: "Unreachable", reason: upstream.message }
+    }
+    let keyProofHeaderLine: string | undefined
+    if (signer !== undefined) {
+      const tokenId = record.token_id ?? tokenIdFromCapabilityToken(record.token)
+      if (tokenId === undefined) {
+        upstream.destroy()
+        return { _tag: "Refused", status: 503, body: "scro: enrolled token record lacks a valid token id\n", isJson: false }
+      }
+      try {
+        const ekm = exportConnectKeyingMaterial(upstream)
+        const claims = activeSession !== undefined ? sessionKeyProofClaims(activeSession, label) : undefined
+        const proofVal = await signKeyProofHeader(signer, {
+          ekm,
+          tokenId,
+          agentId: record.agent_id,
+          target: dialTarget,
+          ...(claims === undefined ? {} : { claims }),
+        })
+        keyProofHeaderLine = `${KEY_PROOF_HEADER}: ${proofVal}`
+      } catch (error) {
+        upstream.destroy()
+        return { _tag: "Unreachable", reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    const upstreamAuth = Buffer.from(`${record.agent_id}${label}:${record.token}`, "utf8").toString("base64")
+    const connectPayload = [
+      `CONNECT ${dialTarget} HTTP/1.1`,
+      `Host: ${dialTarget}`,
+      `Proxy-Authorization: Basic ${upstreamAuth}`,
+      ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
+      "",
+      "",
+    ].join("\r\n")
+    upstream.write(connectPayload)
+    const answer = await readUpstreamConnectResponse(upstream)
+    if (answer === undefined) {
+      upstream.destroy()
+      return { _tag: "Unreachable", reason: "proxy listener closed during SSH dial-check" }
+    }
+    if (answer.status !== 200) {
+      upstream.destroy()
+      const headEnd = answer.raw.indexOf("\r\n\r\n")
+      const body = headEnd >= 0 ? answer.raw.subarray(headEnd + 4).toString("utf8") : answer.raw.toString("utf8")
+      return { _tag: "Refused", status: answer.status, body: body || `scro: proxy refused SSH dial-check (HTTP ${answer.status})\n`, isJson: false }
+    }
+    if (answer.rest.length > 0) upstream.unshift(answer.rest)
+    const inner = await new Promise<TLSSocket | Error>((resolve) => {
+      const tlsSock = connectTls({
+        socket: upstream,
+        servername: "ssh.scro.agent",
+        ca: [record.ca_pem],
+        rejectUnauthorized: true,
+        ALPNProtocols: ["http/1.1"],
+      })
+      let done = false
+      const settle = (res: TLSSocket | Error) => {
+        if (done) return
+        done = true
+        tlsSock.setTimeout(0)
+        tlsSock.removeListener("error", onErr)
+        if (!(res instanceof Error)) tlsSock.on("error", () => tlsSock.destroy())
+        resolve(res)
+      }
+      const onErr = (err: Error) => settle(err)
+      tlsSock.setTimeout(5_000, () => {
+        tlsSock.destroy()
+        settle(new Error("TLS handshake with ssh.scro.agent timed out"))
+      })
+      tlsSock.once("error", onErr)
+      tlsSock.once("secureConnect", () => settle(tlsSock))
+    })
+    if (inner instanceof Error) {
+      upstream.destroy()
+      return { _tag: "Unreachable", reason: inner.message }
+    }
+    const payload = Buffer.from(JSON.stringify({ host: host.toLowerCase(), port }), "utf8")
+    const reply = await new Promise<{ readonly status: number; readonly text: string } | string>((resolve) => {
+      let settled = false
+      const done = (v: { readonly status: number; readonly text: string } | string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        inner.destroy()
+        upstream.destroy()
+        resolve(v)
+      }
+      const timer = setTimeout(() => done("the proxy process did not answer dial-check in time"), 5_000)
+      const req = httpRequest(
+        {
+          host: "ssh.scro.agent",
+          port: 443,
+          method: "POST",
+          path: "/v1/dial-check",
+          headers: {
+            Host: "ssh.scro.agent",
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "Content-Length": payload.length,
+            Connection: "close",
+          },
+          createConnection: () => inner,
+        },
+        (res) => {
+          const chunks: Array<Buffer> = []
+          let total = 0
+          res.on("data", (chunk: Buffer) => {
+            total += chunk.length
+            if (total > 64 * 1024) done("oversized dial-check reply")
+            else chunks.push(chunk)
+          })
+          res.on("end", () => done({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+          res.on("error", (err) => done(err.message))
+        },
+      )
+      req.on("error", (err) => done(err.message))
+      req.end(payload)
+    })
+    if (typeof reply === "string") {
+      return { _tag: "Unreachable", reason: reply }
+    }
+    if (reply.status !== 200) {
+      return { _tag: "Refused", status: reply.status, body: reply.text, isJson: true }
+    }
+    try {
+      const parsed: unknown = JSON.parse(reply.text)
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "ok" in parsed &&
+        parsed.ok === true &&
+        "lease_ttl_ms" in parsed &&
+        typeof parsed.lease_ttl_ms === "number" &&
+        Number.isInteger(parsed.lease_ttl_ms) &&
+        parsed.lease_ttl_ms > 0
+      ) {
+        return { _tag: "Held", until: askedAt + parsed.lease_ttl_ms }
+      }
+    } catch {
+      // fall through
+    }
+    return { _tag: "Unreachable", reason: "proxy returned an unreadable dial-check reply" }
+  }
+
+  /**
+   * Forwarder-hosted TCP lifeline for `scro ssh dial` (`X-Scro-SSH-Dial: 1`):
+   * validates `POST https://ssh.scro.agent/v1/dial-check` upstream with the
+   * caller's capability token and `Scro-Key-Proof`, opens TCP to `host:port`
+   * from outside any agent sandbox, relays bytes, and destroys both sockets
+   * immediately on vault lock, machine/group block, session end, or lease expiry.
+   */
+  const openAndPipeSshDialLifeline = async (params: {
+    readonly client: Socket
+    readonly target: string
+    readonly record: AgentTokenRecord
+    readonly activeSession: ForwarderSession | undefined
+    readonly label: string
+    readonly callerSecret: string
+    readonly carry: Buffer
+    readonly lease?: LeaseEntry
+  }): Promise<void> => {
+    const { client, target, record, activeSession, label, callerSecret, lease } = params
+    let carry = params.carry
+    const agentKey = record.agent_id.toLowerCase()
+    const recordGen = generations.get(agentKey)
+    const sessionSecretHash = activeSession !== undefined ? hashSessionSecret(callerSecret) : undefined
+    const colon = target.lastIndexOf(":")
+    const rawHost = target.slice(0, colon)
+    const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost
+    const port = Number(target.slice(colon + 1))
+
+    const currentForAgent = agentTunnels.get(agentKey) ?? 0
+    if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
+      sendResponse(
+        client,
+        "HTTP/1.1 503 Service Unavailable",
+        [],
+        `scro: token forwarder tunnel limit reached for ${record.agent_id}; close idle connections and retry\n`,
+        true,
+      )
+      options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+      return
+    }
+    totalTunnels++
+    agentTunnels.set(agentKey, currentForAgent + 1)
+    let tunnelReleased = false
+    const releaseTunnel = () => {
+      if (tunnelReleased) return
+      tunnelReleased = true
+      totalTunnels = Math.max(0, totalTunnels - 1)
+      const left = (agentTunnels.get(agentKey) ?? 1) - 1
+      if (left <= 0) agentTunnels.delete(agentKey)
+      else agentTunnels.set(agentKey, left)
+    }
+
+    try {
+      let signer: MachineKeySigner | undefined
+      try {
+        signer = await getMachineSigner(record)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        sendResponse(client, "HTTP/1.1 503 Service Unavailable", [], `scro: ${msg}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 503, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (client.destroyed || (lease !== undefined && lease.state !== "active")) {
+        client.destroy()
+        return
+      }
+
+      const first = await runUpstreamSshDialCheck({ host, port, record, activeSession, label, signer })
+      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+        client.destroy()
+        return
+      }
+      if (first._tag === "Refused") {
+        const bytes = Buffer.from(first.body, "utf8")
+        const ct = first.isJson ? "application/json" : "text/plain; charset=utf-8"
+        const head = [
+          `HTTP/1.1 ${first.status} Refused`,
+          `Content-Type: ${ct}`,
+          `Content-Length: ${bytes.length}`,
+          "Connection: close",
+          "",
+          "",
+        ].join("\r\n")
+        endAndDestroySoon(client, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
+        options.onLog?.({ agent: record.agent_id, target, status: first.status, bytesIn: 0, bytesOut: bytes.length })
+        return
+      }
+      if (first._tag === "Unreachable") {
+        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: ${first.reason}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+
+      const remote = await new Promise<Socket | Error>((resolve) => {
+        const sock = connectTcp({ host, port })
+        activeUpstreams.add(sock)
+        if (lease !== undefined) lease.upstreamSockets.add(sock)
+        sock.once("close", () => {
+          activeUpstreams.delete(sock)
+          lease?.upstreamSockets.delete(sock)
+        })
+        let done = false
+        const settle = (res: Socket | Error) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          sock.removeListener("error", onErr)
+          if (!(res instanceof Error)) sock.on("error", () => sock.destroy())
+          resolve(res)
+        }
+        const onErr = (err: Error) => settle(err)
+        const timer = setTimeout(() => {
+          sock.destroy()
+          settle(new Error(`${host}:${port} did not answer in 30 s`))
+        }, 30_000)
+        sock.once("error", onErr)
+        sock.once("connect", () => settle(sock))
+      })
+
+      if (remote instanceof Error) {
+        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: cannot reach ${host}:${port}: ${remote.message}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+        remote.destroy()
+        return
+      }
+      remote.setNoDelay(true)
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+      let bytesIn = 0
+      let bytesOut = 0
+      if (carry.length > 0) {
+        bytesIn += carry.length
+        remote.write(carry)
+        carry = Buffer.alloc(0)
+      }
+
+      const recheckMs = options.sshDialRecheckMillis ?? 5_000
+      await new Promise<void>((resolve) => {
+        let finished = false
+        let asking = false
+        let until = first.until
+        let idleTimer: ReturnType<typeof setTimeout> | undefined
+        const finish = () => {
+          if (finished) return
+          finished = true
+          clearInterval(recheckTimer)
+          clearTimeout(expiryTimer)
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          client.destroy()
+          remote.destroy()
+          resolve()
+        }
+        const bumpIdle = () => {
+          if (tunnelIdleTimeoutMillis <= 0) return
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          idleTimer = setTimeout(finish, tunnelIdleTimeoutMillis)
+          idleTimer.unref()
+        }
+        let expiryTimer = setTimeout(finish, Math.max(0, until - nowMs()))
+        expiryTimer.unref()
+        const recheckTimer = setInterval(() => {
+          if (finished) return
+          if (nowMs() >= until) {
+            finish()
+            return
+          }
+          if (lease !== undefined && lease.state !== "active") {
+            finish()
+            return
+          }
+          const currentGen = generations.get(agentKey)
+          if (recordGen === undefined || currentGen !== recordGen) {
+            finish()
+            return
+          }
+          if (
+            sessionSecretHash !== undefined &&
+            sessions.lookupByHash(sessionSecretHash, agentKey, recordGen) === undefined
+          ) {
+            finish()
+            return
+          }
+          if (asking) return
+          asking = true
+          void runUpstreamSshDialCheck({ host, port, record, activeSession, label, signer })
+            .then((next) => {
+              if (finished) return
+              if (next._tag === "Refused") {
+                finish()
+              } else if (next._tag === "Held") {
+                until = next.until
+                clearTimeout(expiryTimer)
+                expiryTimer = setTimeout(finish, Math.max(0, until - nowMs()))
+                expiryTimer.unref()
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              asking = false
+            })
+        }, recheckMs)
+        recheckTimer.unref()
+
+        bumpIdle()
+        client.on("data", (chunk: Buffer) => {
+          bytesIn += chunk.length
+          bumpIdle()
+        })
+        remote.on("data", (chunk: Buffer) => {
+          bytesOut += chunk.length
+          bumpIdle()
+        })
+        client.once("error", finish)
+        remote.once("error", finish)
+        client.once("close", finish)
+        remote.once("close", finish)
+        client.pipe(remote)
+        remote.pipe(client)
+      })
+
+      options.onLog?.({ agent: record.agent_id, target, status: 200, bytesIn, bytesOut })
+    } finally {
+      releaseTunnel()
+    }
+  }
+
   const handleLeaseClient = async (lease: LeaseEntry, client: Socket): Promise<void> => {
     const releaseUnauth = () => {
       pendingUnauth.delete(client)
@@ -1818,6 +2236,20 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
 
         releaseUnauth()
         if (client.destroyed || lease.state !== "active") return
+        const isSshDial = headerLines.some((h) => /^x-scro-ssh-dial:\s*1$/i.test(h.trim()))
+        if (isSshDial) {
+          await openAndPipeSshDialLifeline({
+            client,
+            target,
+            record,
+            activeSession: matchedSession,
+            label: auth?.label ?? "",
+            callerSecret: auth?.secret ?? "",
+            carry,
+            lease,
+          })
+          return
+        }
         await openAndPipeUpstreamTunnel({
           client,
           target,
@@ -1940,6 +2372,19 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         const activeSession = authResult.session
         releaseUnauth()
         if (client.destroyed) return
+        const isSshDial = headerLines.some((h) => /^x-scro-ssh-dial:\s*1$/i.test(h.trim()))
+        if (isSshDial) {
+          await openAndPipeSshDialLifeline({
+            client,
+            target,
+            record,
+            activeSession,
+            label: auth?.label ?? "",
+            callerSecret: auth?.secret ?? "",
+            carry,
+          })
+          return
+        }
         await openAndPipeUpstreamTunnel({
           client,
           target,

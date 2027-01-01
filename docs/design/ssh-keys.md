@@ -94,8 +94,10 @@ The policy and the target each name an approver. The stricter one holds.
 
 A phone passkey is the scro app's passkey, or the passkey that paired or set up
 a known iPhone. The proxy process checks the target's value itself, and
-`ios_if_paired` for a server nobody enrolled. Only the gate process knows the
-policy's value, so set a requirement you rely on in the target.
+`ios_if_paired` for a server nobody enrolled. Set
+`SCRO_PROXY_SSH_APPROVER_FLOOR` (for example `ios_required`) to enforce a
+proxy-wide floor independently of the gate process; otherwise set a requirement
+you rely on in the target.
 
 ## The machine
 
@@ -112,9 +114,12 @@ another SSH agent, and reads no `IdentityFile`.
   `--only` or `--agent` starts an SSH agent of that session, with the session's credentials. Confinement hides the
   machine's own.
 - `scro setup ssh --lifeline` carries each connection through `scro ssh dial`.
-  It asks the SSH broker every 5 seconds whether the connection may stay, and
-  closes it after a lock, a block or the end of its session, or within 15
-  seconds without an answer.
+  Behind the local token forwarder, `scro ssh dial` opens the TCP connection
+  through the forwarder (`X-Scro-SSH-Dial: 1`), which runs `/v1/dial-check`
+  upstream with `Scro-Key-Proof`, dials from outside the agent's sandbox, and
+  destroys the socket after a lock, a block or the end of its session, or within
+  15 seconds without an answer. Without a forwarder, `scro ssh dial` polls
+  `/v1/dial-check` every 5 seconds directly.
 - **SSH around the SSH agent.** The proxy listener refuses SSH through a blind
   tunnel for a machine that may use an SSH key, on any port.
   `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it for every machine. Neither stops a
@@ -123,9 +128,14 @@ another SSH agent, and reads no `IdentityFile`.
 ## Verification
 
 - `verification/tla/SshHostboundSign.tla` models the gate process as the
-  adversary, with a lock or a block at every step.
+  adversary, with locks, blocks, target mutation and re-enrollment, phone-only
+  approver checks, and wall-clock grant expiry across sleep.
 - `proxy/internal/sshbroker/sign_replay_test.go` drives the same schedules
   against the SSH broker.
+- `proxy/e2e/ssh_e2e_test.go` runs real unprivileged `/usr/sbin/sshd` and
+  `/usr/bin/ssh` against the SSH broker, covering `ecdsa-sha2-nistp384`,
+  `ssh-mldsa44-ed25519`, MITM `hostkey_changed`, 2-hop `ssh -A` forwarding
+  refusal, forged gate allows, phone-only enforcement, bounded grants, and
+  lifeline teardown on block and vault lock.
 - `gate/e2e/src/ssh.test.ts` runs the CLI, the gate process and the proxy
-  process together. It plays the SSH client and the host key over the SSH agent
-  protocol, and runs no SSH server.
+  process together over the SSH agent protocol.
