@@ -58,6 +58,81 @@ r21_bridge_controls() (
   echo "ok: R21 accepts the default bridge, explicit br-* and docker0 and refuses a wrong device or source"
 )
 
+# Exercise Caddy P-384 key_type config, P-384 SSH host-key generation, and
+# PQ-first KexAlgorithms probing (including graceful fallback without PQ KEX).
+# shellcheck disable=SC2034,SC2317,SC2329
+ssh_caddy_hardening_controls() (
+  local kit=$1 fixture=$2 deploy_dir=$3 out fp_before fp_after mode
+  # shellcheck source=/dev/null
+  source "$kit"
+  mkdir -p "$fixture/prefix"
+  DEPLOY=$deploy_dir
+
+  for mode in public tailnet; do
+    network() { printf '%s\n' "$mode"; }
+    env_get() {
+      case $1 in
+        SCRO_TAILNET_IP) printf '100.100.10.3\n' ;;
+        *) return 1 ;;
+      esac
+    }
+    out=$(r21_caddy_config)
+    grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' <<<"$out" ||
+      fail "r21_caddy_config ($mode) omitted key_type p384"
+  done
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/caddy-dns/Caddyfile" ||
+    fail "caddy-dns/Caddyfile omitted key_type p384"
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/Caddyfile" ||
+    fail "deploy/Caddyfile omitted key_type p384"
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/admission-fence/Caddyfile.host" ||
+    fail "admission-fence/Caddyfile.host omitted key_type p384"
+  echo "ok: Caddy configs request ECDSA P-384 keys"
+
+  ensure_ssh_host_keys "$fixture/prefix"
+  [[ -f $fixture/prefix/etc/ssh/ssh_host_ecdsa_key ]] || fail "ECDSA host key missing"
+  [[ -f $fixture/prefix/etc/ssh/ssh_host_ed25519_key ]] || fail "Ed25519 host key missing"
+  out=$(ssh-keygen -l -f "$fixture/prefix/etc/ssh/ssh_host_ecdsa_key")
+  [[ $out == 384\ *"(ECDSA)" ]] || fail "expected 384-bit ECDSA host key, got: $out"
+  fp_before=$(awk '{print $2}' <<<"$out")
+  ensure_ssh_host_keys "$fixture/prefix"
+  fp_after=$(ssh-keygen -l -f "$fixture/prefix/etc/ssh/ssh_host_ecdsa_key" | awk '{print $2}')
+  [[ $fp_before == "$fp_after" ]] || fail "ensure_ssh_host_keys rotated an existing host key"
+  echo "ok: ensure_ssh_host_keys generates P-384 ECDSA and preserves existing host keys"
+
+  # Probe with stub sshd/ssh covering full PQ, single PQ, and classical-only hosts.
+  local mock_kex='' mock_sshd_rc=0 mock_ssh_kex=''
+  sshd() {
+    [[ $mock_sshd_rc -eq 0 ]] || return "$mock_sshd_rc"
+    printf 'kexalgorithms %s\n' "$mock_kex"
+  }
+  ssh() {
+    printf '%s\n' "$mock_ssh_kex"
+  }
+
+  mock_kex='ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,curve25519-sha256@libssh.org,sntrup761x25519-sha512,mlkem768x25519-sha256'
+  out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key") || fail "full PQ probe failed"
+  [[ $out == 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,curve25519-sha256@libssh.org' ]] ||
+    fail "unexpected full PQ KexAlgorithms line: $out"
+
+  mock_kex='curve25519-sha256,ecdh-sha2-nistp384,sntrup761x25519-sha512'
+  out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key") || fail "sntrup-only PQ probe failed"
+  [[ $out == 'KexAlgorithms sntrup761x25519-sha512,ecdh-sha2-nistp384,curve25519-sha256' ]] ||
+    fail "unexpected sntrup-only KexAlgorithms line: $out"
+
+  mock_kex='curve25519-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384'
+  mock_ssh_kex=$'mlkem768x25519-sha256\ncurve25519-sha256'
+  if out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key"); then
+    fail "classical-only sshd should not emit KexAlgorithms even if ssh client supports PQ: $out"
+  fi
+
+  mock_sshd_rc=1
+  mock_ssh_kex=$'curve25519-sha256\necdh-sha2-nistp256'
+  if out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key"); then
+    fail "classical-only ssh fallback should not emit KexAlgorithms: $out"
+  fi
+  echo "ok: ssh_kex_line orders PQ KEX first and degrades gracefully without PQ support"
+)
+
 # Exercise Gate health checks, R21 admission probing, wait_for_unlock ordering,
 # and boundary reporting without mutating host state.
 # shellcheck disable=SC2034,SC2317,SC2329
@@ -897,6 +972,727 @@ cold_restore_standin() (
   cat "$receipt"
 )
 
+# Deterministic offline tests for `scro-host self-upgrade` (zero external network).
+# Can run standalone without root/Docker via `bash gate/deploy/host/scro-host.test.sh --self-upgrade-only`,
+# and also runs in full under `sudo gate/deploy/host/scro-host.test.sh` (which includes EUID=0 receipt
+# write/reuse and stage -> --apply happy-path coverage).
+# shellcheck disable=SC2030,SC2034,SC2317,SC2329
+self_upgrade_controls() (
+  local kit=$1 fixture=$2 out='' rc=0
+  mkdir -p "$fixture/scro/gate/deploy/host" "$fixture/run" "$fixture/fixtures"
+  # shellcheck source=/dev/null
+  source "$kit"
+
+  SCRO=$fixture/scro
+  DEPLOY=$SCRO/gate/deploy
+  HOST=$DEPLOY/host
+  SELF_UPGRADE_RECEIPT=$fixture/run/staged-self-upgrade.json
+  SELF_UPGRADE_NOTICE=$fixture/run/upgrade-notice
+  SELF_UPGRADE_LATEST_URL=https://scro.dev/releases/latest.json
+  SELF_UPGRADE_GITHUB_LATEST_URL=https://api.github.com/repos/dsfaccini/scro/releases/latest
+  SELF_UPGRADE_RELEASE_BASE=https://github.com/dsfaccini/scro/releases/download
+
+  local proxy_digest=1111111111111111111111111111111111111111111111111111111111111111
+  local gate_digest=2222222222222222222222222222222222222222222222222222222222222222
+  local caddy_digest=3333333333333333333333333333333333333333333333333333333333333333
+
+  write_bundle_tree() {
+    local dst=$1 ver=$2 migs_json=$3 sv=$4
+    local bare=${ver#v}
+    mkdir -p "$dst/gate/deploy/host"
+    cat >"$dst/gate/deploy/compose.yml" <<EOF
+name: scro
+services:
+  proxy:
+    # image: commented-out-should-be-ignored
+    image: ghcr.io/dsfaccini/scro-proxy:${bare}@sha256:${proxy_digest}
+  gate:
+    image: "ghcr.io/dsfaccini/scro-gate:${bare}@sha256:${gate_digest}"
+  caddy:
+    image: caddy:2.11@sha256:${caddy_digest}
+EOF
+    cat >"$dst/gate/deploy/release.json" <<EOF
+{
+  "version": "${ver}",
+  "images": {
+    "proxy": "ghcr.io/dsfaccini/scro-proxy:${bare}@sha256:${proxy_digest}",
+    "gate": "ghcr.io/dsfaccini/scro-gate:${bare}@sha256:${gate_digest}"
+  },
+  "gateMigrations": ${migs_json},
+  "proxyStateVersion": ${sv}
+}
+EOF
+    cp "$kit" "$dst/gate/deploy/host/scro-host"
+    chmod 755 "$dst/gate/deploy/host/scro-host"
+    printf '#!/usr/bin/env python3\n' >"$dst/gate/deploy/host/upgrade-notice.py"
+    chmod 644 "$dst/gate/deploy/host/upgrade-notice.py"
+    printf 'SCRO_EXAMPLE=1\n' >"$dst/gate/deploy/proxy-gate.env.example"
+    chmod 644 "$dst/gate/deploy/proxy-gate.env.example"
+  }
+
+  # Set up current installed bundle at v0.14.0.
+  write_bundle_tree "$SCRO" v0.14.0 '["0001_init.sql", "0042_known_devices.ts"]' 5
+  printf 'SCRO_HOST_NETWORK=public\nSCRO_GATE_SEAM_SECRET=keep-me\n' >"$DEPLOY/.env"
+  chmod 600 "$DEPLOY/.env"
+  printf 'services:\n  gate:\n    environment:\n      LOCAL_TEST: "1"\n' >"$DEPLOY/compose.local.yml"
+  chmod 600 "$DEPLOY/compose.local.yml"
+  printf '{"abc":"v0.14.0"}\n' >"$DEPLOY/versions.json"
+  chmod 644 "$DEPLOY/versions.json"
+
+  # Build a valid bundle tarball and .sha256 for v0.15.0 (with forward migration and stateVersion 6).
+  python3 - "$fixture/fixtures" "$proxy_digest" "$gate_digest" "$caddy_digest" <<'PY'
+import gzip, hashlib, io, json, os, sys, tarfile
+
+out_dir, pd, gd, cd = sys.argv[1:]
+
+def make_tar(entries, out_gz, trailing=b""):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name, data, mode, ttype, linkname in entries:
+            ti = tarfile.TarInfo(name)
+            ti.mode = mode
+            ti.uid = 0
+            ti.gid = 0
+            ti.type = ttype
+            if linkname:
+                ti.linkname = linkname
+            if ttype == tarfile.REGTYPE:
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            else:
+                tf.addfile(ti)
+    with open(out_gz, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+        gz.write(buf.getvalue())
+        if trailing:
+            gz.write(trailing)
+    h = hashlib.sha256(open(out_gz, "rb").read()).hexdigest()
+    return h
+
+def standard_entries(tag="v0.15.0", owner="dsfaccini", migs=None, sv=6, compose_override=None, extra=None, mode_override=None, extra_tar=None):
+    bare = tag[1:]
+    migs = migs if migs is not None else ["0001_init.sql", "0042_known_devices.ts", "0043_next.ts"]
+    p_img = f"ghcr.io/{owner}/scro-proxy:{bare}@sha256:{pd}"
+    g_img = f"ghcr.io/{owner}/scro-gate:{bare}@sha256:{gd}"
+    compose = compose_override if compose_override is not None else (
+        "name: scro\n"
+        "services:\n"
+        "  proxy:\n"
+        "    # image: ignored-comment:latest\n"
+        f"    image: {p_img}\n"
+        "  gate:\n"
+        f"    image: \"{g_img}\"\n"
+        "  caddy:\n"
+        f"    image: caddy:2.11@sha256:{cd}\n"
+    )
+    rel = json.dumps({
+        "version": tag,
+        "images": {"proxy": p_img, "gate": g_img},
+        "gateMigrations": migs,
+        "proxyStateVersion": sv,
+    }, indent=2) + "\n"
+    scro_host_src = b"#!/usr/bin/env bash\n# upgraded kit\nexit 0\n"
+    entries = [
+        ("scro/", b"", 0o755, tarfile.DIRTYPE, ""),
+        ("scro/gate/", b"", 0o755, tarfile.DIRTYPE, ""),
+        ("scro/gate/deploy/", b"", 0o755, tarfile.DIRTYPE, ""),
+        ("scro/gate/deploy/host/", b"", 0o755, tarfile.DIRTYPE, ""),
+        ("scro/gate/deploy/compose.yml", compose.encode(), 0o644, tarfile.REGTYPE, ""),
+        ("scro/gate/deploy/release.json", rel.encode(), 0o644, tarfile.REGTYPE, ""),
+        ("scro/gate/deploy/proxy-gate.env.example", b"SCRO_EXAMPLE=2\n", 0o644, tarfile.REGTYPE, ""),
+        ("scro/gate/deploy/host/scro-host", scro_host_src, mode_override if mode_override is not None else 0o755, tarfile.REGTYPE, ""),
+        ("scro/gate/deploy/host/upgrade-notice.py", b"#!/usr/bin/env python3\n", 0o644, tarfile.REGTYPE, ""),
+    ]
+    if extra:
+        entries.extend(extra)
+    if extra_tar:
+        entries.extend(extra_tar)
+    return entries
+
+# Happy v0.15.0 bundle (with forward migration + stateVersion bump).
+h15 = make_tar(standard_entries(), os.path.join(out_dir, "scro-deploy-v0.15.0.tar.gz"))
+with open(os.path.join(out_dir, "scro-deploy-v0.15.0.tar.gz.sha256"), "w") as f:
+    f.write(f"{h15}  scro-deploy-v0.15.0.tar.gz\n")
+
+# Compatible older v0.13.0 bundle (same migrations + stateVersion 5 as current v0.14.0).
+h13 = make_tar(standard_entries(tag="v0.13.0", migs=["0001_init.sql", "0042_known_devices.ts"], sv=5),
+               os.path.join(out_dir, "scro-deploy-v0.13.0.tar.gz"))
+with open(os.path.join(out_dir, "scro-deploy-v0.13.0.tar.gz.sha256"), "w") as f:
+    f.write(f"{h13}  scro-deploy-v0.13.0.tar.gz\n")
+
+# Incompatible older v0.12.0 bundle (missing migration 0042 and lower stateVersion 4).
+h12_mig = make_tar(standard_entries(tag="v0.12.0", migs=["0001_init.sql"], sv=5),
+                   os.path.join(out_dir, "scro-deploy-v0.12.0-mig.tar.gz"))
+with open(os.path.join(out_dir, "scro-deploy-v0.12.0-mig.tar.gz.sha256"), "w") as f:
+    f.write(f"{h12_mig}  scro-deploy-v0.12.0.tar.gz\n")
+
+h12_sv = make_tar(standard_entries(tag="v0.12.0", migs=["0001_init.sql", "0042_known_devices.ts"], sv=4),
+                  os.path.join(out_dir, "scro-deploy-v0.12.0-sv.tar.gz"))
+with open(os.path.join(out_dir, "scro-deploy-v0.12.0-sv.tar.gz.sha256"), "w") as f:
+    f.write(f"{h12_sv}  scro-deploy-v0.12.0.tar.gz\n")
+
+# Bad archives.
+make_tar(standard_entries(extra=[("scro/gate/deploy/link", b"", 0o777, tarfile.SYMTYPE, "/etc/passwd")]),
+         os.path.join(out_dir, "bad-symlink.tar.gz"))
+make_tar(standard_entries(extra=[("scro/gate/deploy/hard", b"", 0o644, tarfile.LNKTYPE, "scro/gate/deploy/compose.yml")]),
+         os.path.join(out_dir, "bad-hardlink.tar.gz"))
+make_tar(standard_entries(extra=[("scro/gate/deploy/fifo", b"", 0o644, tarfile.FIFOTYPE, "")]),
+         os.path.join(out_dir, "bad-fifo.tar.gz"))
+make_tar(standard_entries(extra=[("scro/../escape", b"x", 0o644, tarfile.REGTYPE, "")]),
+         os.path.join(out_dir, "bad-traversal.tar.gz"))
+make_tar(standard_entries(extra=[("other/file", b"x", 0o644, tarfile.REGTYPE, "")]),
+         os.path.join(out_dir, "bad-prefix.tar.gz"))
+make_tar(standard_entries(extra=[("/abs/file", b"x", 0o644, tarfile.REGTYPE, "")]),
+         os.path.join(out_dir, "bad-abs.tar.gz"))
+make_tar(standard_entries(mode_override=0o4755), os.path.join(out_dir, "bad-setuid.tar.gz"))
+make_tar(standard_entries(mode_override=0o2755), os.path.join(out_dir, "bad-setgid.tar.gz"))
+make_tar(standard_entries(mode_override=0o1755), os.path.join(out_dir, "bad-sticky.tar.gz"))
+make_tar(standard_entries(mode_override=0o664), os.path.join(out_dir, "bad-groupwrite.tar.gz"))
+for bad_name in (".env", "compose.local.yml", "versions.json", "compose.build.yml"):
+    make_tar(standard_entries(extra=[(f"scro/gate/deploy/{bad_name}", b"x", 0o644, tarfile.REGTYPE, "")]),
+             os.path.join(out_dir, f"bad-{bad_name}.tar.gz"))
+make_tar(standard_entries(owner="evil"), os.path.join(out_dir, "bad-owner.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+)), os.path.join(out_dir, "bad-unpinned.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    "  sidecar:\n    image: redis:7\n"
+)), os.path.join(out_dir, "bad-extra-service.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"    extra: {{image: evil:latest}}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+)), os.path.join(out_dir, "bad-flow-image.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+)), os.path.join(out_dir, "bad-dup-image.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{'a'*64}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-digest-mismatch.tar.gz"))
+# Closed block-YAML subset negative regression tests.
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    "    extra: {\"image\": \"evil:latest\"}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-flow-quoted.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    "    extra: { a: don't, image: evil:latest, b: 'ok' }\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-plain-quote-bypass.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    "  proxy:\n    \"im\\x61ge\": evil:latest\n"
+    f"    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-escaped-key.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    "  proxy:\n    ? image\n    : evil:latest\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-explicit-key.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    "    build: .\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-build-proxy.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+    "  helper:\n    build: .\n"
+)), os.path.join(out_dir, "bad-build-extra.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\ninclude:\n  - evil.yml\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-include.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    "    extends:\n      service: evil\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-extends.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    "    privileged: true\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-privileged.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+    "services:\n"
+    "  proxy:\n    image: evil:latest\n"
+)), os.path.join(out_dir, "bad-dup-services.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: &p ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: *p\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-anchor-alias.tar.gz"))
+make_tar(standard_entries(compose_override=(
+    "---\nname: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)), os.path.join(out_dir, "bad-multidoc.tar.gz"))
+make_tar(standard_entries(extra=[("scro/gate/deploy/.env/x", b"x", 0o644, tarfile.REGTYPE, "")]),
+         os.path.join(out_dir, "bad-env-dir-prefix.tar.gz"))
+make_tar(standard_entries(mode_override=0o644), os.path.join(out_dir, "bad-scro-host-nonexec.tar.gz"))
+e_nonotice = [e for e in standard_entries() if e[0] != "scro/gate/deploy/host/upgrade-notice.py"]
+make_tar(e_nonotice, os.path.join(out_dir, "bad-no-notice.tar.gz"))
+make_tar(standard_entries(extra=[("scro/gate/deploy/bomb.bin", b"\x00" * (17 * 1024 * 1024), 0o644, tarfile.REGTYPE, "")]),
+         os.path.join(out_dir, "bad-gzip-bomb-member.tar.gz"))
+make_tar(standard_entries(), os.path.join(out_dir, "bad-gzip-bomb-trailing.tar.gz"), trailing=b"\x00" * (17 * 1024 * 1024))
+make_tar(standard_entries(extra_tar=[(f"scro/gate/deploy/f{i}.txt", b"x", 0o644, tarfile.REGTYPE, "") for i in range(260)]),
+         os.path.join(out_dir, "bad-too-many-entries.tar.gz"))
+# Missing release.json / compose.yml.
+e_norel = [e for e in standard_entries() if e[0] != "scro/gate/deploy/release.json"]
+make_tar(e_norel, os.path.join(out_dir, "bad-no-release.tar.gz"))
+# Valid checksum helper for a bad version inside release.json.
+make_tar(standard_entries(tag="v0.16.0"), os.path.join(out_dir, "bad-version-mismatch.tar.gz"))
+PY
+
+  # Write valid latest.json and GitHub fallback JSON fixtures.
+  cat >"$fixture/fixtures/latest.json" <<'EOF'
+{
+  "v": 1,
+  "version": "0.15.0",
+  "publishedAt": "2026-12-30T12:00:00Z",
+  "changelogUrl": "https://scro.dev/docs/reference/changelog/#v0150--2026-12-30",
+  "summary": "Add host self-upgrade command.",
+  "security": true,
+  "estimatedDuration": "~2–3 min",
+  "noRollback": true
+}
+EOF
+  cat >"$fixture/fixtures/gh-latest.json" <<'EOF'
+{"tag_name": "v0.15.0", "draft": false, "prerelease": false}
+EOF
+
+  # 1. Flag conflicts and invalid --version tags.
+  for args in "--check --dry-run" "--check --apply" "--dry-run --apply" "--bogus" "--version" "--version v01.2.3" "--version 0.15.0-rc.0" "--version notaversion"; do
+    # shellcheck disable=SC2086
+    if out=$( (cmd_self_upgrade $args) 2>&1 ); then
+      fail "cmd_self_upgrade accepted invalid args: $args ($out)"
+    fi
+  done
+  echo "ok: self-upgrade rejects conflicting flags and invalid version tags"
+
+  # 2. Fetch security controls with a curl stub validating flags and redirect policy.
+  local curl_log=$fixture/curl-log curl_scenario="" hop_file=$fixture/curl-hop
+  curl() {
+    local arg hdr="" out="" url="" hop=0 args_line="$*"
+    printf '%s\n' "$args_line" >>"$curl_log"
+    [[ $1 == -q ]] || { echo "missing -q as first curl arg" >&2; return 99; }
+    [[ $args_line == *" -g "* && $args_line == *"--proto =https"* && $args_line == *"--proto-redir =https"* &&
+       $args_line == *"--tlsv1.3"* && $args_line == *"--netrc-file /dev/null"* &&
+       $args_line == *"--max-redirs 0"* && $args_line == *"-A scro"* && $args_line == *" -- https://"* ]] || {
+      echo "curl missing mandatory hardening flags: $args_line" >&2
+      return 99
+    }
+    [[ $args_line != *"Authorization"* && $args_line != *"Cookie"* && $args_line != *" -k "* && $args_line != *"--insecure"* ]] || {
+      echo "curl received forbidden auth/insecure flag: $args_line" >&2
+      return 99
+    }
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        -D) hdr=$2; shift 2 ;;
+        -o) out=$2; shift 2 ;;
+        -w|-A|--proto|--proto-redir|--netrc-file|--max-redirs|--connect-timeout|--max-time|--max-filesize) shift 2 ;;
+        -q|-g|--tlsv1.3|-sS|--) shift ;;
+        *) url=$1; shift ;;
+      esac
+    done
+    hop=$(( $(cat "$hop_file" 2>/dev/null || echo 0) + 1 ))
+    echo "$hop" >"$hop_file"
+    case $curl_scenario in
+      allow-chain)
+        if [[ $hop -eq 1 ]]; then
+          printf 'HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nlocation: https://release-assets.githubusercontent.com/a/b\r\n\r\n' >"$hdr"
+          printf '302'
+        elif [[ $hop -eq 2 ]]; then
+          printf 'HTTP/2 307\r\nLocation: https://objects.githubusercontent.com/c/d\r\n\r\n' >"$hdr"
+          printf '307'
+        else
+          printf 'HTTP/2 200\r\n\r\n' >"$hdr"
+          printf 'ok-body' >"$out"
+          printf '200'
+        fi
+        ;;
+      redir-http)
+        printf 'HTTP/2 302\r\nLocation: http://release-assets.githubusercontent.com/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-evil)
+        printf 'HTTP/2 302\r\nLocation: https://evil.example/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-ip)
+        printf 'HTTP/2 302\r\nLocation: https://127.0.0.1/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-userinfo)
+        printf 'HTTP/2 302\r\nLocation: https://user:pass@github.com/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-port)
+        printf 'HTTP/2 302\r\nLocation: https://github.com:8443/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-dot)
+        printf 'HTTP/2 302\r\nLocation: https://github.com./x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-upper)
+        printf 'HTTP/2 302\r\nLocation: https://GITHUB.COM/x\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-multi-loc)
+        printf 'HTTP/2 302\r\nLocation: https://release-assets.githubusercontent.com/a\r\nLocation: https://evil.example/b\r\n\r\n' >"$hdr"; printf '302' ;;
+      redir-loop)
+        printf 'HTTP/2 302\r\nLocation: https://github.com/hop-%d\r\n\r\n' "$hop" >"$hdr"; printf '302' ;;
+      oversized)
+        printf 'HTTP/2 200\r\n\r\n' >"$hdr"
+        printf '0123456789' >"$out"
+        printf '200' ;;
+      http-503)
+        printf 'HTTP/2 503\r\n\r\n' >"$hdr"; printf '503' ;;
+      *)
+        printf 'HTTP/2 404\r\n\r\n' >"$hdr"; printf '404' ;;
+    esac
+  }
+
+  local bhosts=github.com,release-assets.githubusercontent.com,objects.githubusercontent.com
+  : >"$curl_log"
+  echo 0 >"$hop_file"
+  curl_scenario=allow-chain
+  self_upgrade_fetch "https://github.com/dsfaccini/scro/releases/download/v0.15.0/a" "$fixture/out" 100 10 github.com "$bhosts" ||
+    fail "valid redirect chain failed"
+  [[ $(cat "$fixture/out") == ok-body && $(cat "$hop_file") -eq 3 ]] || fail "unexpected redirect chain output"
+
+  for bad_sc in redir-http redir-evil redir-ip redir-userinfo redir-port redir-dot redir-upper redir-multi-loc redir-loop oversized; do
+    curl_scenario=$bad_sc
+    echo 0 >"$hop_file"
+    rc=0
+    self_upgrade_fetch "https://github.com/dsfaccini/scro/releases/download/v0.15.0/a" "$fixture/out" 5 10 github.com "$bhosts" >/dev/null 2>&1 || rc=$?
+    [[ $rc -eq 3 ]] || fail "fetch scenario $bad_sc returned $rc, expected 3 (policy refusal)"
+    [[ ! -e $fixture/out ]] || fail "fetch scenario $bad_sc left output file behind"
+  done
+  curl_scenario=http-503
+  echo 0 >"$hop_file"
+  rc=0
+  self_upgrade_fetch "https://scro.dev/releases/latest.json" "$fixture/out" 100 10 scro.dev scro.dev >/dev/null 2>&1 || rc=$?
+  [[ $rc -eq 2 ]] || fail "HTTP 503 returned $rc, expected 2 (transport/HTTP error)"
+  # Non-printable-ASCII URL refused as policy failure.
+  rc=0
+  self_upgrade_fetch $'https://scro.dev/releases/\u0085latest.json' "$fixture/out" 100 10 scro.dev scro.dev >/dev/null 2>&1 || rc=$?
+  [[ $rc -eq 3 ]] || fail "non-ASCII URL returned $rc, expected 3 (policy refusal)"
+  echo "ok: self-upgrade fetch enforces TLS 1.3, .curlrc/.netrc off, -g/--, per-hop host allowlist, max 5 hops, and size cap"
+
+  # 3. Manifest & GitHub fallback parsing tests.
+  local mock_latest_rc=0 mock_latest_file=$fixture/fixtures/latest.json
+  local mock_gh_rc=0 mock_gh_file=$fixture/fixtures/gh-latest.json
+  local mock_sha_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256
+  local mock_tar_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz
+  local fetch_calls=$fixture/fetch-calls
+  self_upgrade_fetch() {
+    local url=$1 out=$2
+    echo "$url" >>"$fetch_calls"
+    case $url in
+      "$SELF_UPGRADE_LATEST_URL")
+        [[ $mock_latest_rc -eq 0 ]] || return "$mock_latest_rc"
+        cp "$mock_latest_file" "$out" ;;
+      "$SELF_UPGRADE_GITHUB_LATEST_URL")
+        [[ $mock_gh_rc -eq 0 ]] || return "$mock_gh_rc"
+        cp "$mock_gh_file" "$out" ;;
+      *.sha256) cp "$mock_sha_file" "$out" ;;
+      *.tar.gz) cp "$mock_tar_file" "$out" ;;
+      *) return 2 ;;
+    esac
+  }
+
+  # Valid --check from scro.dev.
+  : >"$fetch_calls"
+  out=$(cmd_self_upgrade --check 2>&1) || fail "--check failed: $out"
+  [[ $out == *"current: v0.14.0"* && $out == *"target: v0.15.0 (scro.dev)"* &&
+     $out == *"security: true"* && $out == *"noRollback: true"* &&
+     $out == *"summary: Add host self-upgrade command."* &&
+     ! -e $SCRO.new && $(cat "$fetch_calls") == "$SELF_UPGRADE_LATEST_URL" ]] ||
+    fail "unexpected --check output or extra fetches: $out"
+
+  # Fallback on transport/HTTP error (rc=2).
+  : >"$fetch_calls"
+  mock_latest_rc=2 mock_gh_rc=0
+  out=$(cmd_self_upgrade --check 2>&1) || fail "--check fallback failed: $out"
+  [[ $out == *"target: v0.15.0 (github)"* && $(wc -l <"$fetch_calls") -eq 2 ]] ||
+    fail "unexpected fallback output: $out"
+
+  # NO fallback on policy error (rc=3).
+  : >"$fetch_calls"
+  mock_latest_rc=3
+  if out=$( (cmd_self_upgrade --check) 2>&1 ); then fail "--check allowed policy error fallback: $out"; fi
+  [[ $(wc -l <"$fetch_calls") -eq 1 ]] || fail "policy error fell back to GitHub"
+
+  # NO fallback on latest.json schema error (prerelease, v=2, extra key, multiline summary, dup key).
+  mock_latest_rc=0
+  for bad_json in \
+    '{"v":1,"version":"0.15.0-rc.1","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"x","security":false,"estimatedDuration":"1m","noRollback":false}' \
+    '{"v":2,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"x","security":false,"estimatedDuration":"1m","noRollback":false}' \
+    '{"v":1,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"x","security":false,"estimatedDuration":"1m","noRollback":false,"extra":1}' \
+    '{"v":1,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"a\nb","security":false,"estimatedDuration":"1m","noRollback":false}' \
+    '{"v":1,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"a\u0085b","security":false,"estimatedDuration":"1m","noRollback":false}' \
+    '{"v":1,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"a\u2028b","security":false,"estimatedDuration":"1m","noRollback":false}' \
+    '{"v":1,"v":1,"version":"0.15.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0150","summary":"x","security":false,"estimatedDuration":"1m","noRollback":false}'; do
+    printf '%s\n' "$bad_json" >"$fixture/bad-latest.json"
+    mock_latest_file=$fixture/bad-latest.json
+    : >"$fetch_calls"
+    if out=$( (cmd_self_upgrade --check) 2>&1 ); then fail "accepted invalid latest.json: $bad_json ($out)"; fi
+    [[ $(wc -l <"$fetch_calls") -eq 1 ]] || fail "schema error fell back to GitHub for $bad_json"
+  done
+
+  # GitHub fallback rejects prerelease, draft, and -rc tag.
+  mock_latest_rc=2
+  for bad_gh in \
+    '{"tag_name":"v0.15.0","draft":false,"prerelease":true}' \
+    '{"tag_name":"v0.15.0","draft":true,"prerelease":false}' \
+    '{"tag_name":"v0.15.0-rc.1","draft":false,"prerelease":false}'; do
+    printf '%s\n' "$bad_gh" >"$fixture/bad-gh.json"
+    mock_gh_file=$fixture/bad-gh.json
+    if out=$( (cmd_self_upgrade --check) 2>&1 ); then fail "accepted invalid GitHub release: $bad_gh ($out)"; fi
+  done
+  mock_latest_rc=0 mock_latest_file=$fixture/fixtures/latest.json mock_gh_file=$fixture/fixtures/gh-latest.json
+  echo "ok: self-upgrade discovery validates latest.json, falls back only on transport/HTTP error, and rejects prereleases"
+
+  # 4. --dry-run verifies bundle, warns about migration/stateVersion/noRollback, leaves $SCRO.new absent.
+  out=$(cmd_self_upgrade --dry-run 2>&1) || fail "--dry-run failed: $out"
+  [[ $out == *"dry-run ok: v0.15.0 verified; nothing staged or changed"* &&
+     $out == *"new gate migration(s): 0043_next.ts"* &&
+     $out == *"proxy stateVersion rises from 5 to 6"* &&
+     $out == *"noRollback: true"* &&
+     ! -e $SCRO.new && ! -e $SELF_UPGRADE_RECEIPT ]] ||
+    fail "unexpected --dry-run output: $out"
+
+  # Already at current tag exits 0 without downloading bundle.
+  [[ $EUID -eq 0 ]] || lock_host_transition() { :; }
+  : >"$fetch_calls"
+  out=$(cmd_self_upgrade --version v0.14.0 2>&1) || fail "already-at-tag failed: $out"
+  [[ $out == *"already at v0.14.0"* && ! -s $fetch_calls ]] || fail "unexpected already-at-tag behavior: $out"
+  echo "ok: self-upgrade --dry-run and already-at-tag work without mutating state"
+
+  # 5. .sha256 format and mismatch rejections.
+  local good_sha
+  good_sha=$(awk '{print $1}' "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256")
+  for bad_sha in \
+    "${good_sha}  ../scro-deploy-v0.15.0.tar.gz"$'\n' \
+    "${good_sha}  scro-deploy-v0.15.0.tar.gz"$'\n'"${good_sha}  other.tar.gz"$'\n' \
+    "${good_sha^^}  scro-deploy-v0.15.0.tar.gz"$'\n' \
+    "0000000000000000000000000000000000000000000000000000000000000000  scro-deploy-v0.15.0.tar.gz"$'\n'; do
+    printf '%s' "$bad_sha" >"$fixture/bad.sha256"
+    if self_upgrade_verify_sha256 "$fixture/bad.sha256" "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz" v0.15.0 >/dev/null 2>&1; then
+      fail "accepted bad .sha256: $bad_sha"
+    fi
+  done
+  echo "ok: self-upgrade rejects malformed and mismatched .sha256 files"
+
+  # 6. Archive safety & streaming gzip-bomb & compose.yml/release.json validation rejections.
+  for bad_tar in \
+    bad-symlink bad-hardlink bad-fifo bad-traversal bad-prefix bad-abs \
+    bad-setuid bad-setgid bad-sticky bad-groupwrite \
+    bad-.env bad-env-dir-prefix bad-compose.local.yml bad-versions.json bad-compose.build.yml \
+    bad-scro-host-nonexec bad-no-notice \
+    bad-owner bad-unpinned bad-extra-service bad-flow-image bad-dup-image bad-digest-mismatch \
+    bad-flow-quoted bad-plain-quote-bypass bad-escaped-key bad-explicit-key \
+    bad-build-proxy bad-build-extra bad-include bad-extends bad-privileged \
+    bad-dup-services bad-anchor-alias bad-multidoc \
+    bad-gzip-bomb-member bad-gzip-bomb-trailing bad-too-many-entries \
+    bad-no-release bad-version-mismatch; do
+    if self_upgrade_validate_bundle "$fixture/fixtures/$bad_tar.tar.gz" v0.15.0 >/dev/null 2>&1; then
+      fail "self_upgrade_validate_bundle accepted $bad_tar.tar.gz"
+    fi
+  done
+  [[ " ${HOST_KEYS[*]} " == *" SCRO_UPDATE_CHECK "* && " ${ENV_KEYS[*]} " == *" SCRO_UPDATE_CHECK "* ]] ||
+    fail "SCRO_UPDATE_CHECK missing from HOST_KEYS/ENV_KEYS"
+  echo "ok: self-upgrade rejects gzip bombs, unsafe tar members, host-state files, wrong GHCR owner, and closed-YAML bypasses"
+
+  # 6b. Real build-deploy-bundle.mjs output passes self_upgrade_validate_bundle.
+  if command -v node >/dev/null && [[ -f $deploy/../../scripts/build-deploy-bundle.mjs ]]; then
+    mkdir -p "$fixture/real-bundle"
+    SOURCE_DATE_EPOCH=1700000000 node "$deploy/../../scripts/build-deploy-bundle.mjs" \
+      --tag v0.15.0 \
+      --proxy-image "ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:$proxy_digest" \
+      --gate-image "ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:$gate_digest" \
+      --out "$fixture/real-bundle" >/dev/null || fail "build-deploy-bundle.mjs failed"
+    self_upgrade_verify_sha256 \
+      "$fixture/real-bundle/scro-deploy-v0.15.0.tar.gz.sha256" \
+      "$fixture/real-bundle/scro-deploy-v0.15.0.tar.gz" v0.15.0 >/dev/null ||
+      fail "real deploy bundle .sha256 failed verification"
+    self_upgrade_validate_bundle "$fixture/real-bundle/scro-deploy-v0.15.0.tar.gz" v0.15.0 >/dev/null ||
+      fail "real deploy bundle failed self_upgrade_validate_bundle"
+    echo "ok: real build-deploy-bundle.mjs output passes SHA-256 and archive/compose validation"
+  else
+    echo "skip: real build-deploy-bundle.mjs compatibility check skipped (node or script missing)"
+  fi
+
+  # 7. Downgrade guards (unconditional refusal on schema regression even with --allow-downgrade).
+  # Default discovery newer-than-latest refusal.
+  printf '{"v":1,"version":"0.13.0","publishedAt":"2026-12-30T12:00:00Z","changelogUrl":"https://scro.dev/docs/reference/changelog/#v0130","summary":"Older.","security":false,"estimatedDuration":"1m","noRollback":false}\n' >"$fixture/older-latest.json"
+  mock_latest_file=$fixture/older-latest.json
+  if out=$( (cmd_self_upgrade --check) 2>&1 ); then fail "default --check allowed downgrade: $out"; fi
+  mock_latest_file=$fixture/fixtures/latest.json
+  # Explicit older version without --allow-downgrade refused.
+  if out=$( (cmd_self_upgrade --version v0.13.0 --dry-run) 2>&1 ); then fail "downgrade without --allow-downgrade succeeded: $out"; fi
+  # Explicit older version WITH --allow-downgrade and incompatible migration refused!
+  mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256
+  mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz
+  if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run --allow-downgrade) 2>&1 ); then fail "downgrade across migration succeeded: $out"; fi
+  [[ $out == *"0042_known_devices.ts"* && $out == *"fix forward instead"* ]] || fail "unexpected migration downgrade error: $out"
+  # Explicit older version WITH --allow-downgrade and lower proxyStateVersion refused!
+  mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-sv.tar.gz.sha256
+  mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-sv.tar.gz
+  if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run --allow-downgrade) 2>&1 ); then fail "downgrade across stateVersion succeeded: $out"; fi
+  [[ $out == *"proxy stateVersion 5, higher than v0.12.0 (4)"* && $out == *"fix forward instead"* ]] || fail "unexpected stateVersion downgrade error: $out"
+  # Compatible older version WITH --allow-downgrade succeeds in --dry-run (and omits noRollback when pinned).
+  mock_sha_file=$fixture/fixtures/scro-deploy-v0.13.0.tar.gz.sha256
+  mock_tar_file=$fixture/fixtures/scro-deploy-v0.13.0.tar.gz
+  out=$(cmd_self_upgrade --version v0.13.0 --dry-run --allow-downgrade 2>&1) || fail "compatible downgrade --dry-run failed: $out"
+  [[ $out == *"dry-run ok: v0.13.0 verified"* && $out != *"noRollback:"* ]] || fail "unexpected compatible downgrade output: $out"
+  # Source-tree (non-semver tree_version) schema regression is still refused even without cmp_res == 1.
+  mv "$DEPLOY/release.json" "$fixture/release.json.bak"
+  mkdir -p "$SCRO/gate/apps/web/src/server/db/migrations" "$SCRO/proxy/internal/store"
+  touch "$SCRO/gate/apps/web/src/server/db/migrations/0001_init.sql" "$SCRO/gate/apps/web/src/server/db/migrations/0042_known_devices.ts"
+  printf 'package store\nconst stateVersion = 5\n' >"$SCRO/proxy/internal/store/store.go"
+  touch "$DEPLOY/compose.build.yml"
+  mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256
+  mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz
+  if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run) 2>&1 ); then fail "source-tree schema regression succeeded: $out"; fi
+  [[ $out == *"0042_known_devices.ts"* && $out == *"fix forward instead"* ]] || fail "unexpected source-tree regression error: $out"
+  rm -rf "$DEPLOY/compose.build.yml" "$SCRO/gate/apps" "$SCRO/proxy"
+  mv "$fixture/release.json.bak" "$DEPLOY/release.json"
+  mock_sha_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256
+  mock_tar_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz
+  echo "ok: self-upgrade refuses schema-incompatible downgrades even with --allow-downgrade or source trees"
+
+  # 8. Active upgrade-notice refuses staging and --apply (both self-upgrade and stdin upgrade).
+  touch "$SELF_UPGRADE_NOTICE"
+  if out=$( (cmd_self_upgrade) 2>&1 ); then fail "self-upgrade staged during active upgrade-notice: $out"; fi
+  if out=$( (cmd_self_upgrade --apply) 2>&1 ); then fail "self-upgrade --apply ran during active upgrade-notice: $out"; fi
+  if out=$( (printf '' | cmd_upgrade) 2>&1 ); then fail "stdin upgrade staged during active upgrade-notice: $out"; fi
+  rm -f "$SELF_UPGRADE_NOTICE"
+  echo "ok: active upgrade-notice refuses staging and --apply"
+
+  # 9. Negative receipt integrity checks (symlink, wrong mode, non-root owner, wrong tag/sha).
+  mkdir -p "$SCRO.new"
+  chmod 700 "$SCRO.new"
+  printf '{"tag":"v0.15.0","sha256":"%s"}\n' "$good_sha" >"$fixture/real-receipt.json"
+  chmod 600 "$fixture/real-receipt.json"
+  ln -sf "$fixture/real-receipt.json" "$SELF_UPGRADE_RECEIPT"
+  ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted symlink receipt"
+  rm -f "$SELF_UPGRADE_RECEIPT"
+  cp "$fixture/real-receipt.json" "$SELF_UPGRADE_RECEIPT"
+  chmod 644 "$SELF_UPGRADE_RECEIPT"
+  ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted 0644 receipt"
+  chmod 600 "$SELF_UPGRADE_RECEIPT"
+  ! self_upgrade_receipt_valid "$SCRO.new" v0.16.0 "$good_sha" || fail "accepted mismatched tag receipt"
+  ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "0000000000000000000000000000000000000000000000000000000000000000" || fail "accepted mismatched sha256 receipt"
+  rm -rf "$SCRO.new" "$SELF_UPGRADE_RECEIPT"
+  echo "ok: self-upgrade receipt checks reject symlinks, wrong modes, and tag/sha mismatches"
+
+  # 10. Full EUID=0 stage + receipt reuse + --apply happy path (runs in CI via sudo).
+  if [[ $EUID -eq 0 ]]; then
+    local tar_dl_file=$fixture/tar-downloads
+    self_upgrade_fetch() {
+      local url=$1 out=$2
+      case $url in
+        "$SELF_UPGRADE_LATEST_URL") cp "$mock_latest_file" "$out" ;;
+        *.sha256) cp "$mock_sha_file" "$out" ;;
+        *.tar.gz)
+          echo $(( $(cat "$tar_dl_file" 2>/dev/null || echo 0) + 1 )) >"$tar_dl_file"
+          cp "$mock_tar_file" "$out"
+          ;;
+        *) return 2 ;;
+      esac
+    }
+    pull_images() { :; }
+    stage_builds() { :; }
+    print_restart_plan() { echo "==> plan: stub"; }
+    r21_nft_preflight() { :; }
+    r21_model() { echo "172.30.0.11 172.30.0.12 172.30.0.1 scro_default"; }
+    ensure_staged_builds() { :; }
+    promote_staged_images() { :; }
+    record_images() { :; }
+    lock_host_transition() { :; }
+
+    # Stage v0.15.0.
+    echo 0 >"$tar_dl_file"
+    out=$(cmd_self_upgrade 2>&1) || fail "stage v0.15.0 failed: $out"
+    [[ $(cat "$tar_dl_file") -eq 1 && -d $SCRO.new && $(stat -c '%u:%a' "$SCRO.new") == 0:700 &&
+       -f $SELF_UPGRADE_RECEIPT && $(stat -c '%u:%a' "$SELF_UPGRADE_RECEIPT") == 0:600 &&
+       $out == *"sudo scro-host self-upgrade --apply"* &&
+       $out == *"the host kit changes"* && $out == *"rollback will be refused after --apply"* ]] ||
+      fail "unexpected stage output or permissions (tar_downloads=$(cat "$tar_dl_file")): $out"
+
+    # Tampered mode, symlink, wrong tag, wrong sha256, duplicate JSON key, and compose.build.yml fail receipt validation.
+    cp "$SELF_UPGRADE_RECEIPT" "$fixture/receipt.bak"
+    chmod 644 "$SELF_UPGRADE_RECEIPT"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted 0644 receipt as root"
+    rm -f "$SELF_UPGRADE_RECEIPT"
+    ln -sf "$fixture/receipt.bak" "$SELF_UPGRADE_RECEIPT"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted symlink receipt as root"
+    rm -f "$SELF_UPGRADE_RECEIPT"
+    printf '{"tag":"v0.15.0","tag":"v0.15.0","sha256":"%s"}\n' "$good_sha" >"$SELF_UPGRADE_RECEIPT"
+    chmod 600 "$SELF_UPGRADE_RECEIPT"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted duplicate-key receipt as root"
+    cp "$fixture/receipt.bak" "$SELF_UPGRADE_RECEIPT"
+    chmod 600 "$SELF_UPGRADE_RECEIPT"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.16.0 "$good_sha" || fail "accepted mismatched tag receipt as root"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "0000000000000000000000000000000000000000000000000000000000000000" || fail "accepted mismatched sha256 receipt as root"
+    touch "$SCRO.new/gate/deploy/compose.build.yml"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted staged compose.build.yml as root"
+    rm -f "$SCRO.new/gate/deploy/compose.build.yml"
+    self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "valid root receipt was rejected"
+
+    # Tampered compose.yml inside staged dir fails receipt validation.
+    cp "$SCRO.new/gate/deploy/compose.yml" "$fixture/compose.bak"
+    printf '\n  rogue:\n    image: evil:latest\n' >>"$SCRO.new/gate/deploy/compose.yml"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted tampered staged compose.yml"
+    mv "$fixture/compose.bak" "$SCRO.new/gate/deploy/compose.yml"
+
+    # --apply reuses verified staged dir (tar_downloads stays 0), preserves .env/compose.local.yml/versions.json,
+    # leaves $SCRO.old without .env, and clears receipt before exec.
+    echo 0 >"$tar_dl_file"
+    out=$(cmd_self_upgrade --version v0.15.0 --apply 2>&1) || fail "--apply failed: $out"
+    [[ $(cat "$tar_dl_file") -eq 0 && $out == *"reusing verified staged bundle v0.15.0"* &&
+       ! -e $SELF_UPGRADE_RECEIPT && -f $SCRO.old/gate/deploy/compose.yml &&
+       ! -e $SCRO.old/gate/deploy/.env &&
+       $(cat "$SCRO/gate/deploy/.env") == $'SCRO_HOST_NETWORK=public\nSCRO_GATE_SEAM_SECRET=keep-me' &&
+       -f $SCRO/gate/deploy/compose.local.yml && -f $SCRO/gate/deploy/versions.json &&
+       $(tree_version "$SCRO") == v0.15.0 ]] ||
+      fail "unexpected --apply result: $out (tar_downloads=$(cat "$tar_dl_file"))"
+    echo "ok: self-upgrade stages with receipt, reuses verified /opt/scro.new on --apply, preserves state, and clears receipt"
+  else
+    echo "skip: EUID=0 self-upgrade receipt write/reuse and --apply happy-path run under sudo in CI"
+  fi
+)
+
+if [[ ${1:-} == --self-upgrade-only ]]; then
+  t=$(mktemp -d)
+  trap 'rm -rf "$t"' EXIT
+  self_upgrade_controls "$deploy/host/scro-host" "$t/self-upgrade"
+  exit 0
+fi
+
 [[ $EUID -eq 0 ]] || fail "run it with sudo"
 [[ ! -e /var/lib/scro-host && -z $(docker ps -aq --filter label=com.docker.compose.project=scro) ]] ||
   fail "this machine runs scro"
@@ -1261,9 +2057,11 @@ out=$(reinstall) || fail "install failed: $out"
 first=$(ids)
 r21_bridge_controls "$kit"
 r21_admission_controls "$kit" "$t/r21-admission"
+ssh_caddy_hardening_controls "$kit" "$t/ssh-caddy" "$deploy"
 upgrade_finish_controls "$kit" "$t/upgrade-finish"
 inspect_label_controls "$kit" "$t/inspect-labels"
 telemetry_controls "$kit" "$t/telemetry"
+self_upgrade_controls "$kit" "$t/self-upgrade"
 (
   staged=$t/scro.new/gate/deploy
   mkdir -p "$staged/host" "$staged/admission-fence"

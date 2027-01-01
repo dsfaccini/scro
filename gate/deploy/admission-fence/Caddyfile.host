@@ -38,6 +38,9 @@
 # addForwardedHeaders and expands to "" during HTTP/3 0-RTT early data,
 # overwriting the valid client IP and causing 400 from scro-ingress-fence.
 {$SCRO_GATE_HOST} {
+	tls {
+		key_type p384
+	}
 	import hsts
 	import no_early_data
 	import restarting
@@ -56,6 +59,9 @@
 }
 
 {$SCRO_VAULT_HOST} {
+	tls {
+		key_type p384
+	}
 	import hsts
 	import no_early_data
 	import restarting

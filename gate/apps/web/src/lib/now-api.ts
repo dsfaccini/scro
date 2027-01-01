@@ -1,3 +1,4 @@
+import { BundleProposalId } from "@scro/core"
 import { Schema } from "effect"
 import { FrozenBranchSummary } from "./approval-api"
 
@@ -49,6 +50,8 @@ export const NowYes = Schema.Struct({
   uses: Schema.NullOr(Schema.Int),
   loopholes: Schema.Array(Loophole),
   onHold: Schema.NullOr(Schema.String),
+  /** Structured string targets extracted from the grant's real scope, for promoting a grant to a policy rule. */
+  targets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 })
 export type NowYes = typeof NowYes.Type
 
@@ -118,3 +121,38 @@ export type NowReply = typeof NowReply.Type
 
 /** `POST /api/approvals/end` and `/api/approvals/ask-again`. */
 export const ApprovalIdRequest = Schema.Struct({ approvalId: Schema.String })
+
+/** `POST /api/bundles/proposals` request body when promoting live grants into a bundle template proposal. */
+export const BundleProposalFromGrantsRequest = Schema.Struct({
+  name: Schema.String,
+  grantIds: Schema.Array(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+})
+export type BundleProposalFromGrantsRequest = typeof BundleProposalFromGrantsRequest.Type
+
+/** `POST /api/bundles/proposals` success reply. */
+export const BundleProposalFromGrantsReply = Schema.Struct({
+  proposalId: BundleProposalId,
+  vaultUrl: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  memberCount: Schema.Int,
+  gates: Schema.Array(Schema.String),
+  highImpact: Schema.Boolean,
+})
+export type BundleProposalFromGrantsReply = typeof BundleProposalFromGrantsReply.Type
+
+/** Optional violation array returned on 400/409 bundle proposal refusal. */
+export const BundleViolationList = Schema.Struct({
+  error: Schema.String,
+  violations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        gate: Schema.String,
+        action: Schema.String,
+        code: Schema.String,
+        message: Schema.String,
+      }),
+    ),
+  ),
+})
+export type BundleViolationList = typeof BundleViolationList.Type

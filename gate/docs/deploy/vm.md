@@ -568,24 +568,46 @@ overlays included.
   `proxy/docs/deploy.md`, "Lost passkeys", which keeps the gate process's
   database and says what to sign again. Starting over ends the old vault's
   grants and its pending and unused approved approvals.
-- Upgrade: set `SCRO_VERSION` to the new release's tag and `VM_IP` as in
-  step 3, download and check that release's deploy bundle, and pipe it
-  into `upgrade`, which stages it and prints what changes and what
-  `--apply` restarts. Each release has its own images, so an upgrade to
-  another release restarts the proxy process, which locks the vault, and the
-  gate process. Apply it when you can tap.
+- Upgrade: on the VM, `sudo scro-host self-upgrade` discovers the latest
+  stable release from `scro.dev/releases/latest.json` (falling back to GitHub
+  Releases if `scro.dev` cannot be reached), downloads and SHA-256-verifies its
+  deploy bundle over TLS 1.3 HTTPS, validates the archive and every pinned
+  image reference in `compose.yml`, pulls the new images, prints what changes,
+  and prints the restart plan. Run `--check` first to inspect the available
+  version without downloading the deploy bundle, or `--dry-run` to download
+  and verify without staging. Pass `--version vX.Y.Z` to pin a specific release (including a
+  `-rc.N` prerelease); downgrades require `--allow-downgrade` and still refuse
+  across a newer gate migration or a higher proxy state version. Each release
+  has its own images, so an upgrade to another release restarts the proxy
+  process, which locks the vault, and the gate process. Apply it when you can
+  tap.
   A request that waited for your approval when the proxy process restarted
   ends once you unlock, marked as ended by the restart; its agent sends it
   again, and you approve the new one.
-  `upgrade` pulls the new images, so a failed pull changes nothing;
-  `--apply` pulls any still missing, then swaps the tree in with `deploy/.env` and `deploy/compose.local.yml`, and
+  `self-upgrade` pulls the new images, so a failed pull changes nothing;
+  `--apply` reuses the verified staged tree (when the stage receipt and SHA-256
+  match) or stages fresh, pulls any image still missing, swaps the tree in with
+  `deploy/.env`, `deploy/compose.local.yml` and `deploy/versions.json`, and
   leaves the previous tree, without its `.env`, in `/opt/scro.old`. When
-  `upgrade` says the host kit changes, run `install` again after `--apply`. A
-  new scro version can ship new read-through queries; the upgrade hands them
+  `self-upgrade` says the host kit changes, run `install` again after `--apply`.
+  A new scro version can ship new read-through queries; the upgrade hands them
   to the proxy process. The gate app's header then names the release, such as
   `v0.14.0`. `--apply` stops the old gate process before
   the new one starts, and the new gate starts after the new proxy process. Never run an older gate or proxy process beside the new
   gate.
+
+  ```sh
+  sudo scro-host self-upgrade --check
+  sudo scro-host self-upgrade
+  sudo scro-host self-upgrade --apply
+  ```
+
+  To upgrade in one step once you have reviewed the release notes, run
+  `sudo scro-host self-upgrade --version v0.14.0 --apply`.
+
+  For an air-gapped VM, a source-tree build, or a host still running a release
+  without `self-upgrade`, download and check the release's deploy bundle on
+  your machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
   SCRO_VERSION=v0.14.0
@@ -604,10 +626,10 @@ overlays included.
   ssh -t "$H" sudo scro-host upgrade --apply
   ```
 
-  A VM installed from a git clone upgrades to the deploy bundle the same way.
-  On a VM still running a release older than v0.14.0, that first `--apply`
-  pulls the images after it swaps the tree, while the old containers keep
-  running.
+  A VM installed from a git clone upgrades to the deploy bundle with either
+  command. On a VM still running a release older than v0.14.0, that first
+  `--apply` pulls the images after it swaps the tree, while the old containers
+  keep running.
 - Roll back: `ssh -t "$H" sudo scro-host upgrade --rollback` puts
   `/opt/scro.old` and its images back with no build, moves the
   newer tree, without its `.env`, to `/opt/scro.rolled-back`, and restarts

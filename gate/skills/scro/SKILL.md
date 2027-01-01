@@ -270,9 +270,9 @@ shapes, which rule wins, and which edits need a proposal of their own.
 
 ## Every command and MCP tool
 
-`references/commands.md` says what each does.
+See `references/commands.md`.
 
-- `scro <whoami|doctor|skill|run|gateway|attest>`
+- `scro <whoami|doctor|skill|run|gateway|attest|self upgrade>`
 - `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release|delete>`
 - `scro approval <list|wait|withdraw>`, `scro grant list`, `scro block list`,
   `scro vault wait`

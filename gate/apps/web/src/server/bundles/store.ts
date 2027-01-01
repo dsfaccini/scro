@@ -33,6 +33,15 @@ import { type Signer, signerRecord } from "../assertion"
 import { Audit } from "../audit"
 import { randomBase64Url } from "../crypto"
 
+/**
+ * Non-agent owner marker stored in `grant_bundle_proposals.instance_id` for
+ * proposals created by the person from the Allowed view. Contains a space,
+ * which proxy-verified `InstanceId` values (`/^[\\x21-\\x7e]{1,256}$/`) can
+ * never match, isolating UI-created proposals from agent `sameOwner`, listing,
+ * withdrawal, and per-agent proposal quotas.
+ */
+export const uiProposalInstanceId = "person ui"
+
 export interface BundleTemplateRecord {
   readonly name: string
   readonly version: number
@@ -333,6 +342,7 @@ export class GrantBundles extends Context.Service<
     readonly listTemplatesForAgent: (agentId: string) => Effect.Effect<ReadonlyArray<BundleTemplateRecord>>
     readonly countActiveActivationsForTemplate: (name: string, version: number, now: number) => Effect.Effect<number>
     readonly countPendingProposals: (agentId: string) => Effect.Effect<number>
+    readonly countPendingUiProposals: Effect.Effect<number>
     readonly countPendingActivations: (agentId: string) => Effect.Effect<number>
     readonly createProposal: (input: {
       readonly name: string
@@ -751,11 +761,16 @@ export class GrantBundles extends Context.Service<
           ),
         countActiveActivationsForTemplate,
         countPendingProposals: (agentId) =>
-          sql`SELECT count(*) AS n FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND status = 'pending'`.pipe(
+          sql`SELECT count(*) AS n FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND (instance_id IS NULL OR instance_id != ${uiProposalInstanceId}) AND status = 'pending'`.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ n: Schema.Number })))),
             Effect.map((rows) => rows[0]?.n ?? 0),
             Effect.orDie,
           ),
+        countPendingUiProposals: sql`SELECT count(*) AS n FROM grant_bundle_proposals WHERE instance_id = ${uiProposalInstanceId} AND status = 'pending'`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ n: Schema.Number })))),
+          Effect.map((rows) => rows[0]?.n ?? 0),
+          Effect.orDie,
+        ),
         countPendingActivations: (agentId) =>
           sql`SELECT count(*) AS n FROM grant_bundle_activations WHERE agent_id = ${agentId.toLowerCase()} AND status = 'pending'`.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ n: Schema.Number })))),
@@ -820,9 +835,11 @@ export class GrantBundles extends Context.Service<
           execute: () => sql`SELECT * FROM grant_bundle_proposals WHERE status = 'pending' ORDER BY created_at ASC`,
         })().pipe(Effect.map((rows) => rows.map(toProposal)), Effect.orDie),
         listProposalsByAgent: (agentId, instanceId) =>
-          (instanceId === null
-            ? sql`SELECT * FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND instance_id IS NULL ORDER BY created_at DESC LIMIT 50`
-            : sql`SELECT * FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND instance_id = ${instanceId} ORDER BY created_at DESC LIMIT 50`
+          (instanceId === uiProposalInstanceId
+            ? sql`SELECT * FROM grant_bundle_proposals WHERE 0 = 1`
+            : instanceId === null
+              ? sql`SELECT * FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND instance_id IS NULL ORDER BY created_at DESC LIMIT 50`
+              : sql`SELECT * FROM grant_bundle_proposals WHERE agent_id = ${agentId.toLowerCase()} AND instance_id = ${instanceId} ORDER BY created_at DESC LIMIT 50`
           ).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ProposalDbRow))),
             Effect.map((rows) => rows.map(toProposal)),
@@ -833,6 +850,7 @@ export class GrantBundles extends Context.Service<
             const found = yield* findProposalSql(id).pipe(Effect.orDie)
             if (Option.isNone(found)) return Option.none()
             const row = found.value
+            if (row.instance_id === uiProposalInstanceId) return Option.none()
             if (row.agent_id !== agentId.toLowerCase() || row.instance_id !== instanceId) return Option.none()
             if (row.status !== "pending") return Option.some(toProposal(row))
             if (yield* hasActivePendingCommitSql(`bundle_template:${row.name}`)) {

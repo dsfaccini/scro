@@ -248,7 +248,6 @@ const VIEWS = [["desktop", 1280, 900], ["phone", 390, 844]];
 const axeFindings = {};
 const shots = [];
 const PHONE_TOUCH_WAIVERS = [
-  { selector: ".vault-actions .icon-button", reason: "C507 phone header Extend/Lock 36px width" },
   { selector: "a.dashboard-link", reason: "WCAG 2.5.8 inline link inside prose sentence" },
 ];
 const usedPhoneWaivers = new Set();
@@ -1148,6 +1147,7 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+expect("ceremony: static logo visible and drawer trigger hidden", (await visible("#brand-static")) && !(await visible("#menu-trigger")), null);
 for (const scheme of SCHEMES) {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
@@ -5604,7 +5604,45 @@ await capture("credential-menu");
 await page.keyboard.press("Escape");
 await page.click('#nav a[href="#vault"]');
 await page.waitForSelector("#lock-card:not([hidden])");
-expect("vault: header Extend, Lock and Settings stay visible on the Vault tab (C531)", (await visible("#header-extend")) && (await visible("#header-lock")) && (await visible("#header-settings")), null);
+expect("vault: logo menu trigger, Extend and Lock stay visible on the Vault tab (header settings moved to drawer)", (await visible("#menu-trigger")) && (await visible("#header-extend")) && (await visible("#header-lock")) && !(await visible("#header-settings")), null);
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+expect("vault: drawer opens with animated open brackets and full inventory",
+  await page.evaluate(() => {
+    const trig = document.getElementById("menu-trigger");
+    const open = trig?.getAttribute("aria-expanded") === "true" && Boolean(trig.querySelector(".scro-mark-svg.is-open"));
+    const labels = [...document.querySelectorAll("#drawer-nav .drawer-item:not([hidden])")].map((el) => el.textContent.trim());
+    return open && labels.includes("Vault (Status)") && labels.includes("Proxy CA") && labels.includes("Credentials")
+      && labels.includes("Machines") && labels.includes("Cloud jobs") && labels.includes("Passkeys")
+      && labels.includes("Audit") && labels.includes("Settings") && labels.includes("Approvals");
+  }), null);
+{
+  const vaultStatus = await vaultRead("/v1/status");
+  const drawerInfo = await page.evaluate(() => {
+    const approvals = document.getElementById("drawer-approvals");
+    const ver = document.getElementById("drawer-version");
+    return {
+      approvalsHidden: approvals?.hidden ?? true,
+      approvalsHref: approvals?.getAttribute("href") ?? null,
+      versionText: ver?.textContent?.trim() ?? null,
+    };
+  });
+  expect("vault: drawer Approvals link follows status.ui_origin and footer reflects status.version",
+    !drawerInfo.approvalsHidden && drawerInfo.approvalsHref === "https://scro.example/approvals"
+    && drawerInfo.versionText === `scro ${vaultStatus.version || vaultStatus.build || "dev"}`,
+    { drawerInfo, statusVersion: vaultStatus.version });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nextPaint();
+  const phoneBox = await page.locator("#menu-dialog").boundingBox();
+  expect("vault: phone drawer stays an 85vw slide-out panel with scrim",
+    phoneBox !== null && phoneBox.x === 0 && phoneBox.width > 0 && phoneBox.width < 390,
+    phoneBox);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await nextPaint();
+}
+await capture("vault-drawer");
+await page.keyboard.press("Escape");
+await page.waitForSelector("#menu-dialog:not([open])", { state: "attached" });
 expect("vault: the notice in place of the window's own line", (await text("#window-notice-vault"))[0] === `Locks ${await fmtPage(windowEnd)}, before your machine tokens expire.` && !(await visible("#window-left")), await text("#window-notice-vault"));
 await capture("vault-status-unlocked");
 await page.click("#header-extend");
@@ -6024,7 +6062,9 @@ await clearRoute("https://broker.test/v1/status");
 
 // ---- O2-a: Vault-local Text size in Settings sheet (Small keeps inputs >= 16px & targets px-floored >= 44px) ----
 await openLink("#vault");
-await page.click("#header-settings");
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+await page.click("#drawer-settings");
 await page.waitForSelector("#settings-dialog[open]");
 await page.selectOption("#text-size", "small");
 await capture("settings-sheet");

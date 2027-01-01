@@ -17,6 +17,7 @@ import { passkeySweep } from "./proxy-passkeys"
 import { RevocationPoller } from "./revocation-poller"
 import { createGateStartupCallbacks } from "./session-routes"
 import { telemetryPoller } from "./telemetry/service"
+import { updateCheckPoller } from "./update-check"
 
 /** Interval between ongoing `RevocationPoller.pollAndReconcile` cycles in production. */
 export const fencePollEvery = Duration.seconds(5)
@@ -114,6 +115,7 @@ export const buildRuntimeLayer = <E, R>(
     restartCheckPoller,
     actionOutcomeSweep,
     telemetryPoller,
+    updateCheckPoller,
   ).pipe(Layer.provideMerge(withFence))
 }
 

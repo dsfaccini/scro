@@ -89,6 +89,8 @@ services:
       SCRO_GATE_TELEMETRY: ${SCRO_GATE_TELEMETRY:-off}
       SCRO_GATE_DEPLOYMENT: ${SCRO_GATE_DEPLOYMENT:-compose}
       SCRO_HOST_NETWORK: ${SCRO_HOST_NETWORK:-}
+      # Anonymous daily check of scro.dev/releases/latest.json (on by default; off, 0, or false disables).
+      SCRO_UPDATE_CHECK: ${SCRO_UPDATE_CHECK:-}
     volumes:
       - gate-data:/data
 

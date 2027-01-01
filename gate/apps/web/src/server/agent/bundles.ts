@@ -38,6 +38,7 @@ import {
   type BundleRemovalRecord,
   type BundleTemplateRecord,
   GrantBundles,
+  uiProposalInstanceId,
 } from "../bundles/store"
 import { WebConfig } from "../config"
 import { Gates } from "../gate-registry"
@@ -52,7 +53,10 @@ const floorResponse = (status: number, message: string, violations: ReadonlyArra
 const sameOwner = (
   call: Pick<AgentCall, "agentId" | "instanceId">,
   rec: { readonly agentId: string; readonly instanceId: string | null },
-) => rec.agentId === call.agentId.toLowerCase() && rec.instanceId === (call.instanceId ?? null)
+) =>
+  rec.instanceId !== uiProposalInstanceId &&
+  rec.agentId === call.agentId.toLowerCase() &&
+  rec.instanceId === (call.instanceId ?? null)
 
 const templateView = (t: BundleTemplateRecord) => ({
   name: t.name,

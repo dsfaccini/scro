@@ -958,7 +958,8 @@ export const readAuthenticatedJson = <T>(
       catch: () => new ApiError({ status: 400, message: "Unreadable request body" }),
     })
     if (rawBytes === undefined) return yield* new ApiError({ status: 413, message: "Request body too large" })
-    const auth = yield* authorizeGateRequest(request, purpose, rawBytes)
+    const pre = yield* Effect.serviceOption(PreAuthorizedRequest)
+    const auth = Option.isSome(pre) ? pre.value : yield* authorizeGateRequest(request, purpose, rawBytes)
     const parsed = yield* Effect.try({
       try: (): unknown => JSON.parse(new TextDecoder().decode(rawBytes)),
       catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
