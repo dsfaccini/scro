@@ -472,7 +472,7 @@ export const outagePollMillis = 5_000
 export type Say = (line: string) => Effect.Effect<void>
 
 /** Report a confirmed update even if an earlier attempt had no answer. */
-const reportOutage = (say: Say) => {
+export const reportOutage = (say: Say) => {
   let said = false
   let reportedUpdate = false
   return (error: ClientError) =>
@@ -495,7 +495,7 @@ const reportOutage = (say: Say) => {
  * tried again every `outagePollMillis`. Any other failure, or an outage past
  * the deadline, fails.
  */
-const throughOutages = <A>(
+export const throughOutages = <A>(
   deadline: number,
   report: (error: ClientError) => Effect.Effect<void>,
   call: Effect.Effect<A, ClientError, ScroClient>,

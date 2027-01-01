@@ -6,7 +6,6 @@
 import {
   ActionsReply,
   AgentApproval,
-  AgentApprovals,
   AgentBlocksReply,
   AgentGrants,
   AgentProposal,
@@ -26,6 +25,14 @@ import {
 import { Effect, Layer, Logger, Schema } from "effect"
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai"
 import packageJson from "../package.json" with { type: "json" }
+import {
+  ApprovalReplyResponse,
+  CommsApproval,
+  CommsApprovals,
+  listApprovalsComms,
+  replyToApproval,
+  waitForApprovalComms,
+} from "./comms"
 import { ScroClient, type ClientError } from "./client"
 import {
   canAction,
@@ -35,7 +42,6 @@ import {
   getPolicy,
   isGitHubGate,
   listActions,
-  listApprovals,
   listBlocks,
   listGateActions,
   listGrants,
@@ -45,7 +51,6 @@ import {
   proposeToGate,
   requestAuditExport,
   type UsageError,
-  waitForApproval,
   waitForAuditExport,
   WhoamiOutput,
   whoamiWithToken,
@@ -63,6 +68,7 @@ const toolWords: ReadonlyArray<readonly [RegExp, string]> = [
   [/\brun scro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "call wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_approval with id $1$2"],
+  [/\bscro approval reply (\S+?)([,.;]?(?:\s|$))/g, "reply_to_approval with id $1$2"],
   [/\bscro policy withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_proposal with id $1$2"],
   [/\bscro (?:approval list|approvals) --pending\b/g, "the approvals tool with pending: true"],
   [/\bscro grant list\b/g, "the grants tool"],
@@ -229,13 +235,13 @@ const approvalsTool = Tool.make("approvals", {
       }),
     ),
   }),
-  success: AgentApprovals,
+  success: CommsApprovals,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
 
 const waitTool = Tool.make("wait_for_approval", {
   description:
-    "Wait until the person approves or denies a pending approval (the id is in scro's deny message, apr_…), through a restart of scro. Before you call it, tell the person what they are approving. On approved, send the exact same request again; on denied, stop and ask the person; on pending, the person has not decided yet; on expired with expiredBy restart, scro restarted before the person decided, so send the same request again, which asks again.",
+    "Wait until the person approves, denies, or asks a question on a pending approval (the id is in scro's deny message, apr_…), through a restart of scro. Before you call it, tell the person what they are approving. On approved, send the exact same request again; on turn_state waiting_for_agent, answer the question immediately with reply_to_approval; on denied, stop and ask the person; on pending, the person has not decided yet; on expired with expiredBy restart, scro restarted before the person decided, so send the same request again, which asks again.",
   parameters: Schema.Struct({
     id: Schema.String.annotate({ description: "The approval id, e.g. apr_x1y2z3" }),
     timeout_seconds: Schema.optionalKey(
@@ -244,9 +250,31 @@ const waitTool = Tool.make("wait_for_approval", {
       }),
     ),
   }),
-  success: AgentApproval,
+  success: CommsApproval,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
+
+const replyTool = Tool.make("reply_to_approval", {
+  description:
+    "Reply in plain text (up to 280 characters, no secrets or URLs) to a question the person asked on a pending approval. Blocks waiting for the person's decision by default (wait: true) so you receive approved/denied/follow-up directly in this turn. On approved, re-run the original command immediately within 15 minutes; on turn_state waiting_for_agent, answer the follow-up question.",
+  parameters: Schema.Struct({
+    id: Schema.String.annotate({ description: "The approval id, e.g. apr_x1y2z3" }),
+    message: Schema.String.annotate({ description: "Plain-text answer to the person's question (up to 280 chars)" }),
+    wait: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "Wait for the person's decision after replying (default true)" }),
+    ),
+    timeout_seconds: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3600 })).annotate({
+        description: "How long to wait after replying, 0 to 3600 seconds; default 900 (15m)",
+      }),
+    ),
+    reply_id: Schema.optionalKey(
+      Schema.String.annotate({ description: "Optional idempotent UUID replyId for safe retries" }),
+    ),
+  }),
+  success: ApprovalReplyResponse,
+  failure: ToolFailure,
+})
 
 const withdrawTool = Tool.make("withdraw_approval", {
   description:
@@ -335,6 +363,7 @@ export const ScroToolkit = Toolkit.make(
   withdrawProposalTool,
   approvalsTool,
   waitTool,
+  replyTool,
   withdrawTool,
   grantsTool,
   blocksTool,
@@ -401,14 +430,26 @@ export const toolHandlers = ScroToolkit.toLayer(
       proposals: ({ gate }) => run(listProposals(gate)),
       withdraw_proposal: ({ id }) => run(withdrawProposal(id)),
       approvals: ({ pending, gate, since, until, before, limit }) =>
-        run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
+        run(listApprovalsComms({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
           Effect.map((reply) => ({
-            approvals: reply.approvals.map(approvalInToolWords),
+            approvals: reply.approvals.map((a) => ({ ...a, message: asToolWords(a.message) })),
             ...(reply.next === undefined ? {} : { next: reply.next }),
           })),
         ),
       wait_for_approval: ({ id, timeout_seconds }) =>
-        run(waitForApproval(id, (timeout_seconds ?? 50) * 1000)).pipe(Effect.map(approvalInToolWords)),
+        run(waitForApprovalComms(id, (timeout_seconds ?? 50) * 1000)).pipe(
+          Effect.map((a) => ({ ...a, message: asToolWords(a.message) })),
+        ),
+      reply_to_approval: ({ id, message, wait, timeout_seconds, reply_id }) =>
+        run(
+          replyToApproval({
+            id,
+            message,
+            wait: wait ?? true,
+            ...(timeout_seconds === undefined ? {} : { timeoutMillis: timeout_seconds * 1000 }),
+            ...(reply_id === undefined ? {} : { replyId: reply_id }),
+          }),
+        ),
       withdraw_approval: ({ id }) => run(withdrawApproval(id)).pipe(Effect.map(approvalInToolWords)),
       grants: ({ gate }) => run(listGrants({ gate })),
       blocks: () => run(listBlocks),
@@ -449,6 +490,7 @@ export const instructions = [
   `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what to do about scro's messages and which of its reference resources to read for each service.`,
   "Use can before a GitHub step you are unsure of; it covers GitHub only.",
   "When a request names a pending approval, tell the person what to approve, call wait_for_approval, then send the same request again.",
+  "When the person asks a question on a pending approval (question_pending), answer it with reply_to_approval (which waits by default for their decision), then re-run the original command once approved.",
   "To loosen a policy, use propose_policy_change, with gate for a service other than GitHub; never ask the person to change settings by hand.",
 ].join(" ")
 

@@ -125,14 +125,16 @@ export const isLoopbackHost = (hostname: string): boolean => {
   return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]" || lower === "::1"
 }
 
-/** The agent id in a proxy URL's username, which `scro run --label` follows with a session label: `AGENT[+LABEL]`. */
+/** The agent id in a proxy URL's username, which may carry `+LABEL` and/or `~SUFFIX`: `AGENT[+LABEL][~SUFFIX]`. */
 const agentOfUsername = (username: string): string => {
   const name = decodeURIComponent(username)
-  const plus = name.indexOf("+")
-  return plus === -1 ? name : name.slice(0, plus)
+  const tilde = name.indexOf("~")
+  const beforeTilde = tilde === -1 ? name : name.slice(0, tilde)
+  const plus = beforeTilde.indexOf("+")
+  return plus === -1 ? beforeTilde : beforeTilde.slice(0, plus)
 }
 
-/** Whether `value` is a forwarder line's proxy URL: `http://AGENT[+LABEL]:scrofw_…@localhost:PORT`. */
+/** Whether `value` is a forwarder line's proxy URL: `http://AGENT[+LABEL][~SUFFIX]:scrofw_…@localhost:PORT`. */
 export const isForwarderUrl = (value: string): boolean => {
   try {
     const url = new URL(value)
@@ -143,7 +145,7 @@ export const isForwarderUrl = (value: string): boolean => {
   }
 }
 
-/** Whether `value` is a direct proxy URL holding a capability token: `https://AGENT[+LABEL]:scro_…@HOST:PORT`. */
+/** Whether `value` is a direct proxy URL holding a capability token: `https://AGENT[+LABEL][~SUFFIX]:scro_…@HOST:PORT`. */
 export const isCapabilityTokenUrl = (value: string): boolean => {
   try {
     const url = new URL(value)
