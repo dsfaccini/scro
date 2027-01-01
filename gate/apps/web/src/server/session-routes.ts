@@ -681,8 +681,12 @@ const applyRecoveredOrdinaryApproval = <T extends GateTypes>(
       beforeCommitInTx: Effect.gen(function* () {
         const intentObj = yield* Effect.orDie(Effect.fromResult(parseCanonicalJson(input.intentText)))
         const nonceBytes = Result.getOrThrow(Base64Url.decode(input.nonce))
-        const digestBytes = yield* Effect.orDie(
-          challengeDigest({ intent: intentObj, grantScope: checked.success, nonce: nonceBytes }),
+        const digestBytes = yield* challengeDigest({
+          intent: intentObj,
+          grantScope: checked.success,
+          nonce: nonceBytes,
+        }).pipe(
+          Effect.orElseSucceed(() => changeChallenge(`${input.intentText}\0${checkedGrantScopeText}\0${input.nonce}`)),
         )
         yield* recordApprovalSignature({
           targetKind: "approval",
