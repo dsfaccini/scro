@@ -156,7 +156,7 @@ export const readCommsSettings = Effect.gen(function* () {
     readonly org_max_reply_timeout_seconds: number
   }>`
     SELECT agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
-    FROM person_settings WHERE id = 1
+    FROM person_settings WHERE principal_id = 'owner'
   `.pipe(Effect.orElseSucceed(() => []))
   const row = rows[0]
   if (row === undefined) {

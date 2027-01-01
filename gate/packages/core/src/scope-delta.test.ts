@@ -277,4 +277,77 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
     assert.isTrue(delta.requiresEscalationConfirm)
     assert.isFalse(delta.showReplacesFraming)
   })
+
+  it("detects single-machine cross-agent transfer via allowedAgents or scope.agentId", () => {
+    const byAllowedAgents = computeScopeDelta(
+      [{ id: "apr_a1", gate: "github", intent: { agentId: "agent-a", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "bug" } }] } }],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          allowedAgents: ["agent-b"],
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+        },
+      ],
+    )
+    assert.lengthOf(byAllowedAgents.coveredExact, 0)
+    assert.lengthOf(byAllowedAgents.widenedScope, 1)
+    assert.include(byAllowedAgents.widenedScope[0]?.reasons.join(" ") ?? "", "different agent")
+    assert.isTrue(byAllowedAgents.requiresEscalationConfirm)
+
+    const byScopeAgent = computeScopeDelta(
+      [{ id: "apr_a2", gate: "github", intent: { agentId: "agent-a", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "bug" } }] } }],
+      [
+        {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", agentId: "agent-b", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+        },
+      ],
+    )
+    assert.lengthOf(byScopeAgent.coveredExact, 0)
+    assert.lengthOf(byScopeAgent.widenedScope, 1)
+    assert.include(byScopeAgent.widenedScope[0]?.reasons.join(" ") ?? "", "different agent")
+    assert.isTrue(byScopeAgent.requiresEscalationConfirm)
+  })
+
+  it("flags any non-exact *Match value and string baseModel as WIDENED_SCOPE", () => {
+    for (const opMatch of ["upload", "anyAction"]) {
+      const res = computeScopeDelta(
+        [{ id: "apr_aws1", gate: "aws", intent: { agentId: "laptop", actions: [{ action: "s3.write", mode: "ask", targets: { bucket: "b1" } }] } }],
+        [
+          {
+            memberKey: "m0",
+            gate: "aws",
+            action: "s3.write",
+            scope: { action: "s3.write", targets: { bucket: "b1", operationMatch: opMatch } },
+          },
+        ],
+      )
+      assert.lengthOf(res.coveredExact, 0, opMatch)
+      assert.lengthOf(res.widenedScope, 1, opMatch)
+      assert.include(res.widenedScope[0]?.reasons.join(" ") ?? "", `operationMatch=${opMatch}`)
+      assert.isTrue(res.requiresEscalationConfirm)
+    }
+
+    const llmBase = computeScopeDelta(
+      [{ id: "apr_llm1", gate: "llm", intent: { agentId: "laptop", actions: [{ action: "messages.create", mode: "ask", targets: { model: "claude-3-5-sonnet-20241022" } }] } }],
+      [
+        {
+          memberKey: "m0",
+          gate: "llm",
+          action: "messages.create",
+          scope: { action: "messages.create", targets: { model: "claude-3-5-sonnet-20241022", modelMatch: "baseModel", baseModel: "anthropic.claude-3-5-sonnet" } },
+        },
+      ],
+    )
+    assert.lengthOf(llmBase.coveredExact, 0)
+    assert.lengthOf(llmBase.widenedScope, 1)
+    const reasons = llmBase.widenedScope[0]?.reasons.join(" ") ?? ""
+    assert.include(reasons, "modelMatch=baseModel")
+    assert.include(reasons, "base model family")
+    assert.isTrue(llmBase.requiresEscalationConfirm)
+  })
 })

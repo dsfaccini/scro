@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto"
 import { lstatSync, readFileSync } from "node:fs"
 import { scroVersion } from "../lib/version"
+import { readAdmissionKeyFile, setConfiguredAdmissionKeyFile } from "./config"
 import { isCanonicalB64u, isValidD0 } from "./proxy-devices"
 
 export type GateEnforcementMode = "uninitialized" | "staged" | "enforced" | "reset_pending" | "fenced"
@@ -156,6 +157,8 @@ export const resetGateHealthStateForTest = (): void => {
   healthRevision = 0
   durableHealthReader = undefined
   pinnedVaultWatermarks.clear()
+  cachedAdmissionKey = undefined
+  setConfiguredAdmissionKeyFile(undefined)
 }
 
 const failClosedFencedSnapshot = (cur: GateHealthSnapshot): GateHealthSnapshot => {
@@ -341,11 +344,11 @@ interface CachedAdmissionKey {
 let cachedAdmissionKey: CachedAdmissionKey | undefined
 
 /**
- * Loads Gate's dedicated `SCRO_GATE_ADMISSION_KEY_FILE` (never falling back to Proxy's env var),
+ * Loads Gate's dedicated admission key file via `WebConfig` (never falling back to Proxy's env var),
  * re-validating regular-file `0600` custody on every call and reloading on inode/mtime/size rotation.
  */
 const loadAdmissionKey = (): Uint8Array | undefined => {
-  const path = process.env.SCRO_GATE_ADMISSION_KEY_FILE
+  const path = readAdmissionKeyFile()
   if (path === undefined || path === "") {
     cachedAdmissionKey = undefined
     return undefined

@@ -226,24 +226,48 @@ describe("the group tap (C487)", () => {
     }),
   )
 
-  it.effect("approvals.finish includes auto_return: true only when skipApprovalDone is enabled", () =>
+  it.effect("approvals.finish includes auto_return: true only for low-impact homogeneous groups when skipApprovalDone is enabled", () =>
     Effect.gen(function* () {
-      const world = new TestWorld(defaultPolicy(["octo"]))
+      const labelPolicy = {
+        ...defaultPolicy(["octo"]),
+        rules: [...defaultPolicy(["octo"]).rules, { action: "label.add" as const, repo: "octo/hello", mode: "ask" as const }],
+      }
+      const world = new TestWorld(labelPolicy)
       world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
       world.setPullRequest({ repo: "octo/hello", number: 13, base: "main", headSha: "3".repeat(40), title: "b", labels: [] })
       return yield* Effect.gen(function* () {
         const { browser, phone } = yield* setUpPhone
+        assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy: labelPolicy, confirmLoosening: true })).status, 200)
         const relayOn = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: true })
         assert.strictEqual(relayOn.status, 200)
+
+        // Low-impact homogeneous approval.group keeps auto_return: true.
+        const l1 = yield* Effect.forkChild(
+          brokerCall({ method: "POST", url: "https://api.github.com/repos/octo/hello/issues/12/labels", body: JSON.stringify({ labels: ["bug"] }) }),
+        )
+        const l2 = yield* Effect.forkChild(
+          brokerCall({ method: "POST", url: "https://api.github.com/repos/octo/hello/issues/13/labels", body: JSON.stringify({ labels: ["bug"] }) }),
+        )
+        yield* holding(2)
+        const lowIds = yield* pendingApprovals(browser)
+        const lowBegun = yield* vaultCall("approvals.begin", { approval_ids: lowIds }).pipe(Effect.flatMap(decode(GroupBegun)))
+        const lowAssertion = yield* tap(phone, yield* challengeOf(lowBegun))
+        const lowFinished = yield* vaultCall("approvals.finish", { ceremony_id: lowBegun.ceremony_id, assertion: lowAssertion })
+        assert.strictEqual(lowFinished.status, 200)
+        assert.deepStrictEqual(lowFinished.body, { ok: true, auto_return: true })
+        yield* Fiber.join(l1)
+        yield* Fiber.join(l2)
+
+        // High-impact homogeneous approval.group (pr.merge) omits auto_return.
         const h1 = yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
         const h2 = yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
         yield* holding(2)
-        const ids = yield* pendingApprovals(browser)
-        const begun = yield* vaultCall("approvals.begin", { approval_ids: ids }).pipe(Effect.flatMap(decode(GroupBegun)))
-        const assertion = yield* tap(phone, yield* challengeOf(begun))
-        const finished = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
-        assert.strictEqual(finished.status, 200)
-        assert.deepStrictEqual(finished.body, { ok: true, auto_return: true })
+        const hiIds = yield* pendingApprovals(browser)
+        const hiBegun = yield* vaultCall("approvals.begin", { approval_ids: hiIds }).pipe(Effect.flatMap(decode(GroupBegun)))
+        const hiAssertion = yield* tap(phone, yield* challengeOf(hiBegun))
+        const hiFinished = yield* vaultCall("approvals.finish", { ceremony_id: hiBegun.ceremony_id, assertion: hiAssertion })
+        assert.strictEqual(hiFinished.status, 200)
+        assert.deepStrictEqual(hiFinished.body, { ok: true })
         yield* Fiber.join(h1)
         yield* Fiber.join(h2)
       }).pipe(Effect.provide(worldLayer(world)))

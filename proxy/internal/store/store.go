@@ -36,6 +36,62 @@ const (
 	PasskeyApprovesOnly = "approves only"
 )
 
+// DefaultPrincipalID and DefaultRole are the solo-mode defaults for passkeys
+// stored without explicit principal separation fields.
+const (
+	DefaultPrincipalID = "owner"
+	DefaultRole        = "owner"
+)
+
+// ValidRoles is the closed set of recognized principal role assignments.
+var ValidRoles = []string{
+	"owner",
+	"org_admin",
+	"security_owner",
+	"approver",
+	"developer",
+	"auditor",
+}
+
+// ValidatePrincipalID checks an optional passkey principal identifier. Empty is
+// valid and means DefaultPrincipalID.
+func ValidatePrincipalID(id string) error {
+	if id == "" {
+		return nil
+	}
+	if len(id) > 128 {
+		return errors.New("principal_id exceeds 128 bytes")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '@' || c == '+' || c == '-'
+		if !ok {
+			return fmt.Errorf("principal_id contains invalid byte %q", c)
+		}
+	}
+	return nil
+}
+
+// ValidateRoles checks an optional passkey role list. Empty is valid and means
+// [DefaultRole]. Non-empty lists must contain unique entries from ValidRoles.
+func ValidateRoles(roles []string) error {
+	if len(roles) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		if !slices.Contains(ValidRoles, r) {
+			return fmt.Errorf("unknown role %q", r)
+		}
+		if seen[r] {
+			return fmt.Errorf("duplicate role %q", r)
+		}
+		seen[r] = true
+	}
+	return nil
+}
+
 // Passkey is a registered passkey: its verification material plus, for a
 // passkey that unlocks, the vault key wrapped under its KEK. It holds no PRF
 // output and no vault key.
@@ -64,8 +120,16 @@ type Passkey struct {
 	// each assertion's BE against it.
 	BackupEligible *bool `json:"backup_eligible,omitempty"`
 	// Recovery is when the recovery role took effect. Absence keeps the legacy record MAC.
-	Recovery  *time.Time `json:"recovery,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	Recovery *time.Time `json:"recovery,omitempty"`
+	// PrincipalID is the durable human principal owning this passkey. Empty
+	// means DefaultPrincipalID ("owner") and is omitted from state.json and
+	// the canonical record MAC so legacy vaults verify unchanged.
+	PrincipalID string `json:"principal_id,omitempty"`
+	// Roles are optional enterprise role assignments bound to this passkey's
+	// principal. Empty means [DefaultRole] (["owner"]) and is omitted from
+	// state.json and the canonical record MAC so legacy vaults verify unchanged.
+	Roles     []string  `json:"roles,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC"). The vault page
 	// computes the first passkey's at setup; the proxy process computes every other.
 	MAC []byte `json:"mac"`
@@ -503,6 +567,19 @@ func (st State) Validate() error {
 		if p.Recovery != nil && (!p.RecoveryEligible() || p.Recovery.IsZero()) {
 			return fail("passkey %d has an invalid recovery role", i)
 		}
+		if err := ValidatePrincipalID(p.PrincipalID); err != nil {
+			return fail("passkey %d: %v", i, err)
+		}
+		if err := ValidateRoles(p.Roles); err != nil {
+			return fail("passkey %d: %v", i, err)
+		}
+		if !p.Unlocks() {
+			for _, role := range p.Roles {
+				if role == "owner" || role == "security_owner" || role == "org_admin" {
+					return fail("passkey %d: approves-only passkey cannot hold role %q", i, role)
+				}
+			}
+		}
 		if seen[string(p.CredentialID)] {
 			return fail("passkey %d is a duplicate", i)
 		}
@@ -684,6 +761,27 @@ func (p Passkey) Kind() string {
 	return PasskeyApprovesOnly
 }
 
+// EffectivePrincipalID returns p.PrincipalID, or DefaultPrincipalID ("owner")
+// when unset.
+func (p Passkey) EffectivePrincipalID() string {
+	if p.PrincipalID == "" {
+		return DefaultPrincipalID
+	}
+	return p.PrincipalID
+}
+
+// EffectiveRoles returns a copy of p.Roles, or [DefaultRole] (["owner"]) for
+// an unlocking passkey and ["approver"] for an approves-only passkey when unset.
+func (p Passkey) EffectiveRoles() []string {
+	if len(p.Roles) == 0 {
+		if p.Unlocks() {
+			return []string{DefaultRole}
+		}
+		return []string{"approver"}
+	}
+	return slices.Clone(p.Roles)
+}
+
 // SetupOnly reports whether st is exactly what vault.setup writes: state_seq 1,
 // one passkey and nothing else. Only such a state may lack a state MAC.
 func (st State) SetupOnly() bool {
@@ -753,6 +851,7 @@ func (p Passkey) clone() Passkey {
 		at := *p.Recovery
 		p.Recovery = &at
 	}
+	p.Roles = slices.Clone(p.Roles)
 	return p
 }
 

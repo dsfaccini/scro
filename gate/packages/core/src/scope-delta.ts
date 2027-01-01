@@ -76,6 +76,7 @@ export interface BundleScopeInput {
 interface ExtractedAction {
   readonly approvalId: string
   readonly gate: string
+  readonly agentId?: string
   readonly action: string
   readonly targets: Readonly<Record<string, unknown>>
   readonly summary: string
@@ -253,6 +254,8 @@ const formatTargetsSummary = (targets: Readonly<Record<string, unknown>>): strin
 const extractAskedActions = (input: ReplacedApprovalInput): ReadonlyArray<ExtractedAction> => {
   if (!isRecord(input.intent) || !Array.isArray(input.intent["actions"])) return []
   const rawActions = input.intent["actions"]
+  const rawAgentId = input.intent["agentId"]
+  const agentId = typeof rawAgentId === "string" && rawAgentId.trim() !== "" ? rawAgentId.trim().toLowerCase() : undefined
   const asked: Array<ExtractedAction> = []
   const fallback: Array<ExtractedAction> = []
   for (const entry of rawActions) {
@@ -273,6 +276,7 @@ const extractAskedActions = (input: ReplacedApprovalInput): ReadonlyArray<Extrac
     const item: ExtractedAction = {
       approvalId: input.id,
       gate: input.gate,
+      ...(agentId === undefined ? {} : { agentId }),
       action,
       targets,
       summary: input.summary ?? `${input.gate} ${action}${formatTargetsSummary(targets)}`,
@@ -340,16 +344,20 @@ const collectMemberWideningReasons = (member: BundleScopeInput): ReadonlyArray<s
   const targets = isRecord(member.scope["targets"]) ? member.scope["targets"] : {}
   for (const [flag, message] of widenerFlags) {
     const val = flag in member.scope ? member.scope[flag] : targets[flag]
-    if (val === true || (typeof val === "string" && val !== "" && (flag === "keyPrefix" || flag === "namePrefix" || flag === "uriPrefix"))) {
+    const isStringWidener =
+      typeof val === "string" &&
+      val.trim() !== "" &&
+      (flag === "keyPrefix" || flag === "namePrefix" || flag === "uriPrefix" || flag === "baseModel")
+    if (val === true || isStringWidener) {
       reasons.push(message)
     }
   }
 
-  // Any `*Match: "any"` flag widens scope.
+  // Any `*Match` flag whose value is not "exact" widens scope.
   for (const source of [member.scope, targets]) {
     for (const [k, v] of Object.entries(source)) {
-      if (k.endsWith("Match") && v === "any") {
-        reasons.push(`Condition "${k}=any" matches beyond the original target`)
+      if (k.endsWith("Match") && v !== undefined && v !== null && v !== "exact") {
+        reasons.push(`Condition "${k}=${String(v)}" matches beyond the original target`)
       }
       if (multiTargetArrayKeys.has(k) && Array.isArray(v) && v.length > 1) {
         reasons.push(`Multi-target list "${k}" covers ${v.length} targets`)
@@ -389,6 +397,24 @@ const compareMemberToOriginal = (member: BundleScopeInput, orig: ExtractedAction
   if (!actionMatch.matched) return { matched: false, reasons: [] }
 
   const reasons: Array<string> = [...collectMemberWideningReasons(member)]
+  // Cross-agent transfer check: single-machine allowedAgents or scope.agentId must match the original approval's agentId.
+  if (member.allowedAgents !== undefined && member.allowedAgents.length === 1) {
+    const targetAgent = member.allowedAgents[0]?.trim().toLowerCase()
+    if (orig.agentId === undefined) {
+      reasons.push("Cannot verify target agent matches the original request")
+    } else if (targetAgent !== orig.agentId) {
+      reasons.push(`Grants access to a different agent ("${targetAgent}" instead of "${orig.agentId}")`)
+    }
+  }
+  const scopeAgentId = member.scope["agentId"]
+  if (typeof scopeAgentId === "string" && scopeAgentId.trim() !== "") {
+    const normalizedScopeAgent = scopeAgentId.trim().toLowerCase()
+    if (orig.agentId === undefined) {
+      reasons.push("Cannot verify target agent matches the original request")
+    } else if (normalizedScopeAgent !== orig.agentId) {
+      reasons.push(`Grants access to a different agent ("${normalizedScopeAgent}" instead of "${orig.agentId}")`)
+    }
+  }
   if (actionMatch.widened) {
     reasons.push(`Action pattern "${member.action}" is wider than "${orig.action}"`)
   }

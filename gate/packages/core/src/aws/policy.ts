@@ -78,7 +78,12 @@ import {
   specificityWith,
 } from "../policy"
 import { type IntentDocument, revealInvisible } from "../intent-schema"
-import { defaultAwsPayloadVisibility, PayloadVisibility } from "../llm-payload"
+import {
+  type CanonicalPayloadVisibility,
+  defaultAwsPayloadVisibility,
+  normalizePayloadVisibility,
+  PayloadVisibility,
+} from "../llm-payload"
 import { type AwsActionName, awsActionNames, awsActions, type AwsConditionKey, awsConditionKeys } from "./actions"
 import { bedrockBaseModel, bedrockCrisPrefixes, bedrockTargetBaseModel } from "./bedrock"
 import { type AwsClassification, type AwsClassifiedAction, type AwsTarget, type AwsTargetKind, bucketOwnerMatches } from "./classify"
@@ -660,6 +665,9 @@ export const awsGrantCapFor = (
 /** The effective payload visibility for an AWS policy: absent defaults to `"summary"`. */
 export const awsPayloadVisibilityOf = (policy: Pick<AwsPolicy, "payloadVisibility">): PayloadVisibility =>
   policy.payloadVisibility ?? defaultAwsPayloadVisibility
+
+export const awsCanonicalPayloadVisibilityOf = (policy: Pick<AwsPolicy, "payloadVisibility">): CanonicalPayloadVisibility =>
+  normalizePayloadVisibility(awsPayloadVisibilityOf(policy), "aws")
 
 /** The policy before the first signed version: each unlocked action's default mode, on any scope (§6). */
 export const awsDefaultPolicy: AwsPolicy = {

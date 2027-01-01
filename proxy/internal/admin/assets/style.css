@@ -3158,6 +3158,8 @@ ol.plain.group-list { list-style: none; padding-left: 0; margin: 0; display: gri
 .batch-hi-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-pill); border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--warn-fg); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; }
 .group-member.is-high-impact { background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: var(--radius-md); padding: var(--space-2) var(--space-2-5); }
 .bundle-replaces { display: grid; gap: var(--space-1-5); margin-bottom: var(--space-2); }
+.bundle-replaces.is-escalation { background: var(--danger-soft); border-color: var(--danger-border); }
+.bundle-replaces.is-escalation > h2 { color: var(--destructive-text); }
 .bundle-replaces > h2 { margin: 0; font-size: var(--text-sm); }
 .bundle-replaces-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .bundle-replaces-list > li { padding: 2px 6px; border-radius: var(--radius-sm); background: var(--muted); font-size: var(--text-xs); }

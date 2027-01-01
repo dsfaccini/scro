@@ -1613,3 +1613,58 @@ test("bundle.template and bundle.activate accept canonical replacesApprovalIds a
   baBadEsc.requires_escalation_confirm = 1;
   assert.throws(() => rm.validateModel(baBadEsc), rm.Invalid);
 });
+
+test("verifyBatchSummary derives highImpact, heterogeneous, autoReturnAllowed, and top-pinning order from Proxy records", () => {
+  const lowA = {
+    id: "apr_AAAAAAAAAAAAAAAA",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "bug" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  const lowB = {
+    id: "apr_BBBBBBBBBBBBBBBB",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "chore" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  // Homogeneous low-impact stays eligible for auto-return.
+  const homoLow = rm.verifyBatchSummary([lowA, lowB], true);
+  assert.equal(homoLow.ok, true);
+  assert.equal(homoLow.heterogeneous, false);
+  assert.equal(homoLow.hasHighImpact, false);
+  assert.equal(homoLow.autoReturnAllowed, true);
+
+  // Proxy body_truncated upgrades a member Gate marked highImpact: false.
+  const trunc = { ...lowA, record: { gate: "github", method: "POST", body_truncated: true } };
+  const upgraded = rm.verifyBatchSummary([trunc, lowB], true);
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.hasHighImpact, true);
+  assert.equal(upgraded.members[0].highImpact, true);
+  assert.equal(upgraded.autoReturnAllowed, false);
+
+  // Generic route DELETE upgrades even when Gate sent highImpact: false.
+  const routeDel = {
+    id: "apr_CCCCCCCCCCCCCCCC",
+    model: { gate: "route", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "request", mode: "ask", targets: { path: "/v1/items/1" } }] } },
+    record: { gate: "route", method: "DELETE", body_truncated: false },
+    highImpact: false,
+  };
+  const het = rm.verifyBatchSummary([routeDel, lowA], true);
+  assert.equal(het.ok, true);
+  assert.equal(het.heterogeneous, true);
+  assert.equal(het.hasHighImpact, true);
+  assert.equal(het.autoReturnAllowed, false);
+
+  // High-impact member appearing AFTER a low-impact member must fail closed.
+  const badOrder = rm.verifyBatchSummary([lowA, routeDel], true);
+  assert.equal(badOrder.ok, false);
+  assert.match(badOrder.reason, /after a lower-impact request/i);
+
+  // Gate auto_return_allowed: false is never widened back to true.
+  const clamped = rm.verifyBatchSummary([lowA, lowB], false);
+  assert.equal(clamped.ok, true);
+  assert.equal(clamped.autoReturnAllowed, false);
+});

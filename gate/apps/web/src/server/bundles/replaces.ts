@@ -7,12 +7,13 @@
  * - Atomic post-commit withdrawal (`deferWakes`) of covered pending approvals
  */
 import {
+  approvalDeadline,
   type BundleScopeInput,
   computeScopeDelta,
   type ReplacedApprovalInput,
   type ScopeDelta,
 } from "@scro/core"
-import { Effect, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { findApprovalOn, hasActiveApprovalReservation } from "../approvals/approvals"
 import { statusOf } from "../approvals/store"
@@ -37,6 +38,7 @@ export const evaluateReplacesForBundle = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const now = yield* Clock.currentTimeMillis
     const isRedo = input.redo === true
     const loaded: Array<ReplacedApprovalInput> = []
     for (const approvalId of input.replacesApprovalIds) {
@@ -47,6 +49,7 @@ export const evaluateReplacesForBundle = (input: {
           agentId: record.agentId,
           instanceId: record.instanceId,
           status: statusOf(record.state),
+          deadline: approvalDeadline(record.state),
           intent: record.intent,
           summary: gate.module.intentSummary(record.intent),
         }),
@@ -85,6 +88,13 @@ export const evaluateReplacesForBundle = (input: {
           status: 409,
           code: "replacement_conflict",
           message: `Approval ${approvalId} is already ${rec.status} and cannot be replaced.`,
+        })
+      }
+      if (!isRedo && rec.deadline !== undefined && now >= rec.deadline) {
+        return yield* new ReplacementError({
+          status: 409,
+          code: "replacement_conflict",
+          message: `Approval ${approvalId} has expired and cannot be replaced.`,
         })
       }
       loaded.push({
@@ -134,7 +144,9 @@ export const withdrawReplacedApprovalsInTx = (input: {
           message: `Approval ${approvalId} has a signing ceremony in progress and cannot be replaced right now.`,
         })
       }
-      const found = yield* findApprovalOn(approvalId, (_gate, record) => Effect.succeed(statusOf(record.state)))
+      const found = yield* findApprovalOn(approvalId, (_gate, record) =>
+        Effect.succeed({ status: statusOf(record.state), deadline: approvalDeadline(record.state) }),
+      )
       if (Option.isNone(found)) {
         return yield* new ReplacementError({
           status: 409,
@@ -142,11 +154,18 @@ export const withdrawReplacedApprovalsInTx = (input: {
           message: `Approval ${approvalId} is missing and cannot be replaced.`,
         })
       }
-      if (found.value !== "pending" && !(isRedo && found.value === "withdrawn")) {
+      if (found.value.status !== "pending" && !(isRedo && found.value.status === "withdrawn")) {
         return yield* new ReplacementError({
           status: 409,
           code: "replacement_conflict",
-          message: `Approval ${approvalId} is already ${found.value} and cannot be replaced.`,
+          message: `Approval ${approvalId} is already ${found.value.status} and cannot be replaced.`,
+        })
+      }
+      if (!isRedo && found.value.deadline !== undefined && input.now >= found.value.deadline) {
+        return yield* new ReplacementError({
+          status: 409,
+          code: "replacement_conflict",
+          message: `Approval ${approvalId} has expired and cannot be replaced.`,
         })
       }
     }

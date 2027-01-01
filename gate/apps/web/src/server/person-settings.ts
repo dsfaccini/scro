@@ -3,7 +3,9 @@ import {
   clampReplyTimeoutSeconds,
   defaultAgentNoteMaxChars,
   defaultOrgMaxReplyTimeoutSeconds,
+  defaultPrincipalId,
   defaultReplyTimeoutSeconds,
+  effectivePrincipalId,
   hardMaxReplyTimeoutSeconds,
 } from "@scro/core"
 import { Context, Effect, Layer, Option, Schema } from "effect"
@@ -13,29 +15,34 @@ import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 import { vaultCall } from "./vault/http"
 
+export interface ScopedPersonSettings {
+  /** Where the gate app goes once the person decides a request: `next` until they pick another. */
+  readonly afterDecision: Effect.Effect<AfterDecision>
+  /** Whether approval passkey taps skip the vault confirmation screen and return straight to scro. */
+  readonly skipApprovalDone: Effect.Effect<boolean>
+  /** Max characters for creation-time agent notes (`0..2000`, default `500`). */
+  readonly agentNoteMaxChars: Effect.Effect<number>
+  /** Default `Ask agent` reply timeout in seconds (`0..900`, default `45`). */
+  readonly defaultReplyTimeoutSeconds: Effect.Effect<number>
+  /** Max `Ask agent` reply timeout ceiling in seconds (`0..900`, default `300`). */
+  readonly orgMaxReplyTimeoutSeconds: Effect.Effect<number>
+  setAfterDecision(value: AfterDecision): Effect.Effect<void>
+  setSkipApprovalDone(value: boolean): Effect.Effect<void>
+  setAgentNoteMaxChars(value: number): Effect.Effect<void>
+  setDefaultReplyTimeoutSeconds(value: number): Effect.Effect<void>
+  setOrgMaxReplyTimeoutSeconds(value: number): Effect.Effect<void>
+}
+
 /**
- * The person's settings for the gate app (C217). The gate serves one person,
- * so a setting holds on every device and in every session. None widens
- * access, so a session changes them without a passkey.
+ * Per-principal settings for the gate app (C217), keyed by `principal_id`.
+ * Solo-mode callers read and write the default `"owner"` principal; session
+ * routes scope reads and writes to `effectivePrincipalId(session.principalId)`.
+ * None widens access, so a session changes its own settings without a passkey.
  */
 export class PersonSettings extends Context.Service<
   PersonSettings,
-  {
-    /** Where the gate app goes once the person decides a request: `next` until they pick another. */
-    readonly afterDecision: Effect.Effect<AfterDecision>
-    /** Whether approval passkey taps skip the vault confirmation screen and return straight to scro. */
-    readonly skipApprovalDone: Effect.Effect<boolean>
-    /** Max characters for creation-time agent notes (`0..2000`, default `500`). */
-    readonly agentNoteMaxChars: Effect.Effect<number>
-    /** Default `Ask agent` reply timeout in seconds (`0..900`, default `45`). */
-    readonly defaultReplyTimeoutSeconds: Effect.Effect<number>
-    /** Max `Ask agent` reply timeout ceiling in seconds (`0..900`, default `300`). */
-    readonly orgMaxReplyTimeoutSeconds: Effect.Effect<number>
-    setAfterDecision(value: AfterDecision): Effect.Effect<void>
-    setSkipApprovalDone(value: boolean): Effect.Effect<void>
-    setAgentNoteMaxChars(value: number): Effect.Effect<void>
-    setDefaultReplyTimeoutSeconds(value: number): Effect.Effect<void>
-    setOrgMaxReplyTimeoutSeconds(value: number): Effect.Effect<void>
+  ScopedPersonSettings & {
+    forPrincipal(principalId: string): ScopedPersonSettings
   }
 >()("@scro/web/server/person-settings/PersonSettings") {
   static readonly layer = Layer.effect(
@@ -43,7 +50,7 @@ export class PersonSettings extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const find = SqlSchema.findOneOption({
-        Request: Schema.Void,
+        Request: Schema.String,
         Result: Schema.Struct({
           after_decision: AfterDecision,
           skip_approval_done: Schema.Literals([0, 1]),
@@ -51,128 +58,141 @@ export class PersonSettings extends Context.Service<
           default_reply_timeout_seconds: Schema.Number,
           org_max_reply_timeout_seconds: Schema.Number,
         }),
-        execute: () =>
+        execute: (principalId) =>
           sql`SELECT after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
-              FROM person_settings WHERE id = 1`,
+              FROM person_settings WHERE principal_id = ${principalId}`,
       })
-      const ensureRow = sql`
-        INSERT INTO person_settings (id, after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds)
-        VALUES (1, 'next', 0, ${defaultAgentNoteMaxChars}, ${defaultReplyTimeoutSeconds}, ${defaultOrgMaxReplyTimeoutSeconds})
-        ON CONFLICT (id) DO NOTHING
-      `.pipe(Effect.asVoid, Effect.orDie)
+      const makeScoped = (rawPrincipalId: string): ScopedPersonSettings => {
+        const principalId = effectivePrincipalId(rawPrincipalId)
+        const ensureRow = sql`
+          INSERT INTO person_settings (principal_id, after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds)
+          VALUES (${principalId}, 'next', 0, ${defaultAgentNoteMaxChars}, ${defaultReplyTimeoutSeconds}, ${defaultOrgMaxReplyTimeoutSeconds})
+          ON CONFLICT (principal_id) DO NOTHING
+        `.pipe(Effect.asVoid, Effect.orDie)
+        return {
+          afterDecision: find(principalId).pipe(
+            Effect.map(Option.match({ onNone: (): AfterDecision => "next", onSome: (row) => row.after_decision })),
+            Effect.orDie,
+          ),
+          skipApprovalDone: find(principalId).pipe(
+            Effect.map(Option.match({ onNone: () => false, onSome: (row) => row.skip_approval_done === 1 })),
+            Effect.orDie,
+          ),
+          agentNoteMaxChars: find(principalId).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => defaultAgentNoteMaxChars,
+                onSome: (row) => row.agent_note_max_chars,
+              }),
+            ),
+            Effect.orDie,
+          ),
+          defaultReplyTimeoutSeconds: find(principalId).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => defaultReplyTimeoutSeconds,
+                onSome: (row) => row.default_reply_timeout_seconds,
+              }),
+            ),
+            Effect.orDie,
+          ),
+          orgMaxReplyTimeoutSeconds: find(principalId).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => defaultOrgMaxReplyTimeoutSeconds,
+                onSome: (row) => row.org_max_reply_timeout_seconds,
+              }),
+            ),
+            Effect.orDie,
+          ),
+          setAfterDecision: (value) =>
+            Effect.gen(function* () {
+              yield* ensureRow
+              yield* sql`UPDATE person_settings SET after_decision = ${value} WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+          setSkipApprovalDone: (value) =>
+            Effect.gen(function* () {
+              yield* ensureRow
+              yield* sql`UPDATE person_settings SET skip_approval_done = ${value ? 1 : 0} WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+          setAgentNoteMaxChars: (value) =>
+            Effect.gen(function* () {
+              const clamped = clampAgentNoteMaxChars(value)
+              yield* ensureRow
+              yield* sql`UPDATE person_settings SET agent_note_max_chars = ${clamped} WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+          setDefaultReplyTimeoutSeconds: (value) =>
+            Effect.gen(function* () {
+              const max = yield* find(principalId).pipe(
+                Effect.map(
+                  Option.match({
+                    onNone: () => defaultOrgMaxReplyTimeoutSeconds,
+                    onSome: (row) => row.org_max_reply_timeout_seconds,
+                  }),
+                ),
+                Effect.orDie,
+              )
+              const clamped = clampReplyTimeoutSeconds(value, defaultReplyTimeoutSeconds, max)
+              yield* ensureRow
+              yield* sql`UPDATE person_settings SET default_reply_timeout_seconds = ${clamped} WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+          setOrgMaxReplyTimeoutSeconds: (value) =>
+            Effect.gen(function* () {
+              const clampedMax = Math.max(0, Math.min(hardMaxReplyTimeoutSeconds, Math.trunc(value)))
+              yield* ensureRow
+              yield* sql`UPDATE person_settings SET org_max_reply_timeout_seconds = ${clampedMax}, default_reply_timeout_seconds = min(default_reply_timeout_seconds, ${clampedMax}) WHERE principal_id = ${principalId}`.pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              )
+            }),
+        }
+      }
+      const owner = makeScoped(defaultPrincipalId)
       return PersonSettings.of({
-        afterDecision: find().pipe(
-          Effect.map(Option.match({ onNone: (): AfterDecision => "next", onSome: (row) => row.after_decision })),
-          Effect.orDie,
-        ),
-        skipApprovalDone: find().pipe(
-          Effect.map(Option.match({ onNone: () => false, onSome: (row) => row.skip_approval_done === 1 })),
-          Effect.orDie,
-        ),
-        agentNoteMaxChars: find().pipe(
-          Effect.map(
-            Option.match({
-              onNone: () => defaultAgentNoteMaxChars,
-              onSome: (row) => row.agent_note_max_chars,
-            }),
-          ),
-          Effect.orDie,
-        ),
-        defaultReplyTimeoutSeconds: find().pipe(
-          Effect.map(
-            Option.match({
-              onNone: () => defaultReplyTimeoutSeconds,
-              onSome: (row) => row.default_reply_timeout_seconds,
-            }),
-          ),
-          Effect.orDie,
-        ),
-        orgMaxReplyTimeoutSeconds: find().pipe(
-          Effect.map(
-            Option.match({
-              onNone: () => defaultOrgMaxReplyTimeoutSeconds,
-              onSome: (row) => row.org_max_reply_timeout_seconds,
-            }),
-          ),
-          Effect.orDie,
-        ),
-        setAfterDecision: (value) =>
-          Effect.gen(function* () {
-            yield* ensureRow
-            yield* sql`UPDATE person_settings SET after_decision = ${value} WHERE id = 1`.pipe(Effect.asVoid, Effect.orDie)
-          }),
-        setSkipApprovalDone: (value) =>
-          Effect.gen(function* () {
-            yield* ensureRow
-            yield* sql`UPDATE person_settings SET skip_approval_done = ${value ? 1 : 0} WHERE id = 1`.pipe(
-              Effect.asVoid,
-              Effect.orDie,
-            )
-          }),
-        setAgentNoteMaxChars: (value) =>
-          Effect.gen(function* () {
-            const clamped = clampAgentNoteMaxChars(value)
-            yield* ensureRow
-            yield* sql`UPDATE person_settings SET agent_note_max_chars = ${clamped} WHERE id = 1`.pipe(
-              Effect.asVoid,
-              Effect.orDie,
-            )
-          }),
-        setDefaultReplyTimeoutSeconds: (value) =>
-          Effect.gen(function* () {
-            const max = yield* find().pipe(
-              Effect.map(
-                Option.match({
-                  onNone: () => defaultOrgMaxReplyTimeoutSeconds,
-                  onSome: (row) => row.org_max_reply_timeout_seconds,
-                }),
-              ),
-              Effect.orDie,
-            )
-            const clamped = clampReplyTimeoutSeconds(value, defaultReplyTimeoutSeconds, max)
-            yield* ensureRow
-            yield* sql`UPDATE person_settings SET default_reply_timeout_seconds = ${clamped} WHERE id = 1`.pipe(
-              Effect.asVoid,
-              Effect.orDie,
-            )
-          }),
-        setOrgMaxReplyTimeoutSeconds: (value) =>
-          Effect.gen(function* () {
-            const clampedMax = Math.max(0, Math.min(hardMaxReplyTimeoutSeconds, Math.trunc(value)))
-            yield* ensureRow
-            yield* sql`UPDATE person_settings SET org_max_reply_timeout_seconds = ${clampedMax}, default_reply_timeout_seconds = min(default_reply_timeout_seconds, ${clampedMax}) WHERE id = 1`.pipe(
-              Effect.asVoid,
-              Effect.orDie,
-            )
-          }),
+        ...owner,
+        forPrincipal: makeScoped,
       })
     }),
   )
 }
 
-/** GET /api/settings: the person's settings, for the Settings page (protected read `gate.read` + `check-live`). */
+/** GET /api/settings: per-principal ergonomics scoped to the caller, plus vault-wide comms limits from `'owner'`. */
 export const getSettings = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
-        const store = yield* PersonSettings
+        const root = yield* PersonSettings
+        const personal = root.forPrincipal(effectivePrincipalId(session.principalId))
+        const vault = root.forPrincipal(defaultPrincipalId)
         const settings: SettingsResponse = {
-          afterDecision: yield* store.afterDecision,
-          skipApprovalDone: yield* store.skipApprovalDone,
-          agentNoteMaxChars: yield* store.agentNoteMaxChars,
-          defaultReplyTimeoutSeconds: yield* store.defaultReplyTimeoutSeconds,
-          orgMaxReplyTimeoutSeconds: yield* store.orgMaxReplyTimeoutSeconds,
+          afterDecision: yield* personal.afterDecision,
+          skipApprovalDone: yield* personal.skipApprovalDone,
+          agentNoteMaxChars: yield* vault.agentNoteMaxChars,
+          defaultReplyTimeoutSeconds: yield* vault.defaultReplyTimeoutSeconds,
+          orgMaxReplyTimeoutSeconds: yield* vault.orgMaxReplyTimeoutSeconds,
         }
         return Response.json(settings)
       }),
     ),
   )
 
-/** POST /api/settings: changes the person's settings. */
+/** POST /api/settings: updates per-principal ergonomics for the caller; gates org-wide comms limits to owner/admin. */
 export const settingsRoute = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      const { body } = yield* readAuthenticatedJson(SettingsRequest, request)
+      const { session, body } = yield* readAuthenticatedJson(SettingsRequest, request)
       if (
         body.afterDecision === undefined &&
         body.skipApprovalDone === undefined &&
@@ -182,15 +202,30 @@ export const settingsRoute = (request: Request) =>
       ) {
         return yield* new ApiError({ status: 400, message: "No setting provided." })
       }
-      const store = yield* PersonSettings
-      if (body.afterDecision !== undefined) yield* store.setAfterDecision(body.afterDecision)
-      if (body.skipApprovalDone !== undefined) yield* store.setSkipApprovalDone(body.skipApprovalDone)
-      if (body.agentNoteMaxChars !== undefined) yield* store.setAgentNoteMaxChars(body.agentNoteMaxChars)
-      if (body.orgMaxReplyTimeoutSeconds !== undefined) {
-        yield* store.setOrgMaxReplyTimeoutSeconds(body.orgMaxReplyTimeoutSeconds)
+      const principalId = effectivePrincipalId(session.principalId)
+      const mutatesOrgComms =
+        body.agentNoteMaxChars !== undefined ||
+        body.defaultReplyTimeoutSeconds !== undefined ||
+        body.orgMaxReplyTimeoutSeconds !== undefined
+      if (mutatesOrgComms && principalId !== defaultPrincipalId) {
+        return yield* new ApiError({
+          status: 403,
+          message: "Only vault owners can change organization communication limits.",
+        })
       }
-      if (body.defaultReplyTimeoutSeconds !== undefined) {
-        yield* store.setDefaultReplyTimeoutSeconds(body.defaultReplyTimeoutSeconds)
+      const root = yield* PersonSettings
+      const personal = root.forPrincipal(principalId)
+      if (body.afterDecision !== undefined) yield* personal.setAfterDecision(body.afterDecision)
+      if (body.skipApprovalDone !== undefined) yield* personal.setSkipApprovalDone(body.skipApprovalDone)
+      if (mutatesOrgComms) {
+        const vault = root.forPrincipal(defaultPrincipalId)
+        if (body.agentNoteMaxChars !== undefined) yield* vault.setAgentNoteMaxChars(body.agentNoteMaxChars)
+        if (body.orgMaxReplyTimeoutSeconds !== undefined) {
+          yield* vault.setOrgMaxReplyTimeoutSeconds(body.orgMaxReplyTimeoutSeconds)
+        }
+        if (body.defaultReplyTimeoutSeconds !== undefined) {
+          yield* vault.setDefaultReplyTimeoutSeconds(body.defaultReplyTimeoutSeconds)
+        }
       }
       return Response.json({ ok: true })
     }),

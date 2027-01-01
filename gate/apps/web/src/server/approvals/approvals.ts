@@ -5,7 +5,7 @@
  * transaction, and wakes held authorize calls. The queue holds every gate's
  * approvals, so expiring and blocking an agent run over every gate (C74).
  */
-import { approvalDeadline, approvedTtlMs, canonicalJson, type GateTypes, grantExpiresAt, intentBodyHmac, sameButBodyHmac } from "@scro/core"
+import { approvalDeadline, approvedTtlMs, canonicalJson, effectivePrincipalId, type GateTypes, grantExpiresAt, intentBodyHmac, sameButBodyHmac } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { type Signer, signerRecord } from "../assertion"
@@ -287,6 +287,8 @@ export const denyApproval = <T extends GateTypes, R>(
     readonly standing?: boolean
     readonly decidedAt?: number
     readonly deferWakes?: Set<string>
+    /** Optional in-transaction callback executed before commit and before waking signals. */
+    readonly afterDenyInTx?: Effect.Effect<void, never, SqlClient.SqlClient>
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -315,15 +317,18 @@ export const denyApproval = <T extends GateTypes, R>(
         const lower = r.agentId.toLowerCase()
         yield* sql`DELETE FROM remembered_picks WHERE gate = ${gate.module.id} AND agent_id = ${lower} AND signed_at <= ${cutoff}`.pipe(Effect.orDie)
         const rows = yield* Schema.decodeUnknownEffect(
-          Schema.Array(Schema.Struct({ kind: Schema.String, scope: Schema.String })),
+          Schema.Array(Schema.Struct({ principal_id: Schema.String, kind: Schema.String, scope: Schema.String })),
         )(
-          yield* sql`SELECT rp.kind, g.scope FROM remembered_picks rp JOIN grants g ON g.id = rp.grant_id
+          yield* sql`SELECT rp.principal_id, rp.kind, g.scope FROM remembered_picks rp JOIN grants g ON g.id = rp.grant_id
                      WHERE rp.gate = ${gate.module.id} AND rp.agent_id = ${lower}`.pipe(Effect.orDie),
         ).pipe(Effect.orDie)
         for (const row of rows) {
           const decoded = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(row.scope).pipe(Effect.option)
           if (Option.isSome(decoded) && gate.pages.rememberedCovers(policy, decoded.value, r.intent, at)) {
-            yield* sql`DELETE FROM remembered_picks WHERE gate = ${gate.module.id} AND agent_id = ${lower} AND kind = ${row.kind}`.pipe(Effect.orDie)
+            yield* sql`DELETE FROM remembered_picks
+                       WHERE principal_id = ${row.principal_id} AND gate = ${gate.module.id} AND agent_id = ${lower} AND kind = ${row.kind}`.pipe(
+              Effect.orDie,
+            )
           }
         }
       }
@@ -335,6 +340,9 @@ export const denyApproval = <T extends GateTypes, R>(
         passkeyId,
         data: { ...(until === null ? {} : { until }), ...(reason === null ? {} : { reason }) },
       })
+      if (options.afterDenyInTx !== undefined) {
+        yield* options.afterDenyInTx
+      }
       return { ...r, deniedUntil: until, denyReason: reason, deniedByPerson: true }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (error) => Effect.die(error)))
     if (options.deferWakes !== undefined) {
@@ -423,6 +431,8 @@ export const approveApproval = <T extends GateTypes, R>(
     readonly policyVersion?: number | null | undefined
     /** When provided by an enclosing recovery transaction, collect approval IDs instead of waking before outer commit. */
     readonly deferWakes?: Set<string> | undefined
+    /** Optional in-transaction callback executed inside `sql.withTransaction` before commit/wake. */
+    readonly beforeCommitInTx?: Effect.Effect<void, never, SqlClient.SqlClient> | undefined
   },
 ) =>
   Effect.gen(function* () {
@@ -466,6 +476,9 @@ export const approveApproval = <T extends GateTypes, R>(
         },
         signature: input.signature,
       })
+      if (input.beforeCommitInTx !== undefined) {
+        yield* input.beforeCommitInTx
+      }
       yield* recordEndorsed(gate, { at, intent: approved.intent, scope: input.grantScope })
       const grant =
         input.grantScope === null
@@ -621,9 +634,10 @@ export const approveApproval = <T extends GateTypes, R>(
       // Remember the newest signed grant per kind (approval-scopes §5.2).
       const rememberedKind = gate.pages.rememberedKind?.(grant.scope) ?? null
       if (rememberedKind !== null) {
-        yield* sql`INSERT INTO remembered_picks (gate, agent_id, kind, grant_id, signed_at)
-                   VALUES (${gate.module.id}, ${approved.agentId.toLowerCase()}, ${rememberedKind}, ${grant.id}, ${at})
-                   ON CONFLICT (gate, agent_id, kind) DO UPDATE SET
+        const principalId = effectivePrincipalId(input.signer.principalId)
+        yield* sql`INSERT INTO remembered_picks (principal_id, gate, agent_id, kind, grant_id, signed_at)
+                   VALUES (${principalId}, ${gate.module.id}, ${approved.agentId.toLowerCase()}, ${rememberedKind}, ${grant.id}, ${at})
+                   ON CONFLICT (principal_id, gate, agent_id, kind) DO UPDATE SET
                      grant_id = excluded.grant_id,
                      signed_at = excluded.signed_at
                    WHERE excluded.signed_at >= remembered_picks.signed_at`.pipe(Effect.orDie)

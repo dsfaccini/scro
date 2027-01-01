@@ -772,6 +772,62 @@ export async function approvalBatchChallenge(members) {
   return sha256(utf8.encode(change));
 }
 
+const HIGH_IMPACT_ACTIONS = new Set([
+  "pr.merge", "pr.auto_merge", "branch.delete", "repo.delete", "workflow.manage",
+  "secret.read", "secret.write", "iam.write", "role.assign", "policy.write",
+  "deploy.prod", "refund.create", "charge.create", "subscription.cancel",
+  "key.delete", "token.revoke", "bucket.delete", "worker.delete", "app.delete",
+  "server.delete", "firewall.write", "dns.delete", "org.delete", "admin.grant",
+]);
+
+// isMemberHighImpact derives Proxy-verified high-impact status for a batch or
+// group member. Gate can mark stricter (declaredHighImpact === true), never
+// downgrade a Proxy-verified high-impact item.
+export function isMemberHighImpact(model, intent, record, declaredHighImpact = false) {
+  if (declaredHighImpact === true) return true;
+  if (isObject(record) && record.body_truncated === true) return true;
+  const req = isObject(intent) && isObject(intent.request) ? intent.request : null;
+  if (req && req.bodyTruncated === true) return true;
+  const gate = (isObject(record) && typeof record.gate === "string" ? record.gate : null) || (isObject(model) && typeof model.gate === "string" ? model.gate : null);
+  const method = (isObject(record) && typeof record.method === "string" ? record.method : null) || (req && typeof req.method === "string" ? req.method : null);
+  if (gate === "route" && method !== null && method.toUpperCase() === "DELETE") return true;
+  if (isObject(model) && isArray(model.context) && model.context.some((entry) => isObject(entry) && entry.tone === "danger")) return true;
+  if (isObject(intent) && isArray(intent.actions)) {
+    for (const a of intent.actions) {
+      if (!isObject(a)) continue;
+      if (typeof a.action === "string" && HIGH_IMPACT_ACTIONS.has(a.action)) return true;
+      if (isObject(a.targets) && (a.targets.forced === true || a.targets.sensitive === true)) return true;
+    }
+  }
+  return false;
+}
+
+// verifyBatchSummary recomputes highImpact, heterogeneous, top-pinning order,
+// and autoReturnAllowed on Vault Web strictly after Proxy records are fetched.
+export function verifyBatchSummary(members, begunAutoReturnAllowed = true) {
+  const verified = members.map((m) => ({
+    ...m,
+    highImpact: isMemberHighImpact(m.model, m.v && m.v.change, m.record, m.highImpact === true),
+  }));
+  let seenLow = false;
+  for (const m of verified) {
+    if (!m.highImpact) seenLow = true;
+    else if (seenLow) {
+      return {
+        ok: false,
+        reason: "A high-impact request appears after a lower-impact request, so this batch cannot be signed.",
+      };
+    }
+  }
+  const first = verified[0];
+  const firstKey = first && first.v ? groupKey(first.v.change) : null;
+  const firstGate = first && first.model ? first.model.gate : null;
+  const heterogeneous = firstKey === null || !firstGate || verified.some((m) => m.model.gate !== firstGate || groupKey(m.v.change) !== firstKey);
+  const hasHighImpact = verified.some((m) => m.highImpact);
+  const autoReturnAllowed = begunAutoReturnAllowed !== false && !heterogeneous && !hasHighImpact;
+  return { ok: true, members: verified, heterogeneous, hasHighImpact, autoReturnAllowed };
+}
+
 // ---- hand-offs (ui-merge.md §3) ----
 
 const SAFE = (s) => /^[1-9][0-9]{0,15}$/.test(s) && Number.isSafeInteger(Number(s));

@@ -5,9 +5,17 @@ import {
   BundleRemoveSignedChange,
   BundleTemplateSignedChange,
   canonicalJson,
+  challengeDigest,
+  defaultPrincipalId,
+  effectivePrincipalId,
   type GateTypes,
+  hasAuthority,
   nextVersion,
+  parseCanonicalJson,
+  PrincipalId,
+  PrincipalRole,
 } from "@scro/core"
+import { Base64Url } from "effect/encoding"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { AgentBlocks } from "./approvals/agent-blocks"
@@ -27,6 +35,7 @@ import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { GrantBundles } from "./bundles/store"
 import { applyBundleActivationSideEffects, endorseBundleTemplateMembers } from "./vault/bundles"
 import { evaluateReplacesForBundle, withdrawReplacedApprovalsInTx } from "./bundles/replaces"
+import { changeChallenge, recordApprovalSignature } from "./vault/verify"
 import { WebConfig } from "./config"
 import { isDPlus, parseStrictJsonObject, sha256Hex } from "./device-proof"
 import {
@@ -180,10 +189,10 @@ export const logout = (request: Request) =>
   )
 
 /**
- * POST /api/logout-everywhere: ends every session on every device (C272, §5.4 #4).
- * In enforced mode calls Proxy `POST /v1/devices/signout-everywhere` to bump
- * `global_signout_epoch` across both origins while keeping push subscriptions
- * retained for security notices.
+ * POST /api/logout-everywhere: ends every session of the calling principal
+ * (C272), bumping `principal_signout_epochs` and clearing that principal's
+ * pending sign-ins without affecting other principals or calling vault-wide
+ * global sign-out.
  */
 export const logoutEverywhere = (request: Request) =>
   respond(
@@ -210,6 +219,101 @@ export const logoutEverywhere = (request: Request) =>
 
       const auth = yield* authorizeGateRequest(request, "gate.session_action", rawBytes)
       const session = auth.session
+      const principalId = effectivePrincipalId(session.principalId)
+
+      if (auth.enforced) {
+        const fenceOpt = yield* Effect.serviceOption(GateFence)
+        const authorityOpt = yield* Effect.serviceOption(DeviceAuthority)
+        if (Option.isNone(fenceOpt) || Option.isNone(authorityOpt)) {
+          return yield* new ApiError({ status: 503, message: "Device authority fence is unavailable." })
+        }
+        const fence = fenceOpt.value
+        const authority = authorityOpt.value
+        const meta = yield* fence.meta
+        if (meta.vaultId === null || session.deviceId == null || session.bindingId == null) {
+          return yield* new ApiError({ status: 503, message: "Gate fence unavailable." })
+        }
+        if (principalId === defaultPrincipalId) {
+          // Solo owner preserves cross-origin R21 global sign-out revocation on Proxy.
+          const res = yield* authority
+            .signoutEverywhere({
+              vault_id: meta.vaultId,
+            })
+            .pipe(Effect.mapError((err) => new ApiError({ status: err.status, message: `${err.code}: ${err.message}` })))
+          const nextEpoch = isDPlus(res.global_signout_epoch) ? Number(res.global_signout_epoch) : Number.NaN
+          if (!Number.isSafeInteger(nextEpoch) || nextEpoch < meta.globalSignoutEpoch) {
+            return yield* new ApiError({ status: 503, message: "Invalid global_signout_epoch from device authority." })
+          }
+          yield* fence.applyGlobalSignout({
+            vaultId: meta.vaultId,
+            enforcementGeneration: meta.enforcementGeneration,
+            globalSignoutEpoch: nextEpoch,
+          })
+        } else {
+          // Non-owner revokes only their own sessions locally and notifies Proxy per session.
+          const ended = yield* (yield* Sessions).endAll(principalId)
+          for (const s of ended) {
+            if (s.deviceId !== null) {
+              yield* authority
+                .sessionEnd({
+                  vault_id: meta.vaultId,
+                  session_hash: s.tokenHash,
+                  device_id: s.deviceId,
+                })
+                .pipe(Effect.ignore)
+            }
+          }
+        }
+      } else {
+        yield* (yield* Sessions).endAll(principalId)
+      }
+      yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: { principalId } })
+      return Response.json(
+        { ok: true },
+        {
+          headers: {
+            ...(auth.enforced ? {} : { "set-cookie": yield* clearedSessionCookie }),
+            "cache-control": "no-store",
+            pragma: "no-cache",
+          },
+        },
+      )
+    }),
+  )
+
+/**
+ * Explicit vault-wide admin revocation (R21 `signoutEverywhere` /
+ * `applyGlobalSignout` or staged `Sessions.endAllVaultWide`). Requires
+ * owner/vault-wide authority; never invoked by a single-principal logout.
+ */
+export const logoutEverywhereVaultWide = (request: Request) =>
+  respond(
+    Effect.gen(function* () {
+      const config = yield* WebConfig
+      if (request.headers.get("origin") !== config.origin) {
+        return yield* new ApiError({ status: 403, message: "Cross-origin request refused" })
+      }
+      if (!request.headers.get("content-type")?.startsWith("application/json")) {
+        return yield* new ApiError({ status: 415, message: "Send application/json" })
+      }
+      const rawBytes = yield* Effect.tryPromise({
+        try: () => readAtMost(request.body, 64 * 1024),
+        catch: () => new ApiError({ status: 400, message: "Unreadable request body" }),
+      })
+      if (rawBytes === undefined) return yield* new ApiError({ status: 413, message: "Request body too large" })
+      const parsed = yield* Effect.try({
+        try: (): unknown => JSON.parse(new TextDecoder().decode(rawBytes)),
+        catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
+      })
+      yield* Schema.decodeUnknownEffect(Empty)(parsed).pipe(
+        Effect.mapError(() => new ApiError({ status: 400, message: "Invalid request body" })),
+      )
+
+      const auth = yield* authorizeGateRequest(request, "gate.session_action", rawBytes)
+      const session = auth.session
+      if (effectivePrincipalId(session.principalId) !== defaultPrincipalId) {
+        return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
+      }
 
       if (auth.enforced) {
         const fenceOpt = yield* Effect.serviceOption(GateFence)
@@ -241,9 +345,9 @@ export const logoutEverywhere = (request: Request) =>
           globalSignoutEpoch: nextEpoch,
         })
       } else {
-        yield* (yield* Sessions).endAll
+        yield* (yield* Sessions).endAllVaultWide
       }
-      yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: {} })
+      yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: { vaultWide: true } })
       return Response.json(
         { ok: true },
         {
@@ -279,7 +383,9 @@ const RedoSignerSchema = Schema.Struct({
   alg: Schema.Literals([-7, -8]),
   credential_id: Schema.String,
   kind: Schema.Literals(["approves only", "unlocks"]),
+  principal_id: Schema.optionalKey(PrincipalId),
   public_key: Schema.String,
+  roles: Schema.optionalKey(Schema.Array(PrincipalRole)),
 })
 
 const RedoNoticeKindSchema = Schema.Literals([
@@ -298,6 +404,8 @@ const toSigner = (raw: typeof RedoSignerSchema.Type): Signer => ({
   publicKey: raw.public_key,
   alg: raw.alg,
   kind: raw.kind,
+  ...(raw.principal_id === undefined ? {} : { principalId: raw.principal_id }),
+  ...(raw.roles === undefined ? {} : { roles: raw.roles }),
 })
 
 const ApprovalFinishRedoSchema = Schema.Struct({
@@ -447,6 +555,9 @@ const applyRecoveredScopedDeny = <T extends GateTypes>(
     readonly passkeyId: string
     readonly decidedAt: number
     readonly deferWakes?: Set<string>
+    readonly change?: string | undefined
+    readonly signature?: string | undefined
+    readonly signer?: Signer | undefined
   },
   mode: "apply" | "validate_after_start_over" = "apply",
 ) =>
@@ -497,6 +608,18 @@ const applyRecoveredScopedDeny = <T extends GateTypes>(
       standing: false,
       decidedAt: input.decidedAt,
       ...(input.deferWakes === undefined ? {} : { deferWakes: input.deferWakes }),
+      ...(input.signer !== undefined && input.change !== undefined && input.signature !== undefined
+        ? {
+            afterDenyInTx: recordApprovalSignature({
+              targetKind: "approval",
+              targetId: record.id,
+              signer: input.signer,
+              challenge: changeChallenge(input.change),
+              signatureJson: input.signature,
+              signedAt: input.decidedAt,
+            }).pipe(Effect.orDie),
+          }
+        : {}),
     }).pipe(
       Effect.catchTags({
         ApprovalNotFound: () => Effect.fail(redoApplyFailed(`Approval ${record.id} not found for redo ${input.commitId}.`)),
@@ -619,6 +742,30 @@ const applyRecoveredOrdinaryApproval = <T extends GateTypes>(
       ...(input.policyVersion === undefined ? {} : { policyVersion: input.policyVersion }),
       ...(input.group === undefined ? {} : { group: input.group }),
       ...(input.deferWakes === undefined ? {} : { deferWakes: input.deferWakes }),
+      beforeCommitInTx: Effect.gen(function* () {
+        const digestBytes =
+          input.group !== undefined
+            ? changeChallenge(input.group)
+            : yield* Effect.gen(function* () {
+                const intentObj = yield* Effect.orDie(Effect.fromResult(parseCanonicalJson(input.intentText)))
+                const nonceBytes = Result.getOrThrow(Base64Url.decode(input.nonce))
+                return yield* challengeDigest({
+                  intent: intentObj,
+                  grantScope: checked.success,
+                  nonce: nonceBytes,
+                }).pipe(
+                  Effect.orElseSucceed(() => changeChallenge(`${input.intentText}\0${checkedGrantScopeText}\0${input.nonce}`)),
+                )
+              })
+        yield* recordApprovalSignature({
+          targetKind: "approval",
+          targetId: record.id,
+          signer: input.signer,
+          challenge: digestBytes,
+          signatureJson: input.signature,
+          signedAt: input.decidedAt,
+        }).pipe(Effect.orDie)
+      }),
     }).pipe(
       Effect.catchTags({
         IntentMoved: () => Effect.fail(redoApplyFailed(`Approval ${record.id} intent moved before redo ${input.commitId}.`)),
@@ -695,6 +842,14 @@ export const createGateStartupCallbacks = (options?: {
           ) {
             return yield* redoApplyFailed(`Malformed scoped-deny redo payload for ${entry.commit_id}.`)
           }
+          const decodedSigner =
+            parsed.signer !== undefined ? Schema.decodeUnknownOption(RedoSignerSchema)(parsed.signer) : Option.none()
+          const denySigner = Option.isSome(decodedSigner) ? toSigner(decodedSigner.value) : undefined
+          if (denySigner !== undefined && denySigner.credentialId !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          const denyChange = typeof parsed.change === "string" ? parsed.change : undefined
+          const denySignature = typeof parsed.signature === "string" ? parsed.signature : undefined
           const found = yield* findApprovalOn(approvalId, (gate, record) =>
             applyRecoveredScopedDeny(
               gate,
@@ -704,6 +859,9 @@ export const createGateStartupCallbacks = (options?: {
                 passkeyId: entry.passkey_id,
                 decidedAt,
                 ...(mode === "apply" ? { deferWakes: deferredWakes } : {}),
+                ...(denyChange === undefined ? {} : { change: denyChange }),
+                ...(denySignature === undefined ? {} : { signature: denySignature }),
+                ...(denySigner === undefined ? {} : { signer: denySigner }),
               },
               mode,
             ),
@@ -865,6 +1023,15 @@ export const createGateStartupCallbacks = (options?: {
                   signer,
                   signature: data.signature,
                   deferWakes: deferredWakes,
+                  beforeCommitInTx: (storedVersion, signedAt) =>
+                    recordApprovalSignature({
+                      targetKind: "policy_version",
+                      targetId: `${data.gate}:v${storedVersion}`,
+                      signer,
+                      challenge: changeChallenge(data.change),
+                      signatureJson: data.signature,
+                      signedAt,
+                    }).pipe(Effect.orDie),
                 }).pipe(
                   Effect.mapError((err) =>
                     redoApplyFailed(`Failed to apply policy redo ${entry.commit_id}: ${err.message}`),
@@ -914,6 +1081,14 @@ export const createGateStartupCallbacks = (options?: {
                   },
                   signature: data.signature,
                 })
+                yield* recordApprovalSignature({
+                  targetKind: "branch_unfreeze",
+                  targetId: `${data.pr_repo}#${data.pr}:${data.frozen_at}`,
+                  signer,
+                  challenge: changeChallenge(data.change),
+                  signatureJson: data.signature,
+                  signedAt: yield* Clock.currentTimeMillis,
+                }).pipe(Effect.orDie)
                 return
               }
             }
@@ -967,6 +1142,14 @@ export const createGateStartupCallbacks = (options?: {
                 signer,
                 signature: data.signature,
                 nonce: data.nonce,
+                beforeCommitInTx: recordApprovalSignature({
+                  targetKind: "audit_export",
+                  targetId: data.export_id,
+                  signer,
+                  challenge: changeChallenge(data.change),
+                  signatureJson: data.signature,
+                  signedAt: data.snapshot_at,
+                }).pipe(Effect.orDie),
               })
               .pipe(
                 Effect.catchTags({
@@ -989,8 +1172,8 @@ export const createGateStartupCallbacks = (options?: {
           if (data.signer.credential_id !== entry.passkey_id) {
             return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
           }
-          if (data.signer.kind !== "unlocks") {
-            return yield* redoApplyFailed(`Bundle template redo ${entry.commit_id} requires an unlocks passkey.`)
+          if (!hasAuthority(data.signer, "bundle.template")) {
+            return yield* redoApplyFailed(`Bundle template redo ${entry.commit_id} lacks bundle.template authority.`)
           }
           if (sha256Hex(data.change) !== data.template_digest) {
             return yield* redoApplyFailed(`Bundle template digest mismatch for redo ${entry.commit_id}.`)
@@ -1090,6 +1273,14 @@ export const createGateStartupCallbacks = (options?: {
                   ),
                 )
               }
+              yield* recordApprovalSignature({
+                targetKind: "bundle_template",
+                targetId: `${sc.name}:v${sc.version}`,
+                signer: toSigner(data.signer),
+                challenge: changeChallenge(data.change),
+                signatureJson: data.signature,
+                signedAt: data.decided_at,
+              }).pipe(Effect.orDie)
               return JSON.stringify({
                 ok: true,
                 name: sc.name,
@@ -1215,6 +1406,14 @@ export const createGateStartupCallbacks = (options?: {
                 now: data.decided_at,
                 settledToWake: deferredWakes,
               })
+              yield* recordApprovalSignature({
+                targetKind: "bundle_activate",
+                targetId: data.activation_id,
+                signer: toSigner(data.signer),
+                challenge: changeChallenge(data.change),
+                signatureJson: data.signature,
+                signedAt: data.decided_at,
+              }).pipe(Effect.orDie)
               return JSON.stringify({
                 ok: true,
                 activation_id: data.activation_id,
@@ -1264,6 +1463,14 @@ export const createGateStartupCallbacks = (options?: {
                   expected: { templateName, templateVersion, templateDigest },
                 })
                 .pipe(Effect.mapError((err) => redoApplyFailed(`Bundle removal ${data.removal_id} for redo ${entry.commit_id}: ${err.message}`)))
+              yield* recordApprovalSignature({
+                targetKind: "bundle_remove",
+                targetId: data.removal_id,
+                signer: toSigner(data.signer),
+                challenge: changeChallenge(data.change),
+                signatureJson: data.signature,
+                signedAt: yield* Clock.currentTimeMillis,
+              }).pipe(Effect.orDie)
               return done.endedActivations
             }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e)))
           }).pipe(Effect.provide(redoServices))
@@ -1377,10 +1584,15 @@ export const createGateStartupCallbacks = (options?: {
             })
           }
           const deviceId = row.device_id
+          const principalId =
+            typeof parsed.principal_id === "string" && parsed.principal_id.length > 0
+              ? parsed.principal_id
+              : defaultPrincipalId
           stageRow = (stagedRowId) =>
             sessions.stageEnforced({
               tokenHash: sessionHash,
               passkeyId: row.passkey_id,
+              principalId,
               deviceId,
               uiDeviceId,
               bindingId,

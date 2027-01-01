@@ -12456,8 +12456,8 @@ async function beginGroup(c, live) {
   const isBatch = begun.batch_kind === "approval.batch";
   c.id = begun.ceremony_id;
   c.batchKind = isBatch ? "approval.batch" : "approval.group";
-  c.heterogeneous = isBatch ? Boolean(begun.heterogeneous) : false;
-  c.autoReturnAllowed = isBatch ? Boolean(begun.auto_return_allowed) : true;
+  c.heterogeneous = false;
+  c.autoReturnAllowed = true;
   c.members = [];
   for (const m of begun.members) {
     let val;
@@ -12469,14 +12469,13 @@ async function beginGroup(c, live) {
     }
     if (val.ceremony !== "approval" || m.model.grant !== null) return "The gate process answered a request that is not to approve once.";
     if (isBatch && m.gate !== m.model.gate) return "The gate process sent a member gate that does not match its signed model.";
-    const ctxHighImpact = Array.isArray(m.model.context) && m.model.context.some((entry) => entry && entry.tone === "danger");
     c.members.push({
       id: m.approval_id,
       model: m.model,
       v: val,
       checks: null,
       record: null,
-      highImpact: isBatch ? Boolean(m.high_impact || ctxHighImpact) : false,
+      highImpact: isBatch ? Boolean(m.high_impact) : false,
     });
   }
   if (isBatch) {
@@ -12485,14 +12484,12 @@ async function beginGroup(c, live) {
     if (firstAgent === null || c.members.some((m) => agentKey(m.v.change) !== firstAgent)) {
       return "These requests are not all from the same agent, so one batch tap cannot approve them.";
     }
-    c.highImpactNeeded = Boolean(begun.has_high_impact || c.members.some((m) => m.highImpact));
     c.v = { ceremony: "approval.batch" };
   } else {
     const key = rm.groupKey(c.members[0].v.change);
     if (key === null || c.members.some((m) => rm.groupKey(m.v.change) !== key)) {
       return "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them.";
     }
-    c.highImpactNeeded = false;
     c.v = { ceremony: "approval.group" };
   }
   for (const [i, m] of c.members.entries()) {
@@ -12500,6 +12497,20 @@ async function beginGroup(c, live) {
     if (!live()) return null;
   }
   if (c.refusals.length) return null;
+  // Derive highImpact, heterogeneous, top-pinning order, and autoReturnAllowed
+  // independently on Vault Web after Proxy records are fetched.
+  if (isBatch) {
+    const verified = rm.verifyBatchSummary(c.members, begun.auto_return_allowed);
+    if (!verified.ok) return verified.reason;
+    c.members = verified.members;
+    c.heterogeneous = verified.heterogeneous;
+    c.highImpactNeeded = verified.hasHighImpact;
+    c.autoReturnAllowed = verified.autoReturnAllowed;
+  } else {
+    const groupHasHighImpact = c.members.some((m) => rm.isMemberHighImpact(m.model, m.v.change, m.record, false));
+    c.highImpactNeeded = false;
+    c.autoReturnAllowed = !groupHasHighImpact;
+  }
   const digests = [];
   for (const m of c.members) digests.push({ id: m.id, digest: await rm.digest(m.model, null) });
   c.digest = isBatch ? await rm.approvalBatchChallenge(digests) : await rm.approvalGroupChallenge(digests);
@@ -12604,10 +12615,13 @@ function bundleTargetSummary(scope) {
   return parts.join(" · ");
 }
 
-function renderBundleReplaces(ids) {
+function renderBundleReplaces(ids, escalated = false) {
   if (!Array.isArray(ids) || ids.length === 0) return null;
-  return h("section", { class: "signed-box bundle-replaces", "aria-label": "Replaced pending approvals" },
-    h("h2", null, `Replaces ${ids.length} pending ${ids.length === 1 ? "approval" : "approvals"}`),
+  const heading = escalated
+    ? "Linked pending approvals — scope expands beyond them"
+    : `Replaces ${ids.length} pending ${ids.length === 1 ? "approval" : "approvals"}`;
+  return h("section", { class: escalated ? "signed-box bundle-replaces is-escalation" : "signed-box bundle-replaces", "aria-label": heading },
+    h("h2", null, heading),
     h("ul", { class: "plain bundle-replaces-list" },
       ids.map((id) => h("li", null, h("code", { translate: "no" }, rm.reveal(id))))));
 }
@@ -12649,7 +12663,7 @@ function renderBundleTemplate(c, unlocked, rows) {
   fill($("ceremony-main"),
     unlocked,
     c.checks ? checkList(c.checksTitle, c.checks) : null,
-    renderBundleReplaces(ch.replacesApprovalIds),
+    renderBundleReplaces(ch.replacesApprovalIds, c.escalationNeeded),
     h("section", { class: "signed-box", "aria-label": "Bundle template members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),
@@ -12728,7 +12742,7 @@ function renderBundleActivate(c, unlocked, rows) {
     h("div", { class: "signed-box" }, signedRows(rows)));
   fill($("ceremony-main"),
     unlocked,
-    renderBundleReplaces(ch.replacesApprovalIds),
+    renderBundleReplaces(ch.replacesApprovalIds, c.escalationNeeded),
     h("section", { class: "signed-box", "aria-label": "Bundle activation members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),

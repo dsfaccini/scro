@@ -2598,3 +2598,14 @@ func TestConnectTunnelLimitRouteMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestCallerEffectiveWorkspaceID(t *testing.T) {
+	var c caller
+	if got := c.effectiveWorkspaceID(); got != gate.DefaultWorkspaceID {
+		t.Fatalf("empty caller effectiveWorkspaceID() = %q, want %q", got, gate.DefaultWorkspaceID)
+	}
+	c.workspaceID = "checkout"
+	if got := c.effectiveWorkspaceID(); got != "checkout" {
+		t.Fatalf("effectiveWorkspaceID() = %q, want %q", got, "checkout")
+	}
+}

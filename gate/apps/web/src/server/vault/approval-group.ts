@@ -27,6 +27,7 @@ import {
   approvalGroupKey,
   canonicalJson,
   challengeDigest,
+  effectivePrincipalId,
   intentActionNames,
   maxGroupSize,
   parseCanonicalJson,
@@ -52,7 +53,7 @@ import {
   readEffectivePolicyInTx,
   refuseMovedCredential,
 } from "./approval"
-import { verifiedSigner } from "./verify"
+import { recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const GroupCeremony = Schema.fromJsonString(
   Schema.Struct({
@@ -198,8 +199,9 @@ export const approvalsBegin = vaultCall(
         kind: "approvals",
         schema: GroupCeremony,
         data: {
+          hasHighImpact,
           ...(isBatch
-            ? { batchKind: "approval.batch" as const, heterogeneous, hasHighImpact }
+            ? { batchKind: "approval.batch" as const, heterogeneous }
             : {}),
           members: ordered.map(({ approvalId, nonce, intentText, fingerprint, highImpact }) => ({
             approvalId,
@@ -272,7 +274,12 @@ export const approvalsFinish = vaultCall(
       }
       const digests = yield* Effect.forEach(members, (m) => Effect.map(memberDigest(m), (digest) => ({ id: m.approvalId, digest })))
       const challenge = isBatch ? yield* approvalBatchChallenge(digests) : yield* approvalGroupChallenge(digests)
-      const signer = yield* verifiedSigner(body.assertion, challenge)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, challenge),
+        "approval.decide",
+        undefined,
+        "Approving these requests",
+      )
       const group = isBatch ? approvalBatchChange(digests) : approvalGroupChange(digests)
       const signals = yield* ApprovalSignals
       const sql = yield* SqlClient.SqlClient
@@ -294,7 +301,9 @@ export const approvalsFinish = vaultCall(
             alg: signer.alg,
             credential_id: signer.credentialId,
             kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
         }),
       )
@@ -332,6 +341,14 @@ export const approvalsFinish = vaultCall(
                   decidedAt,
                   policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
                   deferWakes: deferredWakes,
+                  beforeCommitInTx: recordApprovalSignature({
+                    targetKind: "approval",
+                    targetId: m.approvalId,
+                    signer,
+                    challenge,
+                    signatureJson: signatureText,
+                    signedAt: decidedAt,
+                  }).pipe(Effect.orDie),
                 }).pipe(
                   Effect.catchTags({
                     IntentMoved: () => Effect.fail(intentChanged),
@@ -369,6 +386,14 @@ export const approvalsFinish = vaultCall(
                   group,
                   decidedAt,
                   policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
+                  beforeCommitInTx: recordApprovalSignature({
+                    targetKind: "approval",
+                    targetId: m.approvalId,
+                    signer,
+                    challenge,
+                    signatureJson: signatureText,
+                    signedAt: decidedAt,
+                  }).pipe(Effect.orDie),
                 }).pipe(
                   Effect.catchTags({
                     IntentMoved: () => Effect.fail(partly(intentChanged)),
@@ -473,7 +498,7 @@ export const approvalsFinish = vaultCall(
         }
       }
       yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
-      const skipDone = yield* (yield* PersonSettings).skipApprovalDone
+      const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
       return skipDone && !heterogeneous && !hasHighImpact ? { ...res, auto_return: true as const } : res
     }),
 )

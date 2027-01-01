@@ -431,9 +431,20 @@ export const makeBundleCommand = <E, R = never>(deps: {
           Effect.catchIf(
             (err: ClientError) => err.status === 409,
             (err) =>
-              (json ? Console.log(JSON.stringify({ error: err.message, skipped }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
-                Effect.andThen(deps.failCode(3)),
-              ),
+              (json
+                ? Console.log(
+                    JSON.stringify(
+                      {
+                        error: err.message,
+                        ...(err.error === undefined ? {} : { code: err.error }),
+                        skipped,
+                      },
+                      null,
+                      2,
+                    ),
+                  )
+                : Console.error(`refused: ${e(err.message)}`)
+              ).pipe(Effect.andThen(deps.failCode(3))),
           ),
         )
         const propObj = typeof result === "object" && result !== null ? Reflect.get(result, "proposal") : undefined
@@ -601,9 +612,19 @@ export const makeBundleCommand = <E, R = never>(deps: {
           Effect.catchIf(
             (err: ClientError) => err.status === 409,
             (err) =>
-              (json ? Console.log(JSON.stringify({ error: err.message }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
-                Effect.andThen(deps.failCode(3)),
-              ),
+              (json
+                ? Console.log(
+                    JSON.stringify(
+                      {
+                        error: err.message,
+                        ...(err.error === undefined ? {} : { code: err.error }),
+                      },
+                      null,
+                      2,
+                    ),
+                  )
+                : Console.error(`refused: ${e(err.message)}`)
+              ).pipe(Effect.andThen(deps.failCode(3))),
           ),
         )
         const actId = typeof created === "object" && created !== null ? String(Reflect.get(created, "id") ?? "") : ""

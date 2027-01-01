@@ -188,4 +188,116 @@ describe("replacement bundle bidirectional reservation fencing and redo replay",
       }).pipe(Effect.provide(worldLayer(world)))
     }),
   )
+
+  it.effect("blocks approvals/store.ts joined() SQL guard when reserved by a bundle commit or malformed bundle payload", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(policy)
+      return yield* Effect.gen(function* () {
+        const browser = new TestBrowser()
+        const phone = newAuthenticator()
+        assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+        assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy, confirmLoosening: true })).status, 200)
+
+        const f = yield* Effect.forkChild(
+          brokerCall({
+            method: "POST",
+            url: "https://api.github.com/repos/octo/hello/issues/12/labels",
+            body: JSON.stringify({ labels: ["bug"] }),
+          }),
+        )
+        yield* holding(1)
+        const [approvalId = ""] = yield* pendingApprovals(browser)
+        const sql = yield* SqlClient.SqlClient
+        const store = yield* ApprovalStore
+        const before = Option.getOrThrow(yield* store.find(approvalId))
+
+        // Active bundle_template.finish row reserving approvalId blocks joined() atomically in SQL.
+        yield* seedPendingCommit(sql, {
+          commitId: "cmt_bundle_join_1",
+          opKind: "bundle_template.finish",
+          targetScope: "bundle-template:join-guard",
+          payloadJson: JSON.stringify({ replaces_approval_ids: [approvalId] }),
+        })
+        yield* store.joined(approvalId, "req_mutated", before.intentText, "fp_mutated")
+        const afterReserved = Option.getOrThrow(yield* store.find(approvalId))
+        assert.strictEqual(afterReserved.requestId, before.requestId)
+        assert.strictEqual(afterReserved.fingerprint, before.fingerprint)
+
+        yield* sql`DELETE FROM pending_commits WHERE commit_id = 'cmt_bundle_join_1'`
+
+        // Malformed payload_json on an active bundle_activate.finish row also fails closed in SQL.
+        yield* seedPendingCommit(sql, {
+          commitId: "cmt_bundle_join_bad",
+          opKind: "bundle_activate.finish",
+          targetScope: "bundle-activate:join-bad",
+          payloadJson: "{invalid",
+        })
+        yield* store.joined(approvalId, "req_mutated_2", before.intentText, "fp_mutated_2")
+        const afterBad = Option.getOrThrow(yield* store.find(approvalId))
+        assert.strictEqual(afterBad.requestId, before.requestId)
+        assert.strictEqual(afterBad.fingerprint, before.fingerprint)
+
+        yield* sql`DELETE FROM pending_commits WHERE commit_id = 'cmt_bundle_join_bad'`
+        yield* Fiber.interrupt(f)
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
+
+  it.effect("refuses replacing an overdue approval fail-closed in evaluateReplacesForBundle and withdrawReplacedApprovalsInTx", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(policy)
+      return yield* Effect.gen(function* () {
+        const browser = new TestBrowser()
+        const phone = newAuthenticator()
+        assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+        assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy, confirmLoosening: true })).status, 200)
+
+        const f = yield* Effect.forkChild(
+          brokerCall({
+            method: "POST",
+            url: "https://api.github.com/repos/octo/hello/issues/12/labels",
+            body: JSON.stringify({ labels: ["bug"] }),
+          }),
+        )
+        yield* holding(1)
+        const [approvalId = ""] = yield* pendingApprovals(browser)
+        const sql = yield* SqlClient.SqlClient
+
+        const pastDeadline = (yield* Clock.currentTimeMillis) + 999_999_999
+        const delta = {
+          coveredExact: [
+            {
+              bucket: "COVERED_EXACT" as const,
+              approvalId,
+              memberKey: "m0",
+              gate: "github",
+              action: "label.add",
+              summary: "github label.add",
+              reasons: [],
+            },
+          ],
+          widenedScope: [],
+          addedAction: [],
+          uncoveredOriginal: [],
+          requiresEscalationConfirm: false,
+          showReplacesFraming: true,
+          replacedCount: 1,
+        }
+        const res = yield* Effect.result(
+          withdrawReplacedApprovalsInTx({
+            replacesApprovalIds: [approvalId],
+            scopeDelta: delta,
+            replacedBy: "bundle-template:expired-tpl",
+            now: pastDeadline,
+            deferWakes: new Set<string>(),
+          }),
+        )
+        assert.strictEqual(res._tag, "Failure")
+        if (res._tag === "Failure") assert.strictEqual(res.failure.code, "replacement_conflict")
+
+        yield* sql`DELETE FROM pending_commits WHERE commit_id LIKE 'cmt_bundle_%'`
+        yield* Fiber.interrupt(f)
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
 })

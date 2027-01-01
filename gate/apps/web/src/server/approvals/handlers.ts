@@ -8,6 +8,8 @@
  */
 import {
   approvalGroupKey,
+  defaultPrincipalId,
+  effectivePrincipalId,
   type GateTypes,
   grantExpiresAt,
   grantGroupMatches,
@@ -177,7 +179,7 @@ const vaultUrl = WebConfig.useSync((config) => config.vaultUrl ?? null)
  */
 export const listApprovals = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
         yield* expireOverdue
       const now = yield* Clock.currentTimeMillis
@@ -196,7 +198,13 @@ export const listApprovals = (request: Request) =>
       for (const block of yield* blocks.active(now)) {
         if (!byAgent.has(block.agentId)) agents.push({ agentId: block.agentId, blockedUntil: block.until, approvals: [] })
       }
-      return Response.json({ agents, frozen: yield* frozenSummaries, vaultUrl: yield* vaultUrl, approvedOnce: yield* approvedOnce, afterDecision: yield* (yield* PersonSettings).afterDecision })
+      return Response.json({
+        agents,
+        frozen: yield* frozenSummaries,
+        vaultUrl: yield* vaultUrl,
+        approvedOnce: yield* approvedOnce,
+        afterDecision: yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(session.principalId)).afterDecision,
+      })
     }),
     ),
   )
@@ -251,6 +259,7 @@ const detailOf = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   request: Request,
+  principalId = defaultPrincipalId,
 ) =>
   Effect.gen(function* () {
     const store = yield* gate.approvals
@@ -351,7 +360,7 @@ const detailOf = <T extends GateTypes>(
     const options = yield* Effect.gen(function* () {
       if (rawOptions === null || rawOptions.forAWhile === null || gate.pages.rememberedKind === undefined) return rawOptions
       const rp = yield* RememberedPicks
-      const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now)
+      const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now, principalId)
       if (active.length === 0) return rawOptions
       const byKind = new Map(active.map((row) => [row.kind, row]))
       const candidates: Array<{ readonly key: string; readonly minutes: number; readonly uses: number; readonly kind: string; readonly signedAt: number }> = []
@@ -431,7 +440,7 @@ const detailOf = <T extends GateTypes>(
       repeatOf: Option.match(repeated, { onNone: () => null, onSome: (r) => ({ id: r.id, approvedAt: r.approvedAt ?? r.state.createdAt }) }),
       askContext,
       next: nextRequest(pending, record),
-      afterDecision: yield* (yield* PersonSettings).afterDecision,
+      afterDecision: yield* (yield* PersonSettings).forPrincipal(principalId).afterDecision,
       firstTime: { repos: yield* gate.pages.firstTargets(record), agent: !(yield* store.askedBefore(record.agentId, record.state.createdAt)) },
       sameAddressAsAgent: addressMatch(record.agentAddr, clientAddress(request)),
       previous: Option.match(previous, {
@@ -465,12 +474,13 @@ const detailOf = <T extends GateTypes>(
  */
 export const getApproval = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
         yield* expireOverdue
         yield* syncWhileBlocked
         const id = new URL(request.url).searchParams.get("id") ?? ""
-        const detail = yield* findApprovalOn(id, (gate, record) => detailOf(gate, record, request))
+        const principalId = effectivePrincipalId(session.principalId)
+        const detail = yield* findApprovalOn(id, (gate, record) => detailOf(gate, record, request, principalId))
         if (Option.isNone(detail)) return yield* notFound
         return Response.json(detail.value)
       }),

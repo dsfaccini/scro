@@ -4,6 +4,7 @@
  * secret. The gate process reads it for every verification and fails closed
  * when the read fails (`passkeys_unavailable`).
  */
+import { PrincipalId, PrincipalRole } from "@scro/core"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schedule, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
@@ -22,6 +23,10 @@ export const ProxyPasskey = Schema.Struct({
   kind: Schema.Literals(["unlocks", "approves only"]),
   /** Whether it can sync: the BE flag of its registration, absent for a passkey stored before the proxy process read it. */
   backup_eligible: Schema.optionalKey(Schema.Boolean),
+  /** Optional durable principal id owning this passkey (defaults to `"owner"` when omitted). */
+  principal_id: Schema.optionalKey(PrincipalId),
+  /** Optional enterprise roles bound to this passkey's principal (defaults to `["owner"]` when omitted). */
+  roles: Schema.optionalKey(Schema.Array(PrincipalRole)),
   created_at: Schema.String,
 })
 export type ProxyPasskey = typeof ProxyPasskey.Type

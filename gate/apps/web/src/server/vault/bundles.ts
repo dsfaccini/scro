@@ -61,7 +61,7 @@ import { Gates, type AnyGate } from "../gate-registry"
 import { signableChange } from "../signed-change"
 import { readEffectivePolicy, readEffectivePolicyInTx } from "./approval"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, checkedModel, verifiedSigner, verifiedUnlocker } from "./verify"
+import { changeChallenge, checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const TemplateCeremony = Schema.fromJsonString(
   Schema.Struct({
@@ -428,7 +428,13 @@ export const bundleTemplateFinish = vaultCall(
       if (data.requiresEscalationConfirm === true && body.confirm_escalation !== true) {
         return yield* vaultError("escalation_unconfirmed", "Confirm the widened or added actions beyond the replaced request(s) before signing.")
       }
-      const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(data.change), "Signing a bundle template")
+      const templateChallenge = changeChallenge(data.change)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, templateChallenge),
+        "bundle.template",
+        undefined,
+        "Signing a bundle template",
+      )
       const signatureText = JSON.stringify(body.assertion)
       const templateDigest = sha256Hex(data.change)
       const members = decodeTemplateMembers(data.members)
@@ -452,7 +458,9 @@ export const bundleTemplateFinish = vaultCall(
             alg: signer.alg,
             credential_id: signer.credentialId,
             kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
           template_digest: templateDigest,
           version: data.version,
@@ -553,6 +561,16 @@ export const bundleTemplateFinish = vaultCall(
               allowedAgents: data.allowedAgents,
               at: now,
             }),
+          ),
+          Effect.andThen(
+            recordApprovalSignature({
+              targetKind: "bundle_template",
+              targetId: `${data.name}:v${data.version}`,
+              signer,
+              challenge: templateChallenge,
+              signatureJson: signatureText,
+              signedAt: now,
+            }).pipe(Effect.orDie),
           ),
           sql.withTransaction,
           Effect.catchTag("SqlError", Effect.die),
@@ -864,7 +882,13 @@ export const bundleActivateFinish = vaultCall(
       if (data.requiresEscalationConfirm === true && body.confirm_escalation !== true) {
         return yield* vaultError("escalation_unconfirmed", "Confirm the widened or added actions beyond the replaced request(s) before activating.")
       }
-      const signer = yield* verifiedSigner(body.assertion, changeChallenge(data.change))
+      const activateChallenge = changeChallenge(data.change)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, activateChallenge),
+        "bundle.activate",
+        undefined,
+        "Activating a bundle",
+      )
       const signatureText = JSON.stringify(body.assertion)
       const decodedChange = Schema.decodeUnknownResult(Schema.fromJsonString(BundleActivateSignedChange))(data.change)
       if (Result.isFailure(decodedChange)) {
@@ -890,7 +914,9 @@ export const bundleActivateFinish = vaultCall(
             alg: signer.alg,
             credential_id: signer.credentialId,
             kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
           template_digest: data.templateDigest,
           template_name: data.templateName,
@@ -964,6 +990,7 @@ export const bundleActivateFinish = vaultCall(
       })
 
       const applyEffect = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
         const grantIds = yield* bundles
           .commitActivation({
             activationId: data.activationId,
@@ -974,6 +1001,18 @@ export const bundleActivateFinish = vaultCall(
             now,
           })
           .pipe(
+            Effect.tap(() =>
+              recordApprovalSignature({
+                targetKind: "bundle_activate",
+                targetId: data.activationId,
+                signer,
+                challenge: activateChallenge,
+                signatureJson: signatureText,
+                signedAt: now,
+              }).pipe(Effect.orDie),
+            ),
+            sql.withTransaction,
+            Effect.catchTag("SqlError", Effect.die),
             Effect.catchTag("BundleConflict", (err) =>
               Effect.fail(
                 vaultError(
@@ -1150,7 +1189,13 @@ export const bundleRemoveFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, 
     const ceremony = yield* (yield* Ceremonies).take({ id: body.ceremony_id, kind: "bundle-remove", schema: RemoveCeremony })
     if (Option.isNone(ceremony)) return yield* ceremonyGone
     const data = ceremony.value
-    const signer = yield* verifiedSigner(body.assertion, changeChallenge(data.change))
+    const removeChallenge = changeChallenge(data.change)
+    const signer = yield* requireAuthority(
+      yield* verifiedSigner(body.assertion, removeChallenge),
+      "bundle.activate",
+      undefined,
+      "Removing a bundle template",
+    )
     const signature = JSON.stringify(body.assertion)
     const now = yield* Clock.currentTimeMillis
     const bundles = yield* GrantBundles
@@ -1165,7 +1210,9 @@ export const bundleRemoveFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, 
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
+          ...(signer.roles === undefined ? {} : { roles: signer.roles }),
         },
       }),
     )
@@ -1205,6 +1252,16 @@ export const bundleRemoveFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, 
         }
       }),
       applyEffect: bundles.commitRemoval({ removalId: data.removalId, signer, nonce: data.nonce, signature, now }).pipe(
+        Effect.tap(() =>
+          recordApprovalSignature({
+            targetKind: "bundle_remove",
+            targetId: data.removalId,
+            signer,
+            challenge: removeChallenge,
+            signatureJson: signature,
+            signedAt: now,
+          }).pipe(Effect.orDie),
+        ),
         sql.withTransaction,
         Effect.catchTag("SqlError", Effect.die),
         Effect.catchTag("BundleConflict", (err) =>

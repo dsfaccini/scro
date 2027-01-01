@@ -239,6 +239,8 @@ export const storePolicyVersion = <T extends GateTypes, R>(
     readonly signature: string
     /** When provided by an enclosing recovery transaction, collect approval IDs instead of waking before outer commit. */
     readonly deferWakes?: Set<string> | undefined
+    /** Optional in-transaction callback executed inside `sql.withTransaction` before commit/wake. */
+    readonly beforeCommitInTx?: ((version: number, now: number) => Effect.Effect<void, never, SqlClient.SqlClient>) | undefined
   },
 ) =>
   Effect.gen(function* () {
@@ -257,6 +259,9 @@ export const storePolicyVersion = <T extends GateTypes, R>(
       // The yeses it makes pointless or no longer permits end, and the denies of requests it allows (in-force-now §4.4).
       const now = yield* Clock.currentTimeMillis
       yield* endForPolicy(gate, yield* policyEnds(gate, { policy: input.policy, now }), { version, now })
+      if (input.beforeCommitInTx !== undefined) {
+        yield* input.beforeCommitInTx(version, now)
+      }
       return { settled, settledAtMs: now }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
     if (input.deferWakes !== undefined) {

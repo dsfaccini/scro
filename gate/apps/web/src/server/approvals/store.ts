@@ -370,6 +370,16 @@ export const makeApprovalStore = <I, G>(gate: string, codecs: ApprovalCodecs<I, 
                     approval_id = ${id}
                     OR target_scope = ${`approval:${id}`}
                     OR (target_scope LIKE 'approvals:%' AND instr(',' || substr(target_scope, 11) || ',', ',' || ${id} || ',') > 0)
+                    OR (
+                      op_kind IN ('bundle_template.finish', 'bundle_activate.finish')
+                      AND (
+                        json_valid(payload_json) = 0
+                        OR EXISTS (
+                          SELECT 1 FROM json_each(payload_json, '$.replaces_approval_ids')
+                          WHERE value = ${id}
+                        )
+                      )
+                    )
                   )
               )`.pipe(Effect.asVoid, Effect.orDie),
 

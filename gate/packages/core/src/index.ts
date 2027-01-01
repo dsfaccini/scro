@@ -197,6 +197,23 @@ export {
   transition,
 } from "./approval"
 export {
+  Actor,
+  type AuthorityPrincipal,
+  type AuthorityScope,
+  Capability,
+  defaultPrincipalId,
+  defaultPrincipalRole,
+  defaultWorkspaceId,
+  effectivePrincipalId,
+  effectiveRoles,
+  effectiveWorkspaceId,
+  hasAuthority,
+  type PasskeyKind,
+  PrincipalId,
+  PrincipalRole,
+  WorkspaceId,
+} from "./principal"
+export {
   AgentAddr,
   AuthorizeRequest,
   AuthorizeResponse,
@@ -314,21 +331,31 @@ export {
   type ViewStyle,
 } from "./render-model"
 export {
+  CanonicalPayloadVisibility,
   type LlmExtractedPayload,
   type LlmHighRiskToolFinding,
   PayloadVisibility,
+  type PayloadVisibilityGate,
   credentialKeyPattern,
   defaultAwsPayloadVisibility,
   defaultGcpPayloadVisibility,
+  defaultLlmPayloadVisibility,
+  extractDirectLlmPayload,
   extractLlmPayload,
   extractVertexLlmPayload,
   isLlmBedrockOperation,
   isLlmVertexMethod,
   llmVertexMethodPattern,
+  meetPayloadVisibility,
+  normalizePayloadVisibility,
   payloadVisibilityLoosens,
   payloadVisibilityMaxChars,
+  payloadVisibilityRank,
   scrubCredentials,
 } from "./llm-payload"
+export { awsCanonicalPayloadVisibilityOf } from "./aws/policy"
+export { gcpCanonicalPayloadVisibilityOf } from "./gcp/policy"
+export { llmCanonicalPayloadVisibilityOf } from "./llm/policy"
 export {
   type Unshown,
   omittedTurnsPattern,

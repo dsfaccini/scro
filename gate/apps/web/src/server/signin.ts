@@ -23,7 +23,7 @@
  * Only hashes of the nonce, the cookie, `signin_tx_binding_id`, and the code are stored.
  */
 import { createHmac } from "node:crypto"
-import { canonicalJson, contextLine, renderModelVersion, type SignInModel, signInView } from "@scro/core"
+import { canonicalJson, contextLine, defaultPrincipalId, effectivePrincipalId, renderModelVersion, type SignInModel, signInView } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Audit } from "./audit"
@@ -97,6 +97,7 @@ const Row = Schema.Struct({
   cookie_hash: Schema.String,
   code_hash: Schema.NullOr(Schema.String),
   passkey_id: Schema.NullOr(Schema.String),
+  principal_id: Schema.String,
   expires_at: Schema.Number,
   ceremony_id: Schema.NullOr(Schema.String),
   tx_binding_hash: Schema.NullOr(Schema.String),
@@ -129,6 +130,7 @@ export interface PendingEnforcedSignIn {
 
 export interface RedeemedEnforcedSignIn {
   readonly passkeyId: string
+  readonly principalId: string
   readonly ceremonyId: string
   readonly deviceId: string
   readonly uiDeviceId: string
@@ -194,10 +196,14 @@ export class SignIns extends Context.Service<
         readonly globalSignoutEpoch: number
         readonly relayAuthId?: string | null
         readonly vaultBindingId?: string | null
+        readonly principalId?: string | undefined
       },
+      principalId?: string,
     ): Effect.Effect<Option.Option<VerifiedSignInWitness>>
     /** Ends the staged sign-in the code and cookie both name and returns its passkey; none for anything else. */
     redeem(code: string, cookie: string): Effect.Effect<Option.Option<string>>
+    /** Ends the staged sign-in and returns both its passkey and bound principal id. */
+    redeemWithPrincipal(code: string, cookie: string): Effect.Effect<Option.Option<{ readonly passkeyId: string; readonly principalId: string }>>
     /**
      * Verifies an enforced sign-in row without deleting it so transient Class 2 `503`
      * retries within TTL resume the same durable `pending_commits` row. Any mismatch,
@@ -311,7 +317,7 @@ export class SignIns extends Context.Service<
             })
           }).pipe(Effect.orDie),
 
-        verifyWithWitness: (nonceHash, passkeyId, enforced) =>
+        verifyWithWitness: (nonceHash, passkeyId, enforced, explicitPrincipalId) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const row = yield* byNonce(nonceHash)
@@ -322,12 +328,13 @@ export class SignIns extends Context.Service<
             if (Option.isNone(next) || next.value === "redeemed" || next.value._tag !== "Verified") {
               return Option.none<VerifiedSignInWitness>()
             }
+            const principalId = effectivePrincipalId(explicitPrincipalId ?? enforced?.principalId)
             const updatedRows =
               enforced === undefined
-                ? yield* sql`UPDATE signins SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt}
+                ? yield* sql`UPDATE signins SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, principal_id = ${principalId}, expires_at = ${next.value.expiresAt}
                     WHERE nonce_hash = ${nonceHash} AND code_hash IS NULL RETURNING ceremony_id, tx_binding_hash`
                 : yield* sql`UPDATE signins
-                    SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt},
+                    SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, principal_id = ${principalId}, expires_at = ${next.value.expiresAt},
                         device_id = ${enforced.deviceId},
                         device_revocation_version = ${enforced.deviceRevocationVersion},
                         global_signout_epoch = ${enforced.globalSignoutEpoch},
@@ -389,6 +396,22 @@ export class SignIns extends Context.Service<
             return Option.isSome(next) && state._tag === "Verified" ? Option.some(state.passkeyId) : Option.none<string>()
           }).pipe(Effect.orDie),
 
+        redeemWithPrincipal: (code, cookie) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const row = yield* byCode(sha256Base64Url(code))
+            if (Option.isNone(row)) return Option.none<{ readonly passkeyId: string; readonly principalId: string }>()
+            const deleted = yield* sql`DELETE FROM signins WHERE nonce_hash = ${row.value.nonce_hash} RETURNING nonce_hash`
+            if (deleted.length !== 1 || row.value.cookie_hash !== sha256Base64Url(cookie)) {
+              return Option.none<{ readonly passkeyId: string; readonly principalId: string }>()
+            }
+            const state = stateOf(row.value)
+            const next = signInTransition(state, { _tag: "Redeem", at: now })
+            return Option.isSome(next) && state._tag === "Verified"
+              ? Option.some({ passkeyId: state.passkeyId, principalId: effectivePrincipalId(row.value.principal_id) })
+              : Option.none<{ readonly passkeyId: string; readonly principalId: string }>()
+          }).pipe(Effect.orDie),
+
         peekEnforced: ({ code, ceremonyId, cookie }) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
@@ -415,6 +438,7 @@ export class SignIns extends Context.Service<
             }
             return Option.some<RedeemedEnforcedSignIn>({
               passkeyId: state.passkeyId,
+              principalId: effectivePrincipalId(r.principal_id),
               ceremonyId,
               deviceId: r.device_id,
               uiDeviceId: r.ui_device_id,
@@ -461,6 +485,7 @@ export class SignIns extends Context.Service<
             }
             return Option.some<RedeemedEnforcedSignIn>({
               passkeyId: state.passkeyId,
+              principalId: effectivePrincipalId(r.principal_id),
               ceremonyId,
               deviceId: r.device_id,
               uiDeviceId: r.ui_device_id,
@@ -682,11 +707,11 @@ export const finishSignIn = (request: Request) =>
         )
         const cookie = cookieValue(request, config.secureCookies)
         // Without the cookie the code still burns: a code carried to another browser signs nobody in.
-        const passkeyId = yield* (yield* SignIns).redeem(body.code, cookie ?? "")
-        if (Option.isNone(passkeyId)) {
+        const redeemed = yield* (yield* SignIns).redeemWithPrincipal(body.code, cookie ?? "")
+        if (Option.isNone(redeemed)) {
           return yield* new ApiError({ status: 400, message: "This sign-in is used, expired or from another browser. Sign in again." })
         }
-        const token = yield* (yield* Sessions).start(passkeyId.value)
+        const token = yield* (yield* Sessions).start(redeemed.value.passkeyId, redeemed.value.principalId)
         const headers = new Headers()
         headers.append("set-cookie", yield* sessionCookie(token))
         headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
@@ -880,6 +905,7 @@ export const finishSignIn = (request: Request) =>
           global_signout_epoch: String(redeemed.globalSignoutEpoch),
           op_kind: "signin.finish",
           passkey_id: redeemed.passkeyId,
+          ...(redeemed.principalId === defaultPrincipalId ? {} : { principal_id: redeemed.principalId }),
           session_hash: sessionHash,
           ui_device_id: redeemed.uiDeviceId,
         }),
@@ -923,6 +949,7 @@ export const finishSignIn = (request: Request) =>
             sessions.stageEnforced({
               tokenHash: sessionHash,
               passkeyId: redeemed.passkeyId,
+              principalId: redeemed.principalId,
               deviceId: redeemed.deviceId,
               uiDeviceId: redeemed.uiDeviceId,
               bindingId: gateBindingId,
@@ -1177,7 +1204,13 @@ export const signInFinish = vaultCall(SignInFinishBody, (body, ctx) =>
       }
     }
 
-    const verified = yield* (yield* SignIns).verifyWithWitness(nonceHash, signer.credentialId, enforcedInfo)
+    const signerPrincipalId = effectivePrincipalId(signer.principalId)
+    const verified = yield* (yield* SignIns).verifyWithWitness(
+      nonceHash,
+      signer.credentialId,
+      enforcedInfo === undefined ? undefined : { ...enforcedInfo, principalId: signerPrincipalId },
+      signerPrincipalId,
+    )
     if (Option.isNone(verified)) {
       return yield* vaultError("not_found", "This sign-in is used or older than 5 minutes. Start again from the scro page.")
     }
