@@ -644,9 +644,8 @@ func TestReaderClearAndEmptyReadGuard(t *testing.T) {
 	defer red.Clear()
 
 	rd := red.NewReader(&emptyReader{})
-	rd.buf[0] = 'x'
-	rd.carry = append(rd.carry, secret[:8]...)
-	rd.work = append(rd.work, secret...)
+	copy(rd.work, secret)
+	rd.workEnd = len(secret)
 	rd.scratch = append(rd.scratch, secret...)
 
 	buf := make([]byte, 64)
@@ -654,17 +653,17 @@ func TestReaderClearAndEmptyReadGuard(t *testing.T) {
 	if !errors.Is(err, io.ErrNoProgress) || n != 0 {
 		t.Fatalf("empty reader: got (%d, %v), want (0, io.ErrNoProgress)", n, err)
 	}
-
-	rd = red.NewReader(bytes.NewReader(secret))
-	bufCopy := rd.buf
-	rd.work = append(rd.work, secret...)
-	workCopy := rd.work[:cap(rd.work)]
-	rd.Clear()
-	for i, b := range bufCopy {
-		if b != 0 {
-			t.Fatalf("buf[%d] = %d after Clear", i, b)
+	for i := range len(secret) {
+		if rd.work[i] != 0 {
+			t.Fatalf("work[%d] = %d after ErrNoProgress", i, rd.work[i])
 		}
 	}
+
+	rd = red.NewReader(bytes.NewReader(secret))
+	copy(rd.work, secret)
+	rd.workEnd = len(secret)
+	workCopy := rd.work[:cap(rd.work)]
+	rd.Clear()
 	for i, b := range workCopy {
 		if b != 0 {
 			t.Fatalf("work[%d] = %d after Clear", i, b)
@@ -890,28 +889,24 @@ func TestReaderBufferGrowthZeroesRetiredArrays(t *testing.T) {
 	red := New(Spec{Literals: [][]byte{secret}}, []byte(testRepl))
 	defer red.Clear()
 
-	// Seed initial small backing arrays so Read deterministically grows all three.
-	initWork := make([]byte, 0, 8)
-	initCarry := make([]byte, 0, 8)
+	// Seed initial small backing arrays so Read deterministically grows both.
+	initWork := make([]byte, 8)
 	initScratch := make([]byte, 0, 8)
 
-	// Feed secret twice across two chunks (first chunk holds carry > 8 bytes).
+	// Feed secret across two chunks so the sliding window grows and replaces both arrays.
 	chunk1 := append([]byte("HEAD-"), secret[:len(secret)-4]...)
 	chunk2 := append(append([]byte{}, secret[len(secret)-4:]...), []byte("-TAIL")...)
 	rd := red.NewReader(&segReader{segs: []string{string(chunk1), string(chunk2)}})
 	rd.work = initWork
-	rd.carry = initCarry
+	rd.workStart = 0
+	rd.workEnd = 0
 	rd.scratch = initScratch
 
 	// Pre-fill initial backing arrays with non-zero bytes (cleared/reused during Read).
 	oldWork := initWork[:cap(initWork)]
-	oldCarry := initCarry[:cap(initCarry)]
 	oldScratch := initScratch[:cap(initScratch)]
 	for i := range oldWork {
 		oldWork[i] = 'W'
-	}
-	for i := range oldCarry {
-		oldCarry[i] = 'C'
 	}
 	for i := range oldScratch {
 		oldScratch[i] = 'S'
@@ -925,16 +920,11 @@ func TestReaderBufferGrowthZeroesRetiredArrays(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 
-	// Verify all three retired backing arrays are completely zeroed immediately
+	// Verify both retired backing arrays are completely zeroed immediately
 	// after growth (even before Clear).
 	for i, b := range oldWork {
 		if b != 0 {
 			t.Fatalf("retired work[%d] = %d after growth", i, b)
-		}
-	}
-	for i, b := range oldCarry {
-		if b != 0 {
-			t.Fatalf("retired carry[%d] = %d after growth", i, b)
 		}
 	}
 	for i, b := range oldScratch {
@@ -945,10 +935,9 @@ func TestReaderBufferGrowthZeroesRetiredArrays(t *testing.T) {
 
 	// Also verify current backing arrays are zeroed on Clear.
 	curWork := rd.work[:cap(rd.work)]
-	curCarry := rd.carry[:cap(rd.carry)]
 	curScratch := rd.scratch[:cap(rd.scratch)]
 	rd.Clear()
-	for name, buf := range map[string][]byte{"work": curWork, "carry": curCarry, "scratch": curScratch} {
+	for name, buf := range map[string][]byte{"work": curWork, "scratch": curScratch} {
 		for i, b := range buf {
 			if b != 0 {
 				t.Fatalf("current %s[%d] = %d after Clear", name, i, b)
@@ -1039,4 +1028,59 @@ func TestCandDequeCompactsInPlaceAndAllSkippedDerivedIsEmpty(t *testing.T) {
 		}
 		t.Logf("200k overlapping 'a' run (window=%d): steps=%d alloc=%d bytes", windowLen, steps, alloc)
 	}
+}
+
+type oneByteReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *oneByteReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	p[0] = r.data[r.pos]
+	r.pos++
+	return 1, nil
+}
+
+func TestReaderOneByteChunksLargeKeepLinear(t *testing.T) {
+	// Not parallel: measures process-wide runtime.MemStats.TotalAlloc.
+	pemKey := append([]byte("-----BEGIN PRIVATE KEY-----\n"), bytes.Repeat([]byte("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ"), 64)...)
+	pemKey = append(pemKey, []byte("\n-----END PRIVATE KEY-----")...)
+	red := New(Spec{Seeds: [][]byte{pemKey}}, []byte(testRepl))
+	defer red.Clear()
+	if red.LineSafe() {
+		t.Fatal("expected LineSafe() == false for multiline PEM seed")
+	}
+
+	const totalBytes = 64 << 10
+	prefix := bytes.Repeat([]byte("plain-log-line-"), totalBytes/15)
+	payload := append(append([]byte(nil), prefix...), pemKey...)
+	payload = append(payload, []byte("\nafter")...)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	rd := red.NewReader(&oneByteReader{data: payload})
+	defer rd.Clear()
+	got, err := io.ReadAll(rd)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+	if bytes.Contains(got, pemKey) {
+		t.Fatal("PEM secret leaked during 1-byte chunk streaming")
+	}
+	if !bytes.Contains(got, []byte(testRepl)) || !bytes.HasSuffix(got, []byte("\nafter")) {
+		t.Fatalf("unexpected redacted output tail: %q", got[max(0, len(got)-40):])
+	}
+	// With a single sliding window, 1-byte chunks avoid reallocating carry on every read.
+	// Allow generous headroom for io.ReadAll's own buffer growth while catching O(N * keep).
+	alloc := after.TotalAlloc - before.TotalAlloc
+	if alloc > 4<<20 {
+		t.Fatalf("1-byte chunk streaming allocated %d bytes (> 4 MiB); expected O(N) sliding window", alloc)
+	}
+	t.Logf("1-byte chunks with keep=%d len=%d: alloc=%d bytes", rd.keep, len(payload), alloc)
 }

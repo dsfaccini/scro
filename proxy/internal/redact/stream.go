@@ -10,20 +10,6 @@ const (
 	maxConsecutiveEmptyReads = 100
 )
 
-// assignZeroed copies src into dst[:0], clearing the entire retired backing
-// array if dst must be reallocated.
-func assignZeroed(dst, src []byte) []byte {
-	if cap(dst) < len(src) {
-		clear(dst[:cap(dst)])
-		next := make([]byte, len(src))
-		copy(next, src)
-		return next
-	}
-	dst = dst[:len(src)]
-	copy(dst, src)
-	return dst
-}
-
 // appendZeroed appends src to dst, clearing the entire retired backing array if
 // dst must be reallocated.
 func appendZeroed(dst, src []byte) []byte {
@@ -61,18 +47,47 @@ func resetZeroed(dst []byte, need int) []byte {
 // (never on prefix-match state against incoming bytes), so the size and timing
 // of emitted chunks cannot probe for secret prefixes.
 //
-// Owned internal buffers (buf, carry, work, scratch) and any retired backing
-// array replaced on buffer growth are deterministically zeroed with clear.
+// Input and held-back bytes share a single sliding window work[workStart:workEnd]
+// that compacts only when remaining tail room drops below streamBufSize and
+// grows geometrically when needed, keeping 1-byte chunk streaming amortized O(N).
+// Owned internal buffers (work, scratch) and any retired backing array replaced
+// on buffer growth are deterministically zeroed with clear.
 type Reader struct {
-	red     *Redactor
-	r       io.Reader
-	keep    int
-	buf     []byte
-	carry   []byte
-	work    []byte
-	scratch []byte
-	out     []byte
-	err     error
+	red       *Redactor
+	r         io.Reader
+	keep      int
+	work      []byte
+	workStart int
+	workEnd   int
+	scratch   []byte
+	out       []byte
+	err       error
+}
+
+func (rd *Reader) initialWorkCap() int {
+	return max(2*rd.keep, 2*streamBufSize, rd.keep+2*streamBufSize)
+}
+
+// ensureTailRoom guarantees at least streamBufSize bytes remain between
+// workEnd and cap(work). It must only be called when len(rd.out) == 0 so no
+// returned slice aliases work[:workStart].
+func (rd *Reader) ensureTailRoom() {
+	if cap(rd.work)-rd.workEnd >= streamBufSize {
+		return
+	}
+	active := rd.workEnd - rd.workStart
+	if cap(rd.work)-active < streamBufSize {
+		newCap := max(cap(rd.work)*2, rd.initialWorkCap(), active+2*streamBufSize)
+		next := make([]byte, newCap)
+		copy(next, rd.work[rd.workStart:rd.workEnd])
+		clear(rd.work[:cap(rd.work)])
+		rd.work = next
+	} else {
+		copy(rd.work, rd.work[rd.workStart:rd.workEnd])
+		clear(rd.work[active:rd.workEnd])
+	}
+	rd.workStart = 0
+	rd.workEnd = active
 }
 
 // NewReader returns a streaming Reader backed by r. Its internal buffers are
@@ -83,16 +98,15 @@ func (r *Redactor) NewReader(src io.Reader) *Reader {
 	if !r.Empty() && r.maxLen > 1 {
 		keep = r.maxLen - 1
 	}
-	var buf []byte
-	if !r.Empty() {
-		buf = make([]byte, streamBufSize)
-	}
-	return &Reader{
+	rd := &Reader{
 		red:  r,
 		r:    src,
 		keep: keep,
-		buf:  buf,
 	}
+	if !r.Empty() {
+		rd.work = make([]byte, rd.initialWorkCap())
+	}
+	return rd
 }
 
 // Reset rebinds the Reader to src while retaining its allocated buffers,
@@ -100,12 +114,7 @@ func (r *Redactor) NewReader(src io.Reader) *Reader {
 // carry or error state.
 func (rd *Reader) Reset(src io.Reader) {
 	rd.r = src
-	clear(rd.carry[:cap(rd.carry)])
-	clear(rd.work[:cap(rd.work)])
-	clear(rd.scratch[:cap(rd.scratch)])
-	rd.carry = rd.carry[:0]
-	rd.work = rd.work[:0]
-	rd.scratch = rd.scratch[:0]
+	rd.clearScratchBuffers()
 	rd.out = nil
 	rd.err = nil
 }
@@ -116,13 +125,11 @@ func (rd *Reader) Clear() {
 	if rd == nil {
 		return
 	}
-	clear(rd.buf[:cap(rd.buf)])
-	clear(rd.carry[:cap(rd.carry)])
 	clear(rd.work[:cap(rd.work)])
 	clear(rd.scratch[:cap(rd.scratch)])
-	rd.buf = nil
-	rd.carry = nil
 	rd.work = nil
+	rd.workStart = 0
+	rd.workEnd = 0
 	rd.scratch = nil
 	rd.out = nil
 	rd.err = nil
@@ -130,11 +137,10 @@ func (rd *Reader) Clear() {
 }
 
 func (rd *Reader) clearScratchBuffers() {
-	clear(rd.carry[:cap(rd.carry)])
 	clear(rd.work[:cap(rd.work)])
 	clear(rd.scratch[:cap(rd.scratch)])
-	rd.carry = rd.carry[:0]
-	rd.work = rd.work[:0]
+	rd.workStart = 0
+	rd.workEnd = 0
 	rd.scratch = rd.scratch[:0]
 }
 
@@ -167,62 +173,51 @@ func (rd *Reader) Read(p []byte) (int, error) {
 		if rd.err != nil {
 			return 0, rd.err
 		}
+		rd.ensureTailRoom()
 		var n int
 		var err error
 		for empty := 0; ; {
-			n, err = rd.r.Read(rd.buf)
+			n, err = rd.r.Read(rd.work[rd.workEnd : rd.workEnd+streamBufSize])
 			if n > 0 || err != nil {
 				break
 			}
 			empty++
 			if empty >= maxConsecutiveEmptyReads {
 				// Fail closed on stalled upstream readers.
-				clear(rd.buf[:cap(rd.buf)])
 				rd.clearScratchBuffers()
 				rd.out = nil
 				rd.err = io.ErrNoProgress
 				return 0, io.ErrNoProgress
 			}
 		}
+		rd.workEnd += n
 		if err != nil && err != io.EOF {
-			// Fail closed: discard held carry and any unscrubbed tail bytes on
+			// Fail closed: discard held bytes and any unscrubbed tail bytes on
 			// non-EOF read errors so partial secrets are never released.
-			clear(rd.buf[:n])
 			rd.clearScratchBuffers()
 			rd.out = nil
 			rd.err = err
 			return 0, err
 		}
-		need := len(rd.carry) + n
-		if cap(rd.work) < need {
-			newCap := max(cap(rd.work)*2, need)
-			clear(rd.work[:cap(rd.work)])
-			rd.work = make([]byte, need, newCap)
-		} else {
-			rd.work = rd.work[:need]
-		}
-		copy(rd.work, rd.carry)
-		copy(rd.work[len(rd.carry):], rd.buf[:n])
-		clear(rd.buf[:n])
-		clear(rd.carry[:cap(rd.carry)])
-		rd.carry = rd.carry[:0]
+		window := rd.work[rd.workStart:rd.workEnd]
 		if err == io.EOF {
-			cut := len(rd.work)
-			out, matched, _ := rd.red.redactPrefix(rd.work, cut, rd.scratch[:0])
+			cut := len(window)
+			out, matched, _ := rd.red.redactPrefix(window, cut, rd.scratch[:0])
 			if matched {
 				rd.scratch = out
 			}
 			rd.out = out
+			rd.workStart = rd.workEnd
 			rd.err = io.EOF
 			break
 		}
-		cut := len(rd.work) - rd.holdBack(rd.work)
-		out, matched, nextCarry := rd.red.redactPrefix(rd.work, cut, rd.scratch[:0])
+		cut := len(window) - rd.holdBack(window)
+		out, matched, nextCarry := rd.red.redactPrefix(window, cut, rd.scratch[:0])
 		if matched {
 			rd.scratch = out
 		}
 		rd.out = out
-		rd.carry = assignZeroed(rd.carry, rd.work[nextCarry:])
+		rd.workStart += nextCarry
 	}
 	n := copy(p, rd.out)
 	rd.out = rd.out[n:]

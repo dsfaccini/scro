@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -14,7 +15,10 @@ import (
 // memory limits).
 const DefaultBudgetBytes = 12 << 20
 
-const budgetReleaseAfter = 1 << 20
+const (
+	budgetReleaseAfter   = 1 << 20
+	freeOSMemoryCooldown = 10 * time.Second
+)
 
 // ErrBudgetExceeded is returned when a reservation exceeds the Budget's total
 // size or ctx ends before sufficient capacity frees up.
@@ -40,10 +44,15 @@ type Budget struct {
 
 	mu          sync.Mutex
 	free        int64
-	high        int64
+	live        int64 // committed retained bytes (excludes transient compile estimates)
+	high        int64 // peak committed retained bytes since last idle transition
+	scavenging  bool
+	lastFree    time.Time
 	freed       chan struct{}
 	waiters     int
 	waitChanged chan struct{}
+	now         func() time.Time
+	freeOS      func()
 	afterNew    func() // test hook invoked right after New returns
 }
 
@@ -58,6 +67,8 @@ func NewBudget(maxBytes int64) *Budget {
 		free:        maxBytes,
 		freed:       make(chan struct{}),
 		waitChanged: make(chan struct{}),
+		now:         time.Now,
+		freeOS:      debug.FreeOSMemory,
 	}
 }
 
@@ -97,7 +108,7 @@ func (b *Budget) Reserve(ctx context.Context, n int64) (func(), error) {
 	if n < 0 {
 		n = 0
 	}
-	if err := b.take(ctx, n); err != nil {
+	if err := b.take(ctx, n, true); err != nil {
 		return nil, err
 	}
 	var once sync.Once
@@ -114,13 +125,13 @@ func (b *Budget) Reserve(ctx context.Context, n int64) (func(), error) {
 // the Redactor and return its bytes to b.
 func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*Redactor, func(), error) {
 	est := estimateCompileBytes(spec, replacement)
-	if err := b.take(ctx, est); err != nil {
+	if err := b.take(ctx, est, false); err != nil {
 		return nil, nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			b.give(est)
+			b.abortTake(est)
 		}
 	}()
 	red := New(spec, replacement)
@@ -132,7 +143,7 @@ func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*R
 		return nil, nil, fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
 	}
 	held := red.MemoryBytes()
-	b.adjust(est, held)
+	b.commit(est, held)
 	committed = true
 	var once sync.Once
 	release := func() {
@@ -203,7 +214,7 @@ func estimateCompileBytes(spec Spec, replacement []byte) int64 {
 		patternScratch
 }
 
-func (b *Budget) take(ctx context.Context, n int64) error {
+func (b *Budget) take(ctx context.Context, n int64, commitNow bool) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
 	}
@@ -235,27 +246,33 @@ func (b *Budget) take(ctx context.Context, n int64) error {
 		return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
 	}
 	b.free -= n
-	b.high = max(b.high, b.size-b.free)
+	if commitNow {
+		b.live += n
+		b.high = max(b.high, b.live)
+	}
 	return nil
 }
 
-func (b *Budget) adjust(est, actual int64) {
-	delta := actual - est
-	if delta == 0 {
-		return
-	}
+// commit converts a transient pre-compile reservation of est bytes into a
+// committed retained reservation of actual bytes. Peak occupancy (b.high)
+// tracks only committed retained bytes so transient compile estimates never
+// trigger OS memory scavenging.
+func (b *Budget) commit(est, actual int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	delta := actual - est
 	b.free -= delta
+	b.live += actual
+	b.high = max(b.high, b.live)
 	if delta < 0 {
 		close(b.freed)
 		b.freed = make(chan struct{})
-	} else {
-		b.high = max(b.high, b.size-b.free)
 	}
 }
 
-func (b *Budget) give(n int64) {
+// abortTake releases an uncommitted transient compile reservation without
+// touching committed occupancy or triggering OS memory scavenging.
+func (b *Budget) abortTake(n int64) {
 	if n <= 0 {
 		return
 	}
@@ -264,10 +281,46 @@ func (b *Budget) give(n int64) {
 	b.free += n
 	close(b.freed)
 	b.freed = make(chan struct{})
+}
+
+func (b *Budget) give(n int64) {
+	if n <= 0 {
+		return
+	}
+	b.mu.Lock()
+	b.free += n
+	b.live -= n
+	close(b.freed)
+	b.freed = make(chan struct{})
+	var runScavenge func()
 	if b.free == b.size {
-		if b.high > budgetReleaseAfter {
-			go debug.FreeOSMemory()
+		if b.high > budgetReleaseAfter && !b.scavenging {
+			nowFn := b.now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			now := nowFn()
+			if b.lastFree.IsZero() || now.Sub(b.lastFree) >= freeOSMemoryCooldown {
+				freeOS := b.freeOS
+				if freeOS == nil {
+					freeOS = debug.FreeOSMemory
+				}
+				b.scavenging = true
+				b.lastFree = now
+				runScavenge = freeOS
+			}
 		}
 		b.high = 0
+	}
+	b.mu.Unlock()
+	if runScavenge != nil {
+		go func() {
+			defer func() {
+				b.mu.Lock()
+				b.scavenging = false
+				b.mu.Unlock()
+			}()
+			runScavenge()
+		}()
 	}
 }

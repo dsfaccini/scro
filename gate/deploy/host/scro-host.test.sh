@@ -1703,6 +1703,7 @@ rollback_quiescent_controls() (
   HOST=$DEPLOY/host
   KIT=$SCRO.rolled-back/gate/deploy/host
   SELF_UPGRADE_NOTICE=$fixture/run/upgrade-notice
+  PENDING_ROLLBACK=$fixture/run/pending-rollback.json
   GATES_DIR=$fixture/gates
   GATES_FILE=$GATES_DIR/proxy-gate.env
   IMAGES=$fixture/run/images
@@ -1819,6 +1820,81 @@ rollback_quiescent_controls() (
      -f $SCRO/gate/deploy/compose.local.yml && -f $SCRO/gate/deploy/versions.json ]] ||
     fail "tree swap restoration left inconsistent files"
   echo "ok: quiescent rollback re-check aborts after stopping proxy and restores the compatible tree"
+
+  # Safe root open checks: symlink, dangling symlink, FIFO, oversized file, and empty mountpoint.
+  printf '{"version": 4}\n' >"$fixture/real-v4-state.json"
+  rm -f "$proxy_dir/state.json"
+  ln -s "$fixture/real-v4-state.json" "$proxy_dir/state.json"
+  rc=0
+  out=$(rollback_state_check "$SCRO" "$SCRO.old" 2>&1) || rc=$?
+  [[ $rc -ne 0 && $out == *"symlink"* ]] || fail "symlink state.json was not refused: rc=$rc out=$out"
+
+  rm -f "$proxy_dir/state.json"
+  ln -s "$fixture/does-not-exist.json" "$proxy_dir/state.json"
+  rc=0
+  out=$(rollback_state_check "$SCRO" "$SCRO.old" 2>&1) || rc=$?
+  [[ $rc -ne 0 && $out == *"symlink"* ]] || fail "dangling symlink state.json was not refused: rc=$rc out=$out"
+
+  rm -f "$proxy_dir/state.json"
+  mkfifo "$proxy_dir/state.json"
+  rc=0
+  out=$(FIFO_DIR="$proxy_dir" timeout 5s bash -c '
+    set -euo pipefail
+    source "$1"
+    proxy_data_dir_strict() { printf "%s\n" "$FIFO_DIR"; }
+    rollback_state_check "$2" "$3"
+  ' _ "$kit" "$SCRO" "$SCRO.old" 2>&1) || rc=$?
+  [[ $rc -ne 0 && $rc -ne 124 && $out == *"not a regular file"* ]] ||
+    fail "FIFO state.json hung or was not refused: rc=$rc out=$out"
+
+  rm -f "$proxy_dir/state.json"
+  truncate -s $((17 * 1024 * 1024)) "$proxy_dir/state.json"
+  rc=0
+  out=$(rollback_state_check "$SCRO" "$SCRO.old" 2>&1) || rc=$?
+  [[ $rc -ne 0 && $out == *"exceeds"* ]] || fail "oversized state.json was not refused: rc=$rc out=$out"
+  rm -f "$proxy_dir/state.json"
+
+  rc=0
+  out=$(bash -c '
+    set -euo pipefail
+    source "$1"
+    docker() { printf "   \n"; }
+    compose() { printf "{\"services\":{\"proxy\":{\"volumes\":[{\"type\":\"volume\",\"source\":\"pd\",\"target\":\"/data\"}]}},\"volumes\":{\"pd\":{\"name\":\"scro_pd\"}}}\n"; }
+    proxy_data_dir_strict
+  ' _ "$kit" 2>&1) || rc=$?
+  [[ $rc -ne 0 && $out == *"empty or missing mountpoint"* ]] ||
+    fail "empty docker volume mountpoint failed open: rc=$rc out=$out"
+  echo "ok: rollback_state_check rejects symlink, FIFO, oversized state.json, and empty mountpoints"
+
+  # Clean-process --finish / apply_restart resume check:
+  # Reset tree layout so $SCRO is v0.9.1 and $SCRO.rolled-back is v0.9.2, persist PENDING_ROLLBACK,
+  # then unset SCRO_ROLLBACK_FROM and SCRO_ROLLBACK_SAVED_IMAGES before invoking apply_restart.
+  rm -rf "$SCRO.rolled-back"
+  mv "$SCRO" "$SCRO.rolled-back"
+  mv "$SCRO.old" "$SCRO"
+  install -m 600 "$SCRO.rolled-back/gate/deploy/.env" "$SCRO/gate/deploy/.env"
+  rm -f "$SCRO.rolled-back/gate/deploy/.env"
+  printf '{"version": 4}\n' >"$proxy_dir/state.json"
+  write_pending_rollback "$SCRO.rolled-back" $'scro-proxy:local sha256:compatproxy\nscro-gate:local sha256:compatgate' "$SCRO" ||
+    fail "write_pending_rollback failed"
+  [[ -f $PENDING_ROLLBACK && $(stat -c '%a' "$PENDING_ROLLBACK") == "600" ]] ||
+    fail "PENDING_ROLLBACK missing or not mode 0600"
+  : >"$log_file"
+  rc=0
+  out=$(
+    unset SCRO_ROLLBACK_FROM SCRO_ROLLBACK_SAVED_IMAGES SCRO_ROLLBACK_TARGET_MAX_STATE
+    apply_restart 2>&1
+  ) || rc=$?
+  [[ $rc -ne 0 ]] || fail "clean-process rollback resume unexpectedly succeeded: $out"
+  [[ $out == *"state.json is at version 5"* &&
+     $out == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored v0.9.2"* ]] ||
+    fail "unexpected clean-process rollback resume output: $out"
+  ! grep -q "up-downgraded-proxy" "$log_file" ||
+    fail "downgraded proxy started on clean-process rollback resume: $(cat "$log_file")"
+  grep -qx "up-restored-proxy:v0.9.2" "$log_file" ||
+    fail "compatible proxy not restored on clean-process rollback resume: $(cat "$log_file")"
+  [[ ! -e $PENDING_ROLLBACK ]] || fail "PENDING_ROLLBACK was not cleared after rollback abort restore"
+  echo "ok: clean-process rollback resume loads PENDING_ROLLBACK, aborts on v5 state.json, restores compatible tree, and clears state"
 )
 
 if [[ ${1:-} == --rollback-quiescent-only ]]; then

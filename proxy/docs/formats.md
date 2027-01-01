@@ -491,7 +491,10 @@ its record MAC and its actions keep their bytes.
 - Pre-upgrade `state.json` records whose placement templates exceed the
   worst-case `16 KiB` expansion still load on `store.Open`; request-time
   injection fails closed with `503` before forwarding if a pre-upgrade
-  credential's rendered placement exceeds `16 KiB`.
+  credential's rendered placement exceeds `16 KiB`. Operators recover a
+  pre-upgrade credential with a `> 16 KiB` rendered placement by shortening
+  its placement template in **Edit rules** so it satisfies the `16 KiB` cap on
+  save.
 - Each secret field is used by at least one placement, and each host's
   injection sends a secret field.
 - A credential with fields has no gate and no credential group.

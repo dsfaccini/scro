@@ -334,33 +334,39 @@ const isTokenChar = (c: number): boolean =>
   c === 0x7e    // ~
 
 /**
- * Parses a media-range header value per RFC 9110 §12.5.1, §5.6.6, §5.6.4, and
- * §5.6.2 in one pass. Returns `true` if any media type equals
- * `application/cbor` or ends with `+cbor` (case-insensitive), or if syntax is
- * malformed (fail closed).
+ * Parses a media-range header value per RFC 9110 §8.3.1, §12.5.1, §5.6.6,
+ * §5.6.4, and §5.6.2 in one pass. Every media range must match strict
+ * `1*tchar "/" 1*tchar` before parameters or separators. When `allowList` is
+ * `false` (`Content-Type`), empty values and comma-separated lists fail
+ * closed. Returns `true` if any media type equals `application/cbor` or ends
+ * with `+cbor` (case-insensitive), or if syntax is malformed (fail closed).
  */
-const hasCborMediaType = (value: string): boolean => {
+const hasCborMediaType = (value: string, allowList: boolean): boolean => {
   const n = value.length
   let i = 0
+  if (!allowList) {
+    while (i < n && isOws(value.charCodeAt(i))) i++
+    if (i === n) return true
+  }
   while (i < n) {
     while (i < n && isOws(value.charCodeAt(i))) i++
     if (i === n) return false
     if (value.charCodeAt(i) === 0x2c /* , */) {
+      if (!allowList) return true
       i++
       continue
     }
-    const start = i
-    while (i < n) {
-      const c = value.charCodeAt(i)
-      if (c === 0x3b /* ; */ || c === 0x2c /* , */) break
-      if (c === 0x22 /* " */ || c === 0x5c /* \ */) return true
-      i++
-    }
-    let end = i
-    while (end > start && isOws(value.charCodeAt(end - 1))) end--
-    if (end === start) return true
-    const media = value.slice(start, end).toLowerCase()
+    const typeStart = i
+    while (i < n && isTokenChar(value.charCodeAt(i))) i++
+    if (i === typeStart || i === n || value.charCodeAt(i) !== 0x2f /* / */) return true
+    i++
+    const subStart = i
+    while (i < n && isTokenChar(value.charCodeAt(i))) i++
+    if (i === subStart) return true
+    const media = value.slice(typeStart, i).toLowerCase()
     if (media === "application/cbor" || media.endsWith("+cbor")) return true
+    while (i < n && isOws(value.charCodeAt(i))) i++
+    if (i < n && value.charCodeAt(i) !== 0x3b /* ; */ && value.charCodeAt(i) !== 0x2c /* , */) return true
     while (i < n && value.charCodeAt(i) === 0x3b /* ; */) {
       i++
       while (i < n && isOws(value.charCodeAt(i))) i++
@@ -399,6 +405,7 @@ const hasCborMediaType = (value: string): boolean => {
     }
     if (i === n) return false
     if (value.charCodeAt(i) === 0x2c /* , */) {
+      if (!allowList) return true
       i++
       continue
     }
@@ -434,11 +441,11 @@ const validateHeaders = (headers: Readonly<Record<string, string>>, model: AwsSe
     }
   }
   const accept = headers["accept"]
-  if (accept !== undefined && hasCborMediaType(accept)) {
+  if (accept !== undefined && hasCborMediaType(accept, true)) {
     refuse("unsupported-protocol", "accept header requests CBOR, which the AWS gate does not support")
   }
   const contentType = headers["content-type"]
-  if (contentType !== undefined && model.serviceModel !== "s3" && hasCborMediaType(contentType)) {
+  if (contentType !== undefined && model.serviceModel !== "s3" && hasCborMediaType(contentType, false)) {
     refuse("unsupported-protocol", "content-type CBOR is not supported off S3")
   }
 }

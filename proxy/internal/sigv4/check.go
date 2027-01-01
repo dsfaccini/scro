@@ -107,10 +107,10 @@ func Check(row Row, u *url.URL, h http.Header) (r Refusal, name string) {
 			}
 		}
 	}
-	if hasCBORMediaType(headerValues(h, "accept")) {
+	if hasCBORMediaType(headerValues(h, "accept"), true) {
 		return RefuseUnsupportedProtocol, "accept"
 	}
-	if !row.IsS3() && hasCBORMediaType(headerValues(h, "content-type")) {
+	if !row.IsS3() && hasCBORMediaType(headerValues(h, "content-type"), false) {
 		return RefuseUnsupportedProtocol, "content-type"
 	}
 	for k := range h {
@@ -163,13 +163,23 @@ func isTokenChar(c byte) bool {
 	return false
 }
 
-// mediaTypeValueHasCBOR parses a single media-range header value per RFC 9110
-// §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. It returns true if any
-// media type equals application/cbor or ends with +cbor (case-insensitive), or
-// if syntax is malformed (fail closed).
-func mediaTypeValueHasCBOR(v string) bool {
+// mediaTypeValueHasCBOR parses a media-range header value per RFC 9110
+// §8.3.1, §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. Every media range
+// must match strict 1*tchar "/" 1*tchar before parameters or separators. When
+// allowList is false (Content-Type), empty values and comma-separated lists
+// fail closed. Returns true if any media type equals application/cbor or ends
+// with +cbor (case-insensitive), or if syntax is malformed (fail closed).
+func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 	n := len(v)
 	i := 0
+	if !allowList {
+		for i < n && isOWS(v[i]) {
+			i++
+		}
+		if i == n {
+			return true
+		}
+	}
 	for i < n {
 		for i < n && isOWS(v[i]) {
 			i++
@@ -178,25 +188,35 @@ func mediaTypeValueHasCBOR(v string) bool {
 			return false
 		}
 		if v[i] == ',' {
-			i++
-			continue
-		}
-		start := i
-		for i < n && v[i] != ';' && v[i] != ',' {
-			if v[i] == '"' || v[i] == '\\' {
+			if !allowList {
 				return true
 			}
 			i++
+			continue
 		}
-		end := i
-		for end > start && isOWS(v[end-1]) {
-			end--
+		typeStart := i
+		for i < n && isTokenChar(v[i]) {
+			i++
 		}
-		if end == start {
+		if i == typeStart || i == n || v[i] != '/' {
 			return true
 		}
-		mt := strings.ToLower(v[start:end])
+		i++
+		subStart := i
+		for i < n && isTokenChar(v[i]) {
+			i++
+		}
+		if i == subStart {
+			return true
+		}
+		mt := strings.ToLower(v[typeStart:i])
 		if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
+			return true
+		}
+		for i < n && isOWS(v[i]) {
+			i++
+		}
+		if i < n && v[i] != ';' && v[i] != ',' {
 			return true
 		}
 		for i < n && v[i] == ';' {
@@ -261,6 +281,9 @@ func mediaTypeValueHasCBOR(v string) bool {
 			return false
 		}
 		if v[i] == ',' {
+			if !allowList {
+				return true
+			}
 			i++
 			continue
 		}
@@ -271,10 +294,10 @@ func mediaTypeValueHasCBOR(v string) bool {
 
 // hasCBORMediaType reports whether any value in values names application/cbor
 // or a +cbor structured syntax media type (case-insensitive), or is malformed
-// under RFC 9110 §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2 (fail closed).
-func hasCBORMediaType(values []string) bool {
+// under RFC 9110 §8.3.1 / §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2 (fail closed).
+func hasCBORMediaType(values []string, allowList bool) bool {
 	for _, v := range values {
-		if mediaTypeValueHasCBOR(v) {
+		if mediaTypeValueHasCBOR(v, allowList) {
 			return true
 		}
 	}

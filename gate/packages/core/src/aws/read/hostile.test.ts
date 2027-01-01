@@ -227,6 +227,16 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
   ["content-type unclosed quote off s3 fails closed", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="unclosed' }), "unsupported-protocol"],
   ["content-type quoted comma with cbor on bedrock is content-type not unsupported-protocol", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
   ["content-type quoted comma with cbor on iam is content-type not unsupported-protocol", headers(captured("iam GetRole"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
+  ["accept spaces around slash refused", headers(captured("iam GetRole"), { accept: "application / cbor" }), "unsupported-protocol"],
+  ["accept space after slash refused", headers(captured("iam GetRole"), { accept: "application/ cbor" }), "unsupported-protocol"],
+  ["accept space before slash refused", headers(captured("iam GetRole"), { accept: "application /cbor" }), "unsupported-protocol"],
+  ["accept trailing comment refused", headers(captured("iam GetRole"), { accept: "application/cbor (x)" }), "unsupported-protocol"],
+  ["accept leading comment refused", headers(captured("iam GetRole"), { accept: "(x) application/cbor" }), "unsupported-protocol"],
+  ["accept +cbor with trailing comment refused", headers(captured("bedrock-runtime Converse"), { accept: "application/vnd.amazon+cbor (x)" }), "unsupported-protocol"],
+  ["content-type spaces around slash on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application / cbor" }), "unsupported-protocol"],
+  ["content-type trailing comment on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/cbor (x)" }), "unsupported-protocol"],
+  ["content-type comma list on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, application/cbor" }), "unsupported-protocol"],
+  ["content-type empty on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "" }), "unsupported-protocol"],
   ["content-type application/cbor on query", headers(captured("iam GetRole"), { "content-type": "application/cbor" }), "unsupported-protocol"],
   ["content-type +cbor on json", headers(captured("secretsmanager GetSecretValue"), { "content-type": "application/vnd.aws+cbor" }), "unsupported-protocol"],
   ["content-type application/cbor on rest-json", headers(captured("bedrock-runtime Converse"), { "content-type": "application/cbor" }), "unsupported-protocol"],
@@ -269,6 +279,15 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
 describe("hostile requests are Unclassified with their rule's code", () => {
   it.each(corpus)("%s", (_, c, code) => {
     assert.strictEqual(outcome(c), code)
+  })
+
+  it("accepts valid RFC 9110 wildcard and AWS media ranges", () => {
+    const ok = readAwsCall(
+      headers(captured("s3 GetObject"), {
+        accept: "*/*, application/*, application/json, application/x-amz-json-1.1, application/vnd.amazon.eventstream, text/xml",
+      }),
+    )
+    assert.isTrue(Result.isSuccess(ok))
   })
 
   it("a refusal on a secret member names the member, never its value (spar-12 §5.5)", () => {

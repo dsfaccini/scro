@@ -1,11 +1,13 @@
 package redact
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -400,4 +402,126 @@ func BenchmarkCompileWorstCase8x4KiB(b *testing.B) {
 		r.Clear()
 	}
 	b.ReportMetric(float64(mem), "table_bytes")
+}
+
+func TestBudgetFreeOSMemoryTracksCommittedAndThrottles(t *testing.T) {
+	t.Parallel()
+
+	// (a) A 120-byte Bearer seed produces a compile estimate > budgetReleaseAfter (1 MiB)
+	// while its committed retained redactor is far smaller. Idle release must NOT trigger freeOS.
+	b := NewBudget(DefaultBudgetBytes)
+	now := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	calls := 0
+	b.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	b.freeOS = func() {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+	}
+
+	seed := bytes.Repeat([]byte("k"), 300)
+	spec := Spec{Seeds: [][]byte{seed}}
+	est := estimateCompileBytes(spec, []byte("[scro:redacted]"))
+	if est <= budgetReleaseAfter {
+		t.Fatalf("test setup: expected est=%d > budgetReleaseAfter=%d", est, budgetReleaseAfter)
+	}
+	red, rel, err := b.Compile(context.Background(), spec, []byte("[scro:redacted]"))
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	if mem := red.MemoryBytes(); mem >= budgetReleaseAfter {
+		t.Fatalf("test setup: expected retained MemoryBytes=%d < budgetReleaseAfter=%d", mem, budgetReleaseAfter)
+	}
+	rel()
+	mu.Lock()
+	gotSmall := calls
+	gotHigh := b.high
+	mu.Unlock()
+	if gotSmall != 0 || gotHigh != 0 {
+		t.Fatalf("small retained compile tripped scavenging: calls=%d high=%d", gotSmall, gotHigh)
+	}
+
+	// (b) Single-flight + cooldown throttling for genuinely large committed occupancy.
+	entered := make(chan struct{}, 4)
+	proceed := make(chan struct{})
+	var scavengeCalls atomic.Int64
+	b.freeOS = func() {
+		scavengeCalls.Add(1)
+		entered <- struct{}{}
+		<-proceed
+	}
+
+	// First idle transition starts scavenging.
+	r1, err := b.Reserve(context.Background(), budgetReleaseAfter+1)
+	if err != nil {
+		t.Fatalf("Reserve 1 failed: %v", err)
+	}
+	r1()
+	<-entered
+	if scavengeCalls.Load() != 1 {
+		t.Fatalf("expected 1 scavenge call, got %d", scavengeCalls.Load())
+	}
+
+	// Concurrent idle transition while first is still running (even after cooldown elapses)
+	// must NOT spawn a second concurrent scavenge.
+	mu.Lock()
+	now = now.Add(freeOSMemoryCooldown + time.Second)
+	mu.Unlock()
+	r2, err := b.Reserve(context.Background(), budgetReleaseAfter+1)
+	if err != nil {
+		t.Fatalf("Reserve 2 failed: %v", err)
+	}
+	r2()
+
+	// Complete first scavenge deterministically and wait until scavenging flag clears.
+	close(proceed)
+	for {
+		b.mu.Lock()
+		busy := b.scavenging
+		b.mu.Unlock()
+		if !busy {
+			break
+		}
+		runtime.Gosched()
+	}
+	if scavengeCalls.Load() != 1 {
+		t.Fatalf("concurrent idle transition bypassed single-flight guard: calls=%d", scavengeCalls.Load())
+	}
+
+	// Within cooldown after first invocation, another idle transition must NOT trigger scavenging.
+	mu.Lock()
+	now = time.Unix(1_700_000_000, 0).Add(freeOSMemoryCooldown - time.Second)
+	mu.Unlock()
+	r3, err := b.Reserve(context.Background(), budgetReleaseAfter+1)
+	if err != nil {
+		t.Fatalf("Reserve 3 failed: %v", err)
+	}
+	r3()
+	if scavengeCalls.Load() != 1 {
+		t.Fatalf("cooldown failed to throttle idle transition: calls=%d", scavengeCalls.Load())
+	}
+
+	// Once cooldown has elapsed and no scavenge is in flight, next idle transition runs.
+	done2 := make(chan struct{})
+	b.freeOS = func() {
+		scavengeCalls.Add(1)
+		close(done2)
+	}
+	mu.Lock()
+	now = time.Unix(1_700_000_000, 0).Add(freeOSMemoryCooldown)
+	mu.Unlock()
+	r4, err := b.Reserve(context.Background(), budgetReleaseAfter+1)
+	if err != nil {
+		t.Fatalf("Reserve 4 failed: %v", err)
+	}
+	r4()
+	<-done2
+	if scavengeCalls.Load() != 2 {
+		t.Fatalf("expected second scavenge after cooldown, got %d", scavengeCalls.Load())
+	}
 }

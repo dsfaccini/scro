@@ -2200,7 +2200,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         notAsked,
       ),
       placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
-        Flag.withDescription("Placeholder shape for this credential: default or jwt (unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.withDescription("Placeholder shape for this credential: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
         Flag.optional,
         notAsked,
       ),
@@ -2621,7 +2621,7 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
       ),
       label: Flag.String("label").pipe(Flag.withDescription("For custom: the name the vault page shows for the key, such as the service's. The person can change it."), Flag.optional),
       placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
-        Flag.withDescription("Placeholder shape for the requested key: default or jwt (unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.withDescription("Placeholder shape for the requested key: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
         Flag.optional,
       ),
       timeout: requestTimeoutFlag,
