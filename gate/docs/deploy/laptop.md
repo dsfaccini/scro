@@ -66,9 +66,20 @@ address.
   example `/usr/local/lib/scro-releases/v0.14.0`, owned by `root`, mode `0755`,
   verified against `SHA256SUMS`) containing `scro-proxy`, `release-manifest.json`,
   and either `scro-gate` or a self-contained `gate/` tree (`gate/dist/server/server.js`,
-  `gate/node_modules/`, and `gate/package.json`, with `--gate-runtime <node-or-bun-path>`).
-  User-owned directories are refused because an unconfined or agent-run process
-  sharing the developer UID could swap files before installation.
+  `gate/node_modules/`, and `gate/package.json`). User-owned directories are
+  refused because an unconfined or agent-run process sharing the developer UID
+  could swap files before installation.
+- A root-owned Node 24+ binary for the `gate/` JavaScript bundle (for example
+  `/usr/local/bin/node` or `/usr/bin/node`, with every ancestor directory owned
+  by `root` and not writable by the developer user). When `--gate-runtime` is
+  omitted, `scro setup laptop` auto-detects a safe root-owned Node 24+ binary
+  (and on `--upgrade`, reuses the stored `gate_runtime` from `laptop.json`). If
+  your Node binary is user-owned (such as a Homebrew install under your user),
+  copy it to a root-owned path (`sudo install -o 0 -g 0 -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`)
+  and pass `--gate-runtime /usr/local/lib/scro-runtime/node`. Stage any
+  `--vault-tls-*` / `--ui-tls-*` input files in a root-owned directory with
+  root-owned ancestors (for example `/usr/local/lib/scro-tls`, mode `0700`) so
+  their paths pass source ownership checks before installation.
 - On Linux: root-owned `bubblewrap` installed at `/usr/bin/bwrap` or
   `/bin/bwrap` (for example `sudo apt-get install -y bubblewrap`).
 - A non-root developer OS user (`--user NAME`). Never run `scro setup laptop`
@@ -77,7 +88,7 @@ address.
 Verify and stage the release tarball as root before installing:
 
 ```sh
-shasum -a 256 -c SHA256SUMS
+grep -F "  scro-laptop-v0.14.0-<platform>.tar.gz" SHA256SUMS | shasum -a 256 -c -
 sudo install -d -o 0 -g 0 -m 0755 /usr/local/lib/scro-releases/v0.14.0
 sudo tar -xzf scro-laptop-v0.14.0-<platform>.tar.gz -C /usr/local/lib/scro-releases/v0.14.0
 ```
@@ -86,19 +97,21 @@ sudo tar -xzf scro-laptop-v0.14.0-<platform>.tar.gz -C /usr/local/lib/scro-relea
 
 Use two separate DNS names where the UI host is not the vault host or a
 subdomain of it, for example `https://vault.example.com` and
-`https://gate.example.com`. Issue certificates with ACME DNS-01 and resolve
-both names to loopback on your laptop.
+`https://gate.example.com`. Issue certificates with ACME DNS-01, stage them in
+a root-owned directory (for example `/usr/local/lib/scro-tls`, mode `0700`),
+and resolve both names to loopback on your laptop.
 
 ```sh
 sudo scro setup laptop \
   --user alice \
   --bundle /usr/local/lib/scro-releases/v0.14.0 \
+  --gate-runtime /usr/local/bin/node \
   --vault-origin https://vault.example.com:8443 \
   --ui-origin https://gate.example.com:8444 \
-  --vault-tls-cert /path/to/vault.crt \
-  --vault-tls-key /path/to/vault.key \
-  --ui-tls-cert /path/to/ui.crt \
-  --ui-tls-key /path/to/ui.key
+  --vault-tls-cert /usr/local/lib/scro-tls/vault.crt \
+  --vault-tls-key /usr/local/lib/scro-tls/vault.key \
+  --ui-tls-cert /usr/local/lib/scro-tls/ui.crt \
+  --ui-tls-key /usr/local/lib/scro-tls/ui.key
 ```
 
 Default listener ports are `--proxy-port 8080`, `--vault-port 8443`, and
@@ -122,6 +135,7 @@ HTTPS certificates enabled, then run with `--magicdns`:
 sudo scro setup laptop \
   --user alice \
   --bundle /usr/local/lib/scro-releases/v0.14.0 \
+  --gate-runtime /usr/local/bin/node \
   --magicdns \
   --vault-origin https://laptop.example-tailnet.ts.net:8443 \
   --tailnet-ip 100.64.0.42
@@ -157,8 +171,11 @@ renews the Tailscale vault certificate atomically; pass `--renew-cert` to
 force renewal on any MagicDNS run without replacing certificates on failure):
 
 ```sh
-sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0
+sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0 --gate-runtime /usr/local/bin/node
 ```
+
+(`--gate-runtime` may be omitted on `--upgrade` once `laptop.json` records the
+previous runtime path or when a root-owned Node 24+ binary is auto-detected.)
 
 To force a Tailscale certificate renewal in `--magicdns` mode:
 
@@ -166,13 +183,18 @@ To force a Tailscale certificate renewal in `--magicdns` mode:
 sudo scro setup laptop --upgrade --renew-cert --bundle /usr/local/lib/scro-releases/v0.14.0
 ```
 
-Before replacing binaries or stopping services, `scro setup laptop` reads
-`release-manifest.json` and refuses to downgrade if existing `state.json` has
-a newer version than `max_state_version`. After restarting services, it waits
-for service liveness and cold-start seam readiness (`GET /v1/status` over the
-gate seam socket and `GET /api/session` reporting vault state). If readiness
-fails on `--upgrade`, previous binaries, TLS files, and unit files are
-restored automatically and the previous services are restarted.
+Before replacing binaries, `scro setup laptop` reads `release-manifest.json`
+and checks existing `state.json` against `max_state_version` both up front and
+again inside `.system-lock` after stopping `scro-proxy` (when `state.json` is
+quiescent), refusing downgrades and restarting the previous working services
+without activating an older binary. Each TLS certificate and private key pair
+is written into an immutable versioned directory (`tls/<surface>-v<id>/`) and
+activated via one atomic directory symlink rename (`tls/<surface>-current`).
+After restarting services, `scro setup laptop` waits for service liveness and
+cold-start seam readiness (`GET /v1/status` over the gate seam socket and
+`GET /api/session` reporting vault state). If readiness fails on `--upgrade`,
+previous binaries, TLS symlink targets, and unit files are restored
+automatically and the previous services are restarted.
 
 Stop and remove the services while keeping vault data, the gate database, and
 the dedicated OS user:
@@ -228,7 +250,9 @@ yourself.
 
    `scro doctor` checks data and runtime directory permissions, service unit
    presence and writability, macOS Time Machine exclusions, and confinement
-   binary readiness without reading secret files.
+   binary readiness without reading secret files. When run without root, it
+   notes which private `_scro`/`scro` key and socket paths could not be
+   inspected and suggests `sudo scro doctor` to verify `0600` modes.
 
 ## Telemetry
 

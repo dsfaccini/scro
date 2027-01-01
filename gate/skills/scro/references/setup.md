@@ -87,13 +87,16 @@ https://scro.dev/docs/llms.txt lists every page.
   `_scro` on macOS) with `sudo scro setup laptop` (never run it inside a
   confined session). Verify the release tarball with `SHA256SUMS` and extract
   it to a root-owned path (such as `/usr/local/lib/scro-releases/v0.14.0`,
-  mode `0755`); user-owned paths are refused. Use two owned HTTPS names
-  (recommended), or `--magicdns`
-  for a Tailscale vault name plus loopback-only cookie-free
+  mode `0755`); user-owned paths are refused. For `gate/` JavaScript bundles,
+  `scro setup laptop` auto-detects a root-owned Node 24+ binary (or reuses the
+  stored `gate_runtime` on `--upgrade`), or pass `--gate-runtime <root-owned-node24-path>`
+  (stage user-owned Node binaries and any `--vault-tls-*`/`--ui-tls-*` inputs
+  under root-owned ancestors first). Use two owned HTTPS names (recommended),
+  or `--magicdns` for a Tailscale vault name plus loopback-only cookie-free
   `http://scro-gate.localhost:8444`. Upgrade with
   `sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0`
   (in `--magicdns` mode, `--upgrade` and `--renew-cert` renew the Tailscale
-  vault certificate atomically); remove with
+  vault certificate via an atomic directory symlink flip); remove with
   `sudo scro setup laptop --remove` (add `--purge-data` only to delete vault
   and gate data).
 - Run agent harnesses under whole-agent confinement with

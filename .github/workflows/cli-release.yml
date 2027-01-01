@@ -682,20 +682,136 @@ jobs:
           # An attestation points to this repo's source, which stays private.
           attestations: false
 
+  build-laptop-bundles:
+    needs: [verify-rc-gate, build]
+    if: >-
+      !cancelled() &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.build.result == 'success' &&
+      (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Keep release dependencies independent of Actions caches.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: gate/package.json
+          no-cache: true
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
+      - name: Install gate dependencies
+        working-directory: gate
+        run: bun install --frozen-lockfile
+      - name: Build and verify scro-proxy release binaries for all laptop platforms
+        run: |
+          mkdir -p dist/proxy-bins
+          tag="v${VERSION}"
+          ldflags="-s -w -X main.version=${tag} -X main.build=${GITHUB_SHA}"
+          for spec in \
+            "linux-x64:linux:amd64" \
+            "linux-arm64:linux:arm64" \
+            "darwin-arm64:darwin:arm64" \
+            "darwin-x64:darwin:amd64"; do
+            IFS=':' read -r platform goos goarch <<<"$spec"
+            mkdir -p "dist/proxy-bins/$platform"
+            (cd proxy && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "../dist/proxy-bins/$platform/scro-proxy" ./cmd/scro-proxy)
+          done
+          # Verify native linux-x64 release binary against scrodemo control, and verify no demo code in cross-built binaries.
+          demo_bin="$(mktemp)"
+          trap 'rm -f "$demo_bin"' EXIT
+          (cd proxy && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags scrodemo -trimpath -o "$demo_bin" ./cmd/scro-proxy)
+          proxy/scripts/check-release-build.sh dist/proxy-bins/linux-x64/scro-proxy "$demo_bin"
+          for platform in linux-arm64 darwin-arm64 darwin-x64; do
+            bin="dist/proxy-bins/$platform/scro-proxy"
+            if grep -aqE -- '-tags=[^[:space:]]*scrodemo' "$bin"; then
+              echo "$bin was built with the scrodemo tag" >&2
+              exit 1
+            fi
+            for marker in SCRO_PROXY_DEMO_ACCEPT_APP_OFFERS SCRO_PROXY_DEMO_HOST review_demo.passkey_add SealAppVaultKeyForReviewDemo AcceptAppOffersForReviewDemo; do
+              if grep -qaF -- "$marker" "$bin"; then
+                echo "$bin contains review demo marker $marker" >&2
+                exit 1
+              fi
+            done
+          done
+      - name: Verify real linux-x64 laptop bundle boot (scro-proxy + Node 24 gate)
+        run: |
+          SCRO_TEST_PROXY_BIN="${PWD}/dist/proxy-bins/linux-x64/scro-proxy" node --test scripts/build-laptop-bundle.test.mjs
+      - name: Build deterministic laptop bundles for all four platforms
+        run: |
+          tag="v${VERSION}"
+          epoch="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH="$epoch"
+          mkdir -p dist/laptop-assets
+          stage_dir="$(mktemp -d)"
+          trap 'rm -rf "$stage_dir"' EXIT
+
+          # Build linux-x64 first to produce the symlink-free hoisted production gate/ tree once,
+          # then reuse that exact gate/ tree for the remaining three platforms.
+          node scripts/build-laptop-bundle.mjs \
+            --version "$tag" \
+            --platform linux-x64 \
+            --proxy-bin dist/proxy-bins/linux-x64/scro-proxy \
+            --out "$stage_dir/linux-x64"
+          mkdir -p "$stage_dir/reused-bundle"
+          tar -xzf "$stage_dir/linux-x64/scro-laptop-${tag}-linux-x64.tar.gz" -C "$stage_dir/reused-bundle"
+          for platform in linux-arm64 darwin-arm64 darwin-x64; do
+            node scripts/build-laptop-bundle.mjs \
+              --version "$tag" \
+              --platform "$platform" \
+              --proxy-bin "dist/proxy-bins/$platform/scro-proxy" \
+              --gate-dir "$stage_dir/reused-bundle/gate" \
+              --out "$stage_dir/$platform"
+          done
+
+          for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            archive="scro-laptop-${tag}-${platform}.tar.gz"
+            manifest="scro-laptop-${tag}-${platform}.manifest.json"
+            cp "$stage_dir/$platform/$archive" "dist/laptop-assets/$archive"
+            cp "$stage_dir/$platform/release-manifest.json" "dist/laptop-assets/$manifest"
+          done
+          (
+            cd dist/laptop-assets
+            sha256sum scro-laptop-* | LC_ALL=C sort -k2 > laptop-SHA256SUMS
+            sha256sum --check --strict laptop-SHA256SUMS
+          )
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: laptop-release-assets
+          path: dist/laptop-assets/
+          if-no-files-found: error
+          retention-days: 1
+
   # The tag's release on GitHub, for installers that download a binary, such as
-  # a Homebrew tap, mise and the AUR (C526): each platform's npm package
-  # repacked and scanned in build as <command>-<version>-<platform>.tar.gz,
-  # SHA256SUMS, and the tag's CHANGELOG.md section as notes. A rerun replaces the assets.
+  # a Homebrew tap, mise and the AUR (C526), plus the laptop deployment release
+  # bundles: each platform's CLI archive, each platform's laptop bundle archive
+  # and manifest, a single merged SHA256SUMS, and the tag's CHANGELOG.md section
+  # as notes. A rerun replaces the assets.
   # Stable tags also generate and validate latest.json (schema v: 1) for
   # scro.dev/releases/latest.json; prerelease -rc.N tags strictly skip it.
   github-release:
-    needs: [verify-rc-gate, approve-stable, build, npm, pypi]
+    needs: [verify-rc-gate, approve-stable, build, build-laptop-bundles, npm, pypi]
     if: >-
       !cancelled() &&
       github.event_name == 'push' &&
       github.ref_type == 'tag' &&
       needs.verify-rc-gate.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.build-laptop-bundles.result == 'success' &&
       needs.npm.result == 'success' &&
       needs.pypi.result == 'success' &&
       (needs.verify-rc-gate.outputs.is_rc == 'true' || needs.approve-stable.result == 'success')
@@ -724,9 +840,18 @@ jobs:
         with:
           name: github-release-assets
           path: release/github
-      - name: Verify the downloaded binary archives
-        working-directory: release/github
-        run: sha256sum --check --strict SHA256SUMS
+      - uses: actions/download-artifact@v8
+        with:
+          name: laptop-release-assets
+          path: release/laptop
+      - name: Verify and merge CLI and laptop release assets and SHA256SUMS
+        run: |
+          (cd release/github && sha256sum --check --strict SHA256SUMS)
+          (cd release/laptop && sha256sum --check --strict laptop-SHA256SUMS)
+          mv release/laptop/scro-laptop-* release/github/
+          cat release/github/SHA256SUMS release/laptop/laptop-SHA256SUMS | LC_ALL=C sort -k2 > release/github/SHA256SUMS.merged
+          mv release/github/SHA256SUMS.merged release/github/SHA256SUMS
+          (cd release/github && sha256sum --check --strict SHA256SUMS)
       - name: Notes from the tag's CHANGELOG.md section
         run: |
           extract() {

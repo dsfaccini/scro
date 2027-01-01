@@ -1,8 +1,9 @@
 import { constants as fsConstants } from "node:fs"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { rename } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterEach, assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Result, Schema } from "effect"
 import { ForwarderSystem, type OsUserInfo } from "../forwarder/setup"
@@ -25,10 +26,12 @@ import {
 } from "./store"
 import {
   checkServicesReadyReal,
+  GateTreeSwap,
   laptopRootCustodyWarning,
   LaptopSystem,
   parseLaunchctlPrint,
   parseSystemdShowExit,
+  restoreTlsPairSymlink,
   setupLaptop,
   type ServiceReadinessResult,
   validateTlsPairPem,
@@ -82,10 +85,10 @@ const testLaptopPaths = (root: string, platform: "darwin" | "linux"): LaptopPath
     launchConfigPath: join(baseDir, "laptop-launch.json"),
     seamSecretPath: join(baseDir, "laptop-seam.secret"),
     tlsDir,
-    vaultTlsCertPath: join(tlsDir, "vault.crt"),
-    vaultTlsKeyPath: join(tlsDir, "vault.key"),
-    uiTlsCertPath: join(tlsDir, "ui.crt"),
-    uiTlsKeyPath: join(tlsDir, "ui.key"),
+    vaultTlsCertPath: join(tlsDir, "vault-current", "cert.pem"),
+    vaultTlsKeyPath: join(tlsDir, "vault-current", "key.pem"),
+    uiTlsCertPath: join(tlsDir, "ui-current", "cert.pem"),
+    uiTlsKeyPath: join(tlsDir, "ui-current", "key.pem"),
     ...(platform === "darwin"
       ? {
           logDir,
@@ -111,14 +114,19 @@ const makeTestLaptopSystem = (options: {
   readonly platform?: "darwin" | "linux"
   readonly euid?: number
   readonly env?: Readonly<Record<string, string | undefined>>
+  readonly execPath?: string
   readonly users?: Readonly<Record<string, OsUserInfo>>
   readonly tmutilFail?: boolean
   readonly tmpfilesFail?: boolean
   readonly resolvesLoopback?: boolean
   readonly sourceCheckErr?: (srcPath: string) => string | undefined
+  readonly rootPathCheckErr?: (targetPath: string) => string | undefined
   readonly inspectSeamErr?: string
   readonly issueCertFail?: string
   readonly failSecondTlsRename?: boolean
+  readonly renamePath?: (oldPath: string, newPath: string) => Promise<void>
+  readonly probeNodeRuntime?: (runtimePath: string) => { readonly major: number; readonly version: string } | undefined
+  readonly onRun?: (argv: ReadonlyArray<string>) => CommandResult | undefined
   readonly readinessResult?: ServiceReadinessResult | (() => ServiceReadinessResult)
 }) => {
   const platform = options.platform ?? "linux"
@@ -151,9 +159,13 @@ const makeTestLaptopSystem = (options: {
       forwarderPaths,
       euid: () => options.euid ?? 0,
       env: () => options.env ?? {},
-      execPath: () => join(root, "runtime-bun"),
+      execPath: () => options.execPath ?? join(root, "runtime-bun"),
       run: (argv) => {
         calls.push(argv)
+        const hookResult = options.onRun?.(argv)
+        if (hookResult !== undefined) {
+          return Effect.succeed(hookResult)
+        }
         if (argv[0] === "dscl" && argv[1] === "." && argv[2] === "-list") {
           return Effect.succeed({ code: 0, stdout: "_foo 450\n", stderr: "" })
         }
@@ -194,6 +206,12 @@ const makeTestLaptopSystem = (options: {
       },
       lookupUser: (name) => Effect.succeed(users.get(name)),
       checkSourceBinary: (srcPath) => Effect.succeed(options.sourceCheckErr?.(srcPath)),
+      checkRootPath: (targetPath) =>
+        Effect.succeed(
+          options.rootPathCheckErr !== undefined
+            ? options.rootPathCheckErr(targetPath)
+            : options.sourceCheckErr?.(targetPath),
+        ),
       readRegularNoFollow: (path) =>
         Effect.try({
           try: () => {
@@ -263,23 +281,50 @@ const makeTestLaptopSystem = (options: {
           }),
         ),
       writeTlsPair: (input) =>
-        Effect.try({
-          try: () => {
+        Effect.tryPromise({
+          try: async () => {
             if (options.failSecondTlsRename === true) {
-              // Simulate a crash/failure on the second rename: destination pair must remain unchanged.
-              throw new Error("simulated key rename failure")
+              throw new Error("simulated tls symlink rename failure")
             }
-            const dir = join(input.certPath, "..")
-            mkdirSync(dir, { recursive: true })
-            writeFileSync(input.certPath, input.certPem, { mode: 0o644 })
+            const selfOwner: FileOwner = {
+              uid: typeof process.getuid === "function" ? process.getuid() : 0,
+              gid: typeof process.getgid === "function" ? process.getgid() : 0,
+            }
+            const res = await writeTlsPairAtomically({
+              certPath: input.certPath,
+              keyPath: input.keyPath,
+              certPem: input.certPem,
+              keyPem: input.keyPem,
+              owner: selfOwner,
+              keepPrevious: input.keepPrevious,
+              verifyDir: async (dirPath) => {
+                mkdirSync(dirPath, { recursive: true })
+              },
+            })
             fileModes.set(input.certPath, 0o644)
             fileOwners.set(input.certPath, input.owner)
-            writeFileSync(input.keyPath, input.keyPem, { mode: 0o600 })
             fileModes.set(input.keyPath, 0o600)
             fileOwners.set(input.keyPath, input.owner)
+            return res
           },
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
+      restoreTlsPair: (activation) =>
+        Effect.tryPromise({
+          try: () => restoreTlsPairSymlink(activation),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      renamePath: (oldPath, newPath) =>
+        Effect.tryPromise({
+          try: () => (options.renamePath !== undefined ? options.renamePath(oldPath, newPath) : rename(oldPath, newPath)),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      probeNodeRuntime: (runtimePath) =>
+        Effect.sync(() =>
+          options.probeNodeRuntime !== undefined
+            ? options.probeNodeRuntime(runtimePath)
+            : { major: 24, version: "v24.0.0" },
+        ),
       writeRootFile: (path, content, mode) =>
         Effect.tap(writeTextAtomically(path, content, mode), () =>
           Effect.sync(() => {
@@ -709,8 +754,12 @@ describe("setupLaptop lifecycle", () => {
       )
       assert.isTrue(Result.isFailure(macTailnet))
 
-      // Entry bundle requires explicit --gate-runtime.
-      const linuxSys = makeTestLaptopSystem({ platform: "linux", users: baseUsers })
+      // Entry bundle requires a root-owned Node 24+ runtime (auto-detected or via --gate-runtime).
+      const linuxSys = makeTestLaptopSystem({
+        platform: "linux",
+        users: baseUsers,
+        probeNodeRuntime: () => undefined,
+      })
       const noRuntime = yield* Effect.result(
         setupLaptop({
           user: "alice", bundle: entryBundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
@@ -1068,10 +1117,11 @@ describe("setupLaptop lifecycle", () => {
         users,
         issueCertFail: "tailscale cert unavailable",
       })
-      mkdirSync(failingCertSys.paths.tlsDir, { recursive: true, mode: 0o700 })
+      mkdirSync(join(failingCertSys.paths.tlsDir, "vault-v0"), { recursive: true, mode: 0o700 })
       mkdirSync(failingCertSys.paths.baseDir, { recursive: true, mode: 0o755 })
-      writeFileSync(failingCertSys.paths.vaultTlsCertPath, cert3, { mode: 0o644 })
-      writeFileSync(failingCertSys.paths.vaultTlsKeyPath, key3, { mode: 0o600 })
+      writeFileSync(join(failingCertSys.paths.tlsDir, "vault-v0", "cert.pem"), cert3, { mode: 0o644 })
+      writeFileSync(join(failingCertSys.paths.tlsDir, "vault-v0", "key.pem"), key3, { mode: 0o600 })
+      symlinkSync("vault-v0", dirname(failingCertSys.paths.vaultTlsCertPath))
       writeFileSync(
         failingCertSys.paths.configPath,
         JSON.stringify({
@@ -1121,10 +1171,12 @@ describe("setupLaptop lifecycle", () => {
       assert.strictEqual(readFileSync(sys.paths.vaultTlsCertPath, "utf8"), origVaultCert)
       assert.strictEqual(readFileSync(sys.paths.vaultTlsKeyPath, "utf8"), origVaultKey)
 
-      // Direct real-filesystem test of writeTlsPairAtomically (happy path + second-rename rollback).
+      // Direct real-filesystem test of single-reference symlink writeTlsPairAtomically:
+      // concurrent reader sees (pairA, pairA) right up to the single atomic symlink rename,
+      // then (pairB, pairB), and restoreTlsPairSymlink atomically flips back to pairA.
       const realTlsDir = makeTempDir("scro-real-tls-")
-      const realCertPath = join(realTlsDir, "vault.crt")
-      const realKeyPath = join(realTlsDir, "vault.key")
+      const realCertPath = join(realTlsDir, "vault-current", "cert.pem")
+      const realKeyPath = join(realTlsDir, "vault-current", "key.pem")
       const selfOwner: FileOwner = {
         uid: typeof process.getuid === "function" ? process.getuid() : 0,
         gid: typeof process.getgid === "function" ? process.getgid() : 0,
@@ -1140,9 +1192,45 @@ describe("setupLaptop lifecycle", () => {
           verifyDir: noopVerify,
         }),
       )
+      assert.isTrue(lstatSync(dirname(realCertPath)).isSymbolicLink())
       assert.strictEqual(readFileSync(realCertPath, "utf8"), pairA.certPem)
       assert.strictEqual(readFileSync(realKeyPath, "utf8"), pairA.keyPem)
+
+      let sawBeforeFlip = false
       let renameCalls = 0
+      const activatedB = yield* Effect.promise(() =>
+        writeTlsPairAtomically({
+          certPath: realCertPath,
+          keyPath: realKeyPath,
+          certPem: pairB.certPem,
+          keyPem: pairB.keyPem,
+          owner: selfOwner,
+          keepPrevious: true,
+          verifyDir: noopVerify,
+          onBeforeActivate: async () => {
+            // Even after pairB files are staged and fsynced, the live symlink still points at pairA!
+            assert.strictEqual(readFileSync(realCertPath, "utf8"), pairA.certPem)
+            assert.strictEqual(readFileSync(realKeyPath, "utf8"), pairA.keyPem)
+            sawBeforeFlip = true
+          },
+          renameFn: async (oldPath, newPath) => {
+            renameCalls += 1
+            await rename(oldPath, newPath)
+          },
+        }),
+      )
+      assert.isTrue(sawBeforeFlip)
+      assert.strictEqual(renameCalls, 1) // Exactly ONE atomic symlink rename!
+      assert.strictEqual(readFileSync(realCertPath, "utf8"), pairB.certPem)
+      assert.strictEqual(readFileSync(realKeyPath, "utf8"), pairB.keyPem)
+
+      // Atomic rollback flips symlink back to pairA and deletes staged pairB directory.
+      yield* Effect.promise(() => restoreTlsPairSymlink(activatedB))
+      assert.strictEqual(readFileSync(realCertPath, "utf8"), pairA.certPem)
+      assert.strictEqual(readFileSync(realKeyPath, "utf8"), pairA.keyPem)
+      assert.isFalse(existsSync(activatedB.stagedDir))
+
+      // Failed symlink rename leaves pairA untouched and cleans up staged dir.
       const realRollbackErr = yield* Effect.result(
         Effect.tryPromise(() =>
           writeTlsPairAtomically({
@@ -1152,11 +1240,8 @@ describe("setupLaptop lifecycle", () => {
             keyPem: pairB.keyPem,
             owner: selfOwner,
             verifyDir: noopVerify,
-            renameFn: async (oldPath, newPath) => {
-              renameCalls += 1
-              if (renameCalls === 2) throw new Error("simulated key rename EIO")
-              const { rename: fsRename } = await import("node:fs/promises")
-              await fsRename(oldPath, newPath)
+            renameFn: async () => {
+              throw new Error("simulated symlink rename EIO")
             },
           }),
         ),
@@ -1165,18 +1250,21 @@ describe("setupLaptop lifecycle", () => {
       assert.strictEqual(readFileSync(realCertPath, "utf8"), pairA.certPem)
       assert.strictEqual(readFileSync(realKeyPath, "utf8"), pairA.keyPem)
 
-      // Simulated key rename failure leaves existing pair completely intact and rolls back upgrade.
+      // Simulated TLS symlink rename failure leaves existing pair completely intact and rolls back upgrade.
       const renameFailSys = makeTestLaptopSystem({
         platform: "linux",
         users,
         failSecondTlsRename: true,
       })
-      mkdirSync(renameFailSys.paths.tlsDir, { recursive: true, mode: 0o700 })
+      mkdirSync(join(renameFailSys.paths.tlsDir, "vault-v0"), { recursive: true, mode: 0o700 })
+      mkdirSync(join(renameFailSys.paths.tlsDir, "ui-v0"), { recursive: true, mode: 0o700 })
       mkdirSync(renameFailSys.paths.baseDir, { recursive: true, mode: 0o755 })
-      writeFileSync(renameFailSys.paths.vaultTlsCertPath, origVaultCert, { mode: 0o644 })
-      writeFileSync(renameFailSys.paths.vaultTlsKeyPath, origVaultKey, { mode: 0o600 })
-      writeFileSync(renameFailSys.paths.uiTlsCertPath, origUiCert, { mode: 0o644 })
-      writeFileSync(renameFailSys.paths.uiTlsKeyPath, origUiKey, { mode: 0o600 })
+      writeFileSync(join(renameFailSys.paths.tlsDir, "vault-v0", "cert.pem"), origVaultCert, { mode: 0o644 })
+      writeFileSync(join(renameFailSys.paths.tlsDir, "vault-v0", "key.pem"), origVaultKey, { mode: 0o600 })
+      symlinkSync("vault-v0", dirname(renameFailSys.paths.vaultTlsCertPath))
+      writeFileSync(join(renameFailSys.paths.tlsDir, "ui-v0", "cert.pem"), origUiCert, { mode: 0o644 })
+      writeFileSync(join(renameFailSys.paths.tlsDir, "ui-v0", "key.pem"), origUiKey, { mode: 0o600 })
+      symlinkSync("ui-v0", dirname(renameFailSys.paths.uiTlsCertPath))
       writeFileSync(
         renameFailSys.paths.configPath,
         JSON.stringify({
@@ -1411,6 +1499,344 @@ describe("setupLaptop lifecycle", () => {
         assert.include(res.failure.message, "release-manifest.json")
         assert.include(res.failure.message, "owned by uid 1000")
       }
+    }),
+  )
+
+  it.effect("recovers previous gate/ tree on injected activation rename EIO and reports rollback restart failures", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1-good.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2-fail.js", { withNodeModules: true })
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let failGateActivate = false
+      let failRollbackRestart = false
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        renamePath: async (oldPath, newPath) => {
+          if (failGateActivate && newPath.endsWith("/gate") && oldPath.includes(".gate.new.")) {
+            throw Object.assign(new Error("EIO during gate tree activation"), { code: "EIO" })
+          }
+          await rename(oldPath, newPath)
+        },
+        onRun: (argv) => {
+          if (failRollbackRestart && argv[0] === "systemctl" && argv[1] === "restart" && argv[2] === "scro-proxy.service") {
+            return { code: 1, stdout: "", stderr: "proxy restart failed" }
+          }
+          return undefined
+        },
+      })
+
+      yield* setupLaptop({
+        user: "alice", bundle: bundleV1, gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+        upgrade: false, remove: false, purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      // 1. Injected EIO during rename(nextGateDir, liveDir) leaves previous v1 gate/ intact and restored once.
+      failGateActivate = true
+      const eioRes = yield* Effect.result(
+        setupLaptop({ bundle: bundleV2, upgrade: true, remove: false, purgeData: false }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(eioRes))
+      if (Result.isFailure(eioRes)) {
+        assert.include(eioRes.failure.message, "EIO during gate tree activation")
+      }
+      assert.isTrue(existsSync(join(sys.paths.installDir, "gate", "dist", "client", "v1-good.js")))
+      assert.isFalse(existsSync(join(sys.paths.installDir, "gate", "dist", "client", "v2-fail.js")))
+
+      // 2. Rollback restart failure is surfaced instead of swallowed.
+      failRollbackRestart = true
+      const restartFailRes = yield* Effect.result(
+        setupLaptop({ bundle: bundleV2, upgrade: true, remove: false, purgeData: false }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(restartFailRes))
+      if (Result.isFailure(restartFailRes)) {
+        assert.include(restartFailRes.failure.message, "rollback also encountered errors")
+        assert.include(restartFailRes.failure.message, "proxy restart failed")
+      }
+      assert.isTrue(existsSync(join(sys.paths.installDir, "gate", "dist", "client", "v1-good.js")))
+
+      // 3. Direct GateTreeSwap unit check for idempotent single-owner rollback.
+      const swapDir = makeTempDir("scro-swap-unit-")
+      const swap = new GateTreeSwap(swapDir, "t1")
+      mkdirSync(join(swap.liveDir, "dist"), { recursive: true })
+      writeFileSync(join(swap.liveDir, "dist", "keep.txt"), "keep")
+      swap.markStaged()
+      mkdirSync(swap.nextDir, { recursive: true })
+      writeFileSync(join(swap.nextDir, "bad.txt"), "bad")
+      yield* Effect.promise(() => swap.backupExisting(true, rename))
+      assert.strictEqual(swap.state, "backed_up")
+      yield* Effect.promise(() => swap.rollback(rename))
+      assert.strictEqual(swap.state, "rolled_back")
+      yield* Effect.promise(() => swap.rollback(rename)) // second call is a safe no-op
+      assert.strictEqual(readFileSync(join(swap.liveDir, "dist", "keep.txt"), "utf8"), "keep")
+      assert.isFalse(existsSync(swap.nextDir))
+      assert.isFalse(existsSync(swap.prevDir))
+    }),
+  )
+
+  it.effect("re-checks state.json while scro-proxy is stopped on --upgrade so mid-flight schema bump never activates older binary", () =>
+    Effect.gen(function* () {
+      const bundleV5 = makeBundle("binary", undefined, { manifestMaxStateVersion: 5 })
+      const bundleV5Upgrade = makeBundle("binary", undefined, { manifestMaxStateVersion: 5 })
+      writeFileSync(join(bundleV5Upgrade, "scro-proxy"), "proxy-binary-downgrade-should-never-install")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let bumpStateOnProxyStop = false
+      let statePath = ""
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (
+            bumpStateOnProxyStop &&
+            argv[0] === "systemctl" &&
+            argv[1] === "stop" &&
+            argv.includes("scro-proxy.service") &&
+            argv.includes("scro-proxy-proxy.socket") &&
+            argv.includes("scro-proxy-vault.socket") &&
+            argv.includes("scro-proxy-fetch.socket")
+          ) {
+            // Simulate running scro-proxy flushing state.json v6 right before stopping.
+            writeFileSync(statePath, JSON.stringify({ version: 6 }) + "\n")
+            bumpStateOnProxyStop = false
+          }
+          return undefined
+        },
+      })
+      statePath = join(sys.paths.proxyDataDir, "state.json")
+
+      yield* setupLaptop({
+        user: "alice", bundle: bundleV5,
+        vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+        upgrade: false, remove: false, purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      writeFileSync(statePath, JSON.stringify({ version: 5 }) + "\n")
+      const originalProxyBytes = readFileSync(sys.paths.proxyBinaryPath, "utf8")
+      bumpStateOnProxyStop = true
+      sys.calls.length = 0
+
+      const raceRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV5Upgrade,
+          upgrade: true, remove: false, purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(raceRes))
+      if (Result.isFailure(raceRes)) {
+        assert.include(raceRes.failure.message, "version 6")
+        assert.include(raceRes.failure.message, "up to version 5")
+      }
+      // Incompatible binary was NEVER written, proxy sockets + service were stopped before re-check,
+      // and previous scro-proxy was restarted cleanly.
+      assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), originalProxyBytes)
+      assert.isTrue(
+        sys.calls.some(
+          (c) =>
+            c[0] === "systemctl" &&
+            c[1] === "stop" &&
+            c.includes("scro-proxy.service") &&
+            c.includes("scro-proxy-proxy.socket") &&
+            c.includes("scro-proxy-vault.socket") &&
+            c.includes("scro-proxy-fetch.socket"),
+        ),
+      )
+      assert.isTrue(sys.calls.some((c) => c[0] === "systemctl" && c[1] === "restart" && c[2] === "scro-proxy.service"))
+    }),
+  )
+
+  it.effect("auto-detects root-owned Node 24+ when --gate-runtime is omitted and refuses user-owned or Node < 24 runtimes", () =>
+    Effect.gen(function* () {
+      const bundle = makeBundle("entry", "app.js", { withNodeModules: true })
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      // 1. Auto-detects safe /usr/bin/node when /usr/local/bin/node is owned by a non-root user (even != targetUser)
+      // and /opt/homebrew/bin/node is Node 22.
+      const probedPaths: Array<string> = []
+      const autoSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        rootPathCheckErr: (p) => (p === "/usr/local/bin/node" ? "owned by uid 502, not root (uid 0)" : undefined),
+        probeNodeRuntime: (p) => {
+          probedPaths.push(p)
+          if (p === "/opt/homebrew/bin/node") return { major: 22, version: "v22.12.0" }
+          if (p === "/usr/bin/node") return { major: 24, version: "v24.1.0" }
+          return undefined
+        },
+      })
+      const installed = yield* setupLaptop({
+        user: "alice", bundle,
+        vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+        upgrade: false, remove: false, purgeData: false,
+      }).pipe(Effect.provide(autoSys.layer))
+      assert.strictEqual(installed.action, "installed")
+      // Non-root /usr/local/bin/node was NEVER executed!
+      assert.notInclude(probedPaths, "/usr/local/bin/node")
+      const cfg = yield* Effect.promise(() => readLaptopConfig(autoSys.paths.configPath))
+      assert.strictEqual(cfg?.gate_runtime, "/usr/bin/node")
+
+      // 2. Explicit --gate-runtime owned by another non-root user (uid 502) is refused before probing.
+      const nonRootExplicitSys = makeTestLaptopSystem({
+        platform: "darwin",
+        users,
+        rootPathCheckErr: (p) => (p === "/opt/homebrew/bin/node" ? "owned by uid 502, not root (uid 0)" : undefined),
+        probeNodeRuntime: () => {
+          throw new Error("must never execute non-root --gate-runtime")
+        },
+      })
+      const nonRootExplicitRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, gateRuntime: "/opt/homebrew/bin/node",
+          vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(nonRootExplicitSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(nonRootExplicitRes))
+      if (Result.isFailure(nonRootExplicitRes)) {
+        assert.include(nonRootExplicitRes.failure.message, "not root")
+      }
+
+      // 3. Explicit --gate-runtime that does not report a Node version is refused.
+      const nonNodeSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        probeNodeRuntime: () => undefined,
+      })
+      const nonNodeRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, gateRuntime: "/usr/bin/not-node",
+          vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(nonNodeSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(nonNodeRes))
+      if (Result.isFailure(nonNodeRes)) {
+        assert.include(nonNodeRes.failure.message, "did not report a Node 24+ version")
+      }
+
+      // 4. When no root-owned Node 24+ exists, fails with actionable staging instructions.
+      const noNodeSys = makeTestLaptopSystem({
+        platform: "darwin",
+        users,
+        sourceCheckErr: (p) => (p.endsWith("/node") ? "owned by uid 1000" : undefined),
+        probeNodeRuntime: () => {
+          throw new Error("must never execute untrusted candidate")
+        },
+      })
+      const noNodeRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle,
+          vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(noNodeSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(noNodeRes))
+      if (Result.isFailure(noNodeRes)) {
+        assert.include(noNodeRes.failure.message, "--gate-runtime")
+        assert.include(noNodeRes.failure.message, "sudo install -o 0 -g 0 -m 0755")
+      }
+
+      // 3. Explicit --gate-runtime pointing to Node 22 is refused.
+      const oldNodeSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        probeNodeRuntime: () => ({ major: 22, version: "v22.5.0" }),
+      })
+      const oldNodeRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, gateRuntime: "/usr/bin/node",
+          vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(oldNodeSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(oldNodeRes))
+      if (Result.isFailure(oldNodeRes)) {
+        assert.include(oldNodeRes.failure.message, "v22.5.0")
+        assert.include(oldNodeRes.failure.message, "Node 24+")
+      }
+    }),
+  )
+
+  it.effect("migrates legacy <baseDir>/ca.pem and flat tls/*.{crt,key} on --upgrade while preserving custom ca_path", () =>
+    Effect.gen(function* () {
+      const bundle = makeBundle("binary")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      const sys = makeTestLaptopSystem({ platform: "linux", users })
+      mkdirSync(sys.paths.baseDir, { recursive: true, mode: 0o755 })
+      mkdirSync(sys.paths.tlsDir, { recursive: true, mode: 0o700 })
+      // Seed legacy install layout: flat tls/vault.{crt,key}, tls/ui.{crt,key}, and ca_path = <baseDir>/ca.pem.
+      writeFileSync(join(sys.paths.tlsDir, "vault.crt"), readFileSync(tls.vaultCert, "utf8"), { mode: 0o644 })
+      writeFileSync(join(sys.paths.tlsDir, "vault.key"), readFileSync(tls.vaultKey, "utf8"), { mode: 0o600 })
+      writeFileSync(join(sys.paths.tlsDir, "ui.crt"), readFileSync(tls.uiCert, "utf8"), { mode: 0o644 })
+      writeFileSync(join(sys.paths.tlsDir, "ui.key"), readFileSync(tls.uiKey, "utf8"), { mode: 0o600 })
+      writeFileSync(
+        sys.paths.configPath,
+        JSON.stringify({
+          version: 1, mode: "two-domain", user: "alice",
+          ui_origin: "https://gate.example.com:8444", vault_origin: "https://vault.example.com:8443",
+          proxy_port: 8080, vault_port: 8443, ui_port: 8444,
+          proxy_binary_sha256: "a".repeat(64), gate_entry_sha256: "b".repeat(64), installed_at: "2026-12-31T12:00:00.000Z",
+        }),
+        { mode: 0o600 },
+      )
+      writeFileSync(
+        sys.paths.launchConfigPath,
+        JSON.stringify({
+          version: 1, mode: "two-domain", proxy_url_base: "https://localhost:8080",
+          agent_host: "scro.agent", ca_path: join(sys.paths.baseDir, "ca.pem"),
+          ui_origin: "https://gate.example.com:8444", vault_origin: "https://vault.example.com:8443", proxy_port: 8080,
+        }),
+        { mode: 0o644 },
+      )
+
+      const migrated = yield* setupLaptop({
+        bundle, upgrade: true, remove: false, purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      assert.strictEqual(migrated.action, "upgraded")
+      // Legacy <baseDir>/ca.pem migrated to <proxyDataDir>/ca.pem!
+      const launchAfter = yield* Effect.promise(() => readLaptopLaunchConfig(sys.paths.launchConfigPath))
+      assert.strictEqual(launchAfter?.ca_path, join(sys.paths.proxyDataDir, "ca.pem"))
+      // Legacy flat TLS pairs migrated to atomic symlinked vault-current / ui-current,
+      // and superseded flat files are removed after readiness passes!
+      assert.isTrue(lstatSync(dirname(sys.paths.vaultTlsCertPath)).isSymbolicLink())
+      assert.isTrue(lstatSync(dirname(sys.paths.uiTlsCertPath)).isSymbolicLink())
+      assert.strictEqual(readFileSync(sys.paths.vaultTlsCertPath, "utf8"), readFileSync(tls.vaultCert, "utf8"))
+      assert.strictEqual(readFileSync(sys.paths.uiTlsCertPath, "utf8"), readFileSync(tls.uiCert, "utf8"))
+      assert.isFalse(existsSync(join(sys.paths.tlsDir, "vault.crt")))
+      assert.isFalse(existsSync(join(sys.paths.tlsDir, "vault.key")))
+      assert.isFalse(existsSync(join(sys.paths.tlsDir, "ui.crt")))
+      assert.isFalse(existsSync(join(sys.paths.tlsDir, "ui.key")))
+
+      // Custom ca_path override is preserved across --upgrade.
+      writeFileSync(
+        sys.paths.launchConfigPath,
+        JSON.stringify({
+          version: 1, mode: "two-domain", proxy_url_base: "https://localhost:8080",
+          agent_host: "scro.agent", ca_path: "/etc/ssl/custom-scro-ca.pem",
+          ui_origin: "https://gate.example.com:8444", vault_origin: "https://vault.example.com:8443", proxy_port: 8080,
+        }),
+        { mode: 0o644 },
+      )
+      const preserved = yield* setupLaptop({
+        bundle, upgrade: true, remove: false, purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      assert.strictEqual(preserved.action, "upgraded")
+      const launchCustom = yield* Effect.promise(() => readLaptopLaunchConfig(sys.paths.launchConfigPath))
+      assert.strictEqual(launchCustom?.ca_path, "/etc/ssl/custom-scro-ca.pem")
     }),
   )
 })
