@@ -1080,10 +1080,11 @@ change uses this format:
 
 ## State MAC
 
-`state.json` carries `state_seq` and `state_mac` (D82). Version 5 marks the
-known-device confirmation cutover so older builds refuse to open a migrated
-state file. The proxy process opens versions 1 through 4 and writes version 5
-on its next state update.
+`state.json` carries `state_seq` and `state_mac` (D82). The proxy process opens
+versions 1 through 6 and writes version 5 unless any stored credential carries
+a JWT-shaped or `>128`-byte placeholder, in which case it writes version 6 so
+older readers refuse it. Version 5 marks the known-device confirmation cutover
+so older builds refuse to open a migrated state file.
 
 C268 keeps version 4. A passkey without `recovery` keeps its record MAC and
 its ordinary authority. Older Proxy builds reject `recovery` records and

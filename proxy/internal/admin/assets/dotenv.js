@@ -544,8 +544,13 @@ export function gatewayKeyHost(value) {
 // gatewayRegion is the region whose key pydantic-ai sends to host, or null
 // for a host no region names.
 export function gatewayRegion(host) {
-  if (host === STAGING_HOST) return "staging";
-  const m = REGION_HOST.exec(host);
+  if (typeof host !== "string") return null;
+  let h = host.trim().toLowerCase();
+  const colon = h.lastIndexOf(":");
+  if (colon >= 0 && h.indexOf(":") === colon) h = h.slice(0, colon);
+  h = h.replace(/\.+$/, "");
+  if (h === STAGING_HOST) return "staging";
+  const m = REGION_HOST.exec(h);
   return m && !m[1].startsWith("staging") ? m[1] : null;
 }
 

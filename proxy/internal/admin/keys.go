@@ -681,6 +681,9 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer's preset does not match the stored credential")
 		}
 	}
+	if o.Replaces == "" && !store.MatchesPlaceholderFormat(stored, o.PlaceholderFormat) {
+		return store.Credential{}, keybox.Offer{}, badRequest("the stored credential's placeholder format does not match the offer's placeholder_format")
+	}
 	sealsGoogle := slices.ContainsFunc(stored.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
 	if err := keybox.CheckRoots(stored.Gate, sealsGoogle, o.GoogleRoot, o.AzureRoot); err != nil {
 		return store.Credential{}, keybox.Offer{}, badRequest(err.Error())

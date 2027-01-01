@@ -2079,6 +2079,30 @@ print(c["volumes"][m[0]["source"]]["name"])') || return 1
   docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null || true
 }
 
+# proxy_data_dir_strict: like proxy_data_dir, but fails closed on any docker volume inspect error
+# other than an explicit missing volume.
+proxy_data_dir_strict() {
+  local vol out rc=0
+  vol=$(compose config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+p = c["services"]["proxy"]
+d = (p.get("environment") or {}).get("SCRO_PROXY_DATA_DIR") or "/data"
+m = [v for v in p.get("volumes") or [] if v.get("target") == d]
+if len(m) != 1 or m[0].get("type") != "volume":
+    sys.exit("scro-host: the proxy data directory is not one named volume; nothing changed")
+print(c["volumes"][m[0]["source"]]["name"])') || return 1
+  out=$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    if [[ ${out,,} == *"no such volume"* ]]; then
+      return 0
+    fi
+    echo "scro-host: cannot inspect proxy data volume $vol: $out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
 # renew VOLUME...: deploy/.env again from install's settings only, with a new seam secret, scro's
 # containers and images removed and pulled again, or built again from a source tree, and the
 # named compose volumes deleted. Whoever had root until now could have copied or edited all of them.
@@ -2220,9 +2244,11 @@ else:
     print("no")
 ') || exit 1
   if [[ $need_live_check == "yes" ]]; then
-    data=$(proxy_data_dir) || die "cannot roll back: could not locate proxy data directory to inspect state.json"
-    if [[ -n $data && -e $data/state.json ]]; then
-      __STATE="$data/state.json" __OLD=$old_facts __ROOT=$old python3 -c '
+    data=$(proxy_data_dir_strict) || die "cannot roll back: could not locate proxy data directory to inspect state.json"
+    if [[ -n $data ]]; then
+      [[ -d $data && -r $data && -x $data ]] || die "cannot roll back: proxy data directory $data is not readable; fix forward instead"
+      if [[ -e $data/state.json || -L $data/state.json ]]; then
+        __STATE="$data/state.json" __OLD=$old_facts __ROOT=$old python3 -c '
 import json, os, sys
 path = os.environ["__STATE"]
 old_max = json.loads(os.environ["__OLD"])["state"]
@@ -2236,6 +2262,7 @@ if type(ver) is not int or ver < 1:
 if ver > old_max:
     sys.exit(f"scro-host: cannot roll back: state.json is at version {ver}, which {root} (max stateVersion {old_max}) cannot read; fix forward instead")
 ' || exit 1
+      fi
     fi
   fi
   inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"

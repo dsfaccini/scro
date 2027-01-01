@@ -9812,6 +9812,7 @@ function findKeyClash(k) {
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
+  if (isJwtPlaceholder(old.placeholder) !== ((k.offer.placeholder_format || "") === "jwt")) return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
@@ -10399,6 +10400,7 @@ function openManualKeyEntry(k) {
     setGate(LLM_GATE);
     syncLlmOptin();
   }
+  syncJwtPlaceholderOptin();
   if ((k.placeholderFormat === "jwt" || k.offer.placeholder_format === "jwt") && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
     form.jwt_placeholder.checked = true;
   }
@@ -14824,7 +14826,20 @@ function jwtPlaceholderIncompatibility(presetName, gate, rules) {
       return `Not available for ${inj.scheme} credentials.`;
     }
   }
-  const hosts = rules ? allowAndAsk(rules).map((r) => r && r.host).filter(Boolean) : [];
+  const allow = (rules && rules.allow) || [];
+  const ask = (rules && rules.ask) || [];
+  const deny = (rules && rules.deny) || [];
+  for (const p of presetsNaming(presetCache, { allow, ask, deny, inject, gate: gate || "" })) {
+    if (!supportsJwtPlaceholder(p.name)) {
+      return `Not available for ${p.name}.`;
+    }
+  }
+  const hosts = [
+    ...allow.map((r) => r && r.host),
+    ...ask.map((r) => r && r.host),
+    ...deny.map((r) => r && r.host),
+    ...inject.map((i) => i && i.host),
+  ].filter(Boolean);
   if (hosts.some((host) => gatewayRegion(host) !== null)) {
     return "Not available for pydantic-ai-gateway.";
   }

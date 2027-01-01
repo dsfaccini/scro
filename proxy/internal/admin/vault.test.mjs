@@ -399,6 +399,7 @@ test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses 
         keyEnv: () => ["TEST_ENV"],
         widenings: () => [],
         showAgents: () => {},
+        syncJwtPlaceholderOptin: () => {},
         updateRulesSummary: () => {},
         saveCredentialDraft: () => {},
         showDialog: () => { shownDialog++; },

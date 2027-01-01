@@ -384,7 +384,7 @@ test("JWT-shaped placeholders keep 3 segments, valid JSON claims, and reject inc
     assert.deepEqual(JSON.parse(decodeB64Url(segs[1])), { sub: "0", iat: 0, exp: 4102444800 });
   }
 
-  for (const gwHost of ["gateway-us.pydantic.dev", "gateway-eu.pydantic.dev", "gateway.pydantic.info"]) {
+  for (const gwHost of ["gateway-us.pydantic.dev", "gateway-eu.pydantic.dev", "gateway.pydantic.info", "gateway-us.pydantic.dev:443", "GATEWAY-EU.PYDANTIC.DEV.", "GATEWAY.PYDANTIC.INFO:443."]) {
     assert.notEqual(gatewayRegion(gwHost), null, gwHost);
   }
   assert.equal(["gateway-us.pydantic.dev", "gateway-eu.pydantic.dev"].some((h) => gatewayRegion(h) !== null), true);
