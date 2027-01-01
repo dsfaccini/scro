@@ -1895,6 +1895,65 @@ rollback_quiescent_controls() (
     fail "compatible proxy not restored on clean-process rollback resume: $(cat "$log_file")"
   [[ ! -e $PENDING_ROLLBACK ]] || fail "PENDING_ROLLBACK was not cleared after rollback abort restore"
   echo "ok: clean-process rollback resume loads PENDING_ROLLBACK, aborts on v5 state.json, restores compatible tree, and clears state"
+
+  # Verify cmd_upgrade --rollback itself persists target==$SCRO after swapping $old into $SCRO
+  # (so a fresh-process --finish resume matches $SCRO instead of rejecting $SCRO.old).
+  rm -rf "$SCRO.old" "$SCRO.rolled-back"
+  mv "$SCRO" "$SCRO.rolled-back"
+  mkdir -p "$SCRO.old/gate/deploy" "$SCRO/gate/deploy/host"
+  printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$SCRO.old/gate/deploy/release.json"
+  printf 'services: {}\n' >"$SCRO.old/gate/deploy/compose.yml"
+  printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$SCRO/gate/deploy/release.json"
+  printf 'services: {}\n' >"$SCRO/gate/deploy/compose.yml"
+  printf 'SCRO_HOST_NETWORK=public\n' >"$SCRO/gate/deploy/.env"
+  cat >"$SCRO/gate/deploy/host/scro-host" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+# Capture argv + persisted target path without mutating the fixture further.
+printf '%s\n' "$*" >"$CAPTURE_ARGS"
+cp "$PENDING_ROLLBACK" "$CAPTURE_PENDING"
+STUB
+  chmod +x "$SCRO/gate/deploy/host/scro-host"
+  printf '{"version": 4}\n' >"$proxy_dir/state.json"
+  rm -f "$PENDING_ROLLBACK"
+  rc=0
+  out=$(
+    CAPTURE_ARGS="$fixture/capture-args.txt"
+    CAPTURE_PENDING="$fixture/capture-pending.json"
+    export CAPTURE_ARGS CAPTURE_PENDING PENDING_ROLLBACK
+    SELF_UPGRADE_RECEIPT="$fixture/run/staged-self-upgrade.json"
+    require_root() { return 0; }
+    lock_host_transition() { return 0; }
+    rollback_check() { return 0; }
+    build_inputs() { printf 'proxy scro-proxy:local\ngate scro-gate:local\n'; }
+    rollback_image() { printf '%s\n' "$3"; }
+    docker() {
+      case "$1 $2" in
+        "inspect -f") echo "sha256:compatproxy" ;;
+        "image inspect") echo "sha256:compatproxy" ;;
+        *) return 0 ;;
+      esac
+    }
+    cmd_upgrade --rollback 2>&1
+  ) || rc=$?
+  [[ $rc -eq 0 ]] || fail "cmd_upgrade --rollback failed in offline check: rc=$rc out=$out"
+  __CAPTURED="$fixture/capture-pending.json" __EXPECT_TARGET="$SCRO" __EXPECT_FROM="$SCRO.rolled-back" python3 -c '
+import json, os, sys
+data = json.load(open(os.environ["__CAPTURED"]))
+want_target = os.environ["__EXPECT_TARGET"]
+want_from = os.environ["__EXPECT_FROM"]
+got_target = data.get("target")
+got_from = data.get("from")
+got_max = data.get("target_max_state")
+if got_target != want_target:
+    sys.exit(f"pending-rollback.json target={got_target!r}, want {want_target!r}")
+if got_from != want_from:
+    sys.exit(f"pending-rollback.json from={got_from!r}, want {want_from!r}")
+if got_max != 4:
+    sys.exit(f"pending-rollback.json target_max_state={got_max!r}, want 4")
+' || fail "cmd_upgrade --rollback persisted wrong pending-rollback.json metadata"
+  rm -f "$PENDING_ROLLBACK"
+  echo "ok: cmd_upgrade --rollback persists pending-rollback.json with target=\$SCRO after tree swap"
 )
 
 if [[ ${1:-} == --rollback-quiescent-only ]]; then
