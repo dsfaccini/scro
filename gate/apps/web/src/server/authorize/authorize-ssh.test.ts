@@ -3,7 +3,11 @@
  * the vault page's ceremony with a software passkey, and the proof the allow
  * carries back.
  */
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import {
+  actionDigestFromAction,
+  actionRequestCommitment,
   ActionV1,
   ActionV1Decision,
   actionPermitHash,
@@ -12,7 +16,7 @@ import {
   challengeDigest,
   parseCanonicalJson,
 } from "@scro/core"
-import { sshDefaultPolicy, type SshPolicy } from "@scro/core/ssh"
+import { classifySshActionV1, sshDefaultPolicy, type SshPolicy } from "@scro/core/ssh"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Duration, Effect, Fiber, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -33,7 +37,7 @@ import {
   TestVault,
   vaultCall,
 } from "../../../test/harness"
-import { ask, facts, held, login, pendingId, post, sha, world } from "../../../test/ssh-login"
+import { ask, facts, held, login, pendingId, post, sha, target, world } from "../../../test/ssh-login"
 import { denyApprovalRoute } from "../approvals/handlers"
 import { bodyKey } from "../crypto"
 import { createPolicyDraft } from "../policy/handlers"
@@ -312,6 +316,39 @@ describe("who may approve an SSH login", () => {
       assert.strictEqual((yield* approve(browser, passkey, approvalId)).status, 403)
       yield* Fiber.interrupt(call)
     }).pipe(Effect.provide(world())),
+  )
+})
+
+describe("an SSH login under the proxy process's approver floor", () => {
+  it.effect("says before the tap that only the iPhone may approve, and takes no other passkey", () =>
+    Effect.gen(function* () {
+      const { browser, passkey } = yield* ready
+      const phone = yield* iphone
+      yield* signSshPolicy(browser, passkey, { ...sshDefaultPolicy, approverRequirement: "any_passkey" })
+      const { action, call, approvalId } = yield* held({ requirement: "any_passkey", floor: "ios_required" })
+      const begun = yield* begin("approval.begin", { approval_id: approvalId })
+      if (Result.isFailure(begun)) return assert.fail(JSON.stringify(begun.failure.body))
+      assert.include(begun.success.model.context.map((line) => line.label), "Approve on your iPhone")
+      assert.strictEqual((yield* approve(browser, passkey, approvalId)).status, 403)
+      assert.strictEqual((yield* approve(browser, phone, approvalId)).status, 200)
+      yield* assertProof(action, yield* Fiber.join(call))
+    }).pipe(Effect.provide(world(() => Option.some([{ ...target, approver_requirement: "any_passkey" }])))),
+  )
+})
+
+describe("the call the proxy process sends", () => {
+  it.effect("reads as its own vector does, for an IPv6 target under an approver floor", () =>
+    Effect.gen(function* () {
+      const file = resolve(import.meta.dirname, "../../../../../../proxy/docs/testdata/action_v1_ssh.json")
+      const Vector = Schema.fromJsonString(Schema.Struct({ seam_secret: Schema.String, action: ActionV1 }))
+      const { action, seam_secret } = Schema.decodeUnknownSync(Vector, { onExcessProperty: "error" })(readFileSync(file, "utf8"))
+      assert.strictEqual(action.identity.endpoint_host_port_db, "[2001:db8::7]:2222")
+      assert.strictEqual(yield* actionRequestCommitment(seam_secret, yield* actionDigestFromAction(action)), action.state.request_commitment)
+      const call = classifySshActionV1(action)
+      if (Result.isFailure(call)) return assert.fail(call.failure)
+      assert.deepInclude(call.success, { action: "ssh.connect", targetId: "web", approverRequirement: "ios_if_paired", approverFloor: "ios_required" })
+      assert.include(call.success.facts.map((f) => f.value), "[2001:db8::7]:2222")
+    }),
   )
 })
 

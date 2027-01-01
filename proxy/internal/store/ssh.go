@@ -138,6 +138,10 @@ func ValidateSSHCredential(c Credential) error {
 	return nil
 }
 
+// SSHUnknownTarget is the target id an action.v1 call gives a server no SSH
+// target names, so no target may take it.
+const SSHUnknownTarget = "unknown"
+
 // SSHTargetHostKey is one host key an SSH target pins.
 type SSHTargetHostKey struct {
 	Algorithm         string `json:"algorithm"`
@@ -302,6 +306,9 @@ func ValidateSSHTarget(t SSHTarget) error {
 	}
 	if !sshTargetIDPattern.MatchString(t.ID) {
 		return errors.New("id must be 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a letter or digit")
+	}
+	if t.ID == SSHUnknownTarget {
+		return fmt.Errorf("id %q stands for a server no SSH target names; choose another", SSHUnknownTarget)
 	}
 	if t.Label == "" || strings.TrimSpace(t.Label) != t.Label {
 		return errors.New("label must not be empty, or start or end with a space")

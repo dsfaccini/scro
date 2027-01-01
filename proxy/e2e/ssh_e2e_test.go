@@ -310,7 +310,7 @@ func newSSHE2EHarness(t *testing.T, sshBin string) *sshE2EHarness {
 		LocalHostKeys: func() [][]byte { return nil },
 	})
 	v.OnClose(h.broker.Clear)
-	bl.OnStart(func(agentID, _ string) { h.broker.ClearAgent(agentID) })
+	bl.OnStart(h.broker.ClearBlock)
 
 	h.agentSock = filepath.Join(dir, "agent.sock")
 	ln, err := net.Listen("unix", h.agentSock)

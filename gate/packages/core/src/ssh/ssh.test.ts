@@ -14,12 +14,14 @@ import {
   sshAgentProposalIssue,
   sshApprovalContext,
   sshApproverIssue,
+  sshApproverRequirements,
   type SshCallAction,
   sshDefaultPolicy,
   sshDiffLoosens,
   type SshGrant,
   sshGrantOffer,
   sshGrantScopeFor,
+  sshIntentApprover,
   sshLetsThrough,
   SshPolicy,
   sshPolicyDiff,
@@ -124,6 +126,20 @@ describe("who may approve", () => {
   it("takes the stricter of the policy and the target", () => {
     assert.strictEqual(stricterApprover("any_passkey", "ios_required"), "ios_required")
     assert.strictEqual(stricterApprover("ios_if_paired", "any_passkey"), "ios_if_paired")
+  })
+
+  it("takes the strictest of the policy, the target and the proxy process's floor, and says so before the tap", () => {
+    for (const [p, approverRequirement] of sshApproverRequirements.entries())
+      for (const [t, target] of sshApproverRequirements.entries())
+        for (const [f, floor] of [undefined, ...sshApproverRequirements].entries()) {
+          const label = `policy ${approverRequirement}, target ${target}, floor ${floor}`
+          const policy: SshPolicy = { ...sshDefaultPolicy, approverRequirement }
+          const intent = intentOf(classify({ args: { approver_requirement: target, ...(floor === undefined ? {} : { approver_floor: floor }) } }))
+          const strictest = sshApproverRequirements[Math.max(p, t, f - 1)]
+          assert.strictEqual(sshIntentApprover(policy, intent), strictest, label)
+          const shown = sshApprovalContext(policy, intent, null).some((line) => line.label === "Approve on your iPhone")
+          assert.strictEqual(shown, strictest !== "any_passkey", label)
+        }
   })
 
   it("needs the iPhone once one is paired, or always when required", () => {

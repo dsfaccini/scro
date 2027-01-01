@@ -229,7 +229,7 @@ func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) erro
 	scope := l.scope
 	scope.groupID = signed.GroupID
 	// This login is the grant's first use.
-	if !b.memory.add(decision.GrantID, grant{scope: scope, expiresAt: ends, remaining: signed.Limit.Uses - 1}, p.epoch) {
+	if !b.memory.add(decision.GrantID, grant{scope: scope, expiresAt: ends, remaining: signed.Limit.Uses - 1}, p) {
 		return errProof
 	}
 	return nil

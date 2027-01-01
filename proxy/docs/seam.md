@@ -1589,8 +1589,17 @@ from a named PostgreSQL operation:
 - `GET /v1/ssh-targets` on the fetch listener (seam bearer auth; `503` while
   locked) answers the SSH targets. The gate process refuses a login when that
   read fails.
-- A login ends at a lock and at a block of its machine, even when the lock or
-  the block ends first.
+- `display_args` carries the target's `approver_requirement` and, when
+  `SCRO_PROXY_SSH_APPROVER_FLOOR` is set, `approver_floor`. The gate process
+  shows and applies the strictest of the two and its policy, and the proxy
+  process checks the first two again.
+- `target_id` is `unknown` for a server no SSH target names; no target may take
+  that id.
+- A login ends at a lock, when its SSH client leaves, and at a block of its
+  machine, its session group or its session, even when the lock or the block
+  ends first. A block of a session group (`fw:<token_id>:g_<group>/*`) ends that
+  group's logins and grants alone; a block of one session ends its logins.
+- `docs/testdata/action_v1_ssh.json` is a shared vector of this call.
 
 The agent side, `https://ssh.scro.agent` on the proxy listener under the machine
 token:
@@ -1598,7 +1607,12 @@ token:
 - `GET /v1/identities` and `GET /v1/targets` list the SSH keys the token may use
   and the SSH targets one of them may log in to.
 - `POST /v1/sign` takes `{public_key_blob_b64, data_b64, flags, session_binds,
-  dial_host?, peer_hint?}` and answers `{signature_b64}`.
+  dial_host?, dial_port?, peer_hint?}` and answers `{signature_b64}`.
+  `dial_host` and `dial_port` are what the client's machine says it dials. They
+  can only refuse: when the server proves a host key no SSH target has, and a
+  target names that address, the answer is `hostkey_changed`. Without
+  `dial_port`, such as for a port set in `~/.ssh/config`, every target at
+  `dial_host` counts.
 - `POST /v1/dial-check` takes `{host, port}` and answers `{ok, lease_ttl_ms}`.
 - A refusal is `{error, message, approval_id?, approval_url?}`.
 - `POST /v1/ssh-key-offers` and `/v1/ssh-target-offers` on `scro.agent`, each with

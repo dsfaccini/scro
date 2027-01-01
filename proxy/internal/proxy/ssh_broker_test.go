@@ -26,6 +26,7 @@ type fakeSSHBroker struct {
 	sign   sshbroker.SignRequest
 	err    error
 	during func(sshbroker.Caller)
+	wait   func(context.Context) error
 }
 
 func (b *fakeSSHBroker) Identities(c sshbroker.Caller) ([]sshbroker.Identity, error) {
@@ -41,8 +42,11 @@ func (b *fakeSSHBroker) DialCheck(context.Context, sshbroker.Caller, sshbroker.D
 	return b.err
 }
 
-func (b *fakeSSHBroker) Sign(_ context.Context, c sshbroker.Caller, r sshbroker.SignRequest) ([]byte, error) {
+func (b *fakeSSHBroker) Sign(ctx context.Context, c sshbroker.Caller, r sshbroker.SignRequest) ([]byte, error) {
 	b.caller, b.sign = c, r
+	if b.wait != nil {
+		return nil, b.wait(ctx)
+	}
 	if b.during != nil {
 		b.during(c)
 	}
@@ -112,6 +116,44 @@ func TestSSHRoutes(t *testing.T) {
 	h.sshDo("POST", "/v1/sign", login)
 	if r := h.sshDo("GET", "/v1/identities", ""); r.status != http.StatusForbidden || !strings.Contains(r.body, blockedText) {
 		t.Errorf("a blocked machine reads %d %s", r.status, r.body)
+	}
+}
+
+// TestSSHClientGoneEndsLogin: a client that closes its connection while the
+// person decides ends the login, so its approval does not outlive it.
+func TestSSHClientGoneEndsLogin(t *testing.T) {
+	waiting, ended := make(chan struct{}), make(chan error, 1)
+	b := &fakeSSHBroker{wait: func(ctx context.Context) error {
+		close(waiting)
+		select {
+		case <-ctx.Done():
+			ended <- context.Cause(ctx)
+		case <-time.After(10 * time.Second):
+			ended <- nil
+		}
+		return ctx.Err()
+	}}
+	h := newHarness(t, func(c *Config) { c.SSHBroker = b })
+	conn, _ := h.terminated(sshbroker.VirtualHost + ":443")
+	if _, err := fmt.Fprintf(conn, "POST /v1/sign HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", sshbroker.VirtualHost, len(emptyLogin), emptyLogin); err != nil {
+		t.Fatal(err)
+	}
+	<-waiting
+	conn.Close()
+	if err := <-ended; !errors.Is(err, errClientGone) {
+		t.Fatalf("the login ended with %v, want errClientGone", err)
+	}
+}
+
+// TestSSHLoginsShareAConnection: watching for the client to leave takes
+// nothing from its next request.
+func TestSSHLoginsShareAConnection(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.SSHBroker = &fakeSSHBroker{} })
+	conn, br := h.terminated(sshbroker.VirtualHost + ":443")
+	for range 3 {
+		if r := raw(t, conn, br, fmt.Sprintf("POST /v1/sign HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", sshbroker.VirtualHost, len(emptyLogin), emptyLogin)); r.status != http.StatusOK {
+			t.Fatalf("sign = %d %s", r.status, r.body)
+		}
 	}
 }
 

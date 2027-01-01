@@ -26,6 +26,8 @@ export interface SshCallAction extends ClassifiedShape<SshTargetKind> {
   readonly credentialId: string
   /** What the SSH target asks of the approver; the policy can only ask for more. */
   readonly approverRequirement: SshApproverRequirement
+  /** The least the proxy process takes from any approver, when it sets a floor. */
+  readonly approverFloor?: SshApproverRequirement
   readonly phonePaired: boolean
   readonly dataSha256: string
   readonly requestCommitment: string
@@ -40,6 +42,7 @@ const SshDisplayArgs = Schema.Struct({
   key_algorithm: Schema.NonEmptyString,
   host_key_fingerprint: Schema.String,
   approver_requirement: SshApproverRequirement,
+  approver_floor: Schema.optionalKey(SshApproverRequirement),
   phone_paired: Schema.Boolean,
 })
 
@@ -72,6 +75,7 @@ export const classifySshActionV1 = (action: ActionV1): Result.Result<SshCallActi
     keyAlgorithm: a.key_algorithm,
     credentialId: operation.credential_id,
     approverRequirement: a.approver_requirement,
+    ...(a.approver_floor === undefined ? {} : { approverFloor: a.approver_floor }),
     phonePaired: a.phone_paired,
     dataSha256: state.op_sha256,
     requestCommitment: state.request_commitment,

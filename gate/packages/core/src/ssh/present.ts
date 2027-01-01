@@ -71,9 +71,12 @@ export const sshNoGrantReason = (policy: SshPolicy, intent: SshIntent): string |
   return sshGrantCapFor(policy, action) === "none" ? "This approval covers one login." : undefined
 }
 
-/** What every login asks of its approver: the stricter of the policy and the SSH target. */
-export const sshIntentApprover = (policy: SshPolicy, intent: SshIntent) =>
-  stricterApprover(policy.approverRequirement, intent.actions[0].approverRequirement)
+/** What a login asks of its approver: the strictest of the policy, the SSH target and the proxy process's floor. */
+export const sshIntentApprover = (policy: SshPolicy, intent: SshIntent) => {
+  const { approverRequirement, approverFloor } = intent.actions[0]
+  const asked = stricterApprover(policy.approverRequirement, approverRequirement)
+  return approverFloor === undefined ? asked : stricterApprover(asked, approverFloor)
+}
 
 export const sshApprovalContext = (policy: SshPolicy, intent: SshIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
   const a = intent.actions[0]

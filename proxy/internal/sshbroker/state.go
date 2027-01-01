@@ -2,8 +2,11 @@ package sshbroker
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 const (
@@ -33,7 +36,10 @@ type loginScope struct {
 type pending struct {
 	nonce [32]byte
 	scope loginScope
-	epoch uint64
+	// sessions are the instance ids a block of the login's machine may name:
+	// its own, and the sessions it was spawned from.
+	sessions []string
+	epoch    uint64
 	// deadline is a wall-clock time: a timer may stand still while the machine sleeps.
 	deadline time.Time
 	cancel   context.CancelFunc
@@ -53,11 +59,11 @@ type memory struct {
 	mu  sync.Mutex
 	now func() time.Time
 	// lockEpoch moves at each lock, blockEpochs at each block of a machine,
-	// targetEpochs at each edit or delete of an SSH target, and
+	// a session group or one session, targetEpochs at each edit or delete of an SSH target, and
 	// credentialEpochs at each delete or replace of an SSH key, so a login
 	// checked across one can neither sign nor leave a grant.
 	lockEpoch        uint64
-	blockEpochs      map[string]uint64
+	blockEpochs      map[blocked]uint64
 	targetEpochs     map[string]uint64
 	credentialEpochs map[string]uint64
 	pending          map[string]pending
@@ -67,7 +73,7 @@ type memory struct {
 func newMemory(now func() time.Time) *memory {
 	return &memory{
 		now:              now,
-		blockEpochs:      map[string]uint64{},
+		blockEpochs:      map[blocked]uint64{},
 		targetEpochs:     map[string]uint64{},
 		credentialEpochs: map[string]uint64{},
 		pending:          map[string]pending{},
@@ -87,19 +93,46 @@ func (m *memory) clear() {
 	clear(m.grants)
 }
 
-// clearAgent ends what agentID holds: a block takes its grants for good.
-func (m *memory) clearAgent(agentID string) {
+// blocked is what a block names: a machine, or with selector one of its
+// sessions or, as fw:<token_id>:g_<group>/*, one session group.
+type blocked struct{ agentID, selector string }
+
+// covers reports whether the block stops a login of agentID from sessions.
+func (b blocked) covers(agentID string, sessions []string) bool {
+	return b.agentID == agentID && (b.selector == "" || slices.Contains(selectors(sessions), b.selector))
+}
+
+// selectors are the block selectors that stop a login from sessions.
+func selectors(sessions []string) []string {
+	var out []string
+	for _, s := range sessions {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if group := store.GroupOfInstance(s) + "/*"; store.GroupOfBlockSelector(group) != "" && !slices.Contains(out, group) {
+			out = append(out, group)
+		}
+	}
+	return out
+}
+
+// clearBlock ends what b stops. As in the gate process, the block of a machine
+// ends all its grants, the block of a group that group's, and the block of one
+// session none, since the rest of its group still holds them.
+func (m *memory) clearBlock(b blocked) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.blockEpochs[agentID]++
+	m.blockEpochs[b]++
 	for id, p := range m.pending {
-		if p.scope.agentID == agentID {
+		if b.covers(p.scope.agentID, p.sessions) {
 			p.cancel()
 			delete(m.pending, id)
 		}
 	}
+	group := store.GroupOfBlockSelector(b.selector)
 	for id, g := range m.grants {
-		if g.scope.agentID == agentID {
+		if g.scope.agentID == b.agentID && (b.selector == "" || group != "" && g.scope.groupID == group) {
 			delete(m.grants, id)
 		}
 	}
@@ -144,24 +177,32 @@ func (m *memory) clearCredential(credentialID string) {
 	}
 }
 
-// currentAgent is the lock+block epoch of agentID before its target/key are resolved.
-func (m *memory) currentAgent(agentID string) uint64 {
+// currentCaller is the lock and block epoch of a caller before its target and key are resolved.
+func (m *memory) currentCaller(agentID string, sessions []string) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lockEpoch + m.blockEpochs[agentID]
+	return m.callerEpochLocked(agentID, sessions)
 }
 
-// current is the full epoch a login of scope starts in.
-func (m *memory) current(s loginScope) uint64 {
+// current is the full epoch a login of scope from sessions starts in.
+func (m *memory) current(s loginScope, sessions []string) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.epochLocked(s)
+	return m.epochLocked(s, sessions)
+}
+
+func (m *memory) callerEpochLocked(agentID string, sessions []string) uint64 {
+	epoch := m.lockEpoch + m.blockEpochs[blocked{agentID: agentID}]
+	for _, s := range selectors(sessions) {
+		epoch += m.blockEpochs[blocked{agentID, s}]
+	}
+	return epoch
 }
 
 // epochLocked adds the monotonic counters: none goes down, so the sum moves
 // when any of them does.
-func (m *memory) epochLocked(s loginScope) uint64 {
-	return m.lockEpoch + m.blockEpochs[s.agentID] + m.targetEpochs[s.targetID] + m.credentialEpochs[s.credentialID]
+func (m *memory) epochLocked(s loginScope, sessions []string) uint64 {
+	return m.callerEpochLocked(s.agentID, sessions) + m.targetEpochs[s.targetID] + m.credentialEpochs[s.credentialID]
 }
 
 // hold keeps p under requestID, or reports that too many logins wait or that
@@ -169,7 +210,7 @@ func (m *memory) epochLocked(s loginScope) uint64 {
 func (m *memory) hold(requestID string, p pending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pending) >= maxPending || p.epoch != m.epochLocked(p.scope) {
+	if len(m.pending) >= maxPending || p.epoch != m.epochLocked(p.scope, p.sessions) {
 		return false
 	}
 	m.pending[requestID] = p
@@ -218,12 +259,12 @@ func (g grant) covers(s loginScope) bool {
 	return g.scope == s
 }
 
-// add keeps a grant verified in epoch. An id already held is refused.
-func (m *memory) add(id string, g grant, epoch uint64) bool {
+// add keeps a grant that login p verified. An id already held is refused.
+func (m *memory) add(id string, g grant, p pending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sweepLocked()
-	if _, ok := m.grants[id]; ok || id == "" || epoch != m.epochLocked(g.scope) || len(m.grants) >= maxGrants {
+	if _, ok := m.grants[id]; ok || id == "" || p.epoch != m.epochLocked(p.scope, p.sessions) || len(m.grants) >= maxGrants {
 		return false
 	}
 	if g.remaining > 0 {

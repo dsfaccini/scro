@@ -106,6 +106,7 @@ func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Reques
 	}
 	caller := sshbroker.Caller{
 		AgentID: tok.CanonicalAgentID(), TokenID: tok.ID, InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(),
+		Ancestors:         slices.Clone(s.ancestorInstances),
 		AllowedCreds:      slices.Clone(effectiveToken(tok, s.allowedCredIDs).Credentials),
 		CheckStillAllowed: func(credID string) error { return p.checkPGStillAllowed(s, credID) },
 	}
@@ -151,7 +152,13 @@ func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Reques
 		if err := intake.DecodeStrict(body, &in); err != nil {
 			return badBody()
 		}
+		// An approval is good for this login alone, so it ends with its client.
+		ctx := s.watch.start(ctx)
 		signature, err := p.cfg.SSHBroker.Sign(ctx, caller, in)
+		if clientGone(ctx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
 		if err != nil {
 			return refuse(err)
 		}

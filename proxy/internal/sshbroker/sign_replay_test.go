@@ -46,7 +46,7 @@ func TestReplayEndBetweenSteps(t *testing.T) {
 	}{
 		"lock":            {(*world).lock, "vault_locked"},
 		"lock and unlock": {(*world).relock, "approval_not_proven"},
-		"block":           {func(w *world) { w.b.ClearAgent("box") }, "approval_not_proven"},
+		"block":           {func(w *world) { w.b.ClearBlock("box", "") }, "approval_not_proven"},
 	}
 	for name, tc := range ends {
 		t.Run(name+" while the assertion is checked", func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestReplayBlockLeavesOtherMachine(t *testing.T) {
 	w := newWorld(t)
 	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
 		d := w.tap(a, w.phone, scope(a, 15, 2, nil))
-		w.b.ClearAgent("box")
+		w.b.ClearBlock("box", "")
 		return d, nil
 	}
 	c := w.caller()

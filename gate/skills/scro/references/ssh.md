@@ -68,7 +68,7 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 |---|---|
 | `the person denied this login` | Stop, and tell the person. Do not try another user, key or host name for the same server. |
 | `nobody approved this login in time` | Tell the person what the login is for, then run the command again. |
-| `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server. Only when they did, propose the new host key with `scro ssh target add`. |
+| `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server, or whether this is a second SSH service on that host. Only when they confirm, propose its host key with `scro ssh target add`, under an id and a `--port` of its own for a second service. |
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
 | `the server does not support host-bound logins` | The server or the client is older than OpenSSH 8.9. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |

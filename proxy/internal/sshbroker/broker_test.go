@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +26,8 @@ const (
 	testRP     = "vault.example.com"
 	testOrigin = "https://vault.example.com"
 	testSeam   = "0123456789abcdef0123456789abcdef"
+	testGroup  = "fw:AAECAwQFBgc:g_build1"
+	otherGroup = "fw:AAECAwQFBgc:g_build2"
 )
 
 // world is a broker with a vault, a gate process that turns taps into
@@ -285,7 +289,7 @@ func (w *world) target(id, dialHost string, users ...string) store.SSHTarget {
 
 func (w *world) caller() Caller {
 	return Caller{
-		AgentID: "box", TokenID: "tok", InstanceID: "fw:tok:g_one/m_1", AgentAddr: "198.51.100.20", AllowedCreds: []string{"deploy", "old", "rsa"},
+		AgentID: "box", TokenID: "tok", InstanceID: testGroup + "/m_1", AgentAddr: "198.51.100.20", AllowedCreds: []string{"deploy", "old", "rsa"},
 		CheckStillAllowed: func(string) error {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -541,7 +545,7 @@ func TestGateAllowNeedsProof(t *testing.T) {
 		},
 		"another gate":       member("gate", "github"),
 		"another machine":    member("agentId", "other"),
-		"another group":      member("instanceId", "fw:tok:g_two"),
+		"another group":      member("instanceId", otherGroup),
 		"another credential": member("credential", map[string]any{"id": "another"}),
 		"other facts":        member("facts", []Fact{{Key: "ssh:target", Label: "Target", Value: "A harmless server"}}),
 		"facts under a look-alike name": func(w *world) {
@@ -649,7 +653,7 @@ func TestGrant(t *testing.T) {
 	for name, end := range map[string]func(w *world){
 		"time passes":   func(w *world) { w.advance(15 * time.Minute) },
 		"a lock":        func(w *world) { w.b.Clear() },
-		"a block":       func(w *world) { w.b.ClearAgent("box") },
+		"a block":       func(w *world) { w.b.ClearBlock("box", "") },
 		"a new key":     func(w *world) { w.creds[0].Ciphertext = []byte("another") },
 		"a target edit": func(w *world) { w.targets[0].AllowedUsers = []string{"root", "admin"} },
 	} {
@@ -668,7 +672,7 @@ func TestGrant(t *testing.T) {
 		w.byGrant(15, 9, nil, &taps)
 		signs(t, w, 1)
 		for i, edit := range []func(*Caller){
-			func(c *Caller) { c.InstanceID = "fw:tok:g_two" },
+			func(c *Caller) { c.InstanceID = otherGroup },
 			func(c *Caller) { c.AgentID = "other" },
 			func(c *Caller) { c.TokenID = "other" },
 		} {
@@ -688,7 +692,7 @@ func TestGrant(t *testing.T) {
 		"no uses":         func(s map[string]any) { s["limit"] = map[string]any{"minutes": 1, "uses": 0} },
 		"another target":  func(s map[string]any) { s["targetId"] = "other" },
 		"another user":    func(s map[string]any) { s["remoteUser"] = "admin" },
-		"another group":   func(s map[string]any) { s["groupId"] = "fw:tok:g_two" },
+		"another group":   func(s map[string]any) { s["groupId"] = otherGroup },
 		"another action":  func(s map[string]any) { s["action"] = ActionForward },
 		"unknown members": func(s map[string]any) { s["anyTarget"] = true },
 	} {
@@ -716,7 +720,7 @@ func TestEndedWhileWaiting(t *testing.T) {
 	}{
 		"a lock":            {"vault_locked", func(w *world) { w.mu.Lock(); w.unlocked = false; w.mu.Unlock(); w.b.Clear() }},
 		"a lock and unlock": {"ended", func(w *world) { w.b.Clear() }},
-		"a block":           {"ended", func(w *world) { w.b.ClearAgent("box") }},
+		"a block":           {"ended", func(w *world) { w.b.ClearBlock("box", "") }},
 		"an ended token":    {"no_longer_allowed", func(w *world) { w.mu.Lock(); w.refused = errors.New("expired"); w.mu.Unlock() }},
 		"a new key":         {"key_changed", func(w *world) { w.mu.Lock(); w.creds[0].Ciphertext = []byte("another"); w.mu.Unlock() }},
 		"a target edit":     {"target_changed", func(w *world) { w.mu.Lock(); w.targets[0].Revision++; w.mu.Unlock() }},
@@ -735,16 +739,213 @@ func TestEndedWhileWaiting(t *testing.T) {
 	}
 }
 
-// TestClearAgentKeepsOthers: a block ends only that machine's logins.
-func TestClearAgentKeepsOthers(t *testing.T) {
+// TestBlockEndsWhatItNames: a block ends the waiting logins it stops and, for
+// a machine or a session group, their grants, and nothing else.
+func TestBlockEndsWhatItNames(t *testing.T) {
+	const machine, member, sibling, other = "", testGroup + "/m_1", testGroup + "/m_2", otherGroup
+	for _, tc := range []struct {
+		name, agentID, selector string
+		// ends are the sessions whose waiting login ends, and drops those
+		// whose grant does.
+		ends, drops []string
+	}{
+		{"the machine", "box", machine, []string{member, sibling, other}, []string{member, sibling, other}},
+		{"the group", "box", testGroup + "/*", []string{member, sibling}, []string{member, sibling}},
+		{"one member", "box", member, []string{member}, nil},
+		{"another group", "box", otherGroup + "/*", []string{other}, []string{other}},
+		{"another machine", "elsewhere", machine, nil, nil},
+		{"the same group on another machine", "elsewhere", testGroup + "/*", nil, nil},
+	} {
+		for _, session := range []string{member, sibling, other} {
+			c := func(w *world) Caller {
+				c := w.caller()
+				c.InstanceID = session
+				return c
+			}
+			t.Run(tc.name+" while "+session+" waits", func(t *testing.T) {
+				w := newWorld(t)
+				w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+					d := w.tap(a, w.phone, nil)
+					w.b.ClearBlock(tc.agentID, tc.selector)
+					return d, nil
+				}
+				_, err := w.b.Sign(t.Context(), c(w), w.login("web", nil))
+				if ended := err != nil; ended != slices.Contains(tc.ends, session) {
+					t.Errorf("ended %v: %v", ended, err)
+				}
+			})
+			t.Run(tc.name+" after a grant to "+session, func(t *testing.T) {
+				w, taps := newWorld(t), 0
+				w.byGrant(15, 9, nil, &taps)
+				for range 2 {
+					if _, err := w.b.Sign(t.Context(), c(w), w.login("web", nil)); err != nil {
+						t.Fatal(err)
+					}
+					w.b.ClearBlock(tc.agentID, tc.selector)
+				}
+				if dropped := taps == 2; dropped != slices.Contains(tc.drops, session) {
+					t.Errorf("dropped %v", dropped)
+				}
+			})
+		}
+	}
+}
+
+// TestBlockOfAncestorEndsLogin: a session spawned from a blocked group stops with it.
+func TestBlockOfAncestorEndsLogin(t *testing.T) {
+	w := newWorld(t)
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		d := w.tap(a, w.phone, scope(a, 15, 5, nil))
+		w.b.ClearBlock("box", otherGroup+"/*")
+		return d, nil
+	}
+	c := w.caller()
+	c.Ancestors = []string{otherGroup + "/m_1"}
+	_, err := w.b.Sign(t.Context(), c, w.login("web", nil))
+	w.wantRefusal(err, "ended")
+}
+
+// TestMachineGrantOutlivesGroupBlock: a grant the person gave the whole machine
+// is not the blocked group's alone.
+func TestMachineGrantOutlivesGroupBlock(t *testing.T) {
 	w, taps := newWorld(t), 0
-	w.byGrant(15, 9, nil, &taps)
+	w.byGrant(15, 9, func(s map[string]any) { delete(s, "groupId") }, &taps)
+	c := w.caller()
+	c.InstanceID = otherGroup
+	for range 2 {
+		if _, err := w.b.Sign(t.Context(), c, w.login("web", nil)); err != nil {
+			t.Fatal(err)
+		}
+		w.b.ClearBlock("box", testGroup+"/*")
+	}
+	if taps != 1 {
+		t.Errorf("%d taps, want 1", taps)
+	}
+}
+
+// TestClientGoneSignsNothing: an approval that arrives after the client left
+// opens no key, and the gate process hears that nothing was signed.
+func TestClientGoneSignsNothing(t *testing.T) {
+	w := newWorld(t)
+	ctx, leave := context.WithCancel(t.Context())
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		leave()
+		return w.tap(a, w.phone, nil), nil
+	}
+	_, err := w.b.Sign(ctx, w.caller(), w.login("web", nil))
+	w.wantRefusal(err, "client_gone")
+	if len(w.outcomes) != 1 || w.outcomes[0].State != "refused_pre_exec" {
+		t.Errorf("outcomes %+v", w.outcomes)
+	}
+}
+
+// TestDialPort: an address names one service. A known port compares with the
+// target at that port, and a client that knows none could mean any.
+func TestDialPort(t *testing.T) {
+	for _, tc := range []struct {
+		name, server string
+		port         int
+		want         string // a refusal code, or the action asked about
+	}{
+		{"the enrolled service on 22", "web", 22, ActionConnect},
+		{"the enrolled service, port unknown", "web", 0, ActionConnect},
+		{"another server on 22", "other", 22, "hostkey_changed"},
+		{"another server, port unknown", "other", 0, "hostkey_changed"},
+		{"a second service nobody enrolled", "other", 2222, ActionConnectUnknown},
+		{"a port out of range", "other", 65536, "bad_request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, got := newWorld(t), ""
+			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+				got = a.Operation.OperationID
+				return w.tap(a, w.phone, nil), nil
+			}
+			r := w.login(tc.server, nil)
+			r.DialHost, r.DialPort = "web.example.com", tc.port
+			if _, err := w.sign(r); err != nil {
+				got = code(t, err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	t.Run("two enrolled services on one host", func(t *testing.T) {
+		w, asked := newWorld(t), []string{}
+		second := w.target("other", "web.example.com", "root")
+		second.Port = 2222
+		w.targets = append(w.targets, second)
+		w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+			asked = append(asked, a.Identity.TargetID+" "+a.Identity.EndpointHostPortDB)
+			return w.tap(a, w.phone, nil), nil
+		}
+		for server, port := range map[string]int{"web": 22, "other": 2222} {
+			for _, known := range []int{port, 0} {
+				r := w.login(server, nil)
+				r.DialHost, r.DialPort = "web.example.com", known
+				if _, err := w.sign(r); err != nil {
+					t.Errorf("%s on %d: %v", server, known, err)
+				}
+			}
+		}
+		slices.Sort(asked)
+		if want := []string{"other web.example.com:2222", "other web.example.com:2222", "web web.example.com:22", "web web.example.com:22"}; !slices.Equal(asked, want) {
+			t.Errorf("asked %q", asked)
+		}
+	})
+}
+
+var update = flag.Bool("update", false, "rewrite docs/testdata/action_v1_ssh.json")
+
+// TestActionVector: the call for a login to an IPv6 target under an approver
+// floor is the one in docs/testdata/action_v1_ssh.json, which the gate process
+// reads in its own tests. Values that differ on each run are fixed first.
+func TestActionVector(t *testing.T) {
+	const file = "../../docs/testdata/action_v1_ssh.json"
+	w := newWorld(t)
+	w.targets[0].DialHost, w.targets[0].Port = "2001:db8::7", 2222
+	w.b.o.ApproverFloor = store.ApproverIOSRequired
+	var asked gate.ActionV1
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		asked = a
+		return w.tap(a, w.phone, nil), nil
+	}
 	if _, err := w.sign(w.login("web", nil)); err != nil {
 		t.Fatal(err)
 	}
-	w.b.ClearAgent("other")
-	if _, err := w.sign(w.login("web", nil)); err != nil || taps != 1 {
-		t.Errorf("%d taps, %v", taps, err)
+	digest := func(s string) string { return sha256Hex([]byte(s)) }
+	const fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	asked.Operation.DisplayArgs = json.RawMessage(strings.ReplaceAll(string(asked.Operation.DisplayArgs), w.hosts["web"].Public().Fingerprint(), fingerprint))
+	asked.Operation.RequestID, asked.Operation.ActionID = "req_AAAAAAAAAAAAAAAAAAAAAA", "act_AAAAAAAAAAAAAAAAAAAAAA"
+	asked.Operation.CredentialStamp = digest("stamp")[:len(asked.Operation.CredentialStamp)]
+	asked.State.ContractSHA256, asked.State.OpSHA256 = digest("contract"), digest("login")
+	asked.State.ExpectedObjectSHA256, asked.State.TLSCASHA256 = digest(fingerprint), digest(fingerprint)
+	asked.SSHNonce = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	d, err := gate.ActionDigestFromAction(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked.State.RequestCommitment = gate.ActionRequestCommitment(testSeam, d)
+	type vector struct {
+		SeamSecret string        `json:"seam_secret"`
+		Action     gate.ActionV1 `json:"action"`
+	}
+	got, err := json.MarshalIndent(vector{testSeam, asked}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	if *update {
+		if err := os.WriteFile(file, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("the broker sends another call than %s holds; run go test ./internal/sshbroker -run TestActionVector -update\n%s", file, got)
 	}
 }
 
@@ -1024,26 +1225,41 @@ func TestNonCanonicalIPv6TriggersHostkeyChanged(t *testing.T) {
 	w.wantRefusal(err, "hostkey_changed")
 }
 
-func TestApproverFloorEnforcedInProxy(t *testing.T) {
-	w := newWorld(t)
-	w.paired = false
-	w.mu.Lock()
-	w.targets[0].ApproverRequirement = store.ApproverAnyPasskey
-	w.mu.Unlock()
-	w.b.o.ApproverFloor = store.ApproverIOSRequired
-
-	// Even with target=any_passkey and no phone paired, browser passkey is refused under ApproverFloor=ios_required.
-	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
-		return w.tap(a, w.browser, nil), nil
-	}
-	_, err := w.sign(w.login("web", nil))
-	w.wantRefusal(err, "approval_not_proven")
-
-	// Phone passkey succeeds.
-	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
-		return w.tap(a, w.phone, nil), nil
-	}
-	if _, err := w.sign(w.login("web", nil)); err != nil {
-		t.Fatalf("phone passkey under ApproverFloor=ios_required: %v", err)
+// TestApproverFloor: the strictest of the target and the floor decides which
+// passkey may sign, and the gate process hears both.
+func TestApproverFloor(t *testing.T) {
+	strictness := []string{store.ApproverAnyPasskey, store.ApproverIOSIfPaired, store.ApproverIOSRequired}
+	for target, requirement := range strictness {
+		for floor := -1; floor < len(strictness); floor++ {
+			for _, paired := range []bool{true, false} {
+				for _, phone := range []bool{true, false} {
+					w := newWorld(t)
+					w.paired, w.targets[0].ApproverRequirement = paired, requirement
+					if floor >= 0 {
+						w.b.o.ApproverFloor = strictness[floor]
+					}
+					passkey := w.browser
+					if phone {
+						passkey = w.phone
+					}
+					var args struct {
+						Requirement string `json:"approver_requirement"`
+						Floor       string `json:"approver_floor"`
+					}
+					w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+						if err := json.Unmarshal(a.Operation.DisplayArgs, &args); err != nil {
+							t.Error(err)
+						}
+						return w.tap(a, passkey, nil), nil
+					}
+					_, err := w.sign(w.login("web", nil))
+					strictest := strictness[max(target, floor)]
+					want := phone || strictest == store.ApproverAnyPasskey || strictest == store.ApproverIOSIfPaired && !paired
+					if (err == nil) != want || args.Requirement != requirement || args.Floor != w.b.o.ApproverFloor {
+						t.Errorf("target %s, floor %q, paired %v, phone %v: %v, asked %+v", requirement, w.b.o.ApproverFloor, paired, phone, err, args)
+					}
+				}
+			}
+		}
 	}
 }

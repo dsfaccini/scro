@@ -284,18 +284,28 @@ describe("scro ssh dial", () => {
   })
 })
 
-describe("sshDestination command line parsing", () => {
-  it("handles multiple spaces, --, ssh:// IPv6 URLs, and omits non-hostname aliases", () => {
-    assert.strictEqual(sshDestination("/usr/bin/ssh   -p   2222   deploy@Build.Example.com   ls"), "build.example.com")
-    assert.strictEqual(sshDestination("ssh -- build.example.com -v"), "build.example.com")
-    assert.strictEqual(sshDestination("ssh -- -flag-looking-alias"), undefined)
-    assert.strictEqual(sshDestination("ssh ssh://deploy@[2001:db8::1]:2222/foo"), "2001:db8::1")
-    assert.strictEqual(sshDestination("ssh ssh://deploy@build.example.com:2222"), "build.example.com")
-    assert.strictEqual(sshDestination("ssh 2001:0db8::1"), "2001:0db8::1")
-    assert.strictEqual(sshDestination("ssh prod:web"), undefined)
-    assert.strictEqual(sshDestination("ssh foo..bar"), undefined)
-    assert.strictEqual(sshDestination("ssh 2001:db8::1%en0"), undefined)
-    assert.strictEqual(sshDestination("/usr/bin/git fetch origin"), undefined)
+describe("sshDestination", () => {
+  it("reads the host and the port an ssh command names", () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string>, ReturnType<typeof sshDestination>]> = [
+      [["/usr/bin/ssh", "-p", "2222", "deploy@Build.Example.com", "ls"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-vp2222", "build.example.com"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "build.example.com", "-p", "2222", "ls", "-p", "3"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-oPort=2222", "-p", "22", "build.example.com"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-o", "port 2222", "build.example.com"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-o", "ProxyCommand=nc -p 22 %h", "build.example.com"], { host: "build.example.com" }],
+      [["ssh", "-p", "0", "build.example.com"], { host: "build.example.com" }],
+      [["ssh", "--", "build.example.com", "-p", "22"], { host: "build.example.com" }],
+      [["ssh", "--", "-flag-looking-alias"], undefined],
+      [["ssh", "ssh://deploy@[2001:db8::1]:2222/foo"], { host: "2001:db8::1", port: 2222 }],
+      [["ssh", "ssh://deploy@build.example.com:2222"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-p", "22", "ssh://build.example.com:2222"], { host: "build.example.com", port: 22 }],
+      [["ssh", "2001:0db8::1"], { host: "2001:0db8::1" }],
+      [["ssh", "prod:web"], undefined],
+      [["ssh", "foo..bar"], undefined],
+      [["ssh", "2001:db8::1%en0"], undefined],
+      [["/usr/bin/git", "fetch", "origin"], undefined],
+    ]
+    for (const [argv, want] of cases) assert.deepStrictEqual(sshDestination(argv), want, argv.join(" "))
   })
 })
 

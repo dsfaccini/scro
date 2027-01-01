@@ -43,7 +43,8 @@ A login waits up to 90 seconds.
 - **A grant covers one user on one server with one key**, for one machine or one
   session group, for at most 8 hours and 200 logins. The SSH broker keeps the
   grants it verified in memory. A lock, the end of the unlock window or a
-  restart of the proxy process ends them all. A block ends that machine's, and a
+  restart of the proxy process ends them all. A block of a machine ends that
+  machine's, a block of a session group that group's, and a
   new token, an edited SSH target or a changed key stops the grants they had.
   The gate process may still list such a grant; the next login asks again.
 - **A server nobody enrolled** asks each time, without a grant, and the page
@@ -82,6 +83,15 @@ the key to one SSH target. When the client proves the server's host key, it must
 that target's. When it proves none, the approval page says so, and the signature
 works on every server that takes that key. Put such a key on that one server.
 
+**Two SSH services on one host.** An SSH target names one address and port.
+When the server proves a host key no target has, scro compares the address the
+client says it dials. An address a target names refuses the login as
+`hostkey_changed`. The port counts when the command names it (`ssh -p 2222`,
+`ssh://host:2222`) or the connection goes through `scro ssh dial`. scro cannot
+see a `Port` line in `~/.ssh/config`, so then any target on that host refuses
+the login. Enroll the second service as a target of its own, with its host key
+and port.
+
 ## Who may approve
 
 The policy and the target each name an approver. The stricter one holds.
@@ -97,7 +107,8 @@ a known iPhone. The proxy process checks the target's value itself, and
 `ios_if_paired` for a server nobody enrolled. Set
 `SCRO_PROXY_SSH_APPROVER_FLOOR` (for example `ios_required`) to enforce a
 proxy-wide floor independently of the gate process; otherwise set a requirement
-you rely on in the target.
+you rely on in the target. The approval page names the strictest of the three
+before the person taps.
 
 ## The machine
 

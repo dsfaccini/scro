@@ -61,6 +61,7 @@ on:
       - proxy/internal/fetch/pg_targets.go
       - proxy/internal/admin/pg_targets.go
       - proxy/docs/testdata/action_v1.json
+      - proxy/docs/testdata/action_v1_ssh.json
       - proxy/internal/mcp/**
       - proxy/internal/mcpoauth/**
       - proxy/internal/oauthcache/**

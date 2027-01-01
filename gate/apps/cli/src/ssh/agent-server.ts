@@ -68,6 +68,7 @@ interface Dial {
   /** The `ssh` process that started it, when the runtime can tell. */
   readonly client: number | undefined
   readonly host: string
+  readonly port: number
 }
 
 export interface SshAgentOptions {
@@ -148,8 +149,8 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
       }
       const command = client === undefined ? undefined : await commandLine(client)
       const hint = shownPeerHint("redacted_argv", command)?.slice(0, maxHintLength)
-      const dialed = client === undefined ? undefined : [...dials].find((d) => d.client === client)?.host
-      const host = dialed ?? sshDestination(command)
+      const dialed = client === undefined ? undefined : [...dials].find((d) => d.client === client)
+      const destination = dialed ?? sshDestination((command ?? "").split(/\s+/))
       const notice = setTimeout(
         () => tell(client, { kind: "waiting", at: new Date().toISOString(), code: "approval_pending", message: "scro: waiting for the person to approve this SSH login" }),
         waitingNoticeMillis,
@@ -160,7 +161,8 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
           data_b64: data.toString("base64"),
           flags,
           session_binds: binds,
-          ...(host === undefined ? {} : { dial_host: host }),
+          ...(destination === undefined ? {} : { dial_host: destination.host }),
+          ...(destination?.port === undefined ? {} : { dial_port: destination.port }),
           ...(hint === undefined ? {} : { peer_hint: hint }),
         },
         timeoutMillis: signTimeoutMillis,
@@ -194,7 +196,7 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
           const registration = Schema.decodeUnknownOption(Schema.fromJsonString(DialRegistration))(request.payload.toString("utf8"))
           if (Option.isNone(registration) || dial !== undefined) return failureFrame
           const own = await pid
-          dial = { socket, client: own === undefined ? undefined : await parentPid(own), host: registration.value.host.toLowerCase() }
+          dial = { socket, client: own === undefined ? undefined : await parentPid(own), host: registration.value.host.toLowerCase(), port: registration.value.port }
           dials.add(dial)
           return successFrame
         }

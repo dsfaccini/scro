@@ -627,7 +627,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		})
 		proxySSHBroker = sshBroker
 		v.OnClose(sshBroker.Clear)
-		blockList.OnStart(func(agentID, _ string) { sshBroker.ClearAgent(agentID) })
+		blockList.OnStart(sshBroker.ClearBlock)
 	}
 	v.OnClose(adminHandler.ClearSSHOffers)
 	px, err = proxy.New(proxy.Config{

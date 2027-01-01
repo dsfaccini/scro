@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -37,7 +38,7 @@ const (
 	ActionForward = "ssh.forward_auth"
 
 	// unknownTarget stands for the server no target names.
-	unknownTarget = "unknown"
+	unknownTarget = store.SSHUnknownTarget
 
 	// HoldTimeout bounds one login: OpenSSH's server drops a login after 120 s.
 	HoldTimeout = 92 * time.Second
@@ -59,11 +60,16 @@ type Caller struct {
 	InstanceID  string
 	DisplayHint string
 	AgentAddr   string
+	// Ancestors are the instance ids of the sessions this one was spawned
+	// from: a block of any of them stops this one too.
+	Ancestors []string
 	// AllowedCreds are the credential ids the session may use.
 	AllowedCreds []string
 	// CheckStillAllowed checks the token, the blocks and the vault again.
 	CheckStillAllowed func(credentialID string) error
 }
+
+func (c Caller) sessions() []string { return append([]string{c.InstanceID}, c.Ancestors...) }
 
 // Store reads the stored keys and targets.
 type Store interface {
@@ -129,8 +135,12 @@ func New(o Options) *Broker {
 // Clear ends every waiting login and every grant (Vault.OnClose).
 func (b *Broker) Clear() { b.memory.clear() }
 
-// ClearAgent ends the waiting logins and the grants of a blocked machine.
-func (b *Broker) ClearAgent(agentID string) { b.memory.clearAgent(agentID) }
+// ClearBlock ends what a block that just started stops (blocks.List.OnStart):
+// the waiting logins and grants of the machine, or with instanceID those of
+// that session group or session.
+func (b *Broker) ClearBlock(agentID, instanceID string) {
+	b.memory.clearBlock(blocked{agentID, instanceID})
+}
 
 // ClearTarget ends the waiting logins and grants of an edited or deleted SSH target.
 func (b *Broker) ClearTarget(targetID string) { b.memory.clearTarget(targetID) }
@@ -310,10 +320,12 @@ type SignRequest struct {
 	// Flags are the ssh-agent signature flags.
 	Flags uint32        `json:"flags"`
 	Binds []SessionBind `json:"session_binds"`
-	// DialHost is the host the client's machine says it dials, and PeerHint
-	// the command it says asked. Both are unverified: DialHost can only
-	// refuse a login, and PeerHint is only shown.
+	// DialHost is the host the client's machine says it dials, DialPort the
+	// port when it knows one, and PeerHint the command it says asked. All are
+	// unverified: the address can only refuse a login, and PeerHint is only
+	// shown.
 	DialHost string `json:"dial_host,omitempty"`
+	DialPort int    `json:"dial_port,omitempty"`
 	PeerHint string `json:"peer_hint,omitempty"`
 }
 
@@ -404,6 +416,9 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 		}
 	}
 	dialHost := strings.ToLower(r.DialHost)
+	if r.DialPort < 0 || r.DialPort > 65535 || dialHost == "" && r.DialPort != 0 {
+		return login{}, refuse(http.StatusBadRequest, "bad_request", "dial_port goes with dial_host and is from 1 to 65535")
+	}
 	if dialHost != "" {
 		canonicalHost, err := store.CanonicalSSHHost(dialHost)
 		if err != nil {
@@ -437,18 +452,20 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 			return login{}, forbidden("key_not_allowed", "the SSH target "+target.ID+" does not take the SSH key "+cred.ID)
 		}
 	} else if t := slices.IndexFunc(targets, func(t store.SSHTarget) bool {
-		if dialHost == "" || t.DialHost == "" {
+		// Another port is another service. A client that knows no port may mean any.
+		if dialHost == "" || t.DialHost == "" || r.DialPort != 0 && r.DialPort != t.Port {
 			return false
 		}
 		targetHost, err := store.CanonicalSSHHost(strings.ToLower(t.DialHost))
 		return err == nil && targetHost == dialHost
 	}); t >= 0 {
-		return login{}, forbidden("hostkey_changed", "the server at "+dialHost+" shows a host key that the SSH target "+targets[t].ID+" does not have; it may be another server in its place. If the person replaced the server, run scro ssh target add with its new host key")
+		return login{}, forbidden("hostkey_changed", "the server at "+dialAddress(dialHost, r.DialPort)+" shows a host key that no SSH target there has, though "+targets[t].ID+
+			" is enrolled there; it may be another server in its place. If the person replaced the server, or this is a second SSH service on that host, run scro ssh target add with its host key")
 	}
 	if bound.forwarded {
 		l.action = ActionForward
 	}
-	l.facts = l.describe(u, dialHost)
+	l.facts = l.describe(u, dialAddress(dialHost, r.DialPort))
 	return l, nil
 }
 
@@ -477,8 +494,17 @@ func findTarget(targets []store.SSHTarget, hostKey []byte, cred store.Credential
 	return &targets[i], nil
 }
 
+// dialAddress is the address the client's machine says it dials, without a
+// port when it does not know one.
+func dialAddress(host string, port int) string {
+	if port == 0 {
+		return host
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 // describe writes the lines the person reads and signs.
-func (l login) describe(u userauth, dialHost string) []Fact {
+func (l login) describe(u userauth, dialed string) []Fact {
 	var f []Fact
 	add := func(key, label, value string, code bool) {
 		f = append(f, Fact{Key: "ssh:" + key, Label: label, Value: value, Code: code})
@@ -488,12 +514,12 @@ func (l login) describe(u userauth, dialHost string) []Fact {
 		add("target_id", "Target id", l.target.ID, true)
 		add("environment", "Environment", l.target.Env, false)
 		if l.target.DialHost != "" {
-			add("address", "Address", l.target.DialHost+":"+strconv.Itoa(l.target.Port), true)
+			add("address", "Address", dialAddress(l.target.DialHost, l.target.Port), true)
 		}
 	} else {
 		add("target", "Target", "Not enrolled", false)
-		if dialHost != "" {
-			add("address", "Address, as the machine says", dialHost, true)
+		if dialed != "" {
+			add("address", "Address, as the machine says", dialed, true)
 		}
 	}
 	if l.hostKeyFingerprint != "" {
@@ -519,14 +545,15 @@ func (b *Broker) actionV1(l login, nonce [32]byte, peerHint string, grants []str
 		KeyAlgorithm        string `json:"key_algorithm"`
 		HostKeyFingerprint  string `json:"host_key_fingerprint"`
 		ApproverRequirement string `json:"approver_requirement"`
+		ApproverFloor       string `json:"approver_floor,omitempty"`
 		PhonePaired         bool   `json:"phone_paired"`
-	}{l.facts, l.label(), l.scope.remoteUser, l.key.Algorithm(), l.hostKeyFingerprint, l.requirement, b.o.Approvers.PhonePaired()})
+	}{l.facts, l.label(), l.scope.remoteUser, l.key.Algorithm(), l.hostKeyFingerprint, l.requirement, b.o.ApproverFloor, b.o.Approvers.PhonePaired()})
 	if err != nil {
 		return gate.ActionV1{}, err
 	}
 	env, endpoint, revision, mode := "unknown", unknownTarget, int64(0), "single_use_only"
 	if l.target != nil {
-		env, endpoint, revision = l.target.Env, l.target.DialHost+":"+strconv.Itoa(l.target.Port), l.target.Revision
+		env, endpoint, revision = l.target.Env, dialAddress(l.target.DialHost, l.target.Port), l.target.Revision
 	}
 	if l.action == ActionConnect {
 		mode = "policy_or_grant"
@@ -597,7 +624,7 @@ func clip(hint string) string {
 // assertion the broker verified covers it.
 func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, error) {
 	started := b.o.Now()
-	agentEpoch := b.memory.currentAgent(c.AgentID)
+	callerEpoch := b.memory.currentCaller(c.AgentID, c.sessions())
 	if !b.o.Vault.Unlocked() {
 		return nil, errLocked
 	}
@@ -605,8 +632,8 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	epoch := b.memory.current(l.scope)
-	if b.memory.currentAgent(c.AgentID) != agentEpoch {
+	epoch := b.memory.current(l.scope, c.sessions())
+	if b.memory.currentCaller(c.AgentID, c.sessions()) != callerEpoch {
 		return nil, b.ended()
 	}
 	var p pending
@@ -629,7 +656,7 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	requestID := action.Operation.RequestID
 	ctx, p.cancel = context.WithTimeout(ctx, HoldTimeout)
 	defer p.cancel()
-	p.scope, p.epoch, p.deadline = l.scope, epoch, started.Add(HoldTimeout).Round(0)
+	p.scope, p.sessions, p.epoch, p.deadline = l.scope, c.sessions(), epoch, started.Add(HoldTimeout).Round(0)
 	if !b.memory.hold(requestID, p) {
 		return nil, refuse(http.StatusTooManyRequests, "too_many_logins", "too many SSH logins wait for the person; try again once they are decided")
 	}
@@ -645,7 +672,12 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	if decision.Decision != "allow" {
 		return nil, gateRefusal(decision)
 	}
-	signature, signErr := b.signAllowed(l, p, decision, r.Data)
+	var signature []byte
+	// An allow for a client that left signs nothing.
+	signErr := clientLeft(ctx)
+	if signErr == nil {
+		signature, signErr = b.signAllowed(l, p, decision, r.Data)
+	}
 	state, reason := "succeeded", ""
 	if signErr != nil {
 		state, reason = "refused_pre_exec", "proxy_refused"
@@ -658,6 +690,13 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 		DurationMs: b.o.Now().Sub(started).Milliseconds(), RefusalReason: reason,
 	})
 	return signature, signErr
+}
+
+func clientLeft(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return refuse(http.StatusServiceUnavailable, "client_gone", "the SSH client closed the connection, so scro signed nothing")
+	}
+	return nil
 }
 
 // ended explains a login that a lock or a block ended while it waited.
@@ -727,7 +766,7 @@ func (b *Broker) stillHolds(l login, p pending) error {
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}
-	if p.epoch != b.memory.current(l.scope) {
+	if p.epoch != b.memory.current(l.scope, p.sessions) {
 		return b.ended()
 	}
 	if !b.o.Now().Before(p.deadline) {

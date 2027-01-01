@@ -10,7 +10,7 @@ import { brokerSecret, holding, TestWorld, worldLayer } from "./harness"
 export const sha = (text: string) => createHash("sha256").update(text).digest("hex")
 const hostKey = "SHA256:lwCM0bBhV6bMjFZB2mYfS5FhHvZLbDkH2vQKLIIkQ3c"
 
-const target: ProxySshTarget = {
+export const target: ProxySshTarget = {
   id: "build-box",
   label: "Build box",
   env: "staging",
@@ -38,6 +38,7 @@ interface LoginOptions {
   readonly hint?: string
   readonly revision?: number
   readonly requirement?: ProxySshTarget["approver_requirement"]
+  readonly floor?: ProxySshTarget["approver_requirement"]
   readonly instanceId?: string
 }
 
@@ -89,6 +90,7 @@ export const login = (options: LoginOptions = {}) =>
           key_algorithm: "ssh-ed25519",
           host_key_fingerprint: fingerprint,
           approver_requirement: options.requirement ?? "ios_if_paired",
+          ...(options.floor === undefined ? {} : { approver_floor: options.floor }),
           phone_paired: false,
         },
         display_effect: `SSH login · deploy@${label}`,

@@ -100,6 +100,7 @@ func TestCheckSSHTargets(t *testing.T) {
 	for name, change := range map[string]func(*SSHTarget){
 		"schema":             func(x *SSHTarget) { x.Schema = "ssh.target.v2" },
 		"id":                 func(x *SSHTarget) { x.ID = "Box" },
+		"the unknown id":     func(x *SSHTarget) { x.ID = SSHUnknownTarget },
 		"env":                func(x *SSHTarget) { x.Env = "prod" },
 		"dial host":          func(x *SSHTarget) { x.DialHost = "-oProxyCommand=x" },
 		"port":               func(x *SSHTarget) { x.Port = 0 },
