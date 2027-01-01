@@ -1838,12 +1838,15 @@ rollback_quiescent_controls() (
   rm -f "$proxy_dir/state.json"
   mkfifo "$proxy_dir/state.json"
   rc=0
-  out=$(FIFO_DIR="$proxy_dir" timeout 5s bash -c '
-    set -euo pipefail
-    source "$1"
-    proxy_data_dir_strict() { printf "%s\n" "$FIFO_DIR"; }
-    rollback_state_check "$2" "$3"
-  ' _ "$kit" "$SCRO" "$SCRO.old" 2>&1) || rc=$?
+  out=$(
+    timeout 5s bash -s "$kit" "$SCRO" "$SCRO.old" "$proxy_dir" <<'EOF' 2>&1
+set -euo pipefail
+source "$1"
+fifo_dir=$4
+proxy_data_dir_strict() { printf "%s\n" "$fifo_dir"; }
+rollback_state_check "$2" "$3"
+EOF
+  ) || rc=$?
   [[ $rc -ne 0 && $rc -ne 124 && $out == *"not a regular file"* ]] ||
     fail "FIFO state.json hung or was not refused: rc=$rc out=$out"
 
@@ -2543,7 +2546,7 @@ rb_live_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back with
 rm -f "$proxy_dir/state.json"
 ln -s "$proxy_dir/missing-state.json" "$proxy_dir/state.json"
 rb_live_dangling=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back with dangling state.json symlink: $rb_live_dangling"
-[[ $rb_live_dangling == *"could not read state.json version"* ]] || fail "unexpected dangling symlink refusal: $rb_live_dangling"
+[[ $rb_live_dangling == *"is a symlink"* ]] || fail "unexpected dangling symlink refusal: $rb_live_dangling"
 rm -f "$proxy_dir/state.json"
 echo '{"version": "v0.9.2"}' >"$release"
 rb_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle without its migrations rolled back: $rb_bad"
