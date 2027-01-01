@@ -260,13 +260,27 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
 - **Unexpected locks:** treat an unexplained reboot, or a vault you did not
   lock, as a compromise. Do not unlock until you know why. A planned restart
   labels its lock (C484): the vault page and the lock alert say, for
-  example, "Locked by the upgrade to v0.7.0 at 22:24 UTC", after `upgrade`,
-  `upgrade --rollback` or `install`. Any other start of the proxy process
+  example, "Locked by the upgrade to v0.7.0 at 22:24 UTC", after
+  `self-upgrade`, `upgrade`, `upgrade --rollback` or `install`. Any other start of the proxy process
   warns "The proxy process restarted, and no upgrade announced it. Find out
   why before you unlock." That includes your own `rotate`, `compose up`, a
   Docker upgrade and a reboot, so know which of those you ran.
-- **Upgrade:** set `SCRO_VERSION` to the new release's tag and `VM_IP` as in
-  step 5, then download and check that release's deploy bundle:
+- **Upgrade:** on the VM, run `sudo scro-host self-upgrade` to check,
+  download, SHA-256-verify, validate, and stage the latest stable release's
+  deploy bundle, then read the diff and restart plan. Apply it when you can
+  tap: an upgrade to another release restarts the proxy process, which locks
+  the vault (`vm.md`, "Operate"):
+
+  ```sh
+  sudo scro-host self-upgrade --check
+  sudo scro-host self-upgrade
+  sudo scro-host self-upgrade --apply
+  ```
+
+  Use `--version vX.Y.Z` to pin a release or `--dry-run` to verify without
+  staging. For an air-gapped VM, a source-tree build, or a host without
+  `self-upgrade`, download and check the release's deploy bundle on your
+  machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
   SCRO_VERSION=v0.14.0
@@ -279,8 +293,7 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   ```
 
   After `OK`, in the same shell, pipe it into `upgrade` and read the diff.
-  Then apply it when you can tap: an upgrade to another release restarts the
-  proxy process, which locks the vault (`vm.md`, "Operate"):
+  Then apply it when you can tap:
 
   ```sh
   gzip -dc "$BUNDLE" | ssh "$H" sudo scro-host upgrade
