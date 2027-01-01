@@ -54,7 +54,15 @@ const signedIn =
     try {
       return await read()
     } catch (cause) {
-      if (cause instanceof RequestFailed && cause.status === 401) signInAgain()
+      if (
+        cause instanceof RequestFailed &&
+        cause.status === 401 &&
+        typeof window !== "undefined" &&
+        window.location.pathname !== "/login" &&
+        window.location.pathname !== "/signin"
+      ) {
+        signInAgain()
+      }
       throw cause
     }
   }

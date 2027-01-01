@@ -407,6 +407,7 @@ func TestBootstrapAndChallengePreflight(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.passkeyOffers = true
+	e.version = "v0.14.0-test"
 	e.open()
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
@@ -447,6 +448,10 @@ func TestBootstrapAndChallengePreflight(t *testing.T) {
 	wantError(t, "signed action", code, resp, http.StatusConflict, "credential_exists")
 
 	e.readCookie = signedIn
+	code, authStatus := e.do("GET", "/v1/status", nil)
+	if code != http.StatusOK || authStatus["version"] != "v0.14.0-test" {
+		t.Fatalf("authenticated status version = %d %v, want v0.14.0-test", code, authStatus["version"])
+	}
 	code, resp = e.do("POST", "/v1/challenges", map[string]any{"action": add})
 	wantError(t, "signed-in preflight", code, resp, http.StatusConflict, "credential_exists")
 

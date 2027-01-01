@@ -80,16 +80,16 @@ function Passkeys() {
     run("list", async () => {
       await postJson("/api/logout", {}, Ok)
       clearSessionBinding()
-      queries.clear()
       await navigate({ to: "/login" })
+      queries.clear()
     })
 
   const signOutEverywhere = () =>
     run("sessions", async () => {
       await postJson("/api/logout-everywhere", {}, Ok)
       clearSessionBinding()
-      queries.clear()
       await navigate({ to: "/login" })
+      queries.clear()
     })
 
   const failure = (where: Failure["where"]) =>

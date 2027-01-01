@@ -14411,13 +14411,32 @@ function showView() {
   for (const id of VIEWS) $(id).hidden = ceremony || setupNeeded || signedOut || subView || id !== view;
   $("nav").hidden = ceremony || setupNeeded || signedOut || subView;
   const noShell = ceremony || enrollView || reviewView || resetView || setupNeeded || signedOut;
+  const menuDialog = $("menu-dialog");
+  if (noShell && menuDialog?.open) cancelDialog(menuDialog);
+  if ($("menu-trigger")) $("menu-trigger").hidden = noShell;
+  if ($("brand-static")) $("brand-static").hidden = !noShell;
   $("header-unlock").hidden = noShell || sub === "vault" || status.vault === "unlocked";
   $("header-extend").hidden = noShell || status.vault !== "unlocked";
   $("header-lock").hidden = noShell || status.vault !== "unlocked";
-  $("header-settings").hidden = noShell;
+  const drawerVer = $("drawer-version");
+  if (drawerVer) drawerVer.textContent = `scro ${status?.version || status?.build || "dev"}`;
+  const approvalsHref = !noShell && status && status.ui_origin ? rm.returnHref(status.ui_origin, "/approvals") : null;
+  const approvalsEl = $("drawer-approvals");
+  const crossSep = $("drawer-cross-sep");
+  if (approvalsEl && crossSep) {
+    if (approvalsHref) {
+      approvalsEl.setAttribute("href", approvalsHref);
+      approvalsEl.hidden = false;
+      crossSep.hidden = false;
+    } else {
+      approvalsEl.removeAttribute("href");
+      approvalsEl.hidden = true;
+      crossSep.hidden = true;
+    }
+  }
   for (const nav of document.querySelectorAll(".subtabs")) nav.hidden = $(nav.dataset.view).hidden;
   for (const part of document.querySelectorAll("[data-sub]")) part.hidden = part.dataset.sub !== sub;
-  for (const a of document.querySelectorAll("#nav a, .subtabs a")) {
+  for (const a of document.querySelectorAll("#nav a, .subtabs a, #drawer-nav a[href^='#']")) {
     const open = a.closest("#nav") ? view : sub;
     if (a.getAttribute("href") === `#${open}`) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -15220,7 +15239,7 @@ function renderStatus() {
   el.className = `status ${s.setup_needed ? "setup" : s.vault}`;
   if (s.setup_needed) fill(el, "Not set up");
   else if (showReadState && unlocked && s.window_ends_at) {
-    fill(el, h("span", { class: "sr-only" }, "Unlocked, "), h("span", { class: "status-detail" }, `${roundedLeft(s.window_ends_at)} left`));
+    fill(el, h("span", { class: "status-detail" }, `Unlocked · ${roundedLeft(s.window_ends_at)}`));
   } else fill(el, s.vault.charAt(0).toUpperCase() + s.vault.slice(1));
   if (!showReadState) {
     pendingDevicesList = [];
@@ -16108,6 +16127,7 @@ function sheetCloseButton(d) {
 // inside the dialog (V4, V12).
 function prepareDialog(d) {
   attachDialog(d);
+  if (d.id === "menu-dialog") return;
   const isSheet = d.dataset.presentation === "sheet";
   d.classList.toggle("as-sheet", isSheet);
   const head = d.querySelector(".dialog-head, .tap-head");
@@ -17949,6 +17969,7 @@ function init() {
     showError(new PageError("webauthn_unavailable", "this browser has no passkey support, or the page is not on HTTPS"));
   }
   $("brand-host").textContent = location.host;
+  $("drawer-logo-close")?.setAttribute("aria-label", `Close menu, scro.dev ${location.host}`);
   unlockField = durationField($("unlock-duration"), {
     choices: WINDOW_CHOICES,
     start: WINDOW_START_S,
@@ -18025,9 +18046,41 @@ function init() {
     chip.focus();
   });
   $("header-lock").addEventListener("click", run(lock));
-  $("header-settings").addEventListener("click", () => {
-    showDialog($("settings-dialog"));
-  });
+  const menuTrigger = $("menu-trigger");
+  const menuDialog = $("menu-dialog");
+  const syncMenuTrigger = (open) => {
+    if (!menuTrigger) return;
+    menuTrigger.setAttribute("aria-expanded", String(open));
+    menuTrigger.setAttribute("aria-label", open ? "Close menu, scro.dev" : "Open menu, scro.dev");
+    menuTrigger.title = open ? "Close menu" : "Open menu";
+    const svg = menuTrigger.querySelector(".scro-mark-svg");
+    if (svg) svg.classList.toggle("is-open", open);
+  };
+  if (menuTrigger && menuDialog) {
+    menuTrigger.addEventListener("click", () => {
+      if (menuDialog.open) {
+        cancelDialog(menuDialog);
+      } else {
+        showDialog(menuDialog);
+        syncMenuTrigger(true);
+      }
+    });
+    menuDialog.addEventListener("close", () => syncMenuTrigger(false));
+    let menuBackdropDown = false;
+    menuDialog.addEventListener("pointerdown", (ev) => {
+      menuBackdropDown = ev.target === menuDialog;
+    });
+    menuDialog.addEventListener("click", (ev) => {
+      if (menuBackdropDown && ev.target === menuDialog) cancelDialog(menuDialog);
+      menuBackdropDown = false;
+    });
+    $("menu-close")?.addEventListener("click", () => cancelDialog(menuDialog));
+    $("drawer-logo-close")?.addEventListener("click", () => cancelDialog(menuDialog));
+    $("drawer-settings")?.addEventListener("click", () => {
+      cancelDialog(menuDialog);
+      showDialog($("settings-dialog"));
+    });
+  }
   initLongPressTips();
   initTapColours();
   initTextSize();
@@ -18230,12 +18283,19 @@ function init() {
   $("audit-more").addEventListener("click", run(loadOlderAudit, { refreshAfter: false }));
   $("read-button").addEventListener("click", run(readVault, { refreshAfter: false }));
   $("audit-view").addEventListener("change", run(refreshAudit));
-  for (const nav of document.querySelectorAll("#nav, .subtabs")) nav.addEventListener("click", (e) => {
+  for (const nav of document.querySelectorAll("#nav, .subtabs, #drawer-nav")) nav.addEventListener("click", (e) => {
     const a = e.target.closest("a[href^='#']");
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const hash = a.getAttribute("href");
     if (!hash) return;
     e.preventDefault();
+    const menu = $("menu-dialog");
+    if (a.closest("#drawer-nav") && menu?.open) {
+      hashAfterPop = null;
+      tabAfterPop = hash;
+      cancelDialog(menu);
+      return;
+    }
     if (traversing) {
       // Replace the root entry after Back leaves the dialog's entry.
       hashAfterPop = null;

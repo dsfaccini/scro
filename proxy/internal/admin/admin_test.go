@@ -195,6 +195,7 @@ type env struct {
 	// CAPEM and CAHash overrides can be tested.
 	ca       *ca.CA
 	staticCA bool
+	version  string
 }
 
 func newEnv(t *testing.T) *env {
@@ -291,6 +292,7 @@ func (e *env) open() {
 		RelyingParty:           rp,
 		Gates:                  e.gates,
 		UIOrigin:               e.uiOrigin,
+		Version:                e.version,
 		ProxyPort:              e.proxyPort,
 		CAHash:                 e.caHash,
 		NoProxy:                e.noProxy,

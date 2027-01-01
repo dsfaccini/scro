@@ -1462,32 +1462,29 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
-  it("the header: the burger, the brand, the scro version and the copyright, and the bell in one row, the views as tabs under it (C228, C506)", async () => {
+  it("the header: the logo menu trigger, the bell, and the primary tabs below; version and copyright live in the drawer footer", async () => {
     await page.goto(`${origin}/approvals`)
-    const version = page.locator(".app-version")
-    await version.waitFor()
-    assert.deepStrictEqual(await version.locator("span").allInnerTexts(), ["dev", "© 2026 David Sanchez"])
-    const [brand, shown, nav] = await Promise.all([page.locator(".brand").boundingBox(), version.boundingBox(), page.locator(".nav").boundingBox()])
-    if (brand === null || shown === null || nav === null) return assert.fail("the brand, the version or the nav has no box")
-    assert.isAtLeast(shown.x, brand.x + brand.width)
-    assert.isAtMost(shown.x + shown.width, phone.width)
-    assert.isAtLeast(shown.y, brand.y)
-    assert.isAtMost(shown.y + shown.height, brand.y + brand.height)
-    assert.strictEqual(nav.y, brand.y + brand.height)
+    const trigger = page.locator("header button.logo-menu-btn")
+    await trigger.waitFor()
+    assert.strictEqual(await page.locator("button.burger").count(), 0)
+    assert.strictEqual(await page.locator(".app-version").count(), 0)
+    assert.strictEqual(await trigger.getAttribute("aria-haspopup"), "dialog")
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "false")
+    assert.strictEqual((await trigger.textContent())?.trim(), "scro.dev")
+    const [logoBox, nav] = await Promise.all([trigger.boundingBox(), page.locator(".nav").boundingBox()])
+    if (logoBox === null || nav === null) return assert.fail("the logo trigger or the nav has no box")
+    assert.isAtLeast(logoBox.width, 44)
+    assert.isAtLeast(logoBox.height, 44)
+    assert.isAtLeast(nav.y, logoBox.y + logoBox.height)
     const bell = page.getByRole("button", { name: /^Notifications/ })
     const ring = await bell.boundingBox()
     if (ring === null) return assert.fail("the bell has no box")
-    assert.isAtLeast(ring.x, shown.x + shown.width)
+    assert.isAtLeast(ring.x, logoBox.x + logoBox.width)
     assert.isAtMost(ring.x + ring.width, phone.width)
-    assert.isAtLeast(ring.y, brand.y)
-    assert.isAtMost(ring.y + ring.height, brand.y + brand.height)
-    const burger = page.getByRole("button", { name: "Menu" })
-    const bars = await burger.boundingBox()
-    if (bars === null) return assert.fail("the burger has no box")
-    assert.isAtLeast(bars.x, 0)
-    assert.isAtMost(bars.x + bars.width, brand.x)
-    assert.isAtLeast(bars.y, brand.y)
-    assert.isAtMost(bars.y + bars.height, brand.y + brand.height)
+    assert.isAtLeast(ring.y, logoBox.y - 4)
+    assert.isAtMost(ring.y + ring.height, logoBox.y + logoBox.height + 4)
+    // No Vault pill in the Gate topbar.
+    assert.strictEqual(await page.locator("header").getByRole("link", { name: /Vault/i }).count(), 0)
     // The views are tabs, each its icon and its name and a tap high; Now's carries how many items wait (C262).
     const waiting = Schema.decodeUnknownSync(Schema.Struct({ count: Schema.Int }))(await page.evaluate(() => fetch("/api/waiting").then((r) => r.json())))
     const nowName = waiting.count > 0 ? `Now ${waiting.count > 9 ? "9+" : waiting.count} waiting` : "Now"
@@ -1502,24 +1499,31 @@ describe("phone layout", () => {
     for (const box of await views.evaluateAll((links) => links.map((a) => a.getBoundingClientRect().height))) assert.isAtLeast(box, 44)
     // The count sits inside the link, so the header never moves when it lands.
     if (waiting.count > 0) {
-      const [link, count] = await Promise.all([views.first().boundingBox(), page.locator(".nav-count").boundingBox()])
+      const [link, count] = await Promise.all([views.first().boundingBox(), page.locator(".nav .nav-count").boundingBox()])
       if (link === null || count === null) return assert.fail("the Now link or its count has no box")
       assert.isAtLeast(count.y, link.y)
       assert.isAtMost(count.x + count.width, link.x + link.width)
     }
     await fitsWidth("the header")
-    // The menu opens at the left edge, the phone's full height, and fits its width.
-    await burger.click()
-    const menu = page.getByRole("dialog", { name: "Menu" })
+    // The menu opens at the left edge, the phone's full height, animates the brackets open, and fits its width.
+    await trigger.click()
+    const menu = page.getByRole("dialog", { name: "Navigation menu" })
     await menu.getByRole("link", { name: "Passkeys" }).waitFor()
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "true")
+    assert.strictEqual(await page.locator(".logo-menu-btn .scro-mark-svg.is-open").count(), 1)
     await page.waitForFunction(() => {
       const el = document.querySelector("dialog.modal.modal-side[open]")
       if (!el) return false
       const t = getComputedStyle(el).transform
       return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
     })
-    // The vault page opens from the menu too (C228), at the address the session read names.
+    // Full Gate drawer inventory and footer.
+    for (const name of ["Policy", "Proposals", "Bundles", "History", "Passkeys", "Settings"]) {
+      await menu.getByRole("link", { name, exact: true }).waitFor()
+    }
+    assert.strictEqual(await menu.getByRole("link", { name: /^Now/ }).count(), 1)
     assert.strictEqual(await menu.getByRole("link", { name: "Vault page" }).getAttribute("href"), vaultOrigin)
+    assert.deepStrictEqual(await menu.locator(".drawer-foot span").allInnerTexts(), ["scro dev", "© 2026 David Sanchez"])
     const panel = await menu.boundingBox()
     if (panel === null) return assert.fail("the menu has no box")
     assert.strictEqual(panel.x, 0)
@@ -1528,13 +1532,14 @@ describe("phone layout", () => {
     await fitsWidth("the menu")
     await page.keyboard.press("Escape")
     await menu.waitFor({ state: "hidden" })
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "false")
     // C506: Now's title is for a screen reader only, since its tab names it.
     const title = await page.getByRole("heading", { name: "Now", level: 1 }).boundingBox()
     assert.isAtMost(title?.height ?? 0, 1)
     // C506: Settings opens from the menu, omits primary nav tabs, and fits the phone; text sizes take at once,
     // Small keeps >= 16px inputs and 44px touch targets (G2), and Menu → Now returns to Now.
-    await burger.click()
-    assert.strictEqual(await menu.getByRole("link", { name: "Now" }).count(), 1)
+    await trigger.click()
+    assert.strictEqual(await menu.getByRole("link", { name: /^Now/ }).count(), 1)
     await menu.getByRole("link", { name: "Settings" }).click()
     await page.getByLabel("After a decision").waitFor()
     assert.strictEqual(await page.locator(".nav").count(), 0)
@@ -1555,8 +1560,8 @@ describe("phone layout", () => {
     await page.getByLabel("Text size").selectOption("default")
     assert.strictEqual(await rootSize(), "16px")
     // Return to Now via Menu → Now.
-    await burger.click()
-    await menu.getByRole("link", { name: "Now" }).click()
+    await trigger.click()
+    await menu.getByRole("link", { name: /^Now/ }).click()
     await page.waitForURL(/\/approvals/)
     await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
     // The bell's dialog fits the phone's first screen.
@@ -1593,12 +1598,12 @@ describe("phone layout", () => {
         target.dispatchEvent(ev)
         return ev.defaultPrevented
       }
-      const burger = document.querySelector("button.burger")
+      const trigger = document.querySelector("button.logo-menu-btn")
       const main = document.getElementById("main")
       return {
         edgeOnMain: main !== null ? dispatch(main, 12) : false,
         midOnMain: main !== null ? dispatch(main, 60) : true,
-        edgeOnButton: burger !== null ? dispatch(burger, 12) : true,
+        edgeOnButton: trigger !== null ? dispatch(trigger, 12) : true,
       }
     })
     assert.isTrue(guard.edgeOnMain, "left-edge touchstart on /approvals main must call preventDefault")
@@ -1618,7 +1623,7 @@ describe("phone layout", () => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
     }
 
-    const menu = page.getByRole("dialog", { name: "Menu" })
+    const menu = page.getByRole("dialog", { name: "Navigation menu" })
     // Vertical scroll gesture near left edge must NOT open Menu.
     await swipe(16, 300, 20, 440)
     assert.isFalse(await menu.isVisible(), "vertical swipe must not open Menu")
@@ -1684,8 +1689,8 @@ describe("phone layout", () => {
     // Mark approval finished as the vault hand-off return flow does.
     await page.evaluate((id) => sessionStorage.setItem(`scro.approval-finished.${id}`, "1"), approvalId)
     // Navigate forward via Menu -> History (push) so the finished approval sits one step behind in SPA history.
-    await page.getByRole("button", { name: "Menu" }).click()
-    await page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "History" }).click()
+    await page.getByRole("button", { name: "Open menu" }).click()
+    await page.getByRole("dialog", { name: "Navigation menu" }).getByRole("link", { name: "History" }).click()
     await page.waitForURL(/\/history/)
     // SPA Back (popstate) must skip the finished approval and replace straight to /approvals.
     await page.goBack()
