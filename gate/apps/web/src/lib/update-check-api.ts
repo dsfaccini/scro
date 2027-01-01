@@ -1,5 +1,8 @@
 import { hasDuplicateJsonKeys } from "@scro/core"
+import { deployments } from "@scro/core/telemetry"
 import { Schema } from "effect"
+
+export type UpdateDeployment = (typeof deployments)[number]
 
 /** Canonical static release manifest URL (schema v: 1). */
 export const releaseManifestUrl = "https://scro.dev/releases/latest.json"
@@ -61,6 +64,7 @@ export type UpdateNotice = typeof UpdateNotice.Type
 /** `GET /api/update`: full self-hosted update check state for Settings and `/update`. */
 export const UpdateStatusResponse = Schema.Struct({
   runningVersion: Schema.String,
+  deployment: Schema.optionalKey(Schema.Literals(deployments)),
   autoCheck: Schema.Boolean,
   lockedByEnv: Schema.Boolean,
   checkedAt: Schema.NullOr(Schema.Number),
@@ -216,14 +220,29 @@ export const manifestToNotice = (manifest: ReleaseManifest): UpdateNotice => ({
 })
 
 /**
- * Exact deploy-bundle upgrade command sequence from `gate/docs/deploy/vm.md`
- * for target bare stable version `version` (e.g. `0.14.1`).
+ * Exact upgrade command sequence for target bare stable version `version`
+ * (e.g. `0.14.1`): laptop staged-bundle flow from `gate/docs/deploy/laptop.md`
+ * when `deployment === "laptop"`, otherwise the VM `scro-host` flow from
+ * `gate/docs/deploy/vm.md`.
  */
-export const upgradeCommandFor = (version: string): string => {
+export const upgradeCommandFor = (version: string, deployment?: UpdateDeployment): string => {
   if (parseStableSemver(version) === null) {
     throw new Error(`Invalid stable release version: ${version}`)
   }
   const tag = `v${version}`
+  if (deployment === "laptop") {
+    return [
+      `SCRO_VERSION=${tag}`,
+      `PLATFORM="<darwin-arm64|darwin-x64|linux-x64|linux-arm64>"`,
+      `BUNDLE="scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz"`,
+      `URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION"`,
+      `curl -fL --remote-name-all "$URL/$BUNDLE" "$URL/SHA256SUMS"`,
+      `grep -F "  $BUNDLE" SHA256SUMS | shasum -a 256 -c - || rm -f "$BUNDLE"`,
+      `sudo install -d -o 0 -g 0 -m 0755 "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
+      `sudo tar -xzf "$BUNDLE" -C "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
+      `sudo scro setup laptop --upgrade --bundle "/usr/local/lib/scro-releases/$SCRO_VERSION"`,
+    ].join("\n")
+  }
   return [
     `SCRO_VERSION=${tag}`,
     `H="scroadmin@<your-vm-ip>"`,
@@ -236,5 +255,11 @@ export const upgradeCommandFor = (version: string): string => {
   ].join("\n")
 }
 
+/** Exact rollback command for the given deployment (`vm.md` or `laptop.md`). */
+export const rollbackCommandFor = (deployment?: UpdateDeployment): string =>
+  deployment === "laptop"
+    ? `sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/<previous-version>`
+    : `ssh -t "scroadmin@<your-vm-ip>" sudo scro-host upgrade --rollback`
+
 /** Exact rollback command from `gate/docs/deploy/vm.md`. */
-export const rollbackCommand = `ssh -t "scroadmin@<your-vm-ip>" sudo scro-host upgrade --rollback`
+export const rollbackCommand = rollbackCommandFor("other")

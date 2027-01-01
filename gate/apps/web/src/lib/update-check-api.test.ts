@@ -8,7 +8,9 @@ import {
   parseRunningSemver,
   parseStableSemver,
   rollbackCommand,
+  rollbackCommandFor,
   UpdateNotice,
+  UpdateStatusResponse,
   upgradeCommandFor,
   validateReleaseManifest,
 } from "./update-check-api"
@@ -137,9 +139,38 @@ describe("upgrade commands", () => {
     assert.include(cmd, "scro-host upgrade")
     assert.include(cmd, "scro-host upgrade --apply")
     assert.include(rollbackCommand, "scro-host upgrade --rollback")
+    assert.strictEqual(rollbackCommandFor("other"), rollbackCommand)
 
     for (const bad of ["v0.14.1", "0.14.1-rc.1", "0.14.1; rm -rf /", ""]) {
       assert.throws(() => upgradeCommandFor(bad))
+      assert.throws(() => upgradeCommandFor(bad, "laptop"))
     }
+  })
+
+  it("returns laptop bundle staging and sudo scro setup laptop --upgrade commands when deployment is laptop", () => {
+    const cmd = upgradeCommandFor("0.14.1", "laptop")
+    assert.include(cmd, "SCRO_VERSION=v0.14.1")
+    assert.include(cmd, "scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz")
+    assert.include(cmd, "sudo scro setup laptop --upgrade --bundle")
+    assert.notInclude(cmd, "scro-host")
+    assert.notInclude(cmd, "ssh ")
+
+    const rb = rollbackCommandFor("laptop")
+    assert.include(rb, "sudo scro setup laptop --upgrade --bundle")
+    assert.notInclude(rb, "scro-host")
+
+    const decoded = Schema.decodeUnknownSync(UpdateStatusResponse)({
+      runningVersion: "v0.14.0",
+      deployment: "laptop",
+      autoCheck: true,
+      lockedByEnv: false,
+      checkedAt: 1000,
+      lastError: null,
+      dismissedVersion: null,
+      latest: null,
+      updateAvailable: false,
+      noticeVisible: false,
+    })
+    assert.strictEqual(decoded.deployment, "laptop")
   })
 })

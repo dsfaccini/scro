@@ -2,6 +2,7 @@
  * Deterministic `TestClock` suspend/wake replay tests for wall-clock deadline
  * waiters and overdue-approval handling across OS sleep.
  */
+import { createServer } from "node:http"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -53,6 +54,7 @@ import { handlerFor } from "./authorize/flow"
 import { WebConfig } from "./config"
 import { githubGate, githubModule } from "./github/gate"
 import { ProxyPgTargets, type ProxyPgTargetSummary } from "./proxy-pg-targets"
+import { ProxyRequestRecords } from "./proxy-request-records"
 import { ProxyVaultState, type VaultState } from "./proxy-vault-state"
 import { pgGate } from "./pg/gate"
 import { pgStores } from "./pg/pages"
@@ -972,6 +974,124 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
       }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
     }),
   )
+
+  it.effect("enforces holdDeadlineMs on both sides of the decisive post-validation consume sample inside consumeAndDispatchInTx", () =>
+    Effect.gen(function* () {
+      // Side 1: jump wall clock past holdDeadlineMs strictly inside
+      // consumeAndDispatchInTx at the decisive post-validation Clock sample
+      // (after postHoldNow and target re-read already passed) -> MUST refuse
+      // with pending_approval, 0 dispatches, and approval preserved.
+      const beforeAction = yield* Effect.promise(() =>
+        makePgAction({ actionId: "act_decisive_before", requestId: "req_decisive_before" }),
+      )
+      let inConsumeTx1 = false
+      let targetReads1 = 0
+      const layer1 = makePgLayer({
+        targets: () => {
+          targetReads1 += 1
+          if (targetReads1 === 2) inConsumeTx1 = true
+          return Option.some(defaultPgTargets)
+        },
+      })
+      const suspend1 = yield* makeSuspendClock
+      let jumpedBeforeSample = false
+      const originalClock1 = suspend1.clock
+      const hookedClock1: Clock.Clock = {
+        ...originalClock1,
+        currentTimeMillis: Effect.suspend(() => {
+          if (inConsumeTx1 && !jumpedBeforeSample) {
+            jumpedBeforeSample = true
+            return suspend1.jumpWallClock(pgGate.module.holdMillis + 1_000).pipe(
+              Effect.andThen(originalClock1.currentTimeMillis),
+            )
+          }
+          return originalClock1.currentTimeMillis
+        }),
+      }
+
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const makeReq = () =>
+          new Request("https://gate.example/v1/authorize-action", {
+            method: "POST",
+            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+            body: JSON.stringify(beforeAction),
+          })
+
+        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(beforeAction.identity.agent_id)
+        const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
+        yield* sql`
+          UPDATE approvals SET status = 'approved', state = ${approvedState}, approved_at = ${now}, deadline = ${now + approvedTtlMs}
+          WHERE id = ${approvalId}
+        `
+        yield* signals.wake(approvalId)
+
+        const res = yield* Fiber.join(authFiber)
+        assert.strictEqual(targetReads1, 2)
+        assert.isTrue(jumpedBeforeSample)
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({ decision: Schema.String, reason: Schema.String, pending_approval: Schema.Boolean }),
+        )(yield* Effect.promise(() => res.json()))
+        assert.strictEqual(body.decision, "deny")
+        assert.strictEqual(body.reason, "pending_approval")
+        assert.isTrue(body.pending_approval)
+        const execRows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows[0]?.n, 0)
+        const after = yield* approvals.find(approvalId)
+        assert.strictEqual(Option.isSome(after) ? after.value.state._tag : "missing", "Approved")
+      }).pipe(Effect.provideService(Clock.Clock, hookedClock1), Effect.provide(layer1))
+
+      // Side 2: jump wall clock past holdDeadlineMs strictly AFTER the decisive
+      // consume transaction commits -> MUST allow with 1 dispatch row and Consumed state.
+      const afterAction = yield* Effect.promise(() =>
+        makePgAction({ actionId: "act_decisive_after", requestId: "req_decisive_after" }),
+      )
+      const layer2 = makePgLayer()
+      const suspend2 = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const makeReq = () =>
+          new Request("https://gate.example/v1/authorize-action", {
+            method: "POST",
+            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+            body: JSON.stringify(afterAction),
+          })
+
+        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(afterAction.identity.agent_id)
+        const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
+        yield* sql`
+          UPDATE approvals SET status = 'approved', state = ${approvedState}, approved_at = ${now}, deadline = ${now + approvedTtlMs}
+          WHERE id = ${approvalId}
+        `
+        yield* signals.wake(approvalId)
+        const res = yield* Fiber.join(authFiber)
+        yield* suspend2.jumpWallClock(pgGate.module.holdMillis + 1_000)
+
+        const body = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String }))(
+          yield* Effect.promise(() => res.json()),
+        )
+        assert.strictEqual(body.decision, "allow")
+        const execRows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows[0]?.n, 1)
+        const after = yield* approvals.find(approvalId)
+        assert.strictEqual(Option.isSome(after) ? after.value.state._tag : "missing", "Consumed")
+      }).pipe(Effect.provideService(Clock.Clock, suspend2.clock), Effect.provide(layer2))
+    }),
+  )
 })
 
 describe("restart-check.ts suspend/wake deadlines", () => {
@@ -1003,4 +1123,76 @@ describe("restart-check.ts suspend/wake deadlines", () => {
       assert.deepStrictEqual([after.status, after.expiredBy], ["expired", null])
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect("reads GET /v1/request-records/{id} over HTTP and expires as normal expiry (never restart) when proxy reports reason expired after NTP rollback", () =>
+    Effect.gen(function* () {
+      let currentMode: "expired" | "missing" = "expired"
+      const server = createServer((req, res) => {
+        if (req.headers.authorization !== `Bearer ${seamSecret}`) {
+          res.writeHead(401, { "content-type": "application/json" })
+          res.end(JSON.stringify({ error: "unauthorized" }))
+          return
+        }
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+        res.end(
+          currentMode === "expired"
+            ? JSON.stringify({ kept: false, reason: "expired" })
+            : JSON.stringify({ kept: false }),
+        )
+      })
+      const port = yield* Effect.promise(
+        () =>
+          new Promise<number>((resolve, reject) => {
+            server.once("error", reject)
+            server.listen(0, "127.0.0.1", () => {
+              const addr = server.address()
+              resolve(typeof addr === "object" && addr !== null ? addr.port : 0)
+            })
+          }),
+      )
+      try {
+        const { layer } = githubWorldLayer()
+        const httpRecords = ProxyRequestRecords.layer.pipe(
+          Layer.provide(
+            Layer.orDie(
+              Layer.effect(
+                WebConfig,
+                WebConfig.make({
+                  origin: "http://localhost:3000",
+                  databasePath: ":memory:",
+                  brokerFetchUrl: `http://127.0.0.1:${port}`,
+                  seamSecret: Redacted.make(seamSecret),
+                }),
+              ),
+            ),
+          ),
+        )
+        yield* Effect.gen(function* () {
+          const { browser } = yield* setUpPhone
+          const held = yield* Effect.forkChild(brokerCall(merge))
+          const [id = ""] = yield* pendingApprovals(browser)
+          yield* runOutHold()
+          assert.match(denyReason(yield* Fiber.join(held)), /is waiting for approval/)
+
+          // Proxy returns {"kept":false,"reason":"expired"} -> expires without reason "restart".
+          currentMode = "expired"
+          assert.deepStrictEqual(yield* restartCheck.pipe(Effect.provide(httpRecords)), [id])
+          const expiredDetail = yield* approvalDetail(browser, id)
+          assert.deepStrictEqual([expiredDetail.status, expiredDetail.expiredBy], ["expired", null])
+
+          // Contrast: proxy returns {"kept":false} after a real restart -> expires with reason "restart".
+          const held2 = yield* Effect.forkChild(brokerCall(merge))
+          const [id2 = ""] = yield* pendingApprovals(browser)
+          yield* runOutHold()
+          assert.match(denyReason(yield* Fiber.join(held2)), /is waiting for approval/)
+          currentMode = "missing"
+          assert.deepStrictEqual(yield* restartCheck.pipe(Effect.provide(httpRecords)), [id2])
+          const restartDetail = yield* approvalDetail(browser, id2)
+          assert.deepStrictEqual([restartDetail.status, restartDetail.expiredBy], ["expired", "restart"])
+        }).pipe(Effect.provide(layer))
+      } finally {
+        yield* Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve())))
+      }
+    }),
+  )
 })

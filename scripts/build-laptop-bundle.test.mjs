@@ -244,14 +244,19 @@ test("real repo laptop bundle extracts into empty /tmp dir and boots Node 24 /ap
       try {
         const res = await fetchTcp(port, "/api/health")
         if (res.status === 200) {
+          const healthJson = JSON.parse(res.body)
+          assert.equal(healthJson.version, manifest.version, `expected /api/health version ${manifest.version}, got ${res.body}`)
           const seamRes = await fetchUnix(seamSocket, "/v1/status", {
             Authorization: `Bearer ${"a".repeat(64)}`,
           })
           assert.equal(seamRes.status, 200, `unexpected seam /v1/status: ${seamRes.status} ${seamRes.body}`)
+          const statusJson = JSON.parse(seamRes.body)
+          assert.equal(statusJson.version, manifest.version, `expected /v1/status version ${manifest.version}, got ${seamRes.body}`)
           ok = true
           break
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof assert.AssertionError) throw err
         // Server still starting.
       }
       await new Promise((r) => setTimeout(r, 150))

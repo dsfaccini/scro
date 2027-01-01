@@ -782,7 +782,6 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
         releaseTabASession?.()
         const tabAResult = await tabAPending
         assert.strictEqual(tabAResult.signedIn, false)
-        await new Promise((resolve) => setTimeout(resolve, 10))
         assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
         assert.strictEqual((await tabB.getJson("/api/waiting", Ok)).ok, true)
 
@@ -795,7 +794,6 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
         records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_B")
         releaseTabA401?.()
         await tabA2Read.catch(() => undefined)
-        await new Promise((resolve) => setTimeout(resolve, 10))
         assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
 
         // 5. Same-token cleanup control: a request that actually sent tok_B_revoked receiving signedIn: false DOES retire tok_B_revoked.
@@ -804,7 +802,6 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
         const tabC = await import("../lib/client")
         const revokedStatus = await tabC.getJson("/api/session", SessionStatus)
         assert.strictEqual(revokedStatus.signedIn, false)
-        await new Promise((resolve) => setTimeout(resolve, 10))
         assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
 
         // 6. Verify startBoundSignIn never wipes another tab's cookie-free token in IDB.
@@ -815,6 +812,305 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
     )
     assert.include(seenAuthHeaders, "v2.tok_B")
   })
+
+  it.live("pairs K_ui binding with the exact IDB token across a held tokenless bootstrap and never deletes the token on device_proof_required", () =>
+    Effect.gen(function* () {
+      const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))
+      const browserVaultKey = makeEcDeviceKey("ES384")
+      const uiKey = yield* Effect.promise(() => makeFullTestUiKeyRecord())
+      const layer = makeCookieFreeHarness(passkey)
+
+      return yield* Effect.gen(function* () {
+        const fence = yield* GateFence
+        yield* fence.setMeta({
+          vaultId,
+          enforcementMode: "enforced",
+          enforcementGeneration: 1,
+          globalSignoutEpoch: 1,
+          lastFenceSeq: 10,
+          lastRevSeq: 0,
+        })
+
+        // Sign in Tab B through the real enforced handlers using uiKey (shared IDB installation key).
+        const nowS = String(Math.floor((yield* Clock.currentTimeMillis) / 1000))
+        const ceremonyId = yield* randomBase64Url(16)
+        const txBindingId = yield* randomBase64Url(16)
+        const clientNonce = yield* randomBase64Url(16)
+        const uiBindNonceHash = sha256Base64Url("dWliaW5kLW5vbmNlLTAwMg")
+        const signWithUiKey = async (msg: Uint8Array) => {
+          const copy = new Uint8Array(msg.byteLength)
+          copy.set(msg)
+          const sig = new Uint8Array(
+            await globalThis.crypto.subtle.sign({ name: "ECDSA", hash: "SHA-384" }, uiKey.privateKey, copy),
+          )
+          return Buffer.from(sig).toString("base64url")
+        }
+
+        const msg3 = buildMessage3({
+          alg: "ES384",
+          uiOrigin,
+          vaultOrigin,
+          ceremonyId,
+          signinTxBindingId: txBindingId,
+          uiBindNonceHash,
+          uiDeviceId: uiKey.uiDeviceId,
+          timestampS: nowS,
+          clientNonce,
+        })
+        const startRes = yield* startSignIn(
+          new Request(`${uiOrigin}/api/signin/start`, {
+            method: "POST",
+            headers: { origin: uiOrigin, "content-type": "application/json" },
+            body: JSON.stringify({
+              alg: "ES384",
+              ceremony_id: ceremonyId,
+              signin_tx_binding_id: txBindingId,
+              ui_bind_nonce_hash: uiBindNonceHash,
+              ui_device_public_key: uiKey.publicKeyB97,
+              ui_key_proof: yield* Effect.promise(() => signWithUiKey(msg3)),
+              timestamp_s: nowS,
+              client_nonce: clientNonce,
+            }),
+          }),
+        )
+        assert.strictEqual(startRes.status, 200)
+        const startJson = Schema.decodeUnknownSync(
+          Schema.Struct({ ceremony_id: Schema.String, nonce: Schema.String, signinToken: Schema.String }),
+        )(yield* Effect.promise(() => startRes.json()))
+
+        const beginOut = Schema.decodeUnknownSync(
+          Schema.Struct({
+            ceremony_id: Schema.String,
+            model: Schema.Struct({ signed: Schema.Struct({ change: Schema.String }) }),
+          }),
+        )(yield* signInBegin.run({ nonce: startJson.nonce }))
+        const assertion = yield* Effect.promise(() => passkey.signChange(beginOut.model.signed.change))
+        const relayOut = Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(
+          yield* signInFinish.run({ ceremony_id: beginOut.ceremony_id, assertion }).pipe(
+            Effect.provideService(RelayAuthContext, {
+              kind: "device_auth",
+              rawBodySha256: sha256Hex("{}"),
+              payload: {
+                v: 1,
+                auth_id: yield* randomBase64Url(16),
+                body_sha256: sha256Hex("{}"),
+                ceremony_id: beginOut.ceremony_id,
+                challenge_digest: sha256Base64Url(beginOut.model.signed.change),
+                device_id: browserVaultKey.id,
+                device_revocation_version: "1",
+                enforcement_generation: "1",
+                expires_at_s: String(Number(nowS) + 15),
+                global_signout_epoch: "1",
+                issued_at_s: nowS,
+                passkey_id: passkey.credentialId,
+                purpose: "relay.finish:signin.finish",
+                relay_name: "signin.finish",
+                ui_origin: uiOrigin,
+                vault_binding_id: null,
+                vault_id: vaultId,
+                vault_origin: vaultOrigin,
+              },
+            }),
+          ),
+        )
+
+        const finishBody = JSON.stringify({ ceremony_id: ceremonyId, code: relayOut.code })
+        const handoff = handoffBindingId(ceremonyId, sha256Base64Url(relayOut.code), txBindingId)
+        const finishDigest = httpRequestDigest("POST", "/api/signin/finish", sha256Hex(finishBody))
+        const finishNonce = yield* randomBase64Url(16)
+        const finishMsg2 = buildMessage2({
+          alg: "ES384",
+          purpose: "gate.signin_finish",
+          origin: uiOrigin,
+          peerOrigin: vaultOrigin,
+          vaultId,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "0",
+          globalSignoutEpoch: "0",
+          sessionBindingId: handoff,
+          requestDigest: finishDigest,
+          keyId: uiKey.uiDeviceId,
+          timestampS: nowS,
+          requestNonce: finishNonce,
+        })
+        const finishEnv = {
+          alg: "ES384",
+          device_id: null,
+          device_revocation_version: "0",
+          enforcement_generation: "1",
+          format: "http_v1",
+          global_signout_epoch: "0",
+          key_id: uiKey.uiDeviceId,
+          purpose: "gate.signin_finish",
+          request_nonce: finishNonce,
+          session_binding_id: handoff,
+          signature: yield* Effect.promise(() => signWithUiKey(finishMsg2)),
+          timestamp_s: nowS,
+          v: 1,
+        }
+        const finishProof = Buffer.from(Result.getOrThrow(canonicalJson(finishEnv)), "utf8").toString("base64url")
+        const finishRes = yield* finishSignIn(
+          new Request(`${uiOrigin}/api/signin/finish`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              "x-scro-signin": startJson.signinToken,
+              "x-scro-device-proof": finishProof,
+            },
+            body: finishBody,
+          }),
+        )
+        assert.strictEqual(finishRes.status, 200)
+        const finishJson = Schema.decodeUnknownSync(
+          Schema.Struct({
+            ok: Schema.Literal(true),
+            sessionToken: Schema.String,
+            sessionBinding: Schema.Struct({
+              gate_binding_id: Schema.String,
+              vault_id: Schema.String,
+              device_id: Schema.String,
+              ui_device_id: Schema.String,
+              enforcement_generation: Schema.String,
+              device_revocation_version: Schema.String,
+              global_signout_epoch: Schema.String,
+            }),
+          }),
+        )(yield* Effect.promise(() => finishRes.json()))
+
+        // Capture runtime to dispatch real in-process sessionStatus + getSettings handlers.
+        const rt = yield* Effect.context<
+          | Effect.Services<ReturnType<typeof sessionStatus>>
+          | Effect.Services<ReturnType<typeof getSettings>>
+        >()
+        const runHandler = (req: Request): Promise<Response> => {
+          const url = new URL(req.url)
+          if (url.pathname === "/api/session") {
+            return Effect.runPromise(sessionStatus(req).pipe(Effect.provideContext(rt)))
+          }
+          if (url.pathname === "/api/settings") {
+            return Effect.runPromise(getSettings(req).pipe(Effect.provideContext(rt)))
+          }
+          return Promise.resolve(new Response(JSON.stringify({ error: "not_found" }), { status: 404 }))
+        }
+
+        const records = new Map<string, unknown>([["primary", uiKey]])
+        const fakeIdb = makeFakeIndexedDb(records)
+        const storageA = makeMemoryStorage()
+        const local = makeMemoryStorage()
+        const SettingsShape = Schema.Struct({ afterDecision: Schema.String, skipApprovalDone: Schema.Boolean })
+
+        let tabABootstrapStarted: (() => void) | null = null
+        let releaseTabABootstrap: (() => void) | null = null
+        const tabABootstrapReady = new Promise<void>((resolve) => {
+          tabABootstrapStarted = resolve
+        })
+        let heldFirstTokenlessSession = true
+        let settingsCallsWithMissingProof = 0
+
+        yield* Effect.promise(async () => {
+          vi.resetModules()
+          const tabA = await import("../lib/client")
+          vi.resetModules()
+          const tabB = await import("../lib/client")
+
+          await withPatchedGlobals(
+            {
+              window: { location: { origin: uiOrigin } },
+              indexedDB: fakeIdb,
+              sessionStorage: storageA,
+              localStorage: local,
+              fetch: async (input: unknown, init?: RequestInit): Promise<Response> => {
+                const path = String(input)
+                const headers = new Headers(init?.headers)
+                if (path === "/api/session" && !headers.has("X-Scro-Session") && heldFirstTokenlessSession) {
+                  heldFirstTokenlessSession = false
+                  tabABootstrapStarted?.()
+                  await new Promise<void>((resolve) => {
+                    releaseTabABootstrap = resolve
+                  })
+                }
+                if (path === "/api/settings" && headers.has("X-Scro-Session") && !headers.has("X-Scro-Device-Proof")) {
+                  settingsCallsWithMissingProof += 1
+                }
+                return runHandler(
+                  new Request(`${uiOrigin}${path}`, {
+                    method: init?.method ?? "GET",
+                    headers,
+                    ...(init?.body === undefined ? {} : { body: init.body }),
+                  }),
+                )
+              },
+            },
+            async () => {
+              // 1. Tab A starts a protected read while IDB has no token; its tokenless /api/session is held.
+              const tabASettings = tabA.getJson("/api/settings", SettingsShape)
+              await tabABootstrapReady
+
+              // 2. While Tab A is held, Tab B finishes sign-in (stores real tok_B in shared IDB) and reads /api/settings.
+              records.set(SESSION_TOKEN_RECORD_ID, finishJson.sessionToken)
+              const tabBSettings1 = await tabB.getJson("/api/settings", SettingsShape)
+              assert.strictEqual(typeof tabBSettings1.skipApprovalDone, "boolean")
+
+              // 3. Release Tab A's held tokenless bootstrap. Tab A MUST re-bootstrap for tok_B, attach proof, succeed, and keep tok_B intact.
+              releaseTabABootstrap?.()
+              const tabARes = await tabASettings
+              assert.strictEqual(typeof tabARes.skipApprovalDone, "boolean")
+              assert.strictEqual(settingsCallsWithMissingProof, 0)
+              assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), finishJson.sessionToken)
+
+              // 4. Tab B's subsequent real /api/settings read still succeeds.
+              const tabBSettings2 = await tabB.getJson("/api/settings", SettingsShape)
+              assert.strictEqual(typeof tabBSettings2.skipApprovalDone, "boolean")
+              assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), finishJson.sessionToken)
+
+              // 5. Direct negative control: a 401 device_proof_required response MUST NOT delete tok_B from IDB.
+              vi.resetModules()
+              const tabD = await import("../lib/client")
+              await withPatchedGlobals(
+                {
+                  fetch: async (input: unknown): Promise<Response> => {
+                    const path = String(input)
+                    if (path === "/api/session") {
+                      return new Response(
+                        JSON.stringify({
+                          setupRequired: false,
+                          passkeysAvailable: true,
+                          vault: "unlocked",
+                          signedIn: true,
+                          vaultUrl: `${vaultOrigin}/`,
+                          sessionTransport: "header",
+                          vaultId,
+                          enforcementMode: "enforced",
+                          enforcementGeneration: "1",
+                          sessionBinding: finishJson.sessionBinding,
+                        }),
+                        { status: 200 },
+                      )
+                    }
+                    return new Response(
+                      JSON.stringify({ error: "device_proof_required: installation proof header is missing." }),
+                      { status: 401 },
+                    )
+                  },
+                },
+                async () => {
+                  let err: unknown = null
+                  try {
+                    await tabD.getJson("/api/settings", SettingsShape)
+                  } catch (cause) {
+                    err = cause
+                  }
+                  assert.isNotNull(err)
+                  assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), finishJson.sessionToken)
+                },
+              )
+            },
+          )
+        })
+      }).pipe(Effect.provide(layer))
+    }),
+  )
 
   it("uses compare-and-delete on /api/logout-everywhere, awaits deletion before resolving, and retires orphaned tokens on superseded finishBoundSignIn", async () => {
     const uiKey = await makeFullTestUiKeyRecord()

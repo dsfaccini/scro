@@ -8,4 +8,5 @@ Partly supersedes gate D238, whose one notice a minute relied on GitHub's 90 s h
 - The gate reads which approvals are pending when a batch falls due. An approval settled by then sends nothing and brings nothing forward.
 - The notice the gate sends after a restart (C264) stands outside this count.
 - Holds keep their lengths. Proposals and key notices keep one notice a minute.
-- `ApprovalNotices.opened` requires the gate module's `holdMillis`, so a new gate cannot leave it out. Tests: `gate/apps/web/src/server/notify/approval-notices.test.ts`.
+- The decisive instant for both approval and hold deadlines is the wall-clock sample taken inside the consume SQLite transaction immediately after final policy, authority, idempotency, and intent validation, right before the `Consume` `UPDATE` (both in `flow.ts` `consumeApproved` and `authorize-action.ts` `consumeAndDispatchInTx`). A wall-clock advance past either deadline before that instant aborts consumption without dispatching; an advance after that instant sees an already-committed consumption.
+- `ApprovalNotices.opened` requires the gate module's `holdMillis`, so a new gate cannot leave it out. Tests: `gate/apps/web/src/server/notify/approval-notices.test.ts` and `gate/apps/web/src/server/suspend-deadlines.test.ts`.

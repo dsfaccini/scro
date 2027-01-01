@@ -5,7 +5,7 @@
  */
 import { Clock, Effect, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { scroVersion } from "../lib/version"
+import { serverScroVersion } from "../lib/version"
 import { ApprovalSignals } from "./approvals/signals"
 import { bearerMatches } from "./authorize/authorize"
 import { WebConfig } from "./config"
@@ -27,5 +27,5 @@ export const gateStatus = (request: Request) =>
     })().pipe(Effect.orDie)
     const pending = rows[0]?.count ?? 0
     const held = yield* (yield* ApprovalSignals).heldCount
-    return Response.json({ version: scroVersion, pending, held })
+    return Response.json({ version: serverScroVersion(), pending, held })
   })

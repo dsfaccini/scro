@@ -269,4 +269,27 @@ describe("the restart check", () => {
       assert.strictEqual((yield* approvalDetail(browser, id2)).status, "expired")
     }).pipe(Effect.provide(layer())),
   )
+
+  it.effect("expires a pending approval without reason restart when the proxy reports continuous-clock TTL expiry after an NTP rollback", () =>
+    Effect.gen(function* () {
+      const { browser, id } = yield* pendingMerge
+      const reqId = (yield* bindingOf(id)).requestId
+
+      // Approval is only 33m old on wall clock (< 1h pending TTL), while the
+      // proxy dropped its record after 63m continuous time across an NTP rollback.
+      yield* TestClock.adjust(33 * 60_000)
+      const expiredRecords = ProxyRequestRecords.layerFixedStatus((requested) =>
+        Option.some(requested === reqId ? "expired" : "kept"),
+      )
+      assert.deepStrictEqual(yield* restartCheck.pipe(Effect.provide(expiredRecords)), [id])
+
+      const detail = yield* approvalDetail(browser, id)
+      assert.deepStrictEqual([detail.status, detail.expiredBy], ["expired", null])
+      const view = yield* agentView(id)
+      assert.strictEqual(view?.status, "expired")
+      assert.isUndefined(view?.expiredBy)
+      const [expire] = yield* (yield* Audit).list({ kinds: ["approval.expire"], limit: 5 })
+      assert.strictEqual(expire === undefined ? "" : auditText(expire), "expired")
+    }).pipe(Effect.provide(layer())),
+  )
 })

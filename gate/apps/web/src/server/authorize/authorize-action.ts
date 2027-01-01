@@ -164,8 +164,6 @@ const consumeAndDispatchInTx = (input: {
     const result: ConsumeOutcome = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis
-          const deadlineMs = now + dispatchWindowMs
           if (input.signal.aborted) {
             const out: ConsumeOutcome = { _tag: "Aborted" }
             return out
@@ -191,15 +189,6 @@ const consumeAndDispatchInTx = (input: {
             const out: ConsumeOutcome = { _tag: "NotApproved" }
             return out
           }
-          const approvalEnd = approvalDeadline(found.value.state)
-          if (approvalEnd === undefined || approvalEnd <= now) {
-            const out: ConsumeOutcome = { _tag: "Expired" }
-            return out
-          }
-          if (input.holdDeadlineMs !== undefined && now >= input.holdDeadlineMs) {
-            const out: ConsumeOutcome = { _tag: "HoldTimedOut" }
-            return out
-          }
           if (input.action.operation.kind === "mutation") {
             const dup = yield* hasDispatchedOrSettledIdempotencyKey(sql, {
               tenantId: input.action.identity.tenant_id,
@@ -216,6 +205,20 @@ const consumeAndDispatchInTx = (input: {
           const diff = pgRecheckDifference(found.value.intent, [callAction], { id: input.action.operation.credential_id })
           if (Option.isSome(diff)) {
             const out: ConsumeOutcome = { _tag: "BasisChanged", reason: diff.value.what }
+            return out
+          }
+          // Decisive deadline instant: sample wall time immediately after final
+          // policy, authority, idempotency, and intent validation, right before
+          // the atomic Consume UPDATE and dispatch row insertion.
+          const now = yield* Clock.currentTimeMillis
+          const deadlineMs = now + dispatchWindowMs
+          const approvalEnd = approvalDeadline(found.value.state)
+          if (approvalEnd === undefined || approvalEnd <= now) {
+            const out: ConsumeOutcome = { _tag: "Expired" }
+            return out
+          }
+          if (input.holdDeadlineMs !== undefined && now >= input.holdDeadlineMs) {
+            const out: ConsumeOutcome = { _tag: "HoldTimedOut" }
             return out
           }
           const applied = yield* Effect.result(approvals.apply(input.approvalId, { _tag: "Consume", at: now }))

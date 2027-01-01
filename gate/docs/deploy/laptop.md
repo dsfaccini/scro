@@ -36,7 +36,13 @@ Two layers keep agents away from your credentials and approval session:
 Both the proxy vault unlock window and the gate's approval and hold deadlines
 use suspend-aware clocks so time asleep counts toward every deadline. On wake,
 overdue vault windows lock before forwarding, overdue approvals expire before
-use, and elapsed holds end without a fresh budget.
+use, and elapsed holds end without a fresh budget. The proxy checks unlock
+windows against both wall time and the OS continuous clock (`CLOCK_BOOTTIME`
+on Linux, `wall - kern.boottime` on macOS). The gate checks approval and hold
+deadlines against wall time (`Date.now()` / `Clock.currentTimeMillis`), whose
+decisive instant is the sample taken inside the consume SQLite transaction
+immediately after final policy, authority, idempotency, and intent validation,
+right before the `Consume` `UPDATE`.
 
 **What neither layer stops:**
 

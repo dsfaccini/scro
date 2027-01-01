@@ -326,6 +326,12 @@ func TestContinuousClockExpiresAcrossRollbackAndSuspend(t *testing.T) {
 	if tab.Holds("req_1") || tab.Len() != 0 {
 		t.Fatalf("req_1 kept by Holds: len=%d", tab.Len())
 	}
+	if got := tab.Check("req_1"); got != StatusExpired {
+		t.Fatalf("Check(req_1) = %v, want StatusExpired", got)
+	}
+	if got := tab.Check("req_never_seen"); got != StatusMissing {
+		t.Fatalf("Check(req_never_seen) = %v, want StatusMissing", got)
+	}
 
 	// Normal suspend advancing both wall and continuous clocks expires cleanly at TTL.
 	tab.Held(record("req_2"))
