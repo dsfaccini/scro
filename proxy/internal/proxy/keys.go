@@ -21,6 +21,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
+	"github.com/dsfaccini/scro/proxy/internal/sshbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -74,6 +75,11 @@ const (
 	releasesPath       = "/v1/credential-releases"
 	enrollIntentPath   = "/v1/mcp/enroll-intent"
 	pgTargetOffersPath = "/v1/pg-target-offers"
+
+	sshKeyOffersPath         = "/v1/ssh-key-offers"
+	sshKeyOfferResultPath    = "/v1/ssh-key-offers/result"
+	sshTargetOffersPath      = "/v1/ssh-target-offers"
+	sshTargetOfferResultPath = "/v1/ssh-target-offers/result"
 	// noProxyHostsHeader opts GET /v1/setup-lines into public hostname NO_PROXY
 	// entries (such as release-assets.githubusercontent.com) so released CLIs
 	// whose setup-line check predates hyphenated hostnames keep refreshing.
@@ -100,6 +106,11 @@ var keyRoutes = map[string]keyRoute{
 	releasesPath:       {http.MethodPost, 4 << 10},
 	enrollIntentPath:   {http.MethodPost, 4 << 10},
 	pgTargetOffersPath: {http.MethodPost, 128 << 10},
+
+	sshKeyOffersPath:         {http.MethodPost, 4 << 10},
+	sshKeyOfferResultPath:    {http.MethodPost, 1 << 10},
+	sshTargetOffersPath:      {http.MethodPost, 64 << 10},
+	sshTargetOfferResultPath: {http.MethodPost, 1 << 10},
 }
 
 // isKeyPath reports whether a request-target is a key route, query or not.
@@ -117,7 +128,7 @@ func isProxyRoute(target string) bool {
 
 var (
 	keysQuery      = intakeRefusal{http.StatusBadRequest, "bad_request", "the key routes take no query string; send the ids in the body"}
-	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/batch, /v1/credential-offers/batch/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
+	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/batch, /v1/credential-offers/batch/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases, /v1/mcp/enroll-intent, /v1/pg-target-offers, /v1/ssh-key-offers, /v1/ssh-key-offers/result, /v1/ssh-target-offers and /v1/ssh-target-offers/result"}
 	keysNone       = intakeRefusal{http.StatusNotFound, "not_found", "this proxy process serves no credential offers or requests"}
 	keysBadBody    = intakeRefusal{http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)"}
 	keysTooLarge   = intakeRefusal{http.StatusRequestEntityTooLarge, "too_large", "the body is over this route's bound; a sealed key is at most 8 KiB"}
@@ -153,7 +164,9 @@ type offerBody struct {
 	AzureRoot *keybox.AzureRoot `json:"azure_root,omitempty"`
 	// Gate is an opt-in gate requested by the offer ("llm" for Tier-1 direct
 	// LLM presets); absent keeps the preset's gate.
-	Gate       string             `json:"gate,omitempty"`
+	Gate string `json:"gate,omitempty"`
+	// SSH names the SSH key an offer of the preset ssh seals, absent from any other.
+	SSH        *keybox.SSHOffer   `json:"ssh,omitempty"`
 	Enc        webauthn.Base64URL `json:"enc"`
 	Ciphertext webauthn.Base64URL `json:"ciphertext"`
 }
@@ -406,7 +419,16 @@ func sortedUnique(s []string) []string {
 // its detail.
 func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused *intakeRefusal, detail string) {
 	var problem string
-	if in.Preset == presets.Custom || in.Preset == mcp.Gate {
+	if (in.SSH != nil) != (in.Preset == keybox.SSHPreset) {
+		return nil, nil, &keysBadBody, "ssh names the key of an offer of the preset ssh, and only of one"
+	}
+	if in.Preset == keybox.SSHPreset {
+		if agents, problem = checkSSHOffer(in); problem == "" {
+			if err := p.cfg.Keys.CheckCustomOffer(in.proposal(agents, nil)); err != nil {
+				problem = err.Error()
+			}
+		}
+	} else if in.Preset == presets.Custom || in.Preset == mcp.Gate {
 		agents, problem = checkCustomOffer(in)
 		if in.Gate != "" {
 			problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
@@ -455,7 +477,7 @@ func (in offerBody) proposal(agents, regions []string) keybox.Offer {
 	return keybox.Offer{
 		Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
 		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, Fields: in.Fields,
-		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
+		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate, SSH: in.SSH,
 	}
 }
 
@@ -605,6 +627,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			offer.ReviewURL = strings.TrimRight(p.cfg.VaultOrigin, "/") + "/#pg-target=" + offer.OfferID
 		}
 		return answer(http.StatusOK, offer)
+	case sshKeyOffersPath, sshKeyOfferResultPath, sshTargetOffersPath, sshTargetOfferResultPath:
+		return p.serveSSHOffers(req.RequestURI, body, s, sender, answer, refuse)
 	case offersPath:
 		var rep replaceOfferBody
 		if err := intake.DecodeStrict(body, &rep); err == nil {
@@ -618,6 +642,9 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			stored, ok := p.storedCredentialByID(rep.Replaces)
 			if !ok {
 				return refuse(intakeRefusal{http.StatusNotFound, "not_found", "no stored credential with id " + rep.Replaces}, "")
+			}
+			if stored.SSH != nil {
+				return refuse(keysBadBody, "an SSH key is not replaced in place: run scro ssh key create with a new id, install its public key, then delete the old one on the vault page")
 			}
 			wantPreset := presets.PresetOf(stored)
 			if wantPreset == "" {
@@ -856,6 +883,9 @@ func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
 		}
 		if c.Gate == "pg" && p.cfg.PGBroker != nil {
 			hosts = append(hosts, "pg.scro.agent")
+		}
+		if c.SSH != nil && p.cfg.SSHBroker != nil {
+			hosts = append(hosts, sshbroker.VirtualHost)
 		}
 		hosts = sortedUnique(hosts)
 		var updatedAt *time.Time

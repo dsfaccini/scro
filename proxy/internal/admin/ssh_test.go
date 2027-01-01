@@ -62,7 +62,7 @@ func TestSSHKeyGenerate(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	first, _ := e.setUp()
-	ask := admin.SSHKeyRequest{ID: "build-box", Label: "Build box"}
+	ask := keybox.SSHKeyRequest{ID: "build-box", Label: "Build box"}
 	if _, err := e.h.OfferSSHKey(ask, keybox.Sender{}); !errors.Is(err, vault.ErrLocked) {
 		t.Fatalf("offer while locked: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestSSHKeyGenerate(t *testing.T) {
 	if err != nil || result.State != "stored" || result.PublicKey != cred.SSH.PublicKey {
 		t.Fatalf("result: %+v %v", result, err)
 	}
-	if _, err := e.h.SSHKeyOfferResult(reply.OfferID, "another"); !errors.Is(err, admin.ErrNoSSHOffer) {
+	if _, err := e.h.SSHKeyOfferResult(reply.OfferID, "another"); !errors.Is(err, keybox.ErrNoSSHOffer) {
 		t.Fatalf("another machine reads the offer: %v", err)
 	}
 	if err := e.store.Snapshot().CheckRecords(e.vault); err != nil {
@@ -267,25 +267,25 @@ func TestSSHOffersBoundAndCleared(t *testing.T) {
 	e := newEnv(t)
 	first, _ := e.setUp()
 	e.unlock(first, 3600)
-	var last admin.SSHOfferReply
+	var last keybox.SSHOfferReply
 	for range admin.MaxSSHOffers {
 		var err error
-		if last, err = e.h.OfferSSHKey(admin.SSHKeyRequest{ID: "k"}, keybox.Sender{TokenID: "tok"}); err != nil {
+		if last, err = e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, keybox.Sender{TokenID: "tok"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.h.OfferSSHKey(admin.SSHKeyRequest{ID: "k"}, keybox.Sender{}); !errors.Is(err, admin.ErrSSHOffersFull) {
+	if _, err := e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, keybox.Sender{}); !errors.Is(err, keybox.ErrSSHOffersFull) {
 		t.Fatalf("past the bound: %v", err)
 	}
 	e.h.ClearSSHOffers()
-	if _, err := e.h.SSHKeyOfferResult(last.OfferID, "tok"); !errors.Is(err, admin.ErrNoSSHOffer) {
+	if _, err := e.h.SSHKeyOfferResult(last.OfferID, "tok"); !errors.Is(err, keybox.ErrNoSSHOffer) {
 		t.Fatalf("after clear: %v", err)
 	}
-	if last, err := e.h.OfferSSHKey(admin.SSHKeyRequest{ID: "k"}, keybox.Sender{TokenID: "tok"}); err != nil {
+	if last, err := e.h.OfferSSHKey(keybox.SSHKeyRequest{ID: "k"}, keybox.Sender{TokenID: "tok"}); err != nil {
 		t.Fatal(err)
 	} else {
 		e.clock.Advance(admin.SSHOfferTTL)
-		if _, err := e.h.SSHKeyOfferResult(last.OfferID, "tok"); !errors.Is(err, admin.ErrNoSSHOffer) {
+		if _, err := e.h.SSHKeyOfferResult(last.OfferID, "tok"); !errors.Is(err, keybox.ErrNoSSHOffer) {
 			t.Fatalf("after %s: %v", admin.SSHOfferTTL, err)
 		}
 	}

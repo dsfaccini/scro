@@ -141,6 +141,14 @@ type fakePasskeys struct {
 	mu   sync.Mutex
 	list []store.Passkey
 	ok   bool
+	// enrolled is the passkey a known iPhone is paired with.
+	enrolled []byte
+}
+
+func (f *fakePasskeys) IOSDeviceEnrolled(id []byte) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(id) > 0 && bytes.Equal(id, f.enrolled)
 }
 
 func (f *fakePasskeys) VerifiedPasskeys() ([]store.Passkey, bool) {

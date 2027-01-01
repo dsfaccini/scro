@@ -758,6 +758,9 @@ func (p Passkey) Unlocks() bool {
 	return len(p.WrappedVaultKey) > 0 && (len(p.PRFSalt) > 0 || len(p.UnwrapKey) > 0)
 }
 
+// IsApp reports whether p is a passkey of the scro app on a phone.
+func (p Passkey) IsApp() bool { return len(p.UnwrapKey) > 0 && !p.ReviewDemo }
+
 // RecoveryEligible requires a PRF passkey whose signed backup eligibility is false.
 func (p Passkey) RecoveryEligible() bool {
 	return p.Unlocks() && len(p.PRFSalt) > 0 && p.BackupEligible != nil && !*p.BackupEligible

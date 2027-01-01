@@ -247,9 +247,13 @@ const maxCustomHosts = 16
 // hears of it: one to 16 hosts, none of a preset with a gate or of the sigv4
 // host table, each named by an allow rule; allow and deny rules and
 // injections on those hosts only, every allow host with one injection; and
-// placeholder names by D150 and C204. credential.add checks the same at the
+// placeholder names by D150 and C204. An SSH key's offer names none of these:
+// CheckSSHOffer checks it. credential.add checks the same at the
 // challenge and again at the action.
 func CheckCustomOffer(o keybox.Offer) error {
+	if o.Preset == keybox.SSHPreset && o.SSH != nil {
+		return CheckSSHOffer(*o.SSH)
+	}
 	if len(o.Hosts) == 0 || len(o.Hosts) > maxCustomHosts {
 		return errors.New("a custom offer names 1 to 16 hosts")
 	}

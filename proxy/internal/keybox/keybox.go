@@ -301,6 +301,38 @@ type SSHOffer struct {
 	PinnedTargetID     string `json:"pinned_target_id,omitempty"`
 }
 
+var (
+	// ErrSSHOffersFull is the answer to an offer past MaxSSHOffers.
+	ErrSSHOffersFull = errors.New("16 SSH offers of this kind wait already; store or dismiss them on the vault page, or wait 15 minutes")
+	// ErrNoSSHOffer is the answer to a read of an offer that is not there.
+	ErrNoSSHOffer = errors.New("this offer no longer waits: 15 minutes passed, the vault locked, or the proxy process restarted")
+	// ErrSSHBrokerDisabled is the answer to an SSH offer with SCRO_PROXY_SSH_BROKER=off.
+	ErrSSHBrokerDisabled = errors.New("the SSH broker is off on this proxy process (SCRO_PROXY_SSH_BROKER=off)")
+)
+
+// SSHKeyRequest is what scro ssh key create asks for: a key scro makes, which
+// no machine ever holds.
+type SSHKeyRequest struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Label string `json:"label,omitempty"`
+}
+
+// SSHOfferReply answers a machine's SSH offer, and its later reads of it.
+type SSHOfferReply struct {
+	OfferID   string    `json:"offer_id"`
+	State     string    `json:"state"`
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// ReviewURL opens the offer on the vault page.
+	ReviewURL string `json:"review_url,omitempty"`
+	// Stored is the id the person stored it under, with its public key for
+	// an SSH key.
+	Stored            string `json:"stored,omitempty"`
+	PublicKey         string `json:"public_key,omitempty"`
+	FingerprintSHA256 string `json:"fingerprint_sha256,omitempty"`
+}
+
 // StoredResult is what credential.add stored from an offer.
 type StoredResult struct {
 	CredentialID string

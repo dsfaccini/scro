@@ -40,11 +40,30 @@ const (
 // ActionV1 is the canonical non-HTTP operation authorization request sent to
 // POST /v1/authorize-action.
 type ActionV1 struct {
-	Schema    string          `json:"schema"`
+	Schema string `json:"schema"`
+	// Gate names the gate that decides, absent for pg.
+	Gate      string          `json:"gate,omitempty"`
 	Identity  ActionIdentity  `json:"identity"`
 	Operation ActionOperation `json:"operation"`
 	State     ActionState     `json:"state"`
 	Authority ActionAuthority `json:"authority"`
+	// SSHNonce is the 32-byte base64url nonce the person's passkey signs for
+	// an SSH login. The proxy process mints it and takes it back once.
+	SSHNonce string `json:"ssh_nonce,omitempty"`
+	// ProxyVerifiedGrantIDs are the grants whose assertion the proxy process
+	// verified and still holds: the gate process uses no other for a login.
+	ProxyVerifiedGrantIDs []string `json:"proxy_verified_grant_ids,omitempty"`
+	// PeerHint is the command line the client's machine reports, unverified.
+	// No stored or signed text holds it, not even the body HMAC.
+	PeerHint string `json:"peer_hint,omitempty"`
+}
+
+// ActionProof is the person's assertion over an SSH login, for the proxy
+// process to verify itself.
+type ActionProof struct {
+	IntentText string          `json:"intent_text"`
+	GrantText  string          `json:"grant_text"`
+	Assertion  json.RawMessage `json:"assertion"`
 }
 
 // ActionIdentity captures proxy-verified caller, target, and protocol metadata.
@@ -132,6 +151,8 @@ type ActionV1Decision struct {
 	Message            string `json:"message,omitempty"`
 	PendingApproval    bool   `json:"pending_approval,omitempty"`
 	ApprovalURL        string `json:"approval_url,omitempty"`
+	// Proof comes with an SSH login the person just approved, and only then.
+	Proof *ActionProof `json:"proof,omitempty"`
 }
 
 // ActionOutcomeReport is sent to POST /v1/action-outcome after execution settles.
@@ -279,6 +300,26 @@ func ActionDigestFromAction(a ActionV1) ([32]byte, error) {
 	}), nil
 }
 
+// actionSurface is the gate and the request URL an action's record names.
+func actionSurface(a ActionV1) (gateID, url string) {
+	if a.Gate == "" {
+		return "pg", "https://pg.scro.agent/mcp/" + a.Identity.TargetID
+	}
+	return a.Gate, "https://" + a.Gate + ".scro.agent/v1/" + a.Operation.MCPToolName
+}
+
+// ActionBodyHMAC is the body HMAC that an action's request record and signed
+// intent carry, which leaves PeerHint out.
+func ActionBodyHMAC(seamSecret string, a ActionV1) (string, error) {
+	a.Schema, a.PeerHint = ActionV1Schema, ""
+	canon, err := CanonicalActionV1(a)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canon)
+	return BodyHMAC(BodyKey(seamSecret), hex.EncodeToString(sum[:])), nil
+}
+
 // ErrActionTooLarge indicates the canonical ActionV1 payload exceeded 64 KiB.
 var ErrActionTooLarge = errors.New("action.v1 payload exceeds 64 KiB")
 
@@ -290,7 +331,6 @@ type ActionClient struct {
 	timeout    time.Duration
 	http       *http.Client
 	records    Recorder
-	bodyKey    []byte
 }
 
 // NewActionClient constructs an ActionClient for Gate.
@@ -315,7 +355,6 @@ func NewActionClient(p config.GateProcess, timeout time.Duration, hc *http.Clien
 		timeout:    timeout,
 		http:       &c,
 		records:    records,
-		bodyKey:    BodyKey(p.SeamSecret.Reveal()),
 	}
 }
 
@@ -327,22 +366,25 @@ func (c *ActionClient) AuthorizeAction(ctx context.Context, action ActionV1) (Ac
 	if err != nil {
 		return ActionV1Decision{}, fmt.Errorf("%w: %v", ErrActionTooLarge, err)
 	}
-	sum := sha256.Sum256(canon)
-	bodySHA := hex.EncodeToString(sum[:])
+	bodyHMAC, err := ActionBodyHMAC(c.secret.Reveal(), action)
+	if err != nil {
+		return ActionV1Decision{}, err
+	}
+	gateID, recordURL := actionSurface(action)
 
 	if c.records != nil {
 		c.records.Held(requests.Record{
 			RequestID:     action.Operation.RequestID,
-			Gate:          "pg",
+			Gate:          gateID,
 			AgentID:       action.Identity.AgentID,
 			InstanceID:    action.Identity.InstanceID,
 			DisplayHint:   action.Identity.DisplayHint,
 			AgentAddr:     action.Identity.AgentAddr,
 			CredentialIDs: []string{action.Operation.CredentialID},
 			Method:        http.MethodPost,
-			URL:           "https://pg.scro.agent/mcp/" + action.Identity.TargetID,
+			URL:           recordURL,
 			Headers:       map[string]string{"content-type": "application/json"},
-			BodyHMAC:      BodyHMAC(c.bodyKey, bodySHA),
+			BodyHMAC:      bodyHMAC,
 			BodyTruncated: false,
 		})
 	}
@@ -387,6 +429,9 @@ func (c *ActionClient) AuthorizeAction(ctx context.Context, action ActionV1) (Ac
 	}
 	if dec.Schema != ActionV1DecisionSchema || dec.ActionID != action.Operation.ActionID || dec.RequestID != action.Operation.RequestID {
 		return ActionV1Decision{}, errors.New("action decision binding mismatch")
+	}
+	if dec.Proof != nil && (action.SSHNonce == "" || dec.Decision != "allow") {
+		return ActionV1Decision{}, errors.New("action decision carries a proof no login asked for")
 	}
 	switch dec.Decision {
 	case "allow":

@@ -103,6 +103,7 @@ type List struct {
 	rev          uint64
 	blocksSHA256 string
 	uncertain    bool
+	onStart      func(agentID, instanceID string)
 
 	// Test-only crash/fault injection hooks (nil in production).
 	afterPhase1     func() error
@@ -397,7 +398,18 @@ func (l *List) Start(agentID, instanceID string) (Block, error) {
 	}
 	nextRecent := append(l.recentInWindow(now), b)
 	l.saveRecent(nextRecent)
+	if l.onStart != nil {
+		l.onStart(agentID, instanceID)
+	}
 	return b, nil
+}
+
+// OnStart sets fn to run each time a block starts. Set it before the list
+// serves anyone. fn must not call the list.
+func (l *List) OnStart(fn func(agentID, instanceID string)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.onStart = fn
 }
 
 // Lift ends the block Start made, if it is in force, and reports whether it was.

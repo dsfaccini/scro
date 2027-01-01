@@ -903,6 +903,30 @@ func TestPGBrokerFlag(t *testing.T) {
 	}
 }
 
+func TestSSHSettings(t *testing.T) {
+	for setting, want := range map[string][2]bool{
+		"":                               {true, false},
+		"SCRO_PROXY_SSH_BROKER=off":      {false, false},
+		"SCRO_PROXY_SSH_BROKER=on":       {true, false},
+		"SCRO_PROXY_BLOCK_BLIND_SSH=on":  {true, true},
+		"SCRO_PROXY_BLOCK_BLIND_SSH=off": {true, false},
+	} {
+		env := base()
+		if setting != "" {
+			env = base(setting)
+		}
+		c, err := Parse(env)
+		if err != nil || c.SSHBroker != want[0] || c.BlockBlindSSH != want[1] {
+			t.Errorf("%q: broker %t, block blind ssh %t, %v", setting, c.SSHBroker, c.BlockBlindSSH, err)
+		}
+	}
+	for _, name := range []string{"SCRO_PROXY_SSH_BROKER", "SCRO_PROXY_BLOCK_BLIND_SSH"} {
+		if _, err := Parse(base(name + "=yes")); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=yes: %v", name, err)
+		}
+	}
+}
+
 func TestCorporateNetworkSettings(t *testing.T) {
 	// Valid settings parse cleanly and strip userinfo from every string/log output.
 	c, err := Parse(base(

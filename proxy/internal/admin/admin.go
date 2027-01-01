@@ -34,6 +34,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -292,7 +293,7 @@ type Handler struct {
 	pgTargetOffers *PGTargetOfferBox
 	// sshKeyOffers and sshTargetOffers hold waiting SSH offers in memory; nil
 	// with DisableSSHOffers.
-	sshKeyOffers    *sshOffers[SSHKeyRequest]
+	sshKeyOffers    *sshOffers[keybox.SSHKeyRequest]
 	sshTargetOffers *sshOffers[store.SSHTarget]
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
@@ -387,7 +388,7 @@ func New(o Options) (*Handler, error) {
 		mux:           http.NewServeMux(),
 	}
 	if !o.DisableSSHOffers {
-		h.sshKeyOffers = newSSHOffers[SSHKeyRequest](h.o.Now, sshKeyOfferCodeDomain)
+		h.sshKeyOffers = newSSHOffers[keybox.SSHKeyRequest](h.o.Now, sshKeyOfferCodeDomain)
 		h.sshTargetOffers = newSSHOffers[store.SSHTarget](h.o.Now, sshTargetOfferCodeDomain)
 	}
 	if !o.DisablePGTargetOffers {

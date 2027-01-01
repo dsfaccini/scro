@@ -32,25 +32,7 @@ const (
 	sshTargetOfferCodeDomain = "scro/v1/ssh-target-offer-code\x00"
 )
 
-var (
-	// ErrSSHOffersFull is the answer to an offer past MaxSSHOffers.
-	ErrSSHOffersFull = errors.New("16 SSH offers of this kind wait already; store or dismiss them on the vault page, or wait 15 minutes")
-	// ErrNoSSHOffer is the answer to a read of an offer that is not there.
-	ErrNoSSHOffer = errors.New("this offer no longer waits: 15 minutes passed, the vault locked, or the proxy process restarted")
-	// ErrSSHBrokerDisabled is the answer to an SSH offer with SCRO_PROXY_SSH_BROKER=off.
-	ErrSSHBrokerDisabled = errors.New("the SSH broker is off on this proxy process (SCRO_PROXY_SSH_BROKER=off)")
-)
-
-// SSHKeyRequest is what scro ssh key create asks for: a key scro makes, which
-// no machine ever holds.
-type SSHKeyRequest struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Label string `json:"label,omitempty"`
-}
-
-// Check validates r.
-func (r SSHKeyRequest) Check() error {
+func checkSSHKeyRequest(r keybox.SSHKeyRequest) error {
 	if !credentialIDPattern.MatchString(r.ID) {
 		return errors.New("id must be 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a letter or digit")
 	}
@@ -121,7 +103,7 @@ func (b *sshOffers[T]) put(body T, digest []byte, sender keybox.Sender) (SSHOffe
 		}
 	}
 	if waiting >= MaxSSHOffers {
-		return SSHOffer[T]{}, ErrSSHOffersFull
+		return SSHOffer[T]{}, keybox.ErrSSHOffersFull
 	}
 	o := SSHOffer[T]{
 		ID: base64.RawURLEncoding.EncodeToString(raw), Code: fmt.Sprintf("%04d %04d", n/10_000, n%10_000),
@@ -148,32 +130,17 @@ func (b *sshOffers[T]) stored(id, storedID string) {
 	}
 }
 
-// SSHOfferReply answers a machine's SSH offer, and its later reads of it.
-type SSHOfferReply struct {
-	OfferID   string    `json:"offer_id"`
-	State     string    `json:"state"`
-	Code      string    `json:"code"`
-	ExpiresAt time.Time `json:"expires_at"`
-	// ReviewURL opens the offer on the vault page.
-	ReviewURL string `json:"review_url,omitempty"`
-	// Stored is the id the person stored it under, with its public key for
-	// an SSH key.
-	Stored            string `json:"stored,omitempty"`
-	PublicKey         string `json:"public_key,omitempty"`
-	FingerprintSHA256 string `json:"fingerprint_sha256,omitempty"`
-}
-
-func offerReply[T any](o SSHOffer[T]) SSHOfferReply {
+func offerReply[T any](o SSHOffer[T]) keybox.SSHOfferReply {
 	state := keybox.Waiting
 	if o.StoredID != "" {
 		state = keybox.Stored
 	}
-	return SSHOfferReply{OfferID: o.ID, State: state.String(), Code: o.Code, ExpiresAt: o.ExpiresAt, Stored: o.StoredID}
+	return keybox.SSHOfferReply{OfferID: o.ID, State: state.String(), Code: o.Code, ExpiresAt: o.ExpiresAt, Stored: o.StoredID}
 }
 
 func (h *Handler) sshOffersOpen() error {
 	if h.sshKeyOffers == nil {
-		return ErrSSHBrokerDisabled
+		return keybox.ErrSSHBrokerDisabled
 	}
 	if h.o.Vault.State() != vault.Unlocked {
 		return vault.ErrLocked
@@ -183,23 +150,23 @@ func (h *Handler) sshOffersOpen() error {
 
 // OfferSSHKey holds a machine's request for a new SSH key until the person
 // answers it on the vault page.
-func (h *Handler) OfferSSHKey(r SSHKeyRequest, sender keybox.Sender) (SSHOfferReply, error) {
+func (h *Handler) OfferSSHKey(r keybox.SSHKeyRequest, sender keybox.Sender) (keybox.SSHOfferReply, error) {
 	if err := h.sshOffersOpen(); err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	if r.Type == "" {
 		r.Type = sshkey.DefaultType
 	}
-	if err := r.Check(); err != nil {
-		return SSHOfferReply{}, err
+	if err := checkSSHKeyRequest(r); err != nil {
+		return keybox.SSHOfferReply{}, err
 	}
 	if stored, retired := h.o.Store.Snapshot().CredentialIDTaken(r.ID); stored || retired {
-		return SSHOfferReply{}, fmt.Errorf("a credential with the id %s is stored or was; pick another id", r.ID)
+		return keybox.SSHOfferReply{}, fmt.Errorf("a credential with the id %s is stored or was; pick another id", r.ID)
 	}
 	sum := sha256.Sum256([]byte(r.ID + "\x00" + r.Type + "\x00" + r.Label))
 	o, err := h.sshKeyOffers.put(r, sum[:], sender)
 	if err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	return offerReply(o), nil
 }
@@ -208,25 +175,25 @@ func (h *Handler) OfferSSHKey(r SSHKeyRequest, sender keybox.Sender) (SSHOfferRe
 // answers it on the vault page. It fills what the machine left out: the
 // schema, the port, the approver requirement, the next revision, and each
 // host key's algorithm and fingerprint.
-func (h *Handler) OfferSSHTarget(t store.SSHTarget, sender keybox.Sender) (SSHOfferReply, error) {
+func (h *Handler) OfferSSHTarget(t store.SSHTarget, sender keybox.Sender) (keybox.SSHOfferReply, error) {
 	if err := h.sshOffersOpen(); err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	st := h.o.Store.Snapshot()
 	t, err := completeSSHTarget(t, st.SSHTargets)
 	if err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	if err := checkSSHTargetPut(st, t); err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	contract, err := t.ContractSHA256()
 	if err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	o, err := h.sshTargetOffers.put(t, []byte(contract), sender)
 	if err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	return offerReply(o), nil
 }
@@ -271,13 +238,13 @@ func completeSSHTarget(t store.SSHTarget, stored []store.SSHTarget) (store.SSHTa
 }
 
 // SSHKeyOfferResult reads an SSH key offer for the machine that sent it.
-func (h *Handler) SSHKeyOfferResult(id, tokenID string) (SSHOfferReply, error) {
+func (h *Handler) SSHKeyOfferResult(id, tokenID string) (keybox.SSHOfferReply, error) {
 	if err := h.sshOffersOpen(); err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	o, ok := h.sshKeyOffers.get(id)
 	if !ok || o.Sender.TokenID != tokenID {
-		return SSHOfferReply{}, ErrNoSSHOffer
+		return keybox.SSHOfferReply{}, keybox.ErrNoSSHOffer
 	}
 	reply := offerReply(o)
 	for _, c := range h.o.Store.Snapshot().Credentials {
@@ -289,13 +256,13 @@ func (h *Handler) SSHKeyOfferResult(id, tokenID string) (SSHOfferReply, error) {
 }
 
 // SSHTargetOfferResult reads an SSH target offer for the machine that sent it.
-func (h *Handler) SSHTargetOfferResult(id, tokenID string) (SSHOfferReply, error) {
+func (h *Handler) SSHTargetOfferResult(id, tokenID string) (keybox.SSHOfferReply, error) {
 	if err := h.sshOffersOpen(); err != nil {
-		return SSHOfferReply{}, err
+		return keybox.SSHOfferReply{}, err
 	}
 	o, ok := h.sshTargetOffers.get(id)
 	if !ok || o.Sender.TokenID != tokenID {
-		return SSHOfferReply{}, ErrNoSSHOffer
+		return keybox.SSHOfferReply{}, keybox.ErrNoSSHOffer
 	}
 	return offerReply(o), nil
 }
@@ -310,14 +277,14 @@ func (h *Handler) ClearSSHOffers() {
 
 // sshOfferView is an SSH offer as the vault page shows it.
 type sshOfferView struct {
-	OfferID   string           `json:"offer_id"`
-	Code      string           `json:"code"`
-	State     string           `json:"state"`
-	AgentID   string           `json:"agent_id"`
-	TokenID   string           `json:"token_id"`
-	ExpiresAt time.Time        `json:"expires_at"`
-	Key       *SSHKeyRequest   `json:"key,omitempty"`
-	Target    *store.SSHTarget `json:"target,omitempty"`
+	OfferID   string                `json:"offer_id"`
+	Code      string                `json:"code"`
+	State     string                `json:"state"`
+	AgentID   string                `json:"agent_id"`
+	TokenID   string                `json:"token_id"`
+	ExpiresAt time.Time             `json:"expires_at"`
+	Key       *keybox.SSHKeyRequest `json:"key,omitempty"`
+	Target    *store.SSHTarget      `json:"target,omitempty"`
 	// Replaces is the stored target the offer changes, absent for a new one.
 	Replaces *store.SSHTarget `json:"replaces,omitempty"`
 }
@@ -327,11 +294,11 @@ func viewSSHOffer[T any](o SSHOffer[T]) sshOfferView {
 }
 
 func sshBrokerOff() error {
-	return &apiError{http.StatusServiceUnavailable, "ssh_broker_disabled", ErrSSHBrokerDisabled.Error()}
+	return &apiError{http.StatusServiceUnavailable, "ssh_broker_disabled", keybox.ErrSSHBrokerDisabled.Error()}
 }
 
 func noSSHOffer() error {
-	return &apiError{http.StatusNotFound, "not_found", ErrNoSSHOffer.Error()}
+	return &apiError{http.StatusNotFound, "not_found", keybox.ErrNoSSHOffer.Error()}
 }
 
 // sshKeyOfferRead serves GET /v1/ssh-key-offers/{offer_id} to a read session.
@@ -451,7 +418,7 @@ func checkSSHTargetCreds(targets []store.SSHTarget, id string) error {
 
 type sshKeyGenerateAction struct {
 	kindField
-	SSHKeyRequest
+	keybox.SSHKeyRequest
 	// Offer is the machine's request this answers, absent for none.
 	Offer string `json:"offer_id,omitempty"`
 	// Tokens are the stored tokens that gain the key, sorted, unique.
@@ -459,7 +426,7 @@ type sshKeyGenerateAction struct {
 }
 
 func (a *sshKeyGenerateAction) check(limits) error {
-	if err := a.SSHKeyRequest.Check(); err != nil {
+	if err := checkSSHKeyRequest(a.SSHKeyRequest); err != nil {
 		return err
 	}
 	return checkTokenIDs(a.Tokens)
