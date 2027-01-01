@@ -244,7 +244,7 @@ jobs:
             needs_cf: false
             needs_chromium: true
           - shard: core
-            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/two-owners.test.ts"
+            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/two-owners.test.ts src/whole-agent-qualification.test.ts"
             needs_uv: true
             needs_cf: false
             needs_chromium: false

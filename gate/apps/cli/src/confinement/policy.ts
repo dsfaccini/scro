@@ -280,12 +280,17 @@ export interface BuildConfinementPolicyInput {
   readonly refuseUnsafeCwd?: boolean
 }
 
+export type PolicyContext = "active-session" | "prospective"
+export type PolicyNamespace = "host" | "sandbox"
+
 export interface PolicyEvaluationResult {
   readonly allowed: boolean
   readonly kind: "path" | "host"
   readonly target: string
   readonly resolved: string
   readonly op?: PolicyFsOp
+  readonly namespace?: PolicyNamespace
+  readonly context?: PolicyContext
   readonly backend: ConfinementBackend
   readonly network_boundary: ConfinementNetworkBoundary
   readonly category: ConfinementPolicyCategory
@@ -536,18 +541,23 @@ export const buildConfinementPolicy = async (
     }
   }
 
+  let isRelocatedSandboxHome = false
   if (isWholeAgentDarwin && realSandboxTempDir !== undefined) {
     const normalizedTmp = normalize(realSandboxTempDir).replace(/\/+$/, "") || "/"
+    isRelocatedSandboxHome =
+      input.refuseUnsafeCwd !== true && realHome === join(normalizedTmp, "home")
     if (normalizedTmp === "/" || normalizedTmp === realHome || normalizedTmp.split("/").includes("..")) {
       throw new Error(`scro: refusing unsafe sandboxTempDir (${realSandboxTempDir})`)
     }
-    if (isWithin(normalizedTmp, realScroDir) || isWithin(realScroDir, normalizedTmp)) {
-      throw new Error(`scro: refusing sandboxTempDir overlapping ~/.config/scro (${realSandboxTempDir})`)
-    }
-    for (const rel of WHOLE_AGENT_FORBIDDEN_HOME_SUBPATHS) {
-      const forbidden = join(realHome, rel)
-      if (isWithin(normalizedTmp, forbidden) || isWithin(forbidden, normalizedTmp)) {
-        throw new Error(`scro: refusing sandboxTempDir overlapping protected path ~/${rel} (${realSandboxTempDir})`)
+    if (!isRelocatedSandboxHome) {
+      if (isWithin(normalizedTmp, realScroDir) || isWithin(realScroDir, normalizedTmp)) {
+        throw new Error(`scro: refusing sandboxTempDir overlapping ~/.config/scro (${realSandboxTempDir})`)
+      }
+      for (const rel of WHOLE_AGENT_FORBIDDEN_HOME_SUBPATHS) {
+        const forbidden = join(realHome, rel)
+        if (isWithin(normalizedTmp, forbidden) || isWithin(forbidden, normalizedTmp)) {
+          throw new Error(`scro: refusing sandboxTempDir overlapping protected path ~/${rel} (${realSandboxTempDir})`)
+        }
       }
     }
     for (const sysPath of WHOLE_AGENT_FORBIDDEN_SYSTEM_PATHS) {
@@ -1478,7 +1488,7 @@ export const buildConfinementPolicy = async (
 
   // 5b. Explicit trailing host HOME secret denials on macOS whole-agent so these
   // stay denied regardless of workspace or extraRoBinds ordering.
-  if (isWholeAgentDarwin) {
+  if (isWholeAgentDarwin && !isRelocatedSandboxHome) {
     const seenDenied = new Set<string>()
     for (const rel of DARWIN_WHOLE_AGENT_DENIED_HOME_SUBPATHS) {
       const target = join(realHome, rel)
@@ -1773,6 +1783,10 @@ const parseHostTarget = (rawTarget: string): ParsedHostTarget | undefined => {
   return { host, resolved: host }
 }
 
+export interface EvaluatePolicyHostOptions {
+  readonly namespace?: PolicyNamespace
+}
+
 /**
  * Pure shared evaluator for host / endpoint / URL network reachability against
  * a `ConfinementPolicy`.
@@ -1780,6 +1794,7 @@ const parseHostTarget = (rawTarget: string): ParsedHostTarget | undefined => {
 export const evaluatePolicyHost = (
   policy: ConfinementPolicy,
   rawTarget: string,
+  options?: EvaluatePolicyHostOptions,
 ): PolicyEvaluationResult => {
   const parsed = parseHostTarget(rawTarget)
   if (parsed === undefined) {
@@ -1811,6 +1826,52 @@ export const evaluatePolicyHost = (
   if (policy.networkBoundary === "isolated-uds-bridge" || policy.networkBoundary === "deny-default-single-port") {
     const isDarwin = policy.networkBoundary === "deny-default-single-port"
     if (isLoopbackHost(parsed.host)) {
+      if (!isDarwin) {
+        const namespace: PolicyNamespace = options?.namespace ?? "host"
+        if (namespace === "sandbox") {
+          return {
+            allowed: true,
+            kind: "host",
+            target: rawTarget,
+            resolved: parsed.resolved,
+            namespace: "sandbox",
+            backend: policy.backend,
+            network_boundary: policy.networkBoundary,
+            category: "loopback-port",
+            reason:
+              "Linux whole-agent confinement gives the sandbox its own isolated network namespace (--unshare-net); in-namespace loopback ports for local dev servers are allowed and unreachable from the host",
+          }
+        }
+        if (
+          parsed.port !== undefined &&
+          policy.network.allowedPort !== undefined &&
+          parsed.port === policy.network.allowedPort
+        ) {
+          return {
+            allowed: true,
+            kind: "host",
+            target: rawTarget,
+            resolved: parsed.resolved,
+            namespace: "host",
+            backend: policy.backend,
+            network_boundary: policy.networkBoundary,
+            category: "leased-endpoint",
+            reason: "this is the bridged proxy endpoint reachable via /run/scro-bridge/proxy.sock",
+          }
+        }
+        return {
+          allowed: false,
+          kind: "host",
+          target: rawTarget,
+          resolved: parsed.resolved,
+          namespace: "host",
+          backend: policy.backend,
+          network_boundary: policy.networkBoundary,
+          category: "loopback-port",
+          reason:
+            "Linux whole-agent confinement isolates the network namespace (--unshare-net); host loopback ports are unreachable from the sandbox, whereas in-namespace loopback dev servers are allowed (pass --namespace sandbox to inspect in-namespace loopback)",
+        }
+      }
       if (
         parsed.port !== undefined &&
         policy.network.allowedPort !== undefined &&
@@ -1824,9 +1885,8 @@ export const evaluatePolicyHost = (
           backend: policy.backend,
           network_boundary: policy.networkBoundary,
           category: "leased-endpoint",
-          reason: isDarwin
-            ? "this is the active leased forwarder session endpoint allowed by the deny-default Seatbelt profile"
-            : "this is the bridged proxy endpoint reachable via /run/scro-bridge/proxy.sock",
+          reason:
+            "this is the active leased forwarder session endpoint allowed by the deny-default Seatbelt profile",
         }
       }
       return {
@@ -1837,9 +1897,8 @@ export const evaluatePolicyHost = (
         backend: policy.backend,
         network_boundary: policy.networkBoundary,
         category: "loopback-port",
-        reason: isDarwin
-          ? "macOS whole-agent confinement uses a deny-default Seatbelt profile; only the leased forwarder port is allowed"
-          : "Linux whole-agent confinement isolates the network namespace (--unshare-net); non-bridge loopback ports are denied",
+        reason:
+          "macOS whole-agent confinement uses a deny-default Seatbelt profile; only the leased forwarder port is allowed",
       }
     }
     return {

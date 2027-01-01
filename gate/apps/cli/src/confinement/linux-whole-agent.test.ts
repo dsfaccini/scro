@@ -7,7 +7,14 @@ import { promisify } from "node:util"
 import { Effect, Layer, Schema } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 import { AgentMachine } from "../intake/source"
-import { detectActiveWholeAgentSession, runWithEnvFile, SelfCommand } from "../run"
+import {
+  collectWholeAgentExecAndBinds,
+  detectActiveWholeAgentSession,
+  findSafeHomeToolRoBindRoot,
+  runWithEnvFile,
+  SelfCommand,
+} from "../run"
+import { seedSandboxSkills } from "../setup/skill"
 import { buildBwrapArgs } from "./bwrap"
 import {
   buildWholeAgentChildEnv,
@@ -1203,4 +1210,207 @@ describe.skipIf(process.platform !== "linux")("Linux bwrap --unshare-net §3.1 q
     )(out.stdout)
     expect(report).toEqual({ ssh: false, aws: false })
   })
+
+  it("loads home-installed sibling module, exposes read-only skill files in isolated HOME, runs nested home-only scro, and handles PTY Ctrl-C", async () => {
+    const bwrap = await resolveBwrapBinary()
+    expect(bwrap).toBeDefined()
+    if (bwrap === undefined) return
+
+    const home = await makeTempDir("scro-wa-home-")
+    const realHome = await realpath(home)
+    const scroDir = join(realHome, ".config", "scro")
+    const repo = join(realHome, "repo")
+    await mkdir(scroDir, { recursive: true, mode: 0o700 })
+    await writeFile(join(scroDir, "ca.pem"), "QUAL-CA\n", { mode: 0o644 })
+    await writeFile(join(scroDir, "ca-bundle.pem"), "QUAL-BUNDLE\n", { mode: 0o644 })
+    await mkdir(repo, { recursive: true })
+
+    const skillDir = await makeTempDir("scro-wa-skill-")
+    await seedSandboxSkills(skillDir)
+
+    const toolPkg = join(realHome, "tools", "mycli")
+    await mkdir(join(toolPkg, "bin"), { recursive: true })
+    await writeFile(join(toolPkg, "package.json"), JSON.stringify({ name: "mycli", type: "module" }))
+    await writeFile(join(toolPkg, "bin", "sibling.mjs"), 'export const loaded = "LINUX_SIBLING_OK"\n')
+    const bunBin = typeof Bun !== "undefined" ? process.execPath : (await execFileAsync("which", ["bun"])).stdout.trim()
+    const realBunBin = await realpath(bunBin)
+    const launcherPath = join(toolPkg, "bin", "launcher.mjs")
+    await writeFile(
+      launcherPath,
+      [
+        `#!${realBunBin}`,
+        'import { loaded } from "./sibling.mjs"',
+        'import { readFileSync, writeFileSync } from "node:fs"',
+        'import { join } from "node:path"',
+        'const agentSkill = readFileSync(join(process.env.HOME, ".agents/skills/scro/SKILL.md"), "utf8").length > 0',
+        'const claudeSkill = readFileSync(join(process.env.HOME, ".claude/skills/scro/SKILL.md"), "utf8").length > 0',
+        'let skillRo = false',
+        'try { writeFileSync(join(process.env.HOME, ".agents/skills/scro/SKILL.md"), "tamper") } catch { skillRo = true }',
+        'process.stdout.write(JSON.stringify({ loaded, agentSkill, claudeSkill, skillRo }))',
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+
+    expect(await findSafeHomeToolRoBindRoot(launcherPath, realHome, scroDir, repo)).toBe(toolPkg)
+    const collected = await collectWholeAgentExecAndBinds({
+      selfArgv: [realBunBin],
+      command: [launcherPath],
+      sanitizedPath: "/usr/bin:/bin",
+      realHome,
+      realScroDir: scroDir,
+      checkoutRoot: repo,
+    })
+    expect(collected.dirRoBinds).toContain(toolPkg)
+
+    const proxy = await startEchoTcpServer("HOME_TOOL")
+    const bridge = await startHostUdsToTcpBridge("127.0.0.1", proxy.port)
+    cleanups.push(() => bridge.close())
+
+    const extraRoBinds = [...collected.extraRoBinds]
+    if (realBunBin.startsWith(`${realHome}/`)) extraRoBinds.push(join(realBunBin, ".."))
+
+    const policy = await buildConfinementPolicy({
+      home: realHome,
+      cwd: repo,
+      backend: "linux-bwrap",
+      profile: "whole-agent",
+      bridgePort: proxy.port,
+      bridgeSocketPath: `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
+      extraRoBinds,
+      refuseUnsafeCwd: true,
+    })
+    const bwrapArgs = await buildBwrapArgs({
+      home: realHome,
+      cwd: repo,
+      command: [launcherPath],
+      policy,
+      profile: "whole-agent",
+      bridgeSocketDir: bridge.socketDir,
+      sandboxSkillDir: skillDir,
+      extraRoBinds,
+    })
+    const out = await execFileAsync(bwrap, [...bwrapArgs], { env: { HOME: realHome, PATH: "/usr/bin:/bin" } })
+    const report = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          loaded: Schema.String,
+          agentSkill: Schema.Boolean,
+          claudeSkill: Schema.Boolean,
+          skillRo: Schema.Boolean,
+        }),
+      ),
+    )(out.stdout)
+    expect(report).toEqual({ loaded: "LINUX_SIBLING_OK", agentSkill: true, claudeSkill: true, skillRo: true })
+
+    // Interactive PTY Ctrl-C (SIGINT) via spawnInherited({ signalPipe: true }) through the inner
+    // bridge forwards SIGINT to the child process group while keeping fd 3 masked to /dev/null.
+    const binPath = join(import.meta.dirname, "..", "bin.ts")
+    const gateRoot = join(import.meta.dirname, "..", "..", "..", "..")
+    const ptyExtraBinds = [
+      ...(realBunBin.startsWith(`${realHome}/`) ? [join(realBunBin, "..")] : []),
+      ...(gateRoot.startsWith(`${realHome}/`) ? [gateRoot] : []),
+    ]
+    const ptyPolicy = await buildConfinementPolicy({
+      home: realHome,
+      cwd: repo,
+      backend: "linux-bwrap",
+      profile: "whole-agent",
+      bridgePort: proxy.port,
+      bridgeSocketPath: `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
+      extraRoBinds: ptyExtraBinds,
+      refuseUnsafeCwd: true,
+    })
+    const ptyChildScript = [
+      "import os, signal, subprocess, sys, time",
+      "fd3 = os.readlink('/proc/self/fd/3') if os.path.exists('/proc/self/fd/3') else 'closed'",
+      "print(f'FD3={fd3}', flush=True)",
+      "sub = subprocess.Popen(['python3', '-c', \"import signal, sys, time; signal.signal(signal.SIGINT, lambda *_: (print('GRANDCHILD_SIGINT', flush=True), sys.exit(130))); print('SUB_READY', flush=True); time.sleep(30)\"], stdout=subprocess.PIPE, text=True)",
+      "assert sub.stdout is not None",
+      "assert sub.stdout.readline().strip() == 'SUB_READY'",
+      "def on_int(*_):",
+      "    print('GOT_SIGINT', flush=True)",
+      "    sub.wait(timeout=5)",
+      "    out = sub.stdout.read()",
+      "    if out: print(out, end='', flush=True)",
+      "    sys.exit(130)",
+      "signal.signal(signal.SIGINT, on_int)",
+      "print('READY', flush=True)",
+      "time.sleep(30)",
+    ].join("\n")
+    const ptyBwrapArgs = await buildBwrapArgs({
+      home: realHome,
+      cwd: repo,
+      command: [
+        realBunBin,
+        "--config=/dev/null",
+        "--no-env-file",
+        binPath,
+        innerBridgeArg,
+        "--socket",
+        `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
+        "--signal-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        ptyChildScript,
+      ],
+      policy: ptyPolicy,
+      profile: "whole-agent",
+      bridgeSocketDir: bridge.socketDir,
+      extraRoBinds: ptyExtraBinds,
+    })
+    // Run the real exported spawnInherited(..., { signalPipe: true }) inside a PTY session.
+    const spawnRunner = join(repo, "pty_spawn_runner.ts")
+    const runTsPath = join(import.meta.dirname, "..", "run.ts")
+    await writeFile(
+      spawnRunner,
+      [
+        'import { Effect } from "effect"',
+        `import { spawnInherited } from ${JSON.stringify(runTsPath)}`,
+        `const args = ${JSON.stringify([...ptyBwrapArgs])}`,
+        `const code = await Effect.runPromise(spawnInherited(${JSON.stringify(bwrap)}, args, { HOME: ${JSON.stringify(realHome)}, PATH: "/usr/bin:/bin" }, { signalPipe: true, cwd: ${JSON.stringify(repo)} }))`,
+        "process.exit(code)",
+      ].join("\n"),
+    )
+    const ptyDriver = [
+      "import os, pty, select, signal, sys, time",
+      `cmd = [${JSON.stringify(realBunBin)}, "--config=/dev/null", "--no-env-file", ${JSON.stringify(spawnRunner)}]`,
+      "pid, fd = pty.fork()",
+      "if pid == 0:",
+      `    os.chdir(${JSON.stringify(repo)})`,
+      "    os.execv(cmd[0], cmd)",
+      "buf = b''",
+      "sent = False",
+      "deadline = time.time() + 15",
+      "wpid = 0",
+      "status = 0",
+      "while time.time() < deadline:",
+      "    r, _, _ = select.select([fd], [], [], 0.1)",
+      "    if r:",
+      "        try: chunk = os.read(fd, 4096)",
+      "        except OSError: break",
+      "        if not chunk: break",
+      "        buf += chunk",
+      "        if not sent and b'READY' in buf:",
+      "            os.write(fd, b'\\x03')",
+      "            sent = True",
+      "    wpid, status = os.waitpid(pid, os.WNOHANG)",
+      "    if wpid == pid:",
+      "        break",
+      "if wpid != pid:",
+      "    try:",
+      "        wpid, status = os.waitpid(pid, 0)",
+      "    except ChildProcessError:",
+      "        pass",
+      "code = os.waitstatus_to_exitcode(status) if hasattr(os, 'waitstatus_to_exitcode') else (status >> 8)",
+      "print(f'CODE={code}')",
+      "print(buf.decode('utf-8', 'replace'))",
+    ].join("\n")
+    const { stdout: ptyOut } = await execFileAsync("python3", ["-c", ptyDriver])
+    expect(ptyOut).toContain("FD3=/dev/null")
+    expect(ptyOut).toContain("GOT_SIGINT")
+    expect(ptyOut).toContain("GRANDCHILD_SIGINT")
+    expect(ptyOut).toContain("CODE=130")
+  }, 45_000)
 })

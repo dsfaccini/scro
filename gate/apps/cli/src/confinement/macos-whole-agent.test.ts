@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { constants as fsConstants } from "node:fs"
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer as createTcpServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,7 +14,16 @@ import { type RunningForwarder, startForwarderServer } from "../forwarder/server
 import { listForwarderSessions, type ForwarderEndpoint } from "../forwarder/session-client"
 import { hashForwarderSecret, newForwarderSecret } from "../forwarder/store"
 import { AgentMachine } from "../intake/source"
-import { detectActiveConfinedSession, detectActiveWholeAgentSession, runWithEnvFile, SelfCommand } from "../run"
+import {
+  collectWholeAgentExecAndBinds,
+  DARWIN_CLT_BIN,
+  detectActiveConfinedSession,
+  detectActiveWholeAgentSession,
+  findSafeHomeToolRoBindRoot,
+  resolveDarwinCltBin,
+  runWithEnvFile,
+  SelfCommand,
+} from "../run"
 import {
   assertSafeWholeAgentRoBind,
   buildConfinementPolicy,
@@ -28,6 +38,7 @@ import {
   evaluatePolicyPath,
   renderSeatbeltProfile,
   runWholeAgentPreflight,
+  SANDBOX_TEMP_DIR_ENV,
   SEATBELT_BINARY,
 } from "./index"
 
@@ -620,6 +631,7 @@ describe("macOS whole-agent ConfinementPolicy IR and Seatbelt renderer", () => {
     expect(child["GITHUB_TOKEN"]).toBe("scro-github-ph")
     expect(child[CONFINEMENT_ACTIVE_ENV]).toBe("1")
     expect(child[CONFINEMENT_PROFILE_ENV]).toBe("whole-agent")
+    expect(child[SANDBOX_TEMP_DIR_ENV]).toBe(sandboxBase)
     expect(child["DYLD_INSERT_LIBRARIES"]).toBeUndefined()
     expect(child["SSH_AUTH_SOCK"]).toBeUndefined()
     expect(child["SCRO_GATE_URL"]).toBeUndefined()
@@ -1245,5 +1257,257 @@ describe.skipIf(process.platform !== "darwin")("macOS deny-default Seatbelt §3.
       Schema.fromJsonString(Schema.Struct({ vscode_ssh: Schema.Boolean, envrc_aws: Schema.Boolean })),
     )(symOut)
     expect(symReport).toEqual({ vscode_ssh: true, envrc_aws: true })
+  }, 45_000)
+
+  it("verifies CLT git regular file, runs git with PATH=/usr/bin, loads home-installed sibling module & skill & nested scro, and delivers PTY Ctrl-C", async () => {
+    // Unit check: rejects missing or non-root git, accepts root-owned executable git.
+    const fakeClt = await makeTempDir("scro-fake-clt-")
+    await writeFile(join(fakeClt, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    expect(await resolveDarwinCltBin(fakeClt, async () => "not root")).toBeUndefined()
+    expect(await resolveDarwinCltBin(fakeClt, async () => undefined)).toBe(fakeClt)
+    expect(await resolveDarwinCltBin(join(fakeClt, "missing"), async () => undefined)).toBeUndefined()
+    expect(await resolveDarwinCltBin(DARWIN_CLT_BIN)).toBe(DARWIN_CLT_BIN)
+
+    // Unit check: findSafeHomeToolRoBindRoot handles npm package, pyvenv, nvm, and dedicated tool dir.
+    const fakeHome = await realpath(await makeTempDir("scro-home-tools-"))
+    const fakeScro = join(fakeHome, ".config", "scro")
+    const fakeCheckout = join(fakeHome, "work", "repo")
+    await mkdir(fakeScro, { recursive: true, mode: 0o700 })
+    await mkdir(fakeCheckout, { recursive: true })
+    const npmBinDir = join(fakeHome, ".npm-global", "lib", "node_modules", "mycli", "bin")
+    await mkdir(npmBinDir, { recursive: true })
+    await writeFile(join(fakeHome, ".npm-global", "lib", "node_modules", "mycli", "package.json"), '{"name":"mycli"}\n')
+    await writeFile(join(npmBinDir, "launcher.mjs"), 'import "./sibling.mjs"\n')
+    await writeFile(join(npmBinDir, "sibling.mjs"), "export const ok = 1\n")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(npmBinDir, "launcher.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBe(join(fakeHome, ".npm-global", "lib", "node_modules", "mycli"))
+
+    const venvBinDir = join(fakeHome, ".local", "share", "uv", "tools", "mytool", "bin")
+    await mkdir(venvBinDir, { recursive: true })
+    await writeFile(join(fakeHome, ".local", "share", "uv", "tools", "mytool", "pyvenv.cfg"), "home = /usr/bin\n")
+    await writeFile(join(venvBinDir, "mytool"), "#!/bin/sh\n")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(venvBinDir, "mytool"), fakeHome, fakeScro, fakeCheckout),
+    ).toBe(join(fakeHome, ".local", "share", "uv", "tools", "mytool"))
+
+    const nvmBin = join(fakeHome, ".nvm", "versions", "node", "v22.0.0", "bin", "node")
+    await mkdir(join(fakeHome, ".nvm", "versions", "node", "v22.0.0", "bin"), { recursive: true })
+    await writeFile(nvmBin, "#!/bin/sh\n")
+    expect(await findSafeHomeToolRoBindRoot(nvmBin, fakeHome, fakeScro, fakeCheckout)).toBe(
+      join(fakeHome, ".nvm", "versions", "node", "v22.0.0"),
+    )
+
+    // Never binds realHome, broad home dirs (even with package.json/bun.lock), or forbidden dirs.
+    await writeFile(join(fakeHome, "standalone"), "#!/bin/sh\n")
+    expect(await findSafeHomeToolRoBindRoot(join(fakeHome, "standalone"), fakeHome, fakeScro, fakeCheckout)).toBeUndefined()
+    await mkdir(join(fakeHome, "Downloads"), { recursive: true })
+    await writeFile(join(fakeHome, "Downloads", "package.json"), '{"name":"dl"}\n')
+    await writeFile(join(fakeHome, "Downloads", "tool.mjs"), "")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(fakeHome, "Downloads", "tool.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBeUndefined()
+    await mkdir(join(fakeHome, "Documents"), { recursive: true })
+    await writeFile(join(fakeHome, "Documents", "package.json"), '{"name":"docs"}\n')
+    await writeFile(join(fakeHome, "Documents", "bun.lock"), "{}\n")
+    await writeFile(join(fakeHome, "Documents", "tool.mjs"), "")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(fakeHome, "Documents", "tool.mjs"), fakeHome, fakeScro, fakeCheckout),
+    ).toBeUndefined()
+    await mkdir(join(fakeHome, ".ssh"), { recursive: true })
+    await writeFile(join(fakeHome, ".ssh", "helper.js"), "")
+    expect(
+      await findSafeHomeToolRoBindRoot(join(fakeHome, ".ssh", "helper.js"), fakeHome, fakeScro, fakeCheckout),
+    ).toBeUndefined()
+
+    // Real macOS whole-agent run with PATH=/usr/bin only, home-installed launcher + sibling,
+    // skill discovery, and home-only `scro` lookup.
+    const f = await setupForwarderFixture({ poolSize: 4 })
+    const home = await realpath(await makeTempDir("scro-mac-whole-agent-home-"))
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true, mode: 0o700 })
+    await writeFile(join(scroDir, "ca.pem"), f.cert.cert, { mode: 0o644 })
+    await writeFile(
+      join(scroDir, "env"),
+      [
+        `export HTTPS_PROXY=http://box1:${f.rootSecret}@localhost:${f.fw.port}`,
+        'export SSL_CERT_FILE="$HOME/.config/scro/ca-bundle.pem"',
+        'export NODE_EXTRA_CA_CERTS="$HOME/.config/scro/ca.pem"',
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    )
+    const repo = join(home, "repo")
+    await mkdir(repo, { recursive: true })
+
+    const resolveRealBun = async (): Promise<string> => {
+      if (typeof Bun !== "undefined") return realpath(process.execPath)
+      for (const candidate of [join(process.env["HOME"] ?? "", ".bun", "bin", "bun"), "/opt/homebrew/bin/bun", "/usr/local/bin/bun"]) {
+        try {
+          return await realpath(candidate)
+        } catch {
+          // try next
+        }
+      }
+      return realpath((await execFileAsync("which", ["bun"])).stdout.trim())
+    }
+    const hostBunBin = await resolveRealBun()
+    const localBunDir = join(home, ".bun", "bin")
+    await mkdir(localBunDir, { recursive: true, mode: 0o755 })
+    const localBunBin = join(localBunDir, "bun")
+    await copyFile(hostBunBin, localBunBin, fsConstants.COPYFILE_FICLONE)
+    await chmod(localBunBin, 0o755)
+    const cliBin = join(import.meta.dirname, "..", "bin.ts")
+    const selfLayer = Layer.succeed(
+      SelfCommand,
+      SelfCommand.of({ argv: [localBunBin, "--config=/dev/null", "--no-env-file", cliBin] }),
+    )
+
+    // PATH=/usr/bin only -> CLT git works cleanly and skill files exist inside sandbox $HOME.
+    const cltOut = join(repo, "clt-out.json")
+    const cltPy = [
+      "import json, os, subprocess",
+      "git_ver = subprocess.check_output(['git', '--version'], text=True).strip()",
+      "agent_skill = os.path.exists(os.path.join(os.environ['HOME'], '.agents', 'skills', 'scro', 'SKILL.md'))",
+      "claude_skill = os.path.exists(os.path.join(os.environ['HOME'], '.claude', 'skills', 'scro', 'SKILL.md'))",
+      `open(${JSON.stringify(cltOut)}, 'w').write(json.dumps({'gitVer': git_ver, 'agentSkill': agent_skill, 'claudeSkill': claude_skill, 'pathEnv': os.environ.get('PATH', ''), 'sandboxTmp': os.environ.get('SCRO_SANDBOX_TEMP_DIR', '')}))`,
+    ].join("\n")
+    const cltRes = await Effect.runPromise(
+      runWithEnvFile([`${DARWIN_CLT_BIN}/python3`, "-c", cltPy], undefined, "clt-git", {
+        confinement: "whole-agent",
+      }).pipe(
+        Effect.provide(Layer.succeed(AgentMachine, { home, cwd: repo, etc: "/etc", env: { HOME: home, PATH: "/usr/bin" } })),
+        Effect.provide(selfLayer),
+        Effect.provide(TestConsole.layer),
+      ),
+    )
+    expect(cltRes).toEqual({ _tag: "Exited", code: 0 })
+    const cltReport = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gitVer: Schema.String,
+          agentSkill: Schema.Boolean,
+          claudeSkill: Schema.Boolean,
+          pathEnv: Schema.String,
+          sandboxTmp: Schema.String,
+        }),
+      ),
+    )(await readFile(cltOut, "utf8"))
+    expect(cltReport.gitVer).toContain("git version")
+    expect(cltReport.pathEnv.split(":")).toContain(DARWIN_CLT_BIN)
+    expect(cltReport.agentSkill).toBe(true)
+    expect(cltReport.claudeSkill).toBe(true)
+    expect(cltReport.sandboxTmp.startsWith("/private/tmp/scro-wa-")).toBe(true)
+
+    // Home-installed npm-style launcher with sibling module + home-only `scro` lookup on PATH.
+    const toolPkg = join(home, "tools", "mycli")
+    await mkdir(join(toolPkg, "bin"), { recursive: true })
+    await writeFile(join(toolPkg, "package.json"), JSON.stringify({ name: "mycli", type: "module" }))
+    await writeFile(join(toolPkg, "bin", "sibling.mjs"), 'export const greeting = "SIBLING_LOADED_OK"\n')
+    const launcherPath = join(toolPkg, "bin", "launcher.mjs")
+    await writeFile(
+      launcherPath,
+      [
+        `#!${localBunBin}`,
+        'import { greeting } from "./sibling.mjs"',
+        'import { execFileSync } from "node:child_process"',
+        'import { writeFileSync } from "node:fs"',
+        `const out = ${JSON.stringify(join(repo, "home-cli-out.json"))}`,
+        'const scroPath = execFileSync("/usr/bin/which", ["scro"], { encoding: "utf8" }).trim()',
+        'const scroVer = execFileSync("scro", ["--version"], { encoding: "utf8" }).trim()',
+        'writeFileSync(out, JSON.stringify({ greeting, scroPath, scroVer }))',
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+    const homeBin = join(home, ".local", "bin")
+    await mkdir(homeBin, { recursive: true })
+    const homeScroWrapper = join(homeBin, "scro")
+    await writeFile(
+      homeScroWrapper,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "HOME_SCRO_VERSION_OK"; exit 0; fi\nexit 1\n`,
+      { mode: 0o755 },
+    )
+    const collected = await collectWholeAgentExecAndBinds({
+      selfArgv: [localBunBin, "--config=/dev/null", "--no-env-file", cliBin],
+      command: [launcherPath],
+      sanitizedPath: `${homeBin}:${localBunDir}:/usr/bin:/bin`,
+      realHome: home,
+      realScroDir: scroDir,
+      checkoutRoot: repo,
+    })
+    expect(collected.dirRoBinds).toContain(toolPkg)
+    expect(collected.dirRoBinds).toContain(homeBin)
+    expect(collected.dirRoBinds).toContain(localBunDir)
+
+    const homeCliRes = await Effect.runPromise(
+      runWithEnvFile([localBunBin, launcherPath], undefined, "home-cli", {
+        confinement: "whole-agent",
+      }).pipe(
+        Effect.provide(
+          Layer.succeed(AgentMachine, {
+            home,
+            cwd: repo,
+            etc: "/etc",
+            env: { HOME: home, PATH: `${homeBin}:${localBunDir}:/usr/bin:/bin` },
+          }),
+        ),
+        Effect.provide(selfLayer),
+        Effect.provide(TestConsole.layer),
+      ),
+    )
+    expect(homeCliRes).toEqual({ _tag: "Exited", code: 0 })
+    const homeCliReport = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ greeting: Schema.String, scroPath: Schema.String, scroVer: Schema.String })),
+    )(await readFile(join(repo, "home-cli-out.json"), "utf8"))
+    expect(homeCliReport.greeting).toBe("SIBLING_LOADED_OK")
+    expect(homeCliReport.scroPath).toBe(homeScroWrapper)
+    expect(homeCliReport.scroVer).toBe("HOME_SCRO_VERSION_OK")
+
+    // Interactive PTY Ctrl-C (SIGINT) terminates child inside macOS whole-agent Seatbelt.
+    const ptyTmp = await realpath(await makeTempDir("scro-mac-pty-"))
+    const ptyProfile = await buildSeatbeltProfile({
+      home,
+      cwd: repo,
+      lease: { port: f.poolStart, pool_start: f.poolStart, pool_end: f.poolEnd, management_port: f.fw.port },
+      profile: "whole-agent",
+      sandboxTempDir: ptyTmp,
+    })
+    const ptyDriver = [
+      "import os, pty, select, signal, sys, time",
+      `argv = [${JSON.stringify(SEATBELT_BINARY)}, "-p", ${JSON.stringify(ptyProfile)}, "--", ${JSON.stringify(`${DARWIN_CLT_BIN}/python3`)}, "-c", "import signal, sys, time; signal.signal(signal.SIGINT, lambda *_: (print('GOT_SIGINT', flush=True), sys.exit(130))); print('READY', flush=True); time.sleep(30)"]`,
+      "pid, fd = pty.fork()",
+      "if pid == 0:",
+      `    os.chdir(${JSON.stringify(repo)})`,
+      "    os.execv(argv[0], argv)",
+      "buf = b''",
+      "sent = False",
+      "deadline = time.time() + 10",
+      "wpid = 0",
+      "status = 0",
+      "while time.time() < deadline:",
+      "    r, _, _ = select.select([fd], [], [], 0.1)",
+      "    if r:",
+      "        try: chunk = os.read(fd, 4096)",
+      "        except OSError: break",
+      "        if not chunk: break",
+      "        buf += chunk",
+      "        if not sent and b'READY' in buf:",
+      "            os.write(fd, b'\\x03')",
+      "            sent = True",
+      "    wpid, status = os.waitpid(pid, os.WNOHANG)",
+      "    if wpid == pid:",
+      "        break",
+      "if wpid != pid:",
+      "    try:",
+      "        wpid, status = os.waitpid(pid, 0)",
+      "    except ChildProcessError:",
+      "        pass",
+      "code = os.waitstatus_to_exitcode(status) if hasattr(os, 'waitstatus_to_exitcode') else (status >> 8)",
+      "print(f'CODE={code}')",
+      "print(buf.decode('utf-8', 'replace'))",
+    ].join("\n")
+    const { stdout: ptyOut } = await execFileAsync("/usr/bin/python3", ["-c", ptyDriver])
+    expect(ptyOut).toContain("GOT_SIGINT")
+    expect(ptyOut).toContain("CODE=130")
   }, 45_000)
 })

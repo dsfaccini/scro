@@ -7,7 +7,7 @@
  * caps concurrent active tunnels at `MAX_BRIDGE_CONNECTIONS`.
  */
 import { spawn } from "node:child_process"
-import { lstatSync } from "node:fs"
+import { closeSync, createReadStream, lstatSync, openSync } from "node:fs"
 import { chmod, mkdtemp, rm, unlink } from "node:fs/promises"
 import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { constants as osConstants } from "node:os"
@@ -268,6 +268,7 @@ const rewriteGitConfigParameters = (
 
 interface ParsedInnerBridgeArgs {
   readonly socketPath: string
+  readonly signalFd?: number
   readonly command: ReadonlyArray<string>
 }
 
@@ -275,6 +276,7 @@ const parseInnerBridgeArgs = (
   argv: ReadonlyArray<string>,
 ): { readonly ok: true; readonly value: ParsedInnerBridgeArgs } | { readonly ok: false; readonly error: string } => {
   let socketPath: string | undefined
+  let signalFd: number | undefined
   let i = 0
   let sepIdx = -1
   while (i < argv.length) {
@@ -289,6 +291,19 @@ const parseInnerBridgeArgs = (
         return { ok: false, error: "scro: --socket requires a Unix socket path" }
       }
       socketPath = next
+      i += 2
+      continue
+    }
+    if (arg === "--signal-fd") {
+      const next = argv[i + 1]
+      if (next === undefined || !/^[0-9]+$/.test(next)) {
+        return { ok: false, error: "scro: --signal-fd requires a non-negative integer file descriptor" }
+      }
+      const fd = Number(next)
+      if (!Number.isSafeInteger(fd) || fd < 3 || fd > 1024) {
+        return { ok: false, error: `scro: invalid --signal-fd (${next}); expected 3..1024` }
+      }
+      signalFd = fd
       i += 2
       continue
     }
@@ -307,7 +322,10 @@ const parseInnerBridgeArgs = (
   if ((command[0] ?? "") === "") {
     return { ok: false, error: `scro: ${innerBridgeArg} requires a non-empty command after --` }
   }
-  return { ok: true, value: { socketPath, command } }
+  return {
+    ok: true,
+    value: signalFd === undefined ? { socketPath, command } : { socketPath, signalFd, command },
+  }
 }
 
 const listenLoopback = (
@@ -347,7 +365,7 @@ export const runInnerTcpToUdsBridge = async (argv: ReadonlyArray<string>): Promi
     process.stderr.write(`${parsed.error}\n`)
     return 1
   }
-  const { socketPath, command } = parsed.value
+  const { socketPath, signalFd, command } = parsed.value
 
   let isSocket = false
   try {
@@ -435,11 +453,21 @@ export const runInnerTcpToUdsBridge = async (argv: ReadonlyArray<string>): Promi
   }
 
   return new Promise<number>((resolve) => {
+    let devNullFd: number | undefined
     let child: ReturnType<typeof spawn>
     try {
+      let stdio: Array<"inherit" | "ignore" | number> | "inherit" = "inherit"
+      if (signalFd !== undefined) {
+        devNullFd = openSync("/dev/null", "r")
+        const slots: Array<"inherit" | "ignore" | number> = ["inherit", "inherit", "inherit"]
+        while (slots.length < signalFd) slots.push("ignore")
+        slots.push(devNullFd)
+        stdio = slots
+      }
       child = spawn(cmd, command.slice(1), {
-        stdio: "inherit",
+        stdio,
         env: childEnv,
+        detached: signalFd !== undefined,
       })
     } catch (error) {
       process.stderr.write(
@@ -447,25 +475,62 @@ export const runInnerTcpToUdsBridge = async (argv: ReadonlyArray<string>): Promi
       )
       void cleanup().then(() => resolve(127))
       return
+    } finally {
+      if (devNullFd !== undefined) {
+        try {
+          closeSync(devNullFd)
+        } catch {
+          // Ignore close error after spawn.
+        }
+      }
     }
 
     let settled = false
-    const forwardSigint = () => {
-      if (!settled) child.kill("SIGINT")
+    const signalChildGroup = (sig: NodeJS.Signals) => {
+      if (settled) return
+      const pid = child.pid
+      if (signalFd !== undefined && pid !== undefined) {
+        try {
+          process.kill(-pid, sig)
+          return
+        } catch {
+          // Fall back to signaling the direct child if process-group kill fails.
+        }
+      }
+      child.kill(sig)
     }
-    const forwardSigterm = () => {
-      if (!settled) child.kill("SIGTERM")
-    }
-    const forwardSighup = () => {
-      if (!settled) child.kill("SIGHUP")
-    }
+    const forwardSigint = () => signalChildGroup("SIGINT")
+    const forwardSigterm = () => signalChildGroup("SIGTERM")
+    const forwardSighup = () => signalChildGroup("SIGHUP")
     process.on("SIGINT", forwardSigint)
     process.on("SIGTERM", forwardSigterm)
     process.on("SIGHUP", forwardSighup)
 
+    // Optional parent-to-child signal pipe for Linux bwrap --new-session, where
+    // bwrap itself exits on SIGINT instead of forwarding it into the child session.
+    const signalStream =
+      signalFd === undefined
+        ? undefined
+        : createReadStream("", { fd: signalFd, autoClose: true, encoding: "utf8" })
+    if (signalStream !== undefined) {
+      let pending = ""
+      signalStream.on("data", (chunk: string | Buffer) => {
+        pending += typeof chunk === "string" ? chunk : chunk.toString("utf8")
+        const lines = pending.split("\n")
+        pending = lines.pop() ?? ""
+        for (const line of lines) {
+          if (line === "I") forwardSigint()
+          else if (line === "T") forwardSigterm()
+          else if (line === "H") forwardSighup()
+        }
+      })
+      signalStream.on("error", () => undefined)
+    }
+
     const finish = (code: number) => {
       if (settled) return
       settled = true
+      signalStream?.destroy()
       process.off("SIGINT", forwardSigint)
       process.off("SIGTERM", forwardSigterm)
       process.off("SIGHUP", forwardSighup)

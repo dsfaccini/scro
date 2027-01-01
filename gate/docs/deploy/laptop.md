@@ -204,7 +204,15 @@ yourself.
    ```sh
    scro forwarder confinement why ~/.ssh/id_ed25519 --profile whole-agent
    scro forwarder confinement why 127.0.0.1:8444 --kind host --profile whole-agent
+   # On Linux whole-agent, inspect in-namespace loopback dev-server ports:
+   scro forwarder confinement why 127.0.0.1:3000 --kind host --profile whole-agent --namespace sandbox
    ```
+
+   Outside an active sandbox session, `why` prints `Context: prospective`
+   because ephemeral sandbox `HOME`/`TMPDIR` and leased ports are assigned at
+   launch. Inside an active macOS whole-agent session, it reads
+   `SCRO_SANDBOX_TEMP_DIR` (or derives it from relocated `HOME` and `TMPDIR`)
+   and reports `Context: active-session`.
 
 4. Run passive host checks:
 
@@ -231,17 +239,36 @@ boolean flags `gate_uds_seam` (when `SCRO_GATE_SEAM_SOCKET` is set) and
   capabilities in unprivileged user namespaces unless an AppArmor profile
   allows `bwrap`. `scro run --confinement=whole-agent` runs a disposable
   `bwrap --unshare-net` probe before starting and fails closed with a
-  diagnostic hint when user namespaces or AppArmor block execution.
+  diagnostic hint when user namespaces or AppArmor block execution. Because
+  `bwrap` runs with `--new-session` (and exits on `SIGINT` rather than
+  forwarding it into the child session), `scro run` isolates `bwrap` in its own
+  process group and relays `SIGINT`, `SIGTERM`, and `SIGHUP` over a control
+  pipe (`--signal-fd 3`) to the inner proxy bridge, which forwards them to the
+  child process. Bundled `scro` skill files are mounted read-only at
+  `~/.agents/skills/scro/` and `~/.claude/skills/scro/` inside the isolated
+  `$HOME` without copying host dotfiles.
 - **macOS (`system.sb` Seatbelt and `xcrun`):** Whole-agent confinement uses
   `/usr/bin/sandbox-exec` with `(version 1) (deny default) (import "system.sb")`,
   a single leased loopback port, no blanket `mach-lookup`, closed Keychain,
   IOKit HID, Authorization Services, GUI, and cross-process access,
-  `XCRUN_CACHE_PATH` and root-owned CLT `git` path handling, `.git`
-  `file-write-unlink` rename protection, linked-worktree `.git` protection,
-  and kernel-backed nested detection. Per-command confinement continues to use
-  per-port forwarder session leases. On macOS, `sudo scro setup laptop`
-  refuses port `443` and `--tailnet-ip` until launchd multi-socket activation
-  is added; use non-privileged loopback ports such as `8443` and `8444`.
+  `XCRUN_CACHE_PATH` and verified root-owned CLT `git` binary path handling,
+  `.git` `file-write-unlink` rename protection, linked-worktree `.git`
+  protection, bundled `scro` skill files seeded read-only in the ephemeral
+  `$HOME`, native PTY `SIGINT` delivery, and kernel-backed nested detection.
+  Per-command confinement continues to use per-port forwarder session leases.
+  On macOS, `sudo scro setup laptop` refuses port `443` and `--tailnet-ip`
+  until launchd multi-socket activation is added; use non-privileged loopback
+  ports such as `8443` and `8444`.
+- **Full-chain qualification:** `gate/e2e/src/whole-agent-qualification.test.ts`
+  exercises real `scro-proxy` and `scro-gate` connected over mode-`0600` Unix
+  domain sockets (`gate.sock` and `fetch.sock`), an enrolled local token
+  forwarder, and real whole-agent confinement through allow, deny refusal,
+  approval hold and passkey approval, nested home-only `scro`, local `scro mcp`
+  stdio tool call (`whoami`), workspace edit and `.git/hooks` / `.envrc` /
+  `.claude/settings.json` write protection, skill discovery, and escape probes.
+  Resource acquisition uses `Effect.acquireRelease` so fiber interruption
+  cleans up leases, temp dirs, skill dirs, and bridge sockets
+  (`gate/apps/cli/src/confinement/lifecycle.test.ts`).
 - **Suspend deadlines model:** Vault unlock windows, approval deadlines, and
   held request budgets are modeled in `verification/tla/SuspendDeadline.tla`.
 

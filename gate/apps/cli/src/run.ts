@@ -17,7 +17,7 @@ import { spawn } from "node:child_process"
 import { constants as fsConstants } from "node:fs"
 import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
 import { constants, tmpdir, userInfo } from "node:os"
-import { basename, dirname, isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join, relative } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import {
@@ -34,6 +34,7 @@ import {
   type BridgeTargetHost,
   type ConfinementMode,
   extractEnvFileSettings,
+  type HostUdsToTcpBridge,
   innerBridgeArg,
   isWithin,
   materializeCaBundle,
@@ -48,7 +49,9 @@ import {
 } from "./confinement"
 import {
   endForwarderSession,
+  type ForwarderEndpoint,
   isForwarderSessionUrl,
+  type MintedSession,
   mintForwarderSession,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
@@ -60,6 +63,7 @@ import { AgentMachine, displayPath } from "./intake/source"
 import { scanUnrewrittenMcpHosts } from "./mcp-adopt/adopt"
 import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
+import { seedSandboxSkills } from "./setup/skill"
 import { escapeTerminal } from "./terminal"
 
 /** The env file of the capability token this machine set up first. */
@@ -289,6 +293,26 @@ export interface RunSessionOptions {
   readonly confinement?: RunConfinementMode | undefined
 }
 
+export const DARWIN_CLT_BIN = "/Library/Developer/CommandLineTools/usr/bin"
+
+/**
+ * Verifies that `<cltBin>/git` is executable and passes `checkRootOwnedPath`
+ * (confirming `<cltBin>/git` is a root-owned regular file and all ancestor
+ * directories including `<cltBin>` are root-owned and not group/world-writable).
+ */
+export const resolveDarwinCltBin = async (
+  cltBin: string = DARWIN_CLT_BIN,
+  checkRoot: (path: string) => Promise<string | undefined> = checkRootOwnedPath,
+): Promise<string | undefined> => {
+  const cltGit = join(cltBin, "git")
+  const execOk = await access(cltGit, fsConstants.X_OK).then(
+    () => true,
+    () => false,
+  )
+  if (!execOk) return undefined
+  return (await checkRoot(cltGit)) === undefined ? cltBin : undefined
+}
+
 const isSafeWholeAgentRoBindPath = (
   candidate: string,
   realHome: string,
@@ -305,12 +329,20 @@ const isSafeWholeAgentRoBindPath = (
   }
 }
 
-const resolveCommandOnPath = async (
+interface ResolvedCommandEntry {
+  readonly entryPath: string
+  readonly resolvedPath: string
+}
+
+const resolveCommandWithEntry = async (
   cmd: string,
   sanitizedPath: string | undefined,
-): Promise<string | undefined> => {
+): Promise<ResolvedCommandEntry | undefined> => {
   if (cmd === "") return undefined
-  if (cmd.includes("/")) return realpath(cmd).catch(() => undefined)
+  if (cmd.includes("/")) {
+    const resolvedPath = await realpath(cmd).catch(() => undefined)
+    return resolvedPath === undefined ? undefined : { entryPath: cmd, resolvedPath }
+  }
   if (sanitizedPath === undefined || sanitizedPath === "") return undefined
   for (const seg of sanitizedPath.split(":")) {
     if (seg === "" || !isAbsolute(seg)) continue
@@ -319,39 +351,154 @@ const resolveCommandOnPath = async (
       () => true,
       () => false,
     )
-    if (ok) return realpath(candidate).catch(() => undefined)
+    if (ok) {
+      const resolvedPath = await realpath(candidate).catch(() => undefined)
+      if (resolvedPath !== undefined) return { entryPath: candidate, resolvedPath }
+    }
   }
   return undefined
 }
 
-const findVerifiedPackageRootForScript = async (
-  scriptPath: string,
+const BROAD_HOME_DIRS: ReadonlySet<string> = new Set([
+  ".config",
+  ".local",
+  ".local/share",
+  ".cache",
+  "Library",
+  "Documents",
+  "Desktop",
+  "Downloads",
+])
+
+const DEDICATED_TOOL_SEGMENTS: ReadonlySet<string> = new Set([
+  "bin",
+  "tools",
+  "opt",
+  "lib",
+  "libexec",
+  "node_modules",
+  ".bun",
+  ".cargo",
+  ".volta",
+  ".nvm",
+  ".fnm",
+  ".asdf",
+  ".mise",
+  ".pyenv",
+  ".npm-global",
+  ".pnpm",
+])
+
+const SIBLING_MODULE_PATTERN = /\.(mjs|cjs|js|ts|py|dylib|so(?:\.\d+)*)$/i
+const RUNTIME_BIN_PATTERN = /^(node|bun|python3?(?:\.\d+)?|deno|ruby|perl|sh|bash|zsh)(\.exe)?$/i
+const INLINE_CODE_FLAGS: ReadonlySet<string> = new Set(["-e", "-c", "--eval", "-p", "--print"])
+
+const VERSION_MANAGER_ROOT_PATTERNS: ReadonlyArray<RegExp> = [
+  /^(\.nvm\/versions\/node\/[^/]+)(?:\/|$)/,
+  /^(\.fnm\/node-versions\/[^/]+)(?:\/|$)/,
+  /^(\.volta\/tools\/image\/[^/]+\/[^/]+\/[^/]+)(?:\/|$)/,
+  /^(\.volta\/tools\/image\/[^/]+\/[^/]+)(?:\/|$)/,
+  /^(\.asdf\/installs\/[^/]+\/[^/]+)(?:\/|$)/,
+  /^(\.mise\/installs\/[^/]+\/[^/]+)(?:\/|$)/,
+  /^(\.local\/share\/mise\/installs\/[^/]+\/[^/]+)(?:\/|$)/,
+  /^(\.bun\/install\/global)(?:\/|$)/,
+]
+
+const matchVersionManagerRoot = (resolvedFile: string, realHome: string): string | undefined => {
+  const rel = relative(realHome, resolvedFile)
+  if (rel === "" || rel.startsWith("..")) return undefined
+  const posixRel = rel.replaceAll("\\", "/")
+  for (const pattern of VERSION_MANAGER_ROOT_PATTERNS) {
+    const match = pattern.exec(posixRel)
+    const rootRel = match?.[1]
+    if (rootRel !== undefined) return join(realHome, rootRel)
+  }
+  return undefined
+}
+
+const isRegularFile = (path: string): Promise<boolean> =>
+  stat(path).then(
+    (s) => s.isFile(),
+    () => false,
+  )
+
+/**
+ * Finds the smallest safe read-only bind root inside `realHome` for a
+ * home-installed executable, runtime, or script:
+ * - version-manager prefixes (nvm, fnm, volta, asdf, mise, bun global),
+ * - Python/uv venv or tool roots containing `pyvenv.cfg`,
+ * - Node/npm/pnpm/bun package or workspace roots (`package.json`, preferring
+ *   an enclosing `bun.lock` + `package.json` within 6 levels, stopping at
+ *   `node_modules`),
+ * - dedicated non-secret tool directories containing sibling runtime modules.
+ *
+ * Always stops before `realHome` and `/` and rejects any path refused by
+ * `assertSafeWholeAgentRoBind`.
+ */
+export const findSafeHomeToolRoBindRoot = async (
+  resolvedFile: string,
   realHome: string,
   realScroDir: string,
   checkoutRoot: string,
 ): Promise<string | undefined> => {
-  let cursor = dirname(scriptPath)
+  const vmRoot = matchVersionManagerRoot(resolvedFile, realHome)
+  if (vmRoot !== undefined && isSafeWholeAgentRoBindPath(vmRoot, realHome, realScroDir, checkoutRoot)) {
+    return vmRoot
+  }
+
+  let cursor = dirname(resolvedFile)
+  let nearestPkg: string | undefined
   for (let depth = 0; depth < 6; depth++) {
-    if (!isSafeWholeAgentRoBindPath(cursor, realHome, realScroDir, checkoutRoot)) return undefined
-    const hasLock = await stat(join(cursor, "bun.lock")).then(
-      (s) => s.isFile(),
-      () => false,
-    )
-    if (hasLock) {
-      const hasPkg = await stat(join(cursor, "package.json")).then(
-        (s) => s.isFile(),
-        () => false,
-      )
-      return hasPkg ? cursor : undefined
+    if (cursor === realHome || cursor === "/") break
+    const relCursor = relative(realHome, cursor).replaceAll("\\", "/")
+    if (relCursor === "" || relCursor.startsWith("..") || BROAD_HOME_DIRS.has(relCursor)) break
+    if (!isSafeWholeAgentRoBindPath(cursor, realHome, realScroDir, checkoutRoot)) break
+    const [hasPyvenv, hasPkg, hasBunLock] = await Promise.all([
+      isRegularFile(join(cursor, "pyvenv.cfg")),
+      isRegularFile(join(cursor, "package.json")),
+      isRegularFile(join(cursor, "bun.lock")),
+    ])
+    if (hasPyvenv) return cursor
+    if (hasPkg) {
+      if (nearestPkg === undefined) nearestPkg = cursor
+      if (hasBunLock) return cursor
     }
+    if (basename(cursor) === "node_modules") break
     const parent = dirname(cursor)
-    if (parent === cursor || parent === realHome || parent === "/") return undefined
+    if (parent === cursor || parent === realHome || parent === "/") break
     cursor = parent
+  }
+  if (nearestPkg !== undefined) return nearestPkg
+
+  const fileDir = dirname(resolvedFile)
+  if (fileDir === realHome || fileDir === "/") return undefined
+  if (!isSafeWholeAgentRoBindPath(fileDir, realHome, realScroDir, checkoutRoot)) return undefined
+  const relDir = relative(realHome, fileDir).replaceAll("\\", "/")
+  if (relDir === "" || relDir.startsWith("..") || BROAD_HOME_DIRS.has(relDir)) return undefined
+
+  const segments = relDir.split("/")
+  if (segments.some((seg) => DEDICATED_TOOL_SEGMENTS.has(seg))) return fileDir
+
+  const selfName = basename(resolvedFile)
+  const siblings = await readdir(fileDir).catch((): ReadonlyArray<string> => [])
+  if (siblings.some((name) => name !== selfName && SIBLING_MODULE_PATTERN.test(name))) {
+    return fileDir
   }
   return undefined
 }
 
-const collectWholeAgentExecAndBinds = async (input: {
+const findRuntimeScriptArgIndex = (args: ReadonlyArray<string>): number => {
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i] ?? ""
+    if (arg === "--") return -1
+    if (INLINE_CODE_FLAGS.has(arg)) return -1
+    if (arg.startsWith("-")) continue
+    return i
+  }
+  return -1
+}
+
+export const collectWholeAgentExecAndBinds = async (input: {
   readonly selfArgv: ReadonlyArray<string>
   readonly command: ReadonlyArray<string>
   readonly sanitizedPath: string | undefined
@@ -370,11 +517,7 @@ const collectWholeAgentExecAndBinds = async (input: {
   const resolvedCommand = [...input.command]
 
   const addFileBind = async (filePath: string): Promise<boolean> => {
-    const isFileEntry = await stat(filePath).then(
-      (s) => s.isFile(),
-      () => false,
-    )
-    if (!isFileEntry) return false
+    if (!(await isRegularFile(filePath))) return false
     if (!isSafeWholeAgentRoBindPath(filePath, input.realHome, input.realScroDir, input.checkoutRoot)) {
       return false
     }
@@ -382,51 +525,104 @@ const collectWholeAgentExecAndBinds = async (input: {
     return true
   }
 
-  const execBin = input.selfArgv[0]
-  if (execBin !== undefined && execBin !== "") {
-    const resolvedExec = await resolveCommandOnPath(execBin, input.sanitizedPath)
-    if (resolvedExec !== undefined) {
-      if (isWithin(resolvedExec, input.realHome) && !isWithin(resolvedExec, input.checkoutRoot)) {
-        if (await addFileBind(resolvedExec)) {
-          resolvedSelfArgv[0] = resolvedExec
-        }
-      } else {
-        resolvedSelfArgv[0] = resolvedExec
-      }
+  const addSafeDirBind = async (dirPath: string): Promise<boolean> => {
+    const canonicalDir = await realpath(dirPath).catch(() => dirPath)
+    if (canonicalDir === input.realHome || canonicalDir === "/") return false
+    const relDir = relative(input.realHome, canonicalDir).replaceAll("\\", "/")
+    if (relDir === "" || relDir.startsWith("..") || BROAD_HOME_DIRS.has(relDir)) return false
+    if (!isSafeWholeAgentRoBindPath(canonicalDir, input.realHome, input.realScroDir, input.checkoutRoot)) {
+      return false
     }
+    const isDir = await stat(canonicalDir).then(
+      (s) => s.isDirectory(),
+      () => false,
+    )
+    if (!isDir) return false
+    binds.add(canonicalDir)
+    dirBinds.add(canonicalDir)
+    return true
   }
 
-  const scriptIdx = input.selfArgv.findIndex((arg, idx) => idx > 0 && !arg.startsWith("-"))
-  if (scriptIdx !== -1) {
-    const scriptArg = input.selfArgv[scriptIdx] ?? ""
-    const resolvedScript = scriptArg === "" ? undefined : await realpath(scriptArg).catch(() => undefined)
-    if (resolvedScript !== undefined && isWithin(resolvedScript, input.realHome) && !isWithin(resolvedScript, input.checkoutRoot)) {
-      const pkgRoot = await findVerifiedPackageRootForScript(
-        resolvedScript,
+  const bindHomeToolFile = async (resolvedFile: string, entryPath?: string): Promise<boolean> => {
+    let boundAny = false
+    if (entryPath !== undefined && isAbsolute(entryPath) && entryPath !== resolvedFile) {
+      const entryDir = dirname(entryPath)
+      if (await addSafeDirBind(entryDir)) boundAny = true
+    }
+    if (isWithin(resolvedFile, input.realHome) && !isWithin(resolvedFile, input.checkoutRoot)) {
+      const root = await findSafeHomeToolRoBindRoot(
+        resolvedFile,
         input.realHome,
         input.realScroDir,
         input.checkoutRoot,
       )
-      if (pkgRoot !== undefined) {
-        binds.add(pkgRoot)
-        dirBinds.add(pkgRoot)
-        resolvedSelfArgv[scriptIdx] = resolvedScript
-      } else if (await addFileBind(resolvedScript)) {
+      if (root !== undefined) {
+        binds.add(root)
+        dirBinds.add(root)
+        return true
+      }
+      if (await addFileBind(resolvedFile)) return true
+    }
+    return boundAny
+  }
+
+  const execBin = input.selfArgv[0]
+  if (execBin !== undefined && execBin !== "") {
+    const entry = await resolveCommandWithEntry(execBin, input.sanitizedPath)
+    if (entry !== undefined) {
+      const bound = await bindHomeToolFile(entry.resolvedPath, entry.entryPath)
+      if (bound || !isWithin(entry.resolvedPath, input.realHome) || isWithin(entry.resolvedPath, input.checkoutRoot)) {
+        resolvedSelfArgv[0] = entry.resolvedPath
+      }
+    }
+  }
+
+  const scriptIdx = findRuntimeScriptArgIndex(input.selfArgv)
+  if (scriptIdx !== -1) {
+    const scriptArg = input.selfArgv[scriptIdx] ?? ""
+    const resolvedScript = scriptArg === "" ? undefined : await realpath(scriptArg).catch(() => undefined)
+    if (resolvedScript !== undefined && isWithin(resolvedScript, input.realHome) && !isWithin(resolvedScript, input.checkoutRoot)) {
+      if (await bindHomeToolFile(resolvedScript, scriptArg)) {
         resolvedSelfArgv[scriptIdx] = resolvedScript
       }
     }
   }
 
+  // Also preserve any bare `scro` command found on parent PATH (including home-only installs).
+  const pathScro = await resolveCommandWithEntry("scro", input.sanitizedPath)
+  if (pathScro !== undefined) {
+    await bindHomeToolFile(pathScro.resolvedPath, pathScro.entryPath)
+  }
+
   const targetCmd = input.command[0]
   if (targetCmd !== undefined && targetCmd !== "") {
-    const resolvedTarget = await resolveCommandOnPath(targetCmd, input.sanitizedPath)
-    if (resolvedTarget !== undefined) {
-      if (isWithin(resolvedTarget, input.realHome) && !isWithin(resolvedTarget, input.checkoutRoot)) {
-        if (await addFileBind(resolvedTarget)) {
-          resolvedCommand[0] = resolvedTarget
-        }
+    const entry = await resolveCommandWithEntry(targetCmd, input.sanitizedPath)
+    if (entry !== undefined) {
+      const inHomeOutsideCheckout =
+        isWithin(entry.resolvedPath, input.realHome) && !isWithin(entry.resolvedPath, input.checkoutRoot)
+      const bound = await bindHomeToolFile(entry.resolvedPath, entry.entryPath)
+      if (inHomeOutsideCheckout) {
+        if (bound) resolvedCommand[0] = entry.resolvedPath
       } else if (targetCmd.includes("/")) {
-        resolvedCommand[0] = resolvedTarget
+        resolvedCommand[0] = entry.resolvedPath
+      }
+
+      if (RUNTIME_BIN_PATTERN.test(basename(entry.resolvedPath)) || RUNTIME_BIN_PATTERN.test(basename(targetCmd))) {
+        const cmdScriptIdx = findRuntimeScriptArgIndex(input.command)
+        if (cmdScriptIdx !== -1) {
+          const cmdScriptArg = input.command[cmdScriptIdx] ?? ""
+          const resolvedCmdScript =
+            cmdScriptArg === "" ? undefined : await realpath(cmdScriptArg).catch(() => undefined)
+          if (
+            resolvedCmdScript !== undefined &&
+            isWithin(resolvedCmdScript, input.realHome) &&
+            !isWithin(resolvedCmdScript, input.checkoutRoot)
+          ) {
+            if (await bindHomeToolFile(resolvedCmdScript, cmdScriptArg)) {
+              resolvedCommand[cmdScriptIdx] = resolvedCmdScript
+            }
+          }
+        }
       }
     }
   }
@@ -439,17 +635,28 @@ const collectWholeAgentExecAndBinds = async (input: {
   }
 }
 
-const filterHostHomePathSegments = (
+const filterHostHomePathSegments = async (
   rawPath: string | undefined,
   realHome: string,
   dirRoBinds: ReadonlyArray<string>,
-): string | undefined => {
+): Promise<string | undefined> => {
   if (rawPath === undefined || rawPath === "") return undefined
-  const kept = rawPath.split(":").filter((seg) => {
-    if (seg === "") return false
-    if (!isWithin(seg, realHome)) return true
-    return dirRoBinds.some((d) => seg === d || isWithin(seg, d))
-  })
+  const kept: Array<string> = []
+  for (const seg of rawPath.split(":")) {
+    if (seg === "") continue
+    const canonicalSeg = await realpath(seg).catch(() => seg)
+    if (!isWithin(canonicalSeg, realHome) && !isWithin(seg, realHome)) {
+      kept.push(seg)
+      continue
+    }
+    if (
+      dirRoBinds.some(
+        (d) => canonicalSeg === d || isWithin(canonicalSeg, d) || seg === d || isWithin(seg, d),
+      )
+    ) {
+      kept.push(seg)
+    }
+  }
   return kept.length === 0 ? undefined : kept.join(":")
 }
 
@@ -597,23 +804,200 @@ export const detectActiveConfinedSession = async (machine: {
   return false
 }
 
-const spawnInherited = (
+export class AcquireError {
+  readonly _tag = "AcquireError"
+  constructor(readonly message: string) {}
+}
+
+export interface SandboxTempDirs {
+  readonly sandboxTempDir: string
+  readonly sandboxHome: string
+  readonly sandboxTmpDir: string
+  readonly xcrunCachePath: string
+}
+
+type MintSessionRequest = Parameters<typeof mintForwarderSession>[1]
+
+/**
+ * Acquires a forwarder session lease via `Effect.acquireRelease` so fiber
+ * interruption during minting still revokes the session once settled.
+ */
+export const acquireForwarderLease = (
+  endpoint: ForwarderEndpoint,
+  options: MintSessionRequest,
+  deps?: {
+    readonly mint?: (ep: ForwarderEndpoint, opts: MintSessionRequest) => Promise<MintedSession>
+    readonly end?: (ep: ForwarderEndpoint, opts: Record<string, never>) => Promise<number>
+  },
+  errorPrefix = "could not start confinement session",
+) => {
+  const mintFn = deps?.mint ?? mintForwarderSession
+  const endFn = deps?.end ?? endForwarderSession
+  return Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () => mintFn(endpoint, options),
+      catch: (err) => new AcquireError(`${errorPrefix}: ${err instanceof Error ? err.message : String(err)}`),
+    }),
+    (minted) => Effect.promise(() => endFn({ ...endpoint, secret: minted.secret }, {}).catch(() => 0)),
+  )
+}
+
+/**
+ * Acquires a private mode-`0700` macOS whole-agent sandbox temp directory
+ * (under `/tmp` on Darwin so Unix sockets stay under `sun_path` limits),
+ * seeds bundled `scro` skill files read-only inside `sandboxHome`, and
+ * removes the directory on scope exit or interruption.
+ */
+export const acquireSandboxTempDir = (deps?: {
+  readonly create?: () => Promise<SandboxTempDirs>
+  readonly remove?: (dir: string) => Promise<void>
+}) => {
+  const createFn =
+    deps?.create ??
+    (async (): Promise<SandboxTempDirs> => {
+      const tempParent = process.platform === "darwin" ? "/tmp" : tmpdir()
+      const rawDir = await mkdtemp(join(tempParent, "scro-wa-"))
+      try {
+        await chmod(rawDir, 0o700)
+        const realDir = await realpath(rawDir)
+        const homeDir = join(realDir, "home")
+        const tmpDir = join(realDir, "tmp")
+        const xcrunDir = join(tmpDir, "xcrun-cache")
+        await mkdir(homeDir, { mode: 0o700 })
+        await mkdir(tmpDir, { mode: 0o700 })
+        await mkdir(xcrunDir, { mode: 0o700 })
+        await seedSandboxSkills(homeDir)
+        return { sandboxTempDir: realDir, sandboxHome: homeDir, sandboxTmpDir: tmpDir, xcrunCachePath: xcrunDir }
+      } catch (error) {
+        await rm(rawDir, { recursive: true, force: true }).catch(() => undefined)
+        throw error
+      }
+    })
+  const removeFn = deps?.remove ?? ((dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined))
+  return Effect.acquireRelease(
+    Effect.tryPromise({
+      try: createFn,
+      catch: (error) =>
+        new AcquireError(
+          `scro: could not create private whole-agent temp directory: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    }),
+    (dirs) => Effect.promise(() => removeFn(dirs.sandboxTempDir).catch(() => undefined)),
+  )
+}
+
+/**
+ * Acquires a private mode-`0700` temp directory seeded solely with bundled
+ * `scro` skill files for read-only mounting into Linux `bwrap` `$HOME`.
+ */
+export const acquireSandboxSkillDir = (deps?: {
+  readonly create?: () => Promise<string>
+  readonly remove?: (dir: string) => Promise<void>
+}) => {
+  const createFn =
+    deps?.create ??
+    (async (): Promise<string> => {
+      const rawDir = await mkdtemp(join(tmpdir(), "scro-skill-"))
+      try {
+        await chmod(rawDir, 0o700)
+        const realDir = await realpath(rawDir)
+        await seedSandboxSkills(realDir)
+        return realDir
+      } catch (error) {
+        await rm(rawDir, { recursive: true, force: true }).catch(() => undefined)
+        throw error
+      }
+    })
+  const removeFn = deps?.remove ?? ((dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined))
+  return Effect.acquireRelease(
+    Effect.tryPromise({
+      try: createFn,
+      catch: (error) =>
+        new AcquireError(
+          `scro: could not prepare sandbox skill directory: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    }),
+    (dir) => Effect.promise(() => removeFn(dir).catch(() => undefined)),
+  )
+}
+
+/**
+ * Acquires a host-side UDS-to-TCP bridge via `Effect.acquireRelease` so fiber
+ * interruption during startup still closes the socket and removes its temp dir.
+ */
+export const acquireHostUdsBridge = (
+  targetHost: BridgeTargetHost,
+  targetPort: number,
+  deps?: {
+    readonly start?: (host: BridgeTargetHost, port: number) => Promise<HostUdsToTcpBridge>
+  },
+) => {
+  const startFn = deps?.start ?? startHostUdsToTcpBridge
+  return Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () => startFn(targetHost, targetPort),
+      catch: (error) => new AcquireError(error instanceof Error ? error.message : String(error)),
+    }),
+    (bridge) => Effect.promise(() => bridge.close().catch(() => undefined)),
+  )
+}
+
+export const spawnInherited = (
   binary: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
+  options?: { readonly signalPipe?: boolean; readonly cwd?: string },
 ): Effect.Effect<number> =>
   Effect.uninterruptible(
     Effect.callback<number>((resume) => {
+      const useSignalPipe = options?.signalPipe === true
       const child = spawn(binary, [...args], {
-        stdio: ["inherit", "inherit", "inherit"],
+        stdio: useSignalPipe ? ["inherit", "inherit", "inherit", "pipe"] : ["inherit", "inherit", "inherit"],
         env,
+        ...(useSignalPipe ? { detached: true } : {}),
+        ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
       })
-      const passOn = forwarded.map((signal) => [signal, () => child.kill(signal)] as const)
+      const signalStream = useSignalPipe ? child.stdio[3] : undefined
+      if (signalStream !== null && signalStream !== undefined && "on" in signalStream) {
+        signalStream.on("error", () => undefined)
+      }
+      const writePipeSignal = (code: string, fallback: NodeJS.Signals) => {
+        if (
+          signalStream !== null &&
+          signalStream !== undefined &&
+          "write" in signalStream &&
+          "writable" in signalStream &&
+          "writableEnded" in signalStream &&
+          signalStream.writable &&
+          !signalStream.writableEnded &&
+          !signalStream.destroyed
+        ) {
+          try {
+            signalStream.write(code, (err) => {
+              if (err != null) child.kill(fallback)
+            })
+            return
+          } catch {
+            // Fall back to direct signal delivery if the pipe is closed.
+          }
+        }
+        child.kill(fallback)
+      }
+      const passOn: ReadonlyArray<readonly [NodeJS.Signals, () => void]> = useSignalPipe
+        ? [
+            ["SIGINT", () => writePipeSignal("I\n", "SIGINT")],
+            ["SIGTERM", () => writePipeSignal("T\n", "SIGTERM")],
+            ["SIGHUP", () => writePipeSignal("H\n", "SIGHUP")],
+          ]
+        : forwarded.map((signal) => [signal, () => child.kill(signal)])
       for (const [signal, listener] of passOn) process.on(signal, listener)
       let settled = false
       const settle = (exitCode: number) => {
         if (settled) return
         settled = true
+        if (signalStream !== null && signalStream !== undefined && "destroy" in signalStream) {
+          signalStream.destroy()
+        }
         for (const [signal, listener] of passOn) process.off(signal, listener)
         resume(Effect.succeed(exitCode))
       }
@@ -878,89 +1262,39 @@ export const runWithEnvFile = (
       const wantLease = preflight.backend === "darwin-seatbelt"
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
-      const mintedRes = yield* Effect.result(
-        Effect.tryPromise({
-          try: () =>
-            mintForwarderSession(mintEndpoint, {
+      const self = yield* SelfCommand
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const minted = yield* acquireForwarderLease(
+            mintEndpoint,
+            {
               mode,
               ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
-            }),
-          catch: (err) => (err instanceof Error ? err.message : String(err)),
-        }),
-      )
-      if (Result.isFailure(mintedRes)) {
-        return { _tag: "Refused", reason: `could not start whole-agent confinement session: ${mintedRes.failure}` } satisfies RunOutcome
-      }
-      const minted = mintedRes.success
-      const revokeSession = Effect.promise(() =>
-        endForwarderSession({ ...mintEndpoint, secret: minted.secret }, {}).catch(() => 0),
-      )
-
-      if (preflight.backend === "darwin-seatbelt") {
-        return yield* Effect.gen(function* () {
-          if (minted.lease === undefined) {
-            return {
-              _tag: "Refused",
-              reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
-            } satisfies RunOutcome
-          }
-          const leaseInfo = minted.lease
-          const tempRes = yield* Effect.result(
-            Effect.tryPromise({
-              try: async () => {
-                // Keep Darwin sandboxTempDir under /tmp so Unix sockets inside TMPDIR/HOME
-                // stay well under macOS's 104-byte sun_path limit even with long parent TMPDIR.
-                const tempParent = process.platform === "darwin" ? "/tmp" : tmpdir()
-                const rawDir = await mkdtemp(join(tempParent, "scro-wa-"))
-                try {
-                  await chmod(rawDir, 0o700)
-                  const realDir = await realpath(rawDir)
-                  const homeDir = join(realDir, "home")
-                  const tmpDir = join(realDir, "tmp")
-                  const xcrunDir = join(tmpDir, "xcrun-cache")
-                  await mkdir(homeDir, { mode: 0o700 })
-                  await mkdir(tmpDir, { mode: 0o700 })
-                  await mkdir(xcrunDir, { mode: 0o700 })
-                  return { sandboxTempDir: realDir, sandboxHome: homeDir, sandboxTmpDir: tmpDir, xcrunCachePath: xcrunDir }
-                } catch (error) {
-                  await rm(rawDir, { recursive: true, force: true }).catch(() => undefined)
-                  throw error
-                }
-              },
-              catch: (error) => (error instanceof Error ? error.message : String(error)),
-            }),
-          )
-          if (Result.isFailure(tempRes)) {
-            return {
-              _tag: "Refused",
-              reason: `scro: could not create private whole-agent temp directory: ${tempRes.failure}`,
-            } satisfies RunOutcome
-          }
-          const { sandboxTempDir, sandboxHome, sandboxTmpDir, xcrunCachePath } = tempRes.success
-          const cleanupTemp = Effect.promise(() =>
-            rm(sandboxTempDir, { recursive: true, force: true }).catch(() => undefined),
+            },
+            undefined,
+            "could not start whole-agent confinement session",
           )
 
-          return yield* Effect.gen(function* () {
+          if (preflight.backend === "darwin-seatbelt") {
+            if (minted.lease === undefined) {
+              return {
+                _tag: "Refused",
+                reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
+              } satisfies RunOutcome
+            }
+            const leaseInfo = minted.lease
+            const { sandboxTempDir, sandboxHome, sandboxTmpDir, xcrunCachePath } = yield* acquireSandboxTempDir()
             const certsDirExists = yield* Effect.promise(() =>
               stat(join(realHome, ".config", "scro", "certs")).then(
                 (s) => s.isDirectory() || s.isSymbolicLink(),
                 () => false,
               ),
             )
-            const cltBin = "/Library/Developer/CommandLineTools/usr/bin"
-            const cltOk = yield* Effect.promise(async () => {
-              const execOk = await access(cltBin, fsConstants.X_OK).then(
-                () => true,
-                () => false,
-              )
-              if (!execOk) return false
-              return (await checkRootOwnedPath(cltBin)) === undefined
-            })
-            const extraPathPrefix = cltOk ? [cltBin] : undefined
+            const cltBin = yield* Effect.promise(() => resolveDarwinCltBin())
+            const extraPathPrefix = cltBin === undefined ? undefined : [cltBin]
 
             const basePolicyRes = yield* Effect.result(
               Effect.tryPromise({
@@ -995,6 +1329,7 @@ export const runWithEnvFile = (
                     ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
                     certsDirExists,
                     writableRoots: basePolicy.writableRoots,
+                    sandboxTempDir,
                     sandboxHome,
                     sandboxTmpDir,
                     xcrunCachePath,
@@ -1010,7 +1345,7 @@ export const runWithEnvFile = (
 
             const { extraRoBinds, dirRoBinds, resolvedCommand } = yield* Effect.promise(() =>
               collectWholeAgentExecAndBinds({
-                selfArgv: [],
+                selfArgv: self.argv,
                 command,
                 sanitizedPath: childEnv["PATH"],
                 realHome: basePolicy.realHome,
@@ -1019,7 +1354,9 @@ export const runWithEnvFile = (
               }),
             )
 
-            const filteredPath = filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds)
+            const filteredPath = yield* Effect.promise(() =>
+              filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds),
+            )
             if (filteredPath === undefined) delete childEnv["PATH"]
             else childEnv["PATH"] = filteredPath
 
@@ -1077,40 +1414,28 @@ export const runWithEnvFile = (
               SEATBELT_BINARY,
               buildSeatbeltArgs(profileRes.success, resolvedCommand),
               childEnv,
+              { cwd: policyRes.success.realCwd },
             )
             return { _tag: "Exited", code } satisfies RunOutcome
-          }).pipe(Effect.ensuring(cleanupTemp))
-        }).pipe(Effect.ensuring(revokeSession))
-      }
+          }
 
-      const self = yield* SelfCommand
-      return yield* Effect.gen(function* () {
-        const bridgeEndpoint = parseForwarderProxyUrl(minted.proxy_url)
-        if (bridgeEndpoint === undefined) {
-          return {
-            _tag: "Refused",
-            reason: "scro: forwarder returned an invalid session proxy URL for whole-agent bridge",
-          } satisfies RunOutcome
-        }
-        if (bridgeEndpoint.host !== "127.0.0.1" && bridgeEndpoint.host !== "::1") {
-          return {
-            _tag: "Refused",
-            reason: `scro: whole-agent bridge requires a loopback forwarder host, got ${bridgeEndpoint.host}`,
-          } satisfies RunOutcome
-        }
-        const targetHost: BridgeTargetHost = bridgeEndpoint.host
-        const bridgeRes = yield* Effect.result(
-          Effect.tryPromise({
-            try: () => startHostUdsToTcpBridge(targetHost, bridgeEndpoint.port),
-            catch: (error) => (error instanceof Error ? error.message : String(error)),
-          }),
-        )
-        if (Result.isFailure(bridgeRes)) {
-          return { _tag: "Refused", reason: bridgeRes.failure } satisfies RunOutcome
-        }
-        const bridge = bridgeRes.success
+          const bridgeEndpoint = parseForwarderProxyUrl(minted.proxy_url)
+          if (bridgeEndpoint === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: forwarder returned an invalid session proxy URL for whole-agent bridge",
+            } satisfies RunOutcome
+          }
+          if (bridgeEndpoint.host !== "127.0.0.1" && bridgeEndpoint.host !== "::1") {
+            return {
+              _tag: "Refused",
+              reason: `scro: whole-agent bridge requires a loopback forwarder host, got ${bridgeEndpoint.host}`,
+            } satisfies RunOutcome
+          }
+          const targetHost: BridgeTargetHost = bridgeEndpoint.host
+          const bridge = yield* acquireHostUdsBridge(targetHost, bridgeEndpoint.port)
+          const sandboxSkillDir = yield* acquireSandboxSkillDir()
 
-        return yield* Effect.gen(function* () {
           const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
           if (bwrap === undefined) {
             return {
@@ -1178,7 +1503,9 @@ export const runWithEnvFile = (
             }),
           )
 
-          const filteredPath = filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds)
+          const filteredPath = yield* Effect.promise(() =>
+            filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds),
+          )
           if (filteredPath === undefined) delete childEnv["PATH"]
           else childEnv["PATH"] = filteredPath
 
@@ -1219,6 +1546,8 @@ export const runWithEnvFile = (
             innerBridgeArg,
             "--socket",
             bridgeSocketPath,
+            "--signal-fd",
+            "3",
             "--",
             ...resolvedCommand,
           ]
@@ -1232,6 +1561,7 @@ export const runWithEnvFile = (
                   policy: policyRes.success,
                   profile: "whole-agent",
                   bridgeSocketDir: bridge.socketDir,
+                  sandboxSkillDir,
                   extraRoBinds,
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
@@ -1240,10 +1570,17 @@ export const runWithEnvFile = (
           if (Result.isFailure(bwrapArgsRes)) {
             return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
           }
-          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
+          // bwrap exits on SIGINT instead of forwarding into --new-session; keep it in its own
+          // process group and relay SIGINT/SIGTERM/SIGHUP over fd 3 into the inner bridge.
+          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv, {
+            signalPipe: true,
+            cwd: policyRes.success.realCwd,
+          })
           return { _tag: "Exited", code } satisfies RunOutcome
-        }).pipe(Effect.ensuring(Effect.promise(() => bridge.close())))
-      }).pipe(Effect.ensuring(revokeSession))
+        }),
+      ).pipe(
+        Effect.catchTag("AcquireError", (err) => Effect.succeed({ _tag: "Refused", reason: err.message } satisfies RunOutcome)),
+      )
     }
 
     if (effectiveConfinement === "sandbox") {
@@ -1310,133 +1647,128 @@ export const runWithEnvFile = (
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const wantLease = preflight.backend === "darwin-seatbelt"
-      const mintedRes = yield* Effect.result(
-        Effect.tryPromise({
-          try: () =>
-            mintForwarderSession(mintEndpoint, {
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const minted = yield* acquireForwarderLease(
+            mintEndpoint,
+            {
               mode,
               ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
-            }),
-          catch: (err) => (err instanceof Error ? err.message : String(err)),
-        }),
-      )
-      if (Result.isFailure(mintedRes)) {
-        return { _tag: "Refused", reason: `could not start local confinement session: ${mintedRes.failure}` } satisfies RunOutcome
-      }
-      const minted = mintedRes.success
-      const revokeSession = Effect.promise(() =>
-        endForwarderSession({ ...mintEndpoint, secret: minted.secret }, {}).catch(() => 0),
-      )
-
-      return yield* Effect.gen(function* () {
-        if (wantLease && minted.lease === undefined) {
-          return {
-            _tag: "Refused",
-            reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
-          } satisfies RunOutcome
-        }
-        const certsDirExists = yield* Effect.promise(() =>
-          stat(join(machine.home, ".config", "scro", "certs")).then(
-            (s) => s.isDirectory() || s.isSymbolicLink(),
-            () => false,
-          ),
-        )
-        const policyRes = yield* Effect.result(
-          Effect.tryPromise({
-            try: () =>
-              buildConfinementPolicy({
-                home: machine.home,
-                cwd: realCwd,
-                backend: preflight.backend,
-                ...(minted.lease === undefined ? {} : { lease: minted.lease }),
-                refuseUnsafeCwd: preflight.backend === "linux-bwrap",
-              }),
-            catch: (error) => (error instanceof Error ? error.message : String(error)),
-          }),
-        )
-        if (Result.isFailure(policyRes)) {
-          return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
-        }
-        const childEnvRes = yield* Effect.result(
-          Effect.try({
-            try: () =>
-              buildConfinedChildEnv({
-                parentEnv: machine.env,
-                extracted,
-                sessionProxyUrl: minted.proxy_url,
-                home: machine.home,
-                caBundlePath,
-                ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
-                isLinuxBwrap: preflight.backend === "linux-bwrap",
-                certsDirExists,
-                cwd: realCwd,
-                writableRoots: policyRes.success.writableRoots,
-              }),
-            catch: (error) => (error instanceof Error ? error.message : String(error)),
-          }),
-        )
-        if (Result.isFailure(childEnvRes)) {
-          return { _tag: "Refused", reason: childEnvRes.failure } satisfies RunOutcome
-        }
-        const childEnv = childEnvRes.success
-        yield* Effect.promise(() =>
-          bestEffortEnrollMcpHosts({
-            home: machine.home,
-            cwd: machine.cwd,
-            env: childEnv,
-            rawProxy: minted.proxy_url,
-          }),
-        )
-
-        if (preflight.backend === "darwin-seatbelt" && minted.lease !== undefined) {
-          const leaseInfo = minted.lease
-          const profileRes = yield* Effect.result(
+            },
+            undefined,
+            "could not start local confinement session",
+          )
+          if (wantLease && minted.lease === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
+            } satisfies RunOutcome
+          }
+          const certsDirExists = yield* Effect.promise(() =>
+            stat(join(machine.home, ".config", "scro", "certs")).then(
+              (s) => s.isDirectory() || s.isSymbolicLink(),
+              () => false,
+            ),
+          )
+          const policyRes = yield* Effect.result(
             Effect.tryPromise({
               try: () =>
-                buildSeatbeltProfile({
+                buildConfinementPolicy({
                   home: machine.home,
                   cwd: realCwd,
-                  lease: leaseInfo,
+                  backend: preflight.backend,
+                  ...(minted.lease === undefined ? {} : { lease: minted.lease }),
+                  refuseUnsafeCwd: preflight.backend === "linux-bwrap",
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(policyRes)) {
+            return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
+          }
+          const childEnvRes = yield* Effect.result(
+            Effect.try({
+              try: () =>
+                buildConfinedChildEnv({
+                  parentEnv: machine.env,
+                  extracted,
+                  sessionProxyUrl: minted.proxy_url,
+                  home: machine.home,
+                  caBundlePath,
+                  ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+                  isLinuxBwrap: preflight.backend === "linux-bwrap",
+                  certsDirExists,
+                  cwd: realCwd,
+                  writableRoots: policyRes.success.writableRoots,
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(childEnvRes)) {
+            return { _tag: "Refused", reason: childEnvRes.failure } satisfies RunOutcome
+          }
+          const childEnv = childEnvRes.success
+          yield* Effect.promise(() =>
+            bestEffortEnrollMcpHosts({
+              home: machine.home,
+              cwd: machine.cwd,
+              env: childEnv,
+              rawProxy: minted.proxy_url,
+            }),
+          )
+
+          if (preflight.backend === "darwin-seatbelt" && minted.lease !== undefined) {
+            const leaseInfo = minted.lease
+            const profileRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  buildSeatbeltProfile({
+                    home: machine.home,
+                    cwd: realCwd,
+                    lease: leaseInfo,
+                    policy: policyRes.success,
+                  }),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (Result.isFailure(profileRes)) {
+              return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
+            }
+            const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), childEnv)
+            return { _tag: "Exited", code } satisfies RunOutcome
+          }
+
+          const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
+          if (bwrap === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: local confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap",
+            } satisfies RunOutcome
+          }
+          const bwrapArgsRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                buildBwrapArgs({
+                  home: machine.home,
+                  cwd: realCwd,
+                  command,
                   policy: policyRes.success,
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
           )
-          if (Result.isFailure(profileRes)) {
-            return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
+          if (Result.isFailure(bwrapArgsRes)) {
+            return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
           }
-          const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), childEnv)
+          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
           return { _tag: "Exited", code } satisfies RunOutcome
-        }
-
-        const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
-        if (bwrap === undefined) {
-          return {
-            _tag: "Refused",
-            reason: "scro: local confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap",
-          } satisfies RunOutcome
-        }
-        const bwrapArgsRes = yield* Effect.result(
-          Effect.tryPromise({
-            try: () =>
-              buildBwrapArgs({
-                home: machine.home,
-                cwd: realCwd,
-                command,
-                policy: policyRes.success,
-              }),
-            catch: (error) => (error instanceof Error ? error.message : String(error)),
-          }),
-        )
-        if (Result.isFailure(bwrapArgsRes)) {
-          return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
-        }
-        const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
-        return { _tag: "Exited", code } satisfies RunOutcome
-      }).pipe(Effect.ensuring(revokeSession))
+        }),
+      ).pipe(
+        Effect.catchTag("AcquireError", (err) => Effect.succeed({ _tag: "Refused", reason: err.message } satisfies RunOutcome)),
+      )
     }
 
     const preserveInheritedSession = inInheritedSession

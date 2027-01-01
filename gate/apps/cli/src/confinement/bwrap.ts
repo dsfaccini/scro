@@ -37,6 +37,7 @@ export interface BwrapArgsInput {
   readonly profile?: ConfinementProfile
   readonly bridgeSocketDir?: string
   readonly sandboxHomeDir?: string
+  readonly sandboxSkillDir?: string
   readonly extraRoBinds?: ReadonlyArray<string>
 }
 
@@ -151,6 +152,20 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
       args.push("--bind", input.sandboxHomeDir, policy.realHome)
     } else {
       args.push("--tmpfs", policy.realHome)
+    }
+
+    if (input.sandboxSkillDir !== undefined && input.sandboxSkillDir !== "") {
+      if (
+        !isAbsolute(input.sandboxSkillDir) ||
+        input.sandboxSkillDir === "/" ||
+        input.sandboxSkillDir === policy.realHome ||
+        isWithin(input.sandboxSkillDir, policy.realScroDir)
+      ) {
+        throw new Error(`scro: refusing unsafe sandboxSkillDir (${input.sandboxSkillDir})`)
+      }
+      for (const rel of [".agents/skills/scro", ".claude/skills/scro"]) {
+        args.push("--ro-bind", join(input.sandboxSkillDir, rel), join(policy.realHome, rel))
+      }
     }
 
     const seenExtraRo = new Set<string>()
