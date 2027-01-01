@@ -7,6 +7,7 @@
  * did not go down against the gate's own last-seen value.
  */
 import { createHash, verify } from "node:crypto"
+import type { PrincipalId, PrincipalRole } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import type { AuthenticationResponseJSON } from "../lib/webauthn-json"
@@ -23,6 +24,10 @@ export interface Signer {
   /** COSE algorithm: -7 ES256, -8 Ed25519. */
   readonly alg: -7 | -8
   readonly kind: ProxyPasskey["kind"]
+  /** Optional durable human principal id (defaults to `"owner"` when omitted). */
+  readonly principalId?: PrincipalId | undefined
+  /** Optional enterprise roles assigned to this principal (defaults to `["owner"]` when omitted). */
+  readonly roles?: ReadonlyArray<PrincipalRole> | undefined
 }
 
 /** The signer as the stores keep it beside the assertion. */
@@ -143,7 +148,14 @@ export const verifyAssertion = (response: AuthenticationResponseJSON, challenge:
     if (!(yield* (yield* SignCounts).advance(passkey.credential_id, signCount))) {
       return yield* refused("the sign count did not go up")
     }
-    const signer: Signer = { credentialId: passkey.credential_id, publicKey: passkey.public_key, alg: passkey.alg, kind: passkey.kind }
+    const signer: Signer = {
+      credentialId: passkey.credential_id,
+      publicKey: passkey.public_key,
+      alg: passkey.alg,
+      kind: passkey.kind,
+      ...(passkey.principal_id === undefined ? {} : { principalId: passkey.principal_id }),
+      ...(passkey.roles === undefined ? {} : { roles: passkey.roles }),
+    }
     return signer
   })
 

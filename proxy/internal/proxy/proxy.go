@@ -880,6 +880,8 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	workspaceID       string
+	actor             *gate.Actor
 	trustID           string
 	ancestorInstances []string
 	displayHint       string
@@ -890,6 +892,14 @@ type caller struct {
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// effectiveWorkspaceID returns c.workspaceID, or gate.DefaultWorkspaceID ("default") when unset.
+func (c caller) effectiveWorkspaceID() string {
+	if c.workspaceID == "" {
+		return gate.DefaultWorkspaceID
+	}
+	return c.workspaceID
 }
 
 // tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT

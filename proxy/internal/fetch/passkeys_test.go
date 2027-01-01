@@ -120,3 +120,56 @@ func TestPasskeysReadRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestPasskeysReadPropagatesPrincipalAndRoles(t *testing.T) {
+	hs := newHarness(t)
+	at := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
+	hs.passkeys.set([]store.Passkey{
+		{
+			CredentialID:    []byte{1, 2, 3},
+			Name:            "legacy",
+			PublicKey:       unlocksSPKI,
+			Alg:             -7,
+			PRFSalt:         bytes.Repeat([]byte{4}, 32),
+			WrappedVaultKey: bytes.Repeat([]byte{5}, 60),
+			CreatedAt:       at,
+			MAC:             bytes.Repeat([]byte{6}, 32),
+		},
+		{
+			CredentialID: []byte{7, 8, 9},
+			Name:         "alice-phone",
+			PublicKey:    approvesSPKI,
+			Alg:          -8,
+			PrincipalID:  "alice@example.com",
+			Roles:        []string{"approver"},
+			CreatedAt:    at.Add(time.Hour),
+			MAC:          bytes.Repeat([]byte{10}, 32),
+		},
+	})
+	w := hs.readPasskeys(t, http.MethodGet, seamSecret)
+	if w.Code != http.StatusOK {
+		t.Fatalf("read = %d %s", w.Code, w.Body.String())
+	}
+	var decoded struct {
+		Passkeys []map[string]any `json:"passkeys"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Passkeys) != 2 {
+		t.Fatalf("got %d passkeys, want 2", len(decoded.Passkeys))
+	}
+	if _, ok := decoded.Passkeys[0]["principal_id"]; ok {
+		t.Errorf("legacy passkey should omit principal_id: %v", decoded.Passkeys[0])
+	}
+	if _, ok := decoded.Passkeys[0]["roles"]; ok {
+		t.Errorf("legacy passkey should omit roles: %v", decoded.Passkeys[0])
+	}
+	if got := decoded.Passkeys[1]["principal_id"]; got != "alice@example.com" {
+		t.Errorf("principal_id = %v, want alice@example.com", got)
+	}
+	roles, ok := decoded.Passkeys[1]["roles"].([]any)
+	if !ok || len(roles) != 1 || roles[0] != "approver" {
+		t.Errorf("roles = %v, want [approver]", decoded.Passkeys[1]["roles"])
+	}
+}

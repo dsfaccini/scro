@@ -172,6 +172,23 @@ export {
   transition,
 } from "./approval"
 export {
+  Actor,
+  type AuthorityPrincipal,
+  type AuthorityScope,
+  Capability,
+  defaultPrincipalId,
+  defaultPrincipalRole,
+  defaultWorkspaceId,
+  effectivePrincipalId,
+  effectiveRoles,
+  effectiveWorkspaceId,
+  hasAuthority,
+  type PasskeyKind,
+  PrincipalId,
+  PrincipalRole,
+  WorkspaceId,
+} from "./principal"
+export {
   AgentAddr,
   AuthorizeRequest,
   AuthorizeResponse,

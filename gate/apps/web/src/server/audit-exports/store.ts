@@ -196,6 +196,8 @@ export class AuditExports extends Context.Service<
       readonly signer: Signer
       readonly signature: string
       readonly nonce: string
+      /** Optional in-transaction callback executed before commit and before `signals.wake`. */
+      readonly beforeCommitInTx?: Effect.Effect<void, never, SqlClient.SqlClient> | undefined
     }): Effect.Effect<AuditExportRecord, AuditExportNotFoundError | AuditExportConflictError>
     /** Denies a pending export from a signed-in UI session. */
     deny(id: string, passkeyId?: string): Effect.Effect<AuditExportRecord, AuditExportNotFoundError | AuditExportConflictError>
@@ -380,7 +382,7 @@ export class AuditExports extends Context.Service<
           Effect.orDie,
         ),
 
-        approve: ({ id, change, changeJson, snapshotAt, signer, signature, nonce }) =>
+        approve: ({ id, change, changeJson, snapshotAt, signer, signature, nonce, beforeCommitInTx }) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const newDeadline = now + auditExportCollectTtlMs
@@ -431,6 +433,9 @@ export class AuditExports extends Context.Service<
                 },
                 signature,
               })
+              if (beforeCommitInTx !== undefined) {
+                yield* beforeCommitInTx.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+              }
               return {
                 ...current,
                 status: "approved" as const,

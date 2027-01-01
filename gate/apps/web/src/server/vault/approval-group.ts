@@ -13,7 +13,7 @@
  * changes between those checks and its own approval stops the rest, and the
  * refusal, `not_pending`, says how many were approved.
  */
-import { approvalDeadline, approvalGroupChallenge, approvalGroupChange, approvalGroupKey, canonicalJson, challengeDigest, maxGroupSize, parseCanonicalJson } from "@scro/core"
+import { approvalDeadline, approvalGroupChallenge, approvalGroupChange, approvalGroupKey, canonicalJson, challengeDigest, effectivePrincipalId, maxGroupSize, parseCanonicalJson } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { approveApproval, expireOverdue, findApprovalOn, sameRequest } from "../approvals/approvals"
@@ -32,7 +32,7 @@ import {
   readEffectivePolicyInTx,
   refuseMovedCredential,
 } from "./approval"
-import { verifiedSigner } from "./verify"
+import { recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const GroupCeremony = Schema.fromJsonString(
   Schema.Struct({
@@ -129,7 +129,13 @@ export const approvalsFinish = vaultCall(
         if (Option.isNone(pending) || !pending.value) return yield* notPending
       }
       const digests = yield* Effect.forEach(members, (m) => Effect.map(memberDigest(m), (digest) => ({ id: m.approvalId, digest })))
-      const signer = yield* verifiedSigner(body.assertion, yield* approvalGroupChallenge(digests))
+      const groupChallenge = yield* approvalGroupChallenge(digests)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, groupChallenge),
+        "approval.decide",
+        undefined,
+        "Approving these requests",
+      )
       const group = approvalGroupChange(digests)
       const signals = yield* ApprovalSignals
       const signatureText = JSON.stringify(body.assertion)
@@ -150,7 +156,9 @@ export const approvalsFinish = vaultCall(
             alg: signer.alg,
             credential_id: signer.credentialId,
             kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
         }),
       )
@@ -193,6 +201,14 @@ export const approvalsFinish = vaultCall(
               group,
               decidedAt,
               policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
+              beforeCommitInTx: recordApprovalSignature({
+                targetKind: "approval",
+                targetId: m.approvalId,
+                signer,
+                challenge: groupChallenge,
+                signatureJson: signatureText,
+                signedAt: decidedAt,
+              }).pipe(Effect.orDie),
             }).pipe(
               Effect.catchTags({
                 IntentMoved: () => Effect.fail(partly(intentChanged)),
@@ -281,7 +297,7 @@ export const approvalsFinish = vaultCall(
         mapFenceError,
       })
       yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
-      const skipDone = yield* (yield* PersonSettings).skipApprovalDone
+      const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
       return skipDone ? { ...res, auto_return: true as const } : res
     }),
 )

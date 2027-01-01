@@ -352,7 +352,7 @@ describe("APNs devices (push-relay.md §6)", () => {
       const app = yield* newApp
       const session = yield* browserSession(browser)
       yield* register(browser, app.deviceKey, relayToken(1))
-      yield* (yield* Sessions).endAll
+      yield* (yield* Sessions).endAllVaultWide
       const subscriptions = yield* PushSubscriptions
       const refresh = { device_key: app.deviceKey, relay_token: relayToken(2), relay_expires_at: farExpiry }
       assert.isTrue(Option.isNone(yield* subscriptions.addApns(refresh, session, null)))

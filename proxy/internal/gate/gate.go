@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
@@ -191,6 +193,97 @@ func PreviewLimit(gate string) int {
 // maxResponseBytes bounds the authorize response; a deny body is relayed to the agent.
 const maxResponseBytes = 1 << 20
 
+// DefaultWorkspaceID is the solo-mode workspace identifier when unset.
+const DefaultWorkspaceID = "default"
+
+// Actor carries optional proxy-verified caller identity metadata forwarded to
+// the gate process. Excluded from request_hash and omitted on wire when nil.
+type Actor struct {
+	PrincipalID string   `json:"principal_id,omitempty"`
+	Subject     string   `json:"subject,omitempty"`
+	Issuer      string   `json:"issuer,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	AuthMethod  string   `json:"auth_method,omitempty"`
+}
+
+// ValidateWorkspaceID checks an optional workspace_id wire value. Empty is valid.
+func ValidateWorkspaceID(id string) error {
+	if id == "" {
+		return nil
+	}
+	if len(id) > 64 {
+		return errors.New("workspace_id exceeds 64 bytes")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !ok {
+			return fmt.Errorf("workspace_id contains invalid byte %q", c)
+		}
+	}
+	return nil
+}
+
+func hasDisallowedActorRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) ||
+			unicode.Is(unicode.Cs, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks optional Actor fields against strict length and character bounds.
+func (a *Actor) Validate() error {
+	if a == nil {
+		return nil
+	}
+	if a.PrincipalID != "" {
+		if len(a.PrincipalID) > 128 {
+			return errors.New("actor.principal_id exceeds 128 bytes")
+		}
+		for i := 0; i < len(a.PrincipalID); i++ {
+			c := a.PrincipalID[i]
+			ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+				c == '.' || c == '_' || c == ':' || c == '@' || c == '+' || c == '-'
+			if !ok {
+				return fmt.Errorf("actor.principal_id contains invalid byte %q", c)
+			}
+		}
+	}
+	for name, val := range map[string]string{
+		"actor.subject":     a.Subject,
+		"actor.issuer":      a.Issuer,
+		"actor.auth_method": a.AuthMethod,
+	} {
+		if len(val) > 256 {
+			return fmt.Errorf("%s exceeds 256 bytes", name)
+		}
+		if hasDisallowedActorRune(val) {
+			return fmt.Errorf("%s contains invalid UTF-8 or disallowed control/invisible character", name)
+		}
+	}
+	if len(a.Groups) > 64 {
+		return errors.New("actor.groups exceeds 64 entries")
+	}
+	for _, g := range a.Groups {
+		if g == "" || len(g) > 128 {
+			return errors.New("actor.groups entry must be 1 to 128 bytes")
+		}
+		if hasDisallowedActorRune(g) {
+			return errors.New("actor.groups entry contains invalid UTF-8 or disallowed control/invisible character")
+		}
+	}
+	return nil
+}
+
 // Request is one request the proxy is about to send upstream.
 type Request struct {
 	RequestID string
@@ -201,6 +294,12 @@ type Request struct {
 	// AgentID (jwt:<trust_id>:<key>, docs/design/jwt-trust.md §3); empty for
 	// capability tokens from token.mint.
 	InstanceID string
+	// WorkspaceID is the optional logical workspace id (defaults to "default"
+	// when omitted). Excluded from request_hash and omitted on wire when empty.
+	WorkspaceID string
+	// Actor carries optional proxy-verified caller identity metadata.
+	// Excluded from request_hash and omitted on wire when nil.
+	Actor *Actor
 	// DisplayHint is sanitized untrusted display text (WAG nickname,
 	// sandbox_name, or local session label); never matched by policy rules.
 	DisplayHint string
@@ -365,6 +464,8 @@ type wireRequest struct {
 	Gate          string   `json:"gate"`
 	AgentID       string   `json:"agent_id"`
 	InstanceID    string   `json:"instance_id,omitempty"`
+	WorkspaceID   string   `json:"workspace_id,omitempty"`
+	Actor         *Actor   `json:"actor,omitempty"`
 	DisplayHint   string   `json:"display_hint,omitempty"`
 	AgentAddr     string   `json:"agent_addr"`
 	CredentialIDs []string `json:"credential_ids"`
@@ -442,6 +543,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	if r.BodyStreamed && len(r.Body) > 0 {
 		return Decision{}, errors.New("authorize call: a streamed call carries no body")
 	}
+	if err := ValidateWorkspaceID(r.WorkspaceID); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: %w", err)
+	}
+	if err := r.Actor.Validate(); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: %w", err)
+	}
 	if r.Headers == nil {
 		r.Headers = map[string]string{}
 	}
@@ -491,6 +598,8 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		Gate:               r.Gate,
 		AgentID:            r.AgentID,
 		InstanceID:         r.InstanceID,
+		WorkspaceID:        r.WorkspaceID,
+		Actor:              r.Actor,
 		DisplayHint:        r.DisplayHint,
 		AgentAddr:          r.AgentAddr,
 		CredentialIDs:      r.CredentialIDs,
