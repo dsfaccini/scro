@@ -1,27 +1,48 @@
 /**
  * `approvals.begin` and `approvals.finish` (`proxy/docs/vault-relay.md` §3,
- * C487): one passkey tap approves an approval group, 2 to `maxGroupSize`
- * pending approvals of one gate with the same agent, asked action and repo
- * (`approvalGroupKey`). Begin answers each member's approval model, as
- * `approval.begin` builds it but with no grant offer, under one ceremony.
- * Finish rebuilds each member's D50 digest over the intent text begin served,
- * no grant and the member's nonce, verifies the one assertion over the
- * approval group challenge, and approves each member once, keeping the
- * approval group change in each approval's audit record. A member decided, withdrawn, moved to another
- * credential or another request, or whose intent moved in more than its body
- * HMAC since begin refuses the whole finish before any approval; one that
- * changes between those checks and its own approval stops the rest, and the
- * refusal, `not_pending`, says how many were approved.
+ * C487, generalized `approval.batch`): one passkey tap approves 2 to
+ * `maxGroupSize` pending approvals from the same agent.
+ *
+ * - Homogeneous same-gate/action/repo approvals without `mode: "batch"` keep
+ *   the exact C487 `approval.group` wire contract and challenge for backward
+ *   compatibility with iOS 1.0 and 1.0.1.
+ * - Heterogeneous approvals (across any gate/action/repo of the same agent) or
+ *   explicit `mode: "batch"` use `approval.batch`:
+ *   - Pins high-impact members to the top of the batch list.
+ *   - Preserves per-member Proxy `RenderModel` checks (`approvalModel`).
+ *   - Never includes agent text (`agentNote` or `reply`) in challenges or models.
+ *   - Requires `confirm_high_impact: true` (409 `high_impact_unconfirmed`) when
+ *     any member is high-impact.
+ *   - Commits all members atomically inside one SQLite transaction with
+ *     `deferWakes`, waking waiters only after commit (`AtomicBatchCommit`).
+ *   - Disables `auto_return` on heterogeneous or high-impact batches.
  */
-import { approvalDeadline, approvalGroupChallenge, approvalGroupChange, approvalGroupKey, canonicalJson, challengeDigest, effectivePrincipalId, maxGroupSize, parseCanonicalJson } from "@scro/core"
+import {
+  approvalBatchChallenge,
+  approvalBatchChange,
+  approvalBatchKey,
+  approvalDeadline,
+  approvalGroupChallenge,
+  approvalGroupChange,
+  approvalGroupKey,
+  canonicalJson,
+  challengeDigest,
+  effectivePrincipalId,
+  intentActionNames,
+  maxGroupSize,
+  parseCanonicalJson,
+  sortBatchMembers,
+} from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { SqlClient } from "effect/sql"
 import { approveApproval, expireOverdue, findApprovalOn, sameRequest } from "../approvals/approvals"
 import { outcomeWaitMillis } from "../approvals/handlers"
 import { ApprovalSignals } from "../approvals/signals"
 import { Ceremonies } from "../ceremonies"
 import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
+import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { PersonSettings } from "../person-settings"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, VaultError, vaultError } from "./http"
 import {
@@ -36,7 +57,18 @@ import { recordApprovalSignature, requireAuthority, verifiedSigner } from "./ver
 
 const GroupCeremony = Schema.fromJsonString(
   Schema.Struct({
-    members: Schema.Array(Schema.Struct({ approvalId: Schema.String, nonce: Schema.String, intentText: Schema.String, fingerprint: Schema.String })),
+    batchKind: Schema.optionalKey(Schema.Literals(["approval.group", "approval.batch"])),
+    heterogeneous: Schema.optionalKey(Schema.Boolean),
+    hasHighImpact: Schema.optionalKey(Schema.Boolean),
+    members: Schema.Array(
+      Schema.Struct({
+        approvalId: Schema.String,
+        nonce: Schema.String,
+        intentText: Schema.String,
+        fingerprint: Schema.String,
+        highImpact: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
   }),
 )
 
@@ -45,11 +77,30 @@ const ApprovalId = Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$
 const notFound = vaultError("not_found", "One of these approvals does not exist.")
 const notOneGroup = vaultError(
   "not_one_group",
-  "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them. Approve each on its own.",
+  "These requests are not all from the same agent, so one tap cannot approve them together. Approve each on its own.",
 )
 
 /** The begin answer's bound: under the relay's 1 MiB with room for its envelope. */
 const maxAnswerBytes = 960 * 1024
+
+const isIntentRequestHighImpact = (gate: string, intent: unknown): boolean => {
+  if (typeof intent !== "object" || intent === null) return false
+  if ("request" in intent && typeof intent.request === "object" && intent.request !== null) {
+    const req = intent.request
+    if ("bodyTruncated" in req && req.bodyTruncated === true) return true
+    if (gate === "route" && "method" in req && typeof req.method === "string" && req.method.toUpperCase() === "DELETE") {
+      return true
+    }
+  }
+  return false
+}
+
+const isModelHighImpact = (model: unknown): boolean => {
+  if (typeof model !== "object" || model === null || !("context" in model)) return false
+  const ctx = model.context
+  if (!Array.isArray(ctx)) return false
+  return ctx.some((entry) => typeof entry === "object" && entry !== null && "tone" in entry && entry.tone === "danger")
+}
 
 export const approvalsBegin = vaultCall(
   Schema.Struct({
@@ -62,36 +113,115 @@ export const approvalsBegin = vaultCall(
             : "an approval named twice",
       ),
     ),
+    mode: Schema.optionalKey(Schema.Literals(["group", "batch"])),
   }),
-  ({ approval_ids }) =>
+  ({ approval_ids, mode }) =>
     Effect.gen(function* () {
       yield* expireOverdue
-      const members: Array<{ readonly approvalId: string; readonly nonce: string; readonly intentText: string; readonly fingerprint: string; readonly model: unknown }> = []
-      let groupKey: string | null = null
+      const loaded: Array<{
+        readonly id: string
+        readonly approvalId: string
+        readonly gate: string
+        readonly groupKey: string | null
+        readonly batchKey: string | null
+        readonly nonce: string
+        readonly intentText: string
+        readonly fingerprint: string
+        readonly model: unknown
+        readonly highImpact: boolean
+        readonly createdAt: number
+      }> = []
+      let expectedAgent: string | null = null
       for (const approvalId of approval_ids) {
         const found = yield* findApprovalOn(approvalId, (gate, record) =>
           Effect.map(approvalModel(gate, record, false), ({ model, nonce }) => {
-            const key = approvalGroupKey(record.intent)
-            return { key: key === null ? null : `${gate.module.id}\n${key}`, model, nonce, intentText: record.intentText, fingerprint: record.fingerprint }
+            const gKey = approvalGroupKey(record.intent)
+            const bKey = approvalBatchKey(record.intent)
+            const actionHighImpact =
+              intentActionNames(record.intent).some((action) => gate.policyPages.agentGuide.highImpact(action)) ||
+              isIntentRequestHighImpact(gate.module.id, record.intent)
+            return {
+              gate: gate.module.id,
+              groupKey: gKey === null ? null : `${gate.module.id}\n${gKey}`,
+              batchKey: bKey,
+              model,
+              nonce,
+              intentText: record.intentText,
+              fingerprint: record.fingerprint,
+              highImpact: actionHighImpact || isModelHighImpact(model),
+              createdAt: record.state.createdAt,
+            }
           }),
         )
         if (Option.isNone(found)) return yield* notFound
-        const { key, model, nonce, intentText, fingerprint } = found.value
-        if (key === null || (groupKey !== null && key !== groupKey)) return yield* notOneGroup
-        groupKey = key
-        members.push({ approvalId, nonce, intentText, fingerprint, model })
+        const row = found.value
+        if (row.batchKey === null || (expectedAgent !== null && row.batchKey !== expectedAgent)) {
+          return yield* notOneGroup
+        }
+        expectedAgent = row.batchKey
+        loaded.push({ id: approvalId, approvalId, ...row })
       }
-      const answer = members.map((m) => ({ approval_id: m.approvalId, model: m.model }))
+      const firstGroupKey = loaded[0]?.groupKey ?? null
+      const homogeneous = firstGroupKey !== null && loaded.every((m) => m.groupKey === firstGroupKey)
+      // Explicit mode="group" must refuse heterogeneous approval sets fail-closed.
+      if (mode === "group" && !homogeneous) {
+        return yield* vaultError(
+          "not_one_group",
+          "These requests are not all the same action of the same agent on the same repo, so one group tap cannot approve them. Use batch mode or approve each on its own.",
+        )
+      }
+      const isBatch = mode === "batch" || !homogeneous
+      const heterogeneous = !homogeneous
+      const ordered = isBatch ? sortBatchMembers(loaded) : loaded
+      const hasHighImpact = ordered.some((m) => m.highImpact)
+      const autoReturnAllowed = !heterogeneous && !hasHighImpact
+
+      const answer = ordered.map((m) =>
+        isBatch
+          ? { approval_id: m.approvalId, gate: m.gate, high_impact: m.highImpact, model: m.model }
+          : { approval_id: m.approvalId, model: m.model },
+      )
+      const baseResponse = isBatch
+        ? {
+            ceremony_id: "A".repeat(22),
+            batch_kind: "approval.batch" as const,
+            heterogeneous,
+            has_high_impact: hasHighImpact,
+            auto_return_allowed: autoReturnAllowed,
+            members: answer,
+          }
+        : { ceremony_id: "A".repeat(22), members: answer }
       // Sized with a ceremony id of the real one's 22 characters, so a refused begin stores no ceremony.
-      if (new TextEncoder().encode(JSON.stringify({ ceremony_id: "A".repeat(22), members: answer })).length > maxAnswerBytes) {
+      if (new TextEncoder().encode(JSON.stringify(baseResponse)).length > maxAnswerBytes) {
         return yield* vaultError("bad_request", "These requests are too large to show together. Approve each on its own.")
       }
       const ceremonyId = yield* (yield* Ceremonies).begin({
         kind: "approvals",
         schema: GroupCeremony,
-        data: { members: members.map(({ approvalId, nonce, intentText, fingerprint }) => ({ approvalId, nonce, intentText, fingerprint })) },
+        data: {
+          hasHighImpact,
+          ...(isBatch
+            ? { batchKind: "approval.batch" as const, heterogeneous }
+            : {}),
+          members: ordered.map(({ approvalId, nonce, intentText, fingerprint, highImpact }) => ({
+            approvalId,
+            nonce,
+            intentText,
+            fingerprint,
+            ...(isBatch ? { highImpact } : {}),
+          })),
+        },
       })
-      return { ceremony_id: ceremonyId, members: answer }
+      return isBatch
+        ? {
+            ceremony_id: ceremonyId,
+            batch_kind: "approval.batch" as const,
+            heterogeneous,
+            has_high_impact: hasHighImpact,
+            auto_return_allowed: autoReturnAllowed,
+            members: answer,
+          }
+        : { ceremony_id: ceremonyId, members: answer }
     }),
 )
 
@@ -104,12 +234,26 @@ const memberDigest = (member: { readonly nonce: string; readonly intentText: str
   )
 
 export const approvalsFinish = vaultCall(
-  Schema.Struct({ ceremony_id: Id128, assertion: VaultAssertion }),
+  Schema.Struct({
+    ceremony_id: Id128,
+    confirm_high_impact: Schema.optionalKey(Schema.Boolean),
+    assertion: VaultAssertion,
+  }),
   (body) =>
     Effect.gen(function* () {
       const ceremony = yield* (yield* Ceremonies).take({ id: body.ceremony_id, kind: "approvals", schema: GroupCeremony })
       if (Option.isNone(ceremony)) return yield* ceremonyGone
       const { members } = ceremony.value
+      const batchKind = ceremony.value.batchKind ?? "approval.group"
+      const isBatch = batchKind === "approval.batch"
+      const heterogeneous = ceremony.value.heterogeneous ?? false
+      const hasHighImpact = ceremony.value.hasHighImpact ?? false
+      if (isBatch && hasHighImpact && body.confirm_high_impact !== true) {
+        return yield* vaultError(
+          "high_impact_unconfirmed",
+          "This batch includes high-impact request(s). Confirm them before signing.",
+        )
+      }
       yield* expireOverdue
       const decidedAt = yield* Clock.currentTimeMillis
       const memberPolicies = new Map<string, { readonly version: number | null; readonly policySha256: string }>()
@@ -129,20 +273,21 @@ export const approvalsFinish = vaultCall(
         if (Option.isNone(pending) || !pending.value) return yield* notPending
       }
       const digests = yield* Effect.forEach(members, (m) => Effect.map(memberDigest(m), (digest) => ({ id: m.approvalId, digest })))
-      const groupChallenge = yield* approvalGroupChallenge(digests)
+      const challenge = isBatch ? yield* approvalBatchChallenge(digests) : yield* approvalGroupChallenge(digests)
       const signer = yield* requireAuthority(
-        yield* verifiedSigner(body.assertion, groupChallenge),
+        yield* verifiedSigner(body.assertion, challenge),
         "approval.decide",
         undefined,
         "Approving these requests",
       )
-      const group = approvalGroupChange(digests)
+      const group = isBatch ? approvalBatchChange(digests) : approvalGroupChange(digests)
       const signals = yield* ApprovalSignals
+      const sql = yield* SqlClient.SqlClient
       const signatureText = JSON.stringify(body.assertion)
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
           decided_at: decidedAt,
-          decision: "approve_group",
+          decision: isBatch ? "approve_batch" : "approve_group",
           group,
           members: members.map((m) => ({
             approval_id: m.approvalId,
@@ -178,51 +323,91 @@ export const approvalsFinish = vaultCall(
           `${err.code}: ${err.message}`,
         )
       const held: Array<string> = []
-      const applyEffect = Effect.gen(function* () {
-        for (const [done, m] of members.entries()) {
-          // A member decided or changed between the checks above and its turn stops the rest; those before it stay approved.
-          const partly = (error: VaultError) =>
-            done === 0
-              ? error
-              : new VaultError({
-                  code: "not_pending",
-                  message: `${done} of ${members.length} approved. The next was decided or changed meanwhile, so it and the rest were not.`,
-                })
-          if (yield* signals.held(m.approvalId)) held.push(m.approvalId)
-          const approved = yield* findApprovalOn(m.approvalId, (gate) =>
-            approveApproval(gate, {
-              id: m.approvalId,
-              intentText: m.intentText,
-              fingerprint: m.fingerprint,
-              grantScope: null,
-              signer,
-              nonce: m.nonce,
-              signature: signatureText,
-              group,
-              decidedAt,
-              policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
-              beforeCommitInTx: recordApprovalSignature({
-                targetKind: "approval",
-                targetId: m.approvalId,
-                signer,
-                challenge: groupChallenge,
-                signatureJson: signatureText,
-                signedAt: decidedAt,
-              }).pipe(Effect.orDie),
-            }).pipe(
-              Effect.catchTags({
-                IntentMoved: () => Effect.fail(partly(intentChanged)),
-                ApprovalNotFound: () => Effect.fail(partly(notPending)),
-                ApprovalConflict: () => Effect.fail(partly(notPending)),
-                IllegalTransition: () => Effect.fail(partly(notPending)),
-                DeadlinePassed: () => Effect.fail(partly(notPending)),
-              }),
-            ),
-          )
-          if (Option.isNone(approved)) return yield* partly(notPending)
-        }
-        return { ok: true as const }
-      })
+      const deferredWakes = new Set<string>()
+      const applyEffect = isBatch
+        ? Effect.gen(function* () {
+            for (const m of members) {
+              if (yield* signals.held(m.approvalId)) held.push(m.approvalId)
+              const approved = yield* findApprovalOn(m.approvalId, (gate) =>
+                approveApproval(gate, {
+                  id: m.approvalId,
+                  intentText: m.intentText,
+                  fingerprint: m.fingerprint,
+                  grantScope: null,
+                  signer,
+                  nonce: m.nonce,
+                  signature: signatureText,
+                  group,
+                  decidedAt,
+                  policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
+                  deferWakes: deferredWakes,
+                  beforeCommitInTx: recordApprovalSignature({
+                    targetKind: "approval",
+                    targetId: m.approvalId,
+                    signer,
+                    challenge,
+                    signatureJson: signatureText,
+                    signedAt: decidedAt,
+                  }).pipe(Effect.orDie),
+                }).pipe(
+                  Effect.catchTags({
+                    IntentMoved: () => Effect.fail(intentChanged),
+                    ApprovalNotFound: () => Effect.fail(notPending),
+                    ApprovalConflict: () => Effect.fail(notPending),
+                    IllegalTransition: () => Effect.fail(notPending),
+                    DeadlinePassed: () => Effect.fail(notPending),
+                  }),
+                ),
+              )
+              if (Option.isNone(approved)) return yield* notPending
+            }
+            return { ok: true as const }
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+        : Effect.gen(function* () {
+            for (const [done, m] of members.entries()) {
+              // Legacy homogeneous approval.group keeps C487 partial-progress refusal semantics.
+              const partly = (error: VaultError) =>
+                done === 0
+                  ? error
+                  : new VaultError({
+                      code: "not_pending",
+                      message: `${done} of ${members.length} approved. The next was decided or changed meanwhile, so it and the rest were not.`,
+                    })
+              if (yield* signals.held(m.approvalId)) held.push(m.approvalId)
+              const approved = yield* findApprovalOn(m.approvalId, (gate) =>
+                approveApproval(gate, {
+                  id: m.approvalId,
+                  intentText: m.intentText,
+                  fingerprint: m.fingerprint,
+                  grantScope: null,
+                  signer,
+                  nonce: m.nonce,
+                  signature: signatureText,
+                  group,
+                  decidedAt,
+                  policyVersion: memberPolicies.get(m.approvalId)?.version ?? null,
+                  beforeCommitInTx: recordApprovalSignature({
+                    targetKind: "approval",
+                    targetId: m.approvalId,
+                    signer,
+                    challenge,
+                    signatureJson: signatureText,
+                    signedAt: decidedAt,
+                  }).pipe(Effect.orDie),
+                }).pipe(
+                  Effect.catchTags({
+                    IntentMoved: () => Effect.fail(partly(intentChanged)),
+                    ApprovalNotFound: () => Effect.fail(partly(notPending)),
+                    ApprovalConflict: () => Effect.fail(partly(notPending)),
+                    IllegalTransition: () => Effect.fail(partly(notPending)),
+                    DeadlinePassed: () => Effect.fail(partly(notPending)),
+                  }),
+                ),
+              )
+              if (Option.isNone(approved)) return yield* partly(notPending)
+            }
+            return { ok: true as const }
+          })
       const validatePrepareInTx = Effect.gen(function* () {
         const nowMs = yield* Clock.currentTimeMillis
         for (const m of members) {
@@ -296,8 +481,24 @@ export const approvalsFinish = vaultCall(
         deserializeResult: (raw) => Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(true) }))(JSON.parse(raw)),
         mapFenceError,
       })
+      // Wake batch waiters and emit silent settlement strictly after the SQLite transaction commits.
+      if (deferredWakes.size > 0) {
+        yield* Effect.forEach(deferredWakes, signals.wake, { discard: true })
+        const emitterOpt = yield* Effect.serviceOption(SilentSettlementEmitter)
+        if (Option.isSome(emitterOpt)) {
+          const decidedAtMs = String(Math.trunc(decidedAt))
+          const approvedIds = new Set(members.map((m) => m.approvalId))
+          yield* emitterOpt.value.emitDecisions(
+            [...deferredWakes].map((id) => ({
+              approval_id: id,
+              state: approvedIds.has(id) ? ("approved" as const) : ("settled_grant" as const),
+              decided_at_ms: decidedAtMs,
+            })),
+          )
+        }
+      }
       yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
       const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
-      return skipDone ? { ...res, auto_return: true as const } : res
+      return skipDone && !heterogeneous && !hasHighImpact ? { ...res, auto_return: true as const } : res
     }),
 )

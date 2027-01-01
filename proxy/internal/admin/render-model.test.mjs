@@ -1469,3 +1469,202 @@ return { callerSurfaceOf, callerSurfacePrefix };
   assert.doesNotMatch(appSource, /location\.assign\(ret\)/);
   assert.equal((appSource.match(/location\.replace\(ret\)/g) || []).length, 2);
 });
+
+test("generalized approval.batch: hand-off modes, permutation check, challenge and non-GitHub recordChecks", async () => {
+  const a = "apr_AAAAAAAAAAAAAAAA";
+  const b = "apr_BBBBBBBBBBBBBBBB";
+  assert.deepEqual(rm.parseHandoff(`#approvals=${a},${b}&mode=batch`), {
+    kind: "approvals",
+    ceremony: "approval.batch",
+    begin: "approvals.begin",
+    finish: "approvals.finish",
+    body: { approval_ids: [a, b], mode: "batch" },
+  });
+  assert.deepEqual(rm.parseHandoff(`#approvals=${a},${b}&mode=group`), {
+    kind: "approvals",
+    ceremony: "approval.group",
+    begin: "approvals.begin",
+    finish: "approvals.finish",
+    body: { approval_ids: [a, b], mode: "group" },
+  });
+  for (const bad of [
+    `#approvals=${a},${b}&mode=other`,
+    `#approvals=${a},${b}&mode=`,
+    `#approvals=${a},${b}&mode=batch&return=/approvals`,
+    `#approvals=${a},${b}&mode=batch&mode=group`,
+  ]) {
+    assert.deepEqual(rm.parseHandoff(bad), { kind: "approvals", invalid: true }, bad);
+  }
+
+  const cid = "AAAAAAAAAAAAAAAAAAAAAA";
+  const model = { v: 1 };
+  const batchAnswer = {
+    ceremony_id: cid,
+    batch_kind: "approval.batch",
+    heterogeneous: true,
+    has_high_impact: true,
+    auto_return_allowed: false,
+    members: [
+      { approval_id: b, gate: "slack", high_impact: true, model },
+      { approval_id: a, gate: "github", high_impact: false, model },
+    ],
+  };
+  assert.equal(rm.groupBeginAnswer(batchAnswer, [a, b], "batch").ceremony_id, cid);
+  assert.equal(rm.groupBeginAnswer(batchAnswer, [a, b]).ceremony_id, cid);
+  assert.throws(() => rm.groupBeginAnswer(batchAnswer, [a, b], "group"), rm.Invalid);
+  assert.throws(
+    () => rm.groupBeginAnswer({ ceremony_id: cid, members: [{ approval_id: a, model }, { approval_id: b, model }] }, [a, b], "batch"),
+    rm.Invalid,
+  );
+  // Missing, extra, duplicate, or invalid gate must fail closed.
+  for (const badMembers of [
+    [{ approval_id: a, gate: "github", high_impact: false, model }, { approval_id: a, gate: "github", high_impact: false, model }],
+    [{ approval_id: a, gate: "github", high_impact: false, model }, { approval_id: "apr_CCCCCCCCCCCCCCCC", gate: "slack", high_impact: false, model }],
+    [{ approval_id: a, gate: "github", high_impact: false, model }],
+    [{ approval_id: a, gate: "BAD!", high_impact: false, model }, { approval_id: b, gate: "slack", high_impact: true, model }],
+  ]) {
+    assert.throws(() => rm.groupBeginAnswer({ ...batchAnswer, members: badMembers }, [a, b], "batch"), rm.Invalid);
+  }
+
+  const members = [
+    { id: b, digest: new Uint8Array(32).fill(2) },
+    { id: a, digest: new Uint8Array(32).fill(1) },
+  ];
+  const groupDigest = b64u(await rm.approvalGroupChallenge(members));
+  const batchDigest = b64u(await rm.approvalBatchChallenge(members));
+  assert.notEqual(batchDigest, groupDigest);
+  assert.equal(
+    batchDigest,
+    b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+      canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.batch" }),
+    )))),
+  );
+
+  // recordChecks verifies non-GitHub gates (e.g. AWS with signing) and fails closed on mismatch.
+  const awsModel = { gate: "aws" };
+  const awsIntent = {
+    agentId: "ci-runner",
+    credential: { id: "aws-prod" },
+    request: {
+      method: "POST",
+      sentUrl: "https://s3.us-east-1.amazonaws.com/bucket/key",
+      bodyHmac: "a".repeat(64),
+      bodyTruncated: false,
+      signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+    },
+  };
+  const awsRecord = {
+    agent_id: "ci-runner",
+    gate: "aws",
+    method: "POST",
+    url: "https://s3.us-east-1.amazonaws.com/bucket/key",
+    body_hmac: "a".repeat(64),
+    body_truncated: false,
+    credential_ids: ["aws-prod"],
+    signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+  };
+  assert.ok(rm.recordChecks(awsModel, awsIntent, awsRecord).every((c) => c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, gate: "slack" }).some((c) => !c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, body_hmac: "b".repeat(64) }).some((c) => !c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, signing: { service: "ec2", region: "us-east-1", service_model: "ec2" } }).some((c) => !c.ok));
+});
+
+test("bundle.template and bundle.activate accept canonical replacesApprovalIds and requires_escalation_confirm", async () => {
+  const a = "apr_AAAAAAAAAAAAAAAA";
+  const b = "apr_BBBBBBBBBBBBBBBB";
+
+  const bt = valid("bundle-template-v1");
+  const btChange = JSON.parse(bt.signed.change);
+  btChange.replacesApprovalIds = [a, b];
+  bt.signed.change = canonicalize(btChange);
+  bt.view[0].items.push({ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" });
+  bt.summary.requires_escalation_confirm = true;
+  assert.doesNotThrow(() => rm.validateModel(bt));
+
+  // Unsorted or duplicate replacesApprovalIds must fail closed.
+  const btUnsorted = structuredClone(bt);
+  btUnsorted.signed.change = canonicalize({ ...btChange, replacesApprovalIds: [b, a] });
+  assert.throws(() => rm.validateModel(btUnsorted), rm.Invalid);
+  const btDup = structuredClone(bt);
+  btDup.signed.change = canonicalize({ ...btChange, replacesApprovalIds: [a, a] });
+  assert.throws(() => rm.validateModel(btDup), rm.Invalid);
+  const btBadEsc = structuredClone(bt);
+  btBadEsc.summary.requires_escalation_confirm = "yes";
+  assert.throws(() => rm.validateModel(btBadEsc), rm.Invalid);
+
+  const ba = valid("bundle-activate");
+  const baChange = JSON.parse(ba.signed.change);
+  const origDigest = b64u(await rm.digest(ba));
+  baChange.replacesApprovalIds = [a, b];
+  ba.signed.change = canonicalize(baChange);
+  ba.view[0].items.push({ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" });
+  ba.requires_escalation_confirm = true;
+  assert.doesNotThrow(() => rm.validateModel(ba));
+  const replacedDigest = b64u(await rm.digest(ba));
+  assert.notEqual(replacedDigest, origDigest);
+
+  // Mutating replacesApprovalIds changes the signed digest.
+  const baOther = structuredClone(ba);
+  baOther.signed.change = canonicalize({ ...baChange, replacesApprovalIds: [a] });
+  assert.notEqual(b64u(await rm.digest(baOther)), replacedDigest);
+
+  // Non-boolean requires_escalation_confirm on bundle.activate must fail.
+  const baBadEsc = structuredClone(ba);
+  baBadEsc.requires_escalation_confirm = 1;
+  assert.throws(() => rm.validateModel(baBadEsc), rm.Invalid);
+});
+
+test("verifyBatchSummary derives highImpact, heterogeneous, autoReturnAllowed, and top-pinning order from Proxy records", () => {
+  const lowA = {
+    id: "apr_AAAAAAAAAAAAAAAA",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "bug" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  const lowB = {
+    id: "apr_BBBBBBBBBBBBBBBB",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "chore" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  // Homogeneous low-impact stays eligible for auto-return.
+  const homoLow = rm.verifyBatchSummary([lowA, lowB], true);
+  assert.equal(homoLow.ok, true);
+  assert.equal(homoLow.heterogeneous, false);
+  assert.equal(homoLow.hasHighImpact, false);
+  assert.equal(homoLow.autoReturnAllowed, true);
+
+  // Proxy body_truncated upgrades a member Gate marked highImpact: false.
+  const trunc = { ...lowA, record: { gate: "github", method: "POST", body_truncated: true } };
+  const upgraded = rm.verifyBatchSummary([trunc, lowB], true);
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.hasHighImpact, true);
+  assert.equal(upgraded.members[0].highImpact, true);
+  assert.equal(upgraded.autoReturnAllowed, false);
+
+  // Generic route DELETE upgrades even when Gate sent highImpact: false.
+  const routeDel = {
+    id: "apr_CCCCCCCCCCCCCCCC",
+    model: { gate: "route", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "request", mode: "ask", targets: { path: "/v1/items/1" } }] } },
+    record: { gate: "route", method: "DELETE", body_truncated: false },
+    highImpact: false,
+  };
+  const het = rm.verifyBatchSummary([routeDel, lowA], true);
+  assert.equal(het.ok, true);
+  assert.equal(het.heterogeneous, true);
+  assert.equal(het.hasHighImpact, true);
+  assert.equal(het.autoReturnAllowed, false);
+
+  // High-impact member appearing AFTER a low-impact member must fail closed.
+  const badOrder = rm.verifyBatchSummary([lowA, routeDel], true);
+  assert.equal(badOrder.ok, false);
+  assert.match(badOrder.reason, /after a lower-impact request/i);
+
+  // Gate auto_return_allowed: false is never widened back to true.
+  const clamped = rm.verifyBatchSummary([lowA, lowB], false);
+  assert.equal(clamped.ok, true);
+  assert.equal(clamped.autoReturnAllowed, false);
+});

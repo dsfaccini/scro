@@ -15,6 +15,7 @@
 import { Result, Schema } from "effect"
 import { auditExportIdPattern, auditExportKinds } from "./audit-export"
 import {
+  approvalIdPattern,
   bundleActivationIdPattern,
   bundleAgentIdPattern,
   bundleNamePattern,
@@ -25,6 +26,7 @@ import {
   maxBundleDescriptionLength,
   maxBundleLoopholeLength,
   maxBundleMembers,
+  maxBundleReplacesApprovals,
 } from "./grant-bundle"
 import { gateIdPattern } from "./gate-module"
 import { GrantAudience, groupOf, isCloudJobInstance } from "./grant"
@@ -350,6 +352,7 @@ export const BundleTemplateSummary = Schema.Struct({
   added_count: SafeInt(0),
   removed_count: SafeInt(0),
   changed_count: SafeInt(0),
+  requires_escalation_confirm: Schema.optionalKey(Schema.Boolean),
 })
 export type BundleTemplateSummary = typeof BundleTemplateSummary.Type
 
@@ -365,6 +368,7 @@ const BundleActivateShape = Schema.Struct({
   gate: Schema.Null,
   ceremony: Schema.Literal("bundle.activate"),
   high_impact: Schema.Boolean,
+  requires_escalation_confirm: Schema.optionalKey(Schema.Boolean),
 })
 
 const BundleRemoveShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("bundle.remove") })
@@ -543,6 +547,26 @@ const bundleLoopholeProblem = (v: Json | undefined, where: string): string | und
   return undefined
 }
 
+const replacesApprovalIdsProblem = (value: Json | undefined, label: string): string | undefined => {
+  if (value === undefined) return undefined
+  if (!isArray(value) || value.length === 0 || value.length > maxBundleReplacesApprovals) {
+    return `${label} replacesApprovalIds must be a non-empty array of at most ${maxBundleReplacesApprovals} ids`
+  }
+  for (let i = 0; i < value.length; i++) {
+    const id = value[i]
+    if (typeof id !== "string" || !approvalIdPattern.test(id)) {
+      return `${label} replacesApprovalIds entry invalid`
+    }
+    if (i > 0) {
+      const prev = value[i - 1]
+      if (typeof prev === "string" && id <= prev) {
+        return `${label} replacesApprovalIds must be sorted and unique`
+      }
+    }
+  }
+  return undefined
+}
+
 const bundleTemplateProblem = (model: BundleTemplateModel, change: JsonObject): string | undefined => {
   if (typeof change.name !== "string" || !bundleNamePattern.test(change.name)) return "bundle.template name invalid"
   if (!isSafePositiveInt(change.version)) return "bundle.template version invalid"
@@ -622,6 +646,8 @@ const bundleTemplateProblem = (model: BundleTemplateModel, change: JsonObject): 
   }
   if (change.highImpact !== anyHighImpact) return "bundle.template highImpact does not match members"
   if (model.summary.high_impact !== anyHighImpact) return "bundle.template summary.high_impact mismatch"
+  const replacesErr = replacesApprovalIdsProblem(change.replacesApprovalIds, "bundle.template")
+  if (replacesErr !== undefined) return replacesErr
   return undefined
 }
 
@@ -701,6 +727,8 @@ const bundleActivateProblem = (model: BundleActivateModel, change: JsonObject): 
   if (change.highImpact !== anyHighImpact || model.high_impact !== anyHighImpact) {
     return "bundle.activate highImpact does not match members"
   }
+  const replacesErr = replacesApprovalIdsProblem(change.replacesApprovalIds, "bundle.activate")
+  if (replacesErr !== undefined) return replacesErr
   return undefined
 }
 
@@ -867,6 +895,7 @@ export const signInView: ReadonlyArray<ViewSection> = [
 
 /** The view of a `bundle.template` change: header section + one section per member (full loophole inline). */
 export const bundleTemplateView = (change: {
+  readonly replacesApprovalIds?: ReadonlyArray<string>
   readonly members: ReadonlyArray<{
     readonly gate: string
     readonly action: string
@@ -884,6 +913,9 @@ export const bundleTemplateView = (change: {
       { ref: "/description", label: "Description", style: "plain" },
       { ref: "/allowedAgents", label: "Allowed machines", style: "document" },
       { ref: "/highImpact", label: "High impact", style: "plain" },
+      ...(change.replacesApprovalIds === undefined || change.replacesApprovalIds.length === 0
+        ? []
+        : [{ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" } satisfies ViewItem]),
     ],
   },
   ...change.members.map(
@@ -929,6 +961,7 @@ export const bundleRemoveView = (): ReadonlyArray<ViewSection> => [
 /** The view of a `bundle.activate` change: header section + one section per member (concise risk inline; narrower in Also signed). */
 export const bundleActivateView = (change: {
   readonly groupId: string | null
+  readonly replacesApprovalIds?: ReadonlyArray<string>
   readonly members: ReadonlyArray<{
     readonly gate: string
     readonly action: string
@@ -947,6 +980,9 @@ export const bundleActivateView = (change: {
       ...(change.groupId === null ? [] : [{ ref: "/groupId", label: isCloudJobInstance(change.groupId) ? "Run" : "Session group", style: "code" } satisfies ViewItem]),
       { ref: "/description", label: "Description", style: "plain" },
       { ref: "/highImpact", label: "High impact", style: "plain" },
+      ...(change.replacesApprovalIds === undefined || change.replacesApprovalIds.length === 0
+        ? []
+        : [{ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" } satisfies ViewItem]),
     ],
   },
   ...change.members.map(

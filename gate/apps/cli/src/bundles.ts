@@ -12,6 +12,7 @@
  */
 import { readFileSync } from "node:fs"
 import {
+  approvalIdPattern,
   type BundleFloorViolation,
   BundleRemovalId,
   BundleRemovalStatus,
@@ -20,6 +21,7 @@ import {
   bundleProposalIdPattern,
   bundleRemovalIdPattern,
   canonicalJson,
+  maxBundleReplacesApprovals,
 } from "@scro/core"
 import { agentPaths } from "@scro/core/github"
 import { Clock, Console, Effect, Option, Result, Schema } from "effect"
@@ -129,6 +131,38 @@ const parseMemberSpec = (raw: string): Effect.Effect<ProposeBundleMemberInput, U
   }
   return Effect.succeed(decoded.success)
 }
+
+/** Parses repeatable or comma-separated `--replaces` approval IDs and validates each against `approvalIdPattern`. */
+export const parseReplacesIds = (values: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<string>, UsageError> =>
+  Effect.gen(function* () {
+    const out: Array<string> = []
+    const seen = new Set<string>()
+    for (const raw of values) {
+      if (raw.trim() === "") {
+        return yield* new UsageError({ message: "--replaces requires at least one approval id (apr_…)." })
+      }
+      for (const piece of raw.split(",")) {
+        const id = piece.trim()
+        if (id === "") {
+          return yield* new UsageError({ message: `Empty approval id in --replaces: ${raw}` })
+        }
+        if (!approvalIdPattern.test(id)) {
+          return yield* new UsageError({ message: `Invalid approval id for --replaces: ${id}` })
+        }
+        if (seen.has(id)) {
+          return yield* new UsageError({ message: `Duplicate approval id in --replaces: ${id}` })
+        }
+        seen.add(id)
+        out.push(id)
+      }
+    }
+    if (out.length > maxBundleReplacesApprovals) {
+      return yield* new UsageError({
+        message: `--replaces accepts at most ${maxBundleReplacesApprovals} approval ids.`,
+      })
+    }
+    return out
+  })
 
 /** Parses a `--member-limit` entry (`m0=15:5`). */
 const parseMemberLimit = (raw: string): Effect.Effect<readonly [string, { readonly minutes: number; readonly uses: number }], UsageError> => {
@@ -298,6 +332,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
       description: Flag.String("description").pipe(Flag.withDescription("Short human-readable summary"), Flag.optional),
       allowSensitive: Flag.Boolean("allow-sensitive").pipe(Flag.withDescription("Explicitly opt in to dropping optional sensitive exclusion (marks high-impact)"), Flag.withDefault(false)),
       replace: Flag.Boolean("replace").pipe(Flag.withDescription("Propose an update replacing the current active template version"), Flag.withDefault(false)),
+      replaces: Flag.String("replaces").pipe(Flag.withDescription("Pending approval id(s) to supersede atomically on commit (comma-separated or repeatable)"), Flag.atLeast(0)),
       wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to sign the template"), Flag.withDefault(false)),
       timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2 (flag > SCRO_WAIT_TIMEOUT > cli.json > 90s)"), Flag.optional),
     },
@@ -374,6 +409,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
           }
           baseVersion = ver
         }
+        const replacesApprovalIds = yield* parseReplacesIds(flags.replaces)
         const limitOverride =
           Option.isSome(flags.minutes) && Option.isSome(flags.uses)
             ? { minutes: Number(flags.minutes.value), uses: Number(flags.uses.value) }
@@ -383,6 +419,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
           ...(baseVersion === null ? {} : { baseVersion }),
           ...(Option.isSome(flags.description) ? { description: flags.description.value } : {}),
           ...(flags.allowSensitive ? { allowSensitive: true } : {}),
+          ...(replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds }),
           members: members.map((m) => ({
             ...m,
             ...(limitOverride === undefined ? {} : { defaultLimit: limitOverride, maxLimit: limitOverride }),
@@ -394,9 +431,20 @@ export const makeBundleCommand = <E, R = never>(deps: {
           Effect.catchIf(
             (err: ClientError) => err.status === 409,
             (err) =>
-              (json ? Console.log(JSON.stringify({ error: err.message, skipped }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
-                Effect.andThen(deps.failCode(3)),
-              ),
+              (json
+                ? Console.log(
+                    JSON.stringify(
+                      {
+                        error: err.message,
+                        ...(err.error === undefined ? {} : { code: err.error }),
+                        skipped,
+                      },
+                      null,
+                      2,
+                    ),
+                  )
+                : Console.error(`refused: ${e(err.message)}`)
+              ).pipe(Effect.andThen(deps.failCode(3))),
           ),
         )
         const propObj = typeof result === "object" && result !== null ? Reflect.get(result, "proposal") : undefined
@@ -538,6 +586,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
       minutes: Flag.String("minutes").pipe(Flag.withDescription("Duration override in minutes (<= template maxLimit and cap)"), Flag.optional),
       uses: Flag.String("uses").pipe(Flag.withDescription("Uses override (<= template maxLimit and cap)"), Flag.optional),
       memberLimit: Flag.String("member-limit").pipe(Flag.withDescription("Per-member limit override m<index>=<minutes>:<uses>"), Flag.atLeast(0)),
+      replaces: Flag.String("replaces").pipe(Flag.withDescription("Pending approval id(s) to supersede atomically on commit (comma-separated or repeatable)"), Flag.atLeast(0)),
       wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to activate the bundle"), Flag.withDefault(false)),
       timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2 (flag > SCRO_WAIT_TIMEOUT > cli.json > 90s)"), Flag.optional),
     },
@@ -549,11 +598,13 @@ export const makeBundleCommand = <E, R = never>(deps: {
           const [key, lim] = yield* parseMemberLimit(entry)
           memberLimits[key] = lim
         }
+        const replacesApprovalIds = yield* parseReplacesIds(flags.replaces)
         const body = {
           ...(Option.isSome(flags.audience) ? { audience: flags.audience.value } : {}),
           ...(Option.isSome(flags.minutes) ? { minutes: Number(flags.minutes.value) } : {}),
           ...(Option.isSome(flags.uses) ? { uses: Number(flags.uses.value) } : {}),
           ...(Object.keys(memberLimits).length === 0 ? {} : { memberLimits }),
+          ...(replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds }),
         }
         const created = yield* ScroClient.use((c) =>
           c.call("POST", `${agentPaths.bundles}/${encodeURIComponent(flags.name)}/requests`, AnyJson, { body }),
@@ -561,9 +612,19 @@ export const makeBundleCommand = <E, R = never>(deps: {
           Effect.catchIf(
             (err: ClientError) => err.status === 409,
             (err) =>
-              (json ? Console.log(JSON.stringify({ error: err.message }, null, 2)) : Console.error(`refused: ${e(err.message)}`)).pipe(
-                Effect.andThen(deps.failCode(3)),
-              ),
+              (json
+                ? Console.log(
+                    JSON.stringify(
+                      {
+                        error: err.message,
+                        ...(err.error === undefined ? {} : { code: err.error }),
+                      },
+                      null,
+                      2,
+                    ),
+                  )
+                : Console.error(`refused: ${e(err.message)}`)
+              ).pipe(Effect.andThen(deps.failCode(3))),
           ),
         )
         const actId = typeof created === "object" && created !== null ? String(Reflect.get(created, "id") ?? "") : ""

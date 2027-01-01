@@ -249,12 +249,15 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
     })
   }
 
-  /** Approve the approval group with one tap on the vault page (C487). */
+  /** Approve the approval group (C487) or generalized batch (`approval.batch`) with one tap on the vault page. */
   const approveGroup = () => {
     if (page._tag !== "Deciding") return
-    const { group } = page.detail
+    const { group, batchIds, batchHeterogeneous } = page.detail
+    const useBatch =
+      batchIds !== undefined && batchIds.length > 1 && (batchHeterogeneous === true || batchIds.length > group.length)
     handOff(async () => {
-      await approveGroupOnVault(group)
+      if (useBatch) await approveGroupOnVault(batchIds, "batch")
+      else await approveGroupOnVault(group)
       return true
     })
   }

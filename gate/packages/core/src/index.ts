@@ -85,6 +85,9 @@ export {
   ProposeBundleMemberInput,
   RequestBundleActivationBody,
   RequestBundleRemovalBody,
+  ReplacesApprovalId,
+  ReplacesApprovalIds,
+  approvalIdPattern,
   boundLoopholeText,
   bundleActivationIdPattern,
   bundleActivationTtlMs,
@@ -105,6 +108,7 @@ export {
   maxBundleLoopholeLength,
   maxBundleMemberScopeBytes,
   maxBundleMembers,
+  maxBundleReplacesApprovals,
   maxBundleRemovalReasonLength,
   maxPendingBundleActivationsPerAgent,
   maxPendingBundleProposalsPerAgent,
@@ -150,7 +154,28 @@ export {
   stagedNoteTtlMs,
   validateCommsText,
 } from "./approval-comms"
-export { approvalGroupKey, type GroupMember, approvalGroupChallenge, approvalGroupChange, maxGroupSize } from "./approval-group"
+export {
+  type ApprovalBatchKind,
+  approvalBatchChallenge,
+  approvalBatchChange,
+  approvalBatchKey,
+  approvalGroupChallenge,
+  approvalGroupChange,
+  approvalGroupKey,
+  type GroupMember,
+  intentActionNames,
+  isHomogeneousApprovalGroup,
+  maxGroupSize,
+  sortBatchMembers,
+} from "./approval-group"
+export {
+  type BundleScopeInput,
+  computeScopeDelta,
+  type ReplacedApprovalInput,
+  ScopeDelta,
+  ScopeDeltaBucket,
+  ScopeDeltaEntry,
+} from "./scope-delta"
 export { offerNoun, withArticle } from "./article"
 export {
   type ApprovalEventOf,

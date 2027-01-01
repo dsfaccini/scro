@@ -19,6 +19,7 @@ import {
   type BundleRemovalStatus,
   type BundleTemplateMember,
   type BundleTemplateStatus,
+  ScopeDelta,
   bundleActivationTtlMs,
   bundleProposalTtlMs,
   bundleRemovalTtlMs,
@@ -79,6 +80,8 @@ export interface BundleProposalRecord {
   readonly decidedAt: number | null
   readonly resultVersion: number | null
   readonly resultDigest: string | null
+  readonly replacesApprovalIds: ReadonlyArray<string>
+  readonly scopeDelta: ScopeDelta | null
 }
 
 export interface BundleActivationRecord {
@@ -102,6 +105,8 @@ export interface BundleActivationRecord {
   readonly signerKey: string | null
   readonly nonce: string | null
   readonly signature: string | null
+  readonly replacesApprovalIds: ReadonlyArray<string>
+  readonly scopeDelta: ScopeDelta | null
 }
 
 /** An agent's request to remove one template version. */
@@ -157,6 +162,8 @@ const ProposalDbRow = Schema.Struct({
   decided_at: Schema.NullOr(Schema.Number),
   result_version: Schema.NullOr(Schema.Number),
   result_digest: Schema.NullOr(Schema.String),
+  replaces_approval_ids: Schema.NullOr(Schema.String),
+  scope_delta_json: Schema.NullOr(Schema.String),
 })
 
 const ActivationDbRow = Schema.Struct({
@@ -180,6 +187,8 @@ const ActivationDbRow = Schema.Struct({
   signer_key: Schema.NullOr(Schema.String),
   nonce: Schema.NullOr(Schema.String),
   signature: Schema.NullOr(Schema.String),
+  replaces_approval_ids: Schema.NullOr(Schema.String),
+  scope_delta_json: Schema.NullOr(Schema.String),
 })
 
 const RemovalDbRow = Schema.Struct({
@@ -270,6 +279,15 @@ const toTemplate = (row: typeof TemplateDbRow.Type): BundleTemplateRecord => ({
   removedBy: row.removed_by,
 })
 
+const decodeReplacesIds = (raw: string | null): ReadonlyArray<string> =>
+  raw === null ? [] : decodeJsonStrings(raw)
+
+const decodeScopeDelta = (raw: string | null): ScopeDelta | null => {
+  if (raw === null) return null
+  const parsed: unknown = JSON.parse(raw)
+  return Schema.decodeUnknownSync(ScopeDelta)(parsed)
+}
+
 const toProposal = (row: typeof ProposalDbRow.Type): BundleProposalRecord => ({
   id: row.id,
   name: row.name,
@@ -287,6 +305,8 @@ const toProposal = (row: typeof ProposalDbRow.Type): BundleProposalRecord => ({
   decidedAt: row.decided_at,
   resultVersion: row.result_version,
   resultDigest: row.result_digest,
+  replacesApprovalIds: decodeReplacesIds(row.replaces_approval_ids),
+  scopeDelta: decodeScopeDelta(row.scope_delta_json),
 })
 
 const toActivation = (row: typeof ActivationDbRow.Type): BundleActivationRecord => ({
@@ -310,6 +330,8 @@ const toActivation = (row: typeof ActivationDbRow.Type): BundleActivationRecord 
   signerKey: row.signer_key,
   nonce: row.nonce,
   signature: row.signature,
+  replacesApprovalIds: decodeReplacesIds(row.replaces_approval_ids),
+  scopeDelta: decodeScopeDelta(row.scope_delta_json),
 })
 
 const toRemoval = (row: typeof RemovalDbRow.Type): BundleRemovalRecord => ({
@@ -354,6 +376,8 @@ export class GrantBundles extends Context.Service<
       readonly allowedAgents: ReadonlyArray<string>
       readonly members: ReadonlyArray<BundleTemplateMember>
       readonly highImpact: boolean
+      readonly replacesApprovalIds?: ReadonlyArray<string>
+      readonly scopeDelta?: ScopeDelta | null
     }) => Effect.Effect<BundleProposalRecord>
     readonly findProposal: (id: string) => Effect.Effect<Option.Option<BundleProposalRecord>>
     readonly listPendingProposals: Effect.Effect<ReadonlyArray<BundleProposalRecord>>
@@ -430,6 +454,8 @@ export class GrantBundles extends Context.Service<
       readonly displayHint: string | null
       readonly members: ReadonlyArray<BundleActivationMember>
       readonly highImpact: boolean
+      readonly replacesApprovalIds?: ReadonlyArray<string>
+      readonly scopeDelta?: ScopeDelta | null
     }) => Effect.Effect<BundleActivationRecord>
     readonly findActivation: (id: string) => Effect.Effect<Option.Option<BundleActivationRecord>>
     readonly listPendingActivations: Effect.Effect<ReadonlyArray<BundleActivationRecord>>
@@ -786,6 +812,10 @@ export class GrantBundles extends Context.Service<
             const name = input.name.toLowerCase()
             const allowedAgents = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.allowedAgents)))
             const members = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.members)))
+            const replacesIds = input.replacesApprovalIds ?? []
+            const replacesJson = replacesIds.length === 0 ? null : yield* Effect.orDie(Effect.fromResult(canonicalJson(replacesIds)))
+            const delta = input.scopeDelta ?? null
+            const deltaJson = delta === null ? null : yield* Effect.orDie(Effect.fromResult(canonicalJson(delta)))
             yield* sql`INSERT INTO grant_bundle_proposals ${sql.insert({
               id,
               name,
@@ -803,11 +833,19 @@ export class GrantBundles extends Context.Service<
               decided_at: null,
               result_version: null,
               result_digest: null,
+              replaces_approval_ids: replacesJson,
+              scope_delta_json: deltaJson,
             })}`.pipe(Effect.orDie)
             yield* audit.record({
               kind: "bundle.propose",
               agentId,
-              data: { proposalId: id, name, baseVersion: input.baseVersion, memberCount: input.members.length },
+              data: {
+                proposalId: id,
+                name,
+                baseVersion: input.baseVersion,
+                memberCount: input.members.length,
+                ...(replacesIds.length === 0 ? {} : { replacesCount: replacesIds.length }),
+              },
             })
             return {
               id,
@@ -826,6 +864,8 @@ export class GrantBundles extends Context.Service<
               decidedAt: null,
               resultVersion: null,
               resultDigest: null,
+              replacesApprovalIds: replacesIds,
+              scopeDelta: delta,
             }
           }),
         findProposal: (id) => findProposalSql(id).pipe(Effect.map(Option.map(toProposal)), Effect.orDie),
@@ -1170,6 +1210,10 @@ export class GrantBundles extends Context.Service<
             const deadline = now + bundleActivationTtlMs
             const agentId = input.agentId.toLowerCase()
             const members = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.members)))
+            const replacesIds = input.replacesApprovalIds ?? []
+            const replacesJson = replacesIds.length === 0 ? null : yield* Effect.orDie(Effect.fromResult(canonicalJson(replacesIds)))
+            const delta = input.scopeDelta ?? null
+            const deltaJson = delta === null ? null : yield* Effect.orDie(Effect.fromResult(canonicalJson(delta)))
             yield* sql`INSERT INTO grant_bundle_activations ${sql.insert({
               id,
               template_name: input.templateName,
@@ -1191,6 +1235,8 @@ export class GrantBundles extends Context.Service<
               signer_key: null,
               nonce: null,
               signature: null,
+              replaces_approval_ids: replacesJson,
+              scope_delta_json: deltaJson,
             })}`.pipe(Effect.orDie)
             yield* audit.record({
               kind: "bundle.request",
@@ -1201,6 +1247,7 @@ export class GrantBundles extends Context.Service<
                 templateVersion: input.templateVersion,
                 templateDigest: input.templateDigest,
                 groupId: input.groupId,
+                ...(replacesIds.length === 0 ? {} : { replacesCount: replacesIds.length }),
               },
             })
             return {
@@ -1224,6 +1271,8 @@ export class GrantBundles extends Context.Service<
               signerKey: null,
               nonce: null,
               signature: null,
+              replacesApprovalIds: replacesIds,
+              scopeDelta: delta,
             }
           }),
         findActivation: (id) => findActivationSql(id).pipe(Effect.map(Option.map(toActivation)), Effect.orDie),

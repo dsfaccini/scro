@@ -1619,7 +1619,12 @@ const isRecordWithString = (obj: Readonly<Record<string, unknown>>, key: string)
   return typeof val === "string" ? val : undefined
 }
 
-const extractReservedApprovalIds = (targetScope: string, approvalId: string | null): ReadonlyArray<string> => {
+const extractReservedApprovalIds = (
+  targetScope: string,
+  approvalId: string | null,
+  opKind?: string,
+  payloadJson?: string,
+): ReadonlyArray<string> => {
   const ids = new Set<string>()
   if (approvalId !== null && approvalId.length > 0) ids.add(approvalId)
   if (targetScope.startsWith("approval:")) {
@@ -1628,6 +1633,21 @@ const extractReservedApprovalIds = (targetScope: string, approvalId: string | nu
   } else if (targetScope.startsWith("approvals:")) {
     for (const part of targetScope.slice("approvals:".length).split(",")) {
       if (part.length > 0) ids.add(part)
+    }
+  }
+  if ((opKind === "bundle_template.finish" || opKind === "bundle_activate.finish") && typeof payloadJson === "string") {
+    try {
+      const parsed: unknown = JSON.parse(payloadJson)
+      if (typeof parsed === "object" && parsed !== null && "replaces_approval_ids" in parsed) {
+        const list = parsed.replaces_approval_ids
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (typeof item === "string" && item.length > 0) ids.add(item)
+          }
+        }
+      }
+    } catch {
+      // Malformed payload is handled fail-closed elsewhere; leave extracted set unchanged here.
     }
   }
   return [...ids]
@@ -1644,26 +1664,58 @@ const consumeDeferredBlockNarrowingsOnAbortInTx = (
   targetScope: string,
   approvalId: string | null,
   nowMs: number,
+  opKind?: string,
+  payloadJson?: string,
 ) =>
   Effect.gen(function* () {
-    const ids = extractReservedApprovalIds(targetScope, approvalId)
+    const ids = extractReservedApprovalIds(targetScope, approvalId, opKind, payloadJson)
     const deniedIds: Array<string> = []
     for (const id of ids) {
       const deferred = yield* sql`SELECT reason FROM deferred_block_narrowings WHERE approval_id = ${id} LIMIT 1`.pipe(
         Effect.orDie,
       )
       if (deferred.length === 0) continue
-      const otherActive = yield* sql`
-        SELECT 1 FROM pending_commits
-        WHERE state IN ('prepared', 'staged_unpublished')
-          AND (
-            approval_id = ${id}
-            OR target_scope = ${`approval:${id}`}
-            OR (target_scope LIKE 'approvals:%' AND instr(',' || substr(target_scope, 11) || ',', ',' || ${id} || ',') > 0)
-          )
-        LIMIT 1
-      `.pipe(Effect.orDie)
-      if (otherActive.length > 0) continue
+      const otherActive = yield* Schema.decodeUnknownEffect(
+        Schema.Array(
+          Schema.Struct({
+            target_scope: Schema.String,
+            approval_id: Schema.NullOr(Schema.String),
+            op_kind: Schema.String,
+            payload_json: Schema.String,
+          }),
+        ),
+      )(
+        yield* sql`
+          SELECT target_scope, approval_id, op_kind, payload_json
+          FROM pending_commits
+          WHERE state IN ('prepared', 'staged_unpublished')
+            AND (
+              approval_id = ${id}
+              OR target_scope = ${`approval:${id}`}
+              OR (target_scope LIKE 'approvals:%' AND instr(',' || substr(target_scope, 11) || ',', ',' || ${id} || ',') > 0)
+              OR op_kind IN ('bundle_template.finish', 'bundle_activate.finish')
+            )
+        `.pipe(Effect.orDie),
+      ).pipe(Effect.orDie)
+      const stillReserved = otherActive.some((r) => {
+        if (r.approval_id === id || r.target_scope === `approval:${id}`) return true
+        if (r.target_scope.startsWith("approvals:") && r.target_scope.slice("approvals:".length).split(",").includes(id)) {
+          return true
+        }
+        if (r.op_kind === "bundle_template.finish" || r.op_kind === "bundle_activate.finish") {
+          try {
+            const parsed: unknown = JSON.parse(r.payload_json)
+            if (typeof parsed === "object" && parsed !== null && "replaces_approval_ids" in parsed) {
+              const list = parsed.replaces_approval_ids
+              if (Array.isArray(list) && list.includes(id)) return true
+            }
+          } catch {
+            return true
+          }
+        }
+        return false
+      })
+      if (stillReserved) continue
       yield* sql`DELETE FROM deferred_block_narrowings WHERE approval_id = ${id}`.pipe(Effect.orDie)
       const rows = yield* Schema.decodeUnknownEffect(
         Schema.Array(Schema.Struct({ status: Schema.String, state: Schema.String, created_at: Schema.Number })),
@@ -2862,26 +2914,51 @@ export class GateFence extends Context.Service<
                   Schema.Struct({
                     target_scope: Schema.String,
                     approval_id: Schema.NullOr(Schema.String),
+                    op_kind: Schema.String,
+                    payload_json: Schema.String,
                   }),
                 ),
               )(
                 yield* sql`
-                  SELECT target_scope, approval_id
+                  SELECT target_scope, approval_id, op_kind, payload_json
                   FROM pending_commits
                   WHERE state IN ('prepared', 'staged_unpublished')
-                    AND (approval_id IS NOT NULL OR target_scope LIKE 'approval:%' OR target_scope LIKE 'approvals:%')
+                    AND (
+                      approval_id IS NOT NULL
+                      OR target_scope LIKE 'approval:%'
+                      OR target_scope LIKE 'approvals:%'
+                      OR op_kind IN ('bundle_template.finish', 'bundle_activate.finish')
+                    )
                 `.pipe(Effect.orDie),
               ).pipe(Effect.orDie)
               const hasOverlap = activeScopes.some((r) => {
                 if (r.approval_id !== null && wanted.has(r.approval_id)) return true
                 if (r.target_scope.startsWith("approval:")) {
-                  return wanted.has(r.target_scope.slice("approval:".length))
+                  if (wanted.has(r.target_scope.slice("approval:".length))) return true
                 }
                 if (r.target_scope.startsWith("approvals:")) {
-                  return r.target_scope
-                    .slice("approvals:".length)
-                    .split(",")
-                    .some((id) => wanted.has(id))
+                  if (
+                    r.target_scope
+                      .slice("approvals:".length)
+                      .split(",")
+                      .some((id) => wanted.has(id))
+                  ) {
+                    return true
+                  }
+                }
+                if (r.op_kind === "bundle_template.finish" || r.op_kind === "bundle_activate.finish") {
+                  try {
+                    const parsed: unknown = JSON.parse(r.payload_json)
+                    if (typeof parsed === "object" && parsed !== null && "replaces_approval_ids" in parsed) {
+                      const ids = parsed.replaces_approval_ids
+                      if (Array.isArray(ids) && ids.some((id) => typeof id === "string" && wanted.has(id))) {
+                        return true
+                      }
+                    }
+                  } catch {
+                    // Fail closed if an active bundle commit payload is malformed.
+                    return true
+                  }
                 }
                 return false
               })
@@ -3046,6 +3123,8 @@ export class GateFence extends Context.Service<
                       input.targetScope,
                       input.approvalId ?? null,
                       nowMs,
+                      input.opKind,
+                      effectivePayloadJson,
                     )
                   }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
                   yield* wakeApprovalIds(deniedIds)
@@ -6042,6 +6121,8 @@ export class GateFence extends Context.Service<
                     row.target_scope,
                     row.approval_id,
                     nowMs,
+                    row.op_kind,
+                    row.payload_json,
                   )
                   yield* recordLedgerAndAdvance({
                     vaultId,
@@ -6290,6 +6371,8 @@ export class GateFence extends Context.Service<
                   row.target_scope,
                   row.approval_id,
                   nowMs,
+                  row.op_kind,
+                  row.payload_json,
                 )
                 yield* recordLedgerAndAdvance({
                   vaultId,
