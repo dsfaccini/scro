@@ -34,8 +34,10 @@ import {
   purgeExpiredComms,
   readCommsSnapshot,
   stageAgentNote,
+  stampQuestionDelivered,
   waitOnCliSignal,
 } from "../approvals/comms"
+import { ApprovalSignals } from "../approvals/signals"
 import { statusOf } from "../approvals/store"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { WebConfig } from "../config"
@@ -304,15 +306,25 @@ export const getApproval = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const wait = yield* waitSeconds(call)
     const first = yield* own(call, id)
+    if (first.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered("approval", id)
+      return agentJson((yield* own(call, id)).view)
+    }
     if (!first.pending || wait === 0) return agentJson(first.view)
     yield* waitOnCliSignal({
       targetId: id,
       agentId: call.agentId,
       instanceId: call.instanceId ?? null,
       waitSeconds: wait,
-      stillPending: Effect.map(own(call, id), (c) => c.pending),
+      ...(call.signal === undefined ? {} : { signal: call.signal }),
+      stillPending: Effect.map(own(call, id), (c) => c.pending && c.turnState !== "waiting_for_agent"),
     })
-    return agentJson((yield* own(call, id)).view)
+    const latest = yield* own(call, id)
+    if (latest.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered("approval", id)
+      return agentJson((yield* own(call, id)).view)
+    }
+    return agentJson(latest.view)
   })
 
 /** `POST /v1/agent/notes/stage`: stages a creation-time agent note token (`ntk_...`, 60s TTL). */
@@ -338,39 +350,60 @@ export const replyApproval = (call: AgentCall, id: string) =>
     const body = yield* readBody(AgentReplyBody, call)
     const current = yield* own(call, id)
     const { origin } = yield* WebConfig
-    const committed = yield* Effect.result(
-      commitAgentReply({
-        targetKind: "approval",
-        targetId: id,
-        agentId: call.agentId,
-        instanceId: call.instanceId ?? null,
-        replyId: body.replyId,
-        message: body.message,
-        summary: current.view.summary,
-        openUrl: approvalUrl(origin, id),
+    const out = yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Register cliWait BEFORE commitAgentReply so no follow-up /ask or decision can miss a wakeup.
+        const signals = yield* ApprovalSignals
+        const preWait =
+          wait > 0
+            ? yield* signals.cliWait(id, { agentId: call.agentId, instanceId: call.instanceId ?? null })
+            : undefined
+        const committed = yield* Effect.result(
+          commitAgentReply({
+            targetKind: "approval",
+            targetId: id,
+            agentId: call.agentId,
+            instanceId: call.instanceId ?? null,
+            replyId: body.replyId,
+            message: body.message,
+            summary: current.view.summary,
+            openUrl: approvalUrl(origin, id),
+          }),
+        )
+        if (committed._tag === "Failure") return { err: committed.failure } as const
+        if (wait > 0 && preWait !== undefined) {
+          yield* waitOnCliSignal({
+            targetId: id,
+            agentId: call.agentId,
+            instanceId: call.instanceId ?? null,
+            waitSeconds: wait,
+            preRegistered: preWait,
+            ...(call.signal === undefined ? {} : { signal: call.signal }),
+            stillPending: Effect.map(own(call, id), (c) => c.pending && c.turnState !== "waiting_for_agent"),
+          })
+        }
+        return { reply: committed.success.reply } as const
       }),
     )
-    if (committed._tag === "Failure") return commsJsonError(committed.failure)
-    if (wait > 0) {
-      yield* waitOnCliSignal({
-        targetId: id,
-        agentId: call.agentId,
-        instanceId: call.instanceId ?? null,
-        waitSeconds: wait,
-        stillPending: Effect.map(own(call, id), (c) => c.pending),
-      })
-    }
+    if ("err" in out) return commsJsonError(out.err)
     const after = yield* own(call, id)
+    if (after.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered("approval", id)
+    }
+    const latest = after.turnState === "waiting_for_agent" ? yield* own(call, id) : after
     return agentJson({
-      status: after.view.status,
-      turn_state: after.view.turn_state,
-      question: after.view.question ?? null,
-      reply: after.view.reply ?? committed.success.reply,
-      retryNow: after.view.status === "approved",
-      sessionPendingIds: after.view.sessionPendingIds ?? [],
-      ...(after.view.remainingApprovedSeconds === undefined
+      status: latest.view.status,
+      turn_state: latest.view.turn_state,
+      question: latest.view.question ?? null,
+      reply: latest.view.reply ?? out.reply,
+      retryNow: latest.view.status === "approved",
+      message: latest.view.message,
+      sessionPendingIds: latest.view.sessionPendingIds ?? [],
+      ...(latest.view.denyReason === undefined ? {} : { denyReason: latest.view.denyReason }),
+      ...(latest.view.expiredBy === undefined ? {} : { expiredBy: latest.view.expiredBy }),
+      ...(latest.view.remainingApprovedSeconds === undefined
         ? {}
-        : { remainingApprovedSeconds: after.view.remainingApprovedSeconds }),
+        : { remainingApprovedSeconds: latest.view.remainingApprovedSeconds }),
     })
   })
 

@@ -101,6 +101,55 @@ export const PersonAskBody = Schema.Struct({
   text: Schema.String,
 })
 
+/** Checks whether a Unicode code point is an extended invisible/filler/separator char. */
+const isExtendedInvisible = (cp: number): boolean =>
+  cp === 0x034f ||
+  cp === 0x115f ||
+  cp === 0x1160 ||
+  cp === 0x17b4 ||
+  cp === 0x17b5 ||
+  cp === 0x2028 ||
+  cp === 0x2029 ||
+  cp === 0x2800 ||
+  cp === 0x3164 ||
+  (cp >= 0xfe00 && cp <= 0xfe0f) ||
+  cp === 0xffa0 ||
+  (cp >= 0xe0100 && cp <= 0xe01ef)
+
+/** Strips extended invisible/filler characters by code point (avoids combining character-class regexes). */
+const stripExtendedInvisible = (text: string): string => {
+  let out = ""
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)
+    if (cp !== undefined && !isExtendedInvisible(cp)) out += ch
+  }
+  return out
+}
+
+/** Replaces extended invisible/filler characters with visible `⟨U+XXXX⟩` markers. */
+const revealExtendedInvisible = (text: string): string => {
+  let out = ""
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)
+    if (cp !== undefined && isExtendedInvisible(cp)) {
+      out += `⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩`
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+/** Strips both base and extended invisible formatting/filler characters. */
+const stripAllInvisible = (text: string): string => stripExtendedInvisible(stripInvisible(text))
+
+/** Distinct text forms checked by quarantine detectors (`raw`, stripped, and NFKC). */
+const detectionForms = (text: string): readonly string[] => {
+  const stripped = stripAllInvisible(text)
+  const nfkc = stripped.normalize("NFKC")
+  return [text, stripped, nfkc, stripAllInvisible(text.normalize("NFKC"))]
+}
+
 /** Known secret token prefixes ported from `gate/apps/cli/src/doctor.ts`. */
 const secretPrefixes: ReadonlyArray<readonly [string, string]> = [
   ["github_pat_", "a GitHub token"],
@@ -111,6 +160,9 @@ const secretPrefixes: ReadonlyArray<readonly [string, string]> = [
   ["ghr_", "a GitHub token"],
   ["glpat-", "a GitLab token"],
   ["sk-ant-", "an Anthropic key"],
+  ["sk_live_", "a Stripe secret key"],
+  ["sk_test_", "a Stripe test key"],
+  ["rk_live_", "a Stripe restricted key"],
   ["sk-", "an API key"],
   ["xoxb-", "a Slack token"],
   ["xoxp-", "a Slack token"],
@@ -136,26 +188,27 @@ const secretPrefixes: ReadonlyArray<readonly [string, string]> = [
 
 const slackWebhookPattern = /hooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\//i
 const flyV1Pattern = /\bFlyV1\s+[A-Za-z0-9+/=_-]{16,}/
-const privateKeyPattern = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/
+const privateKeyPattern = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/
 const jwtPattern = /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/
 const bearerSecretPattern = /\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/i
+const credentialedUriPattern = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@?#]+:[^/\s@?#]+@[^\s/]+/i
 const secretEnvAssignPattern =
-  /(?:^|[\s;,])(?:[A-Z][A-Z0-9_]*(?:_TOKEN|_SECRET|_PASSWORD|_PASSWD|_PAT|_API_?KEY|_ACCESS_KEY|_PRIVATE_KEY|_CREDENTIAL|_CREDENTIALS)|PASSWORD|PASSWD|SECRET|API_?KEY|TOKEN)\s*[:=]\s*["']?([^\s"']{8,})["']?/i
+  /(?:^|[\s;,{"'])(?:[A-Z][A-Z0-9_]*(?:_TOKEN|_SECRET|_PASSWORD|_PASSWD|_PAT|_API_?KEY|_ACCESS_KEY|_PRIVATE_KEY|_CREDENTIAL|_CREDENTIALS)|PASSWORD|PASSWD|SECRET|API_?KEY|TOKEN)["']?\s*[:=]\s*["']?([^\s"',}]{8,})["']?/i
 
 const prefixMatchers = secretPrefixes.map(([prefix, label]) => ({
   label,
-  pattern: new RegExp(`(?:^|[^A-Za-z0-9_])${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[A-Za-z0-9_.-]{10,}`),
+  pattern: new RegExp(`(?:^|[^A-Za-z0-9])${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[A-Za-z0-9_.-]{10,}`),
 }))
 
 /**
  * Returns a human-readable description when `text` contains a secret-shaped
- * token, key, webhook, private key, JWT, or credential assignment; else `undefined`.
+ * token, key, webhook, private key, JWT, credentialed URI, or assignment; else `undefined`.
  */
 export const secretShape = (text: string): string | undefined => {
-  const candidates = [text, stripInvisible(text)]
-  for (const candidate of candidates) {
+  for (const candidate of detectionForms(text)) {
     if (slackWebhookPattern.test(candidate)) return "a Slack webhook URL"
     if (privateKeyPattern.test(candidate)) return "a private key"
+    if (credentialedUriPattern.test(candidate)) return "a URL with embedded credentials"
     if (flyV1Pattern.test(candidate)) return "a Fly.io token"
     if (jwtPattern.test(candidate)) return "a signed token"
     for (const { label, pattern } of prefixMatchers) {
@@ -170,23 +223,27 @@ export const secretShape = (text: string): string | undefined => {
   return undefined
 }
 
-const blockedSchemePattern = /\b(?:https?|scro|javascript|data|vbscript|file|ftp|mailto|tel):/i
-const blockedFragmentPattern = /#(?:approval|mint)=/i
-const protocolRelativePattern = /(?:^|[\s(<"'])\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
+const anySchemeAuthorityPattern = /[a-z][a-z0-9+.-]*:\/\//i
+const blockedSchemePattern = /(?:^|[^A-Za-z0-9])(?:https?|scro|javascript|data|vbscript|file|ftp|mailto|tel):/i
+const blockedFragmentPattern = /#(?:approval|mint|policy|unlock|unfreeze|offer|request|renew|credential|machine|setup|code|bind|signin)=/i
+const protocolRelativePattern = /(?:^|[\s(<"'[:])\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
 const domainLinkPattern =
-  /(?:^|[\s(<"'])(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|dev|app|ai|co|edu|gov|me|sh|uk|de|fr|jp|ly|gg|xyz|cloud|site|info|biz|tv|to|cc|so|is|it|nl|se|no|fi|pl|ru|cn|au|ca|br)(?:[:/?#][^\s)]*)?(?=$|[\s)>.,"'!?;:])/i
-const ipv4UrlPattern = /(?:^|[\s(<"'])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s)]*)?(?=$|[\s)>.,"'!?;:])/
+  /(?:^|[\s(<"'[:])(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|dev|app|ai|co|edu|gov|me|sh|uk|de|fr|jp|ly|gg|xyz|cloud|site|info|biz|tv|to|cc|so|is|it|nl|se|no|fi|pl|ru|cn|au|ca|br|xn--[a-z0-9-]+)(?:[:/?#][^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/i
+const ipv4UrlPattern = /(?:^|[\s(<"'[:])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/
+const localhostPortPattern = /(?:^|[\s(<"'[:])localhost:\d{1,5}(?:\/[^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/i
+const ipv6UrlPattern = /\[[0-9a-f:]*:[0-9a-f:]*\](?::\d+)?(?:\/[^\s)]*)?/i
 
 /**
- * Blocks URLs, URI schemes, protocol-relative links, domain links, and
- * `#approval=` / `#mint=` handoff fragments in plain-text comms surfaces.
+ * Blocks URLs, URI schemes, protocol-relative links, domain links, localhost
+ * ports, IPv4/IPv6 URLs, punycode links, and Vault hash fragments.
  */
 export const hasBlockedLinkOrFragment = (text: string): string | undefined => {
-  const candidates = [text, stripInvisible(text)]
-  for (const candidate of candidates) {
+  for (const candidate of detectionForms(text)) {
     if (blockedFragmentPattern.test(candidate)) return "handoff fragments are not allowed"
-    if (blockedSchemePattern.test(candidate)) return "links and URI schemes are not allowed"
+    if (anySchemeAuthorityPattern.test(candidate) || blockedSchemePattern.test(candidate)) return "links and URI schemes are not allowed"
     if (protocolRelativePattern.test(candidate)) return "links are not allowed"
+    if (localhostPortPattern.test(candidate)) return "links are not allowed"
+    if (ipv6UrlPattern.test(candidate)) return "IP addresses and URLs are not allowed"
     if (domainLinkPattern.test(candidate)) return "domain links are not allowed"
     if (ipv4UrlPattern.test(candidate)) return "IP addresses and URLs are not allowed"
   }
@@ -194,10 +251,10 @@ export const hasBlockedLinkOrFragment = (text: string): string | undefined => {
 }
 
 /** Strips invisible/control formatting characters from human-authored text. */
-export const sanitizeHumanText = (raw: string): string => stripInvisible(raw).trim()
+export const sanitizeHumanText = (raw: string): string => stripAllInvisible(raw).trim()
 
-/** Renders agent-authored text with any invisible Unicode characters made visible. */
-export const formatAgentText = (raw: string): string => revealInvisible(raw)
+/** Renders agent-authored text with base and extended invisible Unicode characters made visible. */
+export const formatAgentText = (raw: string): string => revealExtendedInvisible(revealInvisible(raw))
 
 export type ValidateCommsResult =
   | { readonly ok: true; readonly text: string }

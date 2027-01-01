@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   availableSheetTabs,
   clearAskDraft,
@@ -10,19 +10,38 @@ import {
 } from "./ApprovalCommsSheet"
 
 describe("ApprovalCommsSheet invariants", () => {
+  const originalLocalStorage = globalThis.localStorage
   beforeEach(() => {
-    try {
-      localStorage.clear()
-    } catch {
-      // Ignore in environments without localStorage.
-    }
+    const store = new Map<string, string>()
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, String(val))
+        },
+        removeItem: (key: string) => {
+          store.delete(key)
+        },
+        clear: () => {
+          store.clear()
+        },
+      },
+    })
+  })
+  afterEach(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: originalLocalStorage,
+    })
   })
 
-  it("dynamically omits Ask when non-interactive and Note when absent/disabled", () => {
+  it("dynamically omits Ask when non-interactive, Note when absent/disabled, and Payload when empty", () => {
     expect(availableSheetTabs({ interactive: true, hasNote: true })).toEqual(["ask", "note", "payload"])
     expect(availableSheetTabs({ interactive: false, hasNote: true })).toEqual(["note", "payload"])
     expect(availableSheetTabs({ interactive: true, hasNote: false })).toEqual(["ask", "payload"])
     expect(availableSheetTabs({ interactive: false, hasNote: false })).toEqual(["payload"])
+    expect(availableSheetTabs({ interactive: true, hasNote: false, hasPayload: false })).toEqual(["ask"])
   })
 
   it("enforces axis-locked horizontal swipe tab switching with inner-scroller guard", () => {
@@ -63,8 +82,7 @@ describe("ApprovalCommsSheet invariants", () => {
     expect(draftValidationError("Is staging-preview-old empty?", "laptop")).toBeNull()
   })
 
-  it("saves and clears per-request drafts when localStorage is available", () => {
-    if (typeof localStorage === "undefined") return
+  it("saves and clears per-request drafts in localStorage", () => {
     saveAskDraft("apr_1", "Why delete this?")
     saveAskDraft("apr_2", "Other draft")
     expect(loadAskDraft("apr_1")).toBe("Why delete this?")

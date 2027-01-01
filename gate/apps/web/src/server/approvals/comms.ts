@@ -19,12 +19,15 @@ import {
   defaultOrgMaxReplyTimeoutSeconds,
   defaultReplyTimeoutSeconds,
   formatAgentText,
+  isLegalTurnTransition,
   maxAgentReplyLength,
   maxAskQuestionLength,
   maxAskTurnsPerItem,
   messageRetentionAfterEndMs,
   pendingTtlMs,
+  quoteSuppliedText,
   refreshedConversationDeadline,
+  revealInvisible,
   stagedNoteTokenPattern,
   stagedNoteTtlMs,
   type TurnState,
@@ -185,7 +188,24 @@ export const expireTimedOutTurns = (now: number) =>
     }
   })
 
-/** Stamps `resolved_at` on messages of ended items and purges messages older than 30 days + expired staged notes. */
+/** Maximum active staged note tokens allowed per `(agentId, instanceId)` session. */
+export const maxStagedNotesPerSession = 32
+/** Defensive limit on messages read for a single approval or bundle snapshot. */
+const maxSnapshotMessages = 200
+
+/** Extends `Pending.extendedUntil` inside the serialized `approvals.state` JSON if still `Pending`. */
+const extendPendingStateJson = (stateJson: string, nextDeadline: number): string | null => {
+  try {
+    const parsed: unknown = JSON.parse(stateJson)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
+    if (!("_tag" in parsed) || parsed._tag !== "Pending") return null
+    return JSON.stringify({ ...parsed, extendedUntil: nextDeadline })
+  } catch {
+    return null
+  }
+}
+
+/** Stamps `resolved_at` on messages of ended items and purges messages and `agent_note` older than 30 days. */
 export const purgeExpiredComms = (now: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -205,6 +225,24 @@ export const purgeExpiredComms = (now: number) =>
       )
     `.pipe(Effect.orDie)
     const cutoff = now - messageRetentionAfterEndMs
+    // Clear `approvals.agent_note` for ended approvals past the 30-day retention window
+    // (using message `resolved_at` when present, else falling back to `deadline`).
+    yield* sql`
+      UPDATE approvals
+      SET agent_note = NULL
+      WHERE status != 'pending'
+        AND agent_note IS NOT NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM approval_messages m
+            WHERE m.target_kind = 'approval'
+              AND m.target_id = approvals.id
+              AND m.resolved_at IS NOT NULL
+              AND m.resolved_at <= ${cutoff}
+          )
+          OR (deadline IS NOT NULL AND deadline <= ${cutoff})
+        )
+    `.pipe(Effect.orDie)
     yield* sql`DELETE FROM approval_messages WHERE resolved_at IS NOT NULL AND resolved_at <= ${cutoff}`.pipe(Effect.orDie)
   })
 
@@ -226,11 +264,29 @@ export const stageAgentNote = (input: {
     if (!validated.ok) return yield* failValidation(validated.code, validated.message)
     const token = `ntk_${yield* randomBase64Url(16)}`
     const expiresAt = now + stagedNoteTtlMs
-    yield* sql`DELETE FROM staged_agent_notes WHERE expires_at <= ${now}`.pipe(Effect.orDie)
-    yield* sql`
-      INSERT INTO staged_agent_notes (token, agent_id, instance_id, note, created_at, expires_at)
-      VALUES (${token}, ${input.agentId.toLowerCase()}, ${input.instanceId}, ${validated.text}, ${now}, ${expiresAt})
-    `.pipe(Effect.orDie)
+    const agent = input.agentId.toLowerCase()
+    const inserted = yield* Effect.gen(function* () {
+      yield* sql`DELETE FROM staged_agent_notes WHERE expires_at <= ${now}`
+      const counts = yield* sql`
+        SELECT COUNT(*) AS cnt FROM staged_agent_notes
+        WHERE agent_id = ${agent} AND instance_id IS ${input.instanceId}
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ cnt: Schema.Number })))))
+      if ((counts[0]?.cnt ?? 0) >= maxStagedNotesPerSession) {
+        return false
+      }
+      yield* sql`
+        INSERT INTO staged_agent_notes (token, agent_id, instance_id, note, created_at, expires_at)
+        VALUES (${token}, ${agent}, ${input.instanceId}, ${validated.text}, ${now}, ${expiresAt})
+      `
+      return true
+    }).pipe(sql.withTransaction, Effect.orDie)
+    if (!inserted) {
+      return yield* new CommsValidationError({
+        status: 429,
+        code: "staged_note_cap",
+        message: "Too many active staged notes for this session.",
+      })
+    }
     return { token, expiresAt: new Date(expiresAt).toISOString() }
   })
 
@@ -302,7 +358,7 @@ export const recordApprovalCreateComms = (input: {
     }
   })
 
-/** Attaches a creation-time note via `POST /v1/agent/approvals/{id}/note`. */
+/** Attaches a write-once creation-time note via `POST /v1/agent/approvals/{id}/note`. */
 export const attachAgentNote = (input: {
   readonly approvalId: string
   readonly agentId: string
@@ -319,23 +375,39 @@ export const attachAgentNote = (input: {
       maxChars: settings.agentNoteMaxChars,
     })
     if (!validated.ok) return yield* failValidation(validated.code, validated.message)
-    const rows = yield* sql`
-      SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms, agent_note, hold_millis
-      FROM approvals WHERE id = ${input.approvalId} LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ApprovalMetaRow))), Effect.orDie)
-    const row = rows[0]
-    if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
+    const msgId = `msg_${yield* randomBase64Url(12)}`
+    const outcome = yield* Effect.gen(function* () {
+      const rows = yield* sql`
+        SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms, agent_note, hold_millis
+        FROM approvals WHERE id = ${input.approvalId} LIMIT 1
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ApprovalMetaRow))))
+      const row = rows[0]
+      if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
+        return "not_found" as const
+      }
+      if (row.status !== "pending") return "not_pending" as const
+      if (row.agent_note !== null) return "already_set" as const
+      const updated = yield* sql`
+        UPDATE approvals SET agent_note = ${validated.text}
+        WHERE id = ${input.approvalId} AND status = 'pending' AND agent_note IS NULL
+        RETURNING id
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      if (updated.length !== 1) return "already_set" as const
+      yield* sql`
+        INSERT INTO approval_messages (id, target_kind, target_id, kind, text, created_at)
+        VALUES (${msgId}, 'approval', ${input.approvalId}, 'note', ${validated.text}, ${now})
+      `
+      return "ok" as const
+    }).pipe(sql.withTransaction, Effect.orDie)
+    if (outcome === "not_found") {
       return yield* new CommsValidationError({ status: 404, code: "not_found", message: "No such approval for this agent." })
     }
-    if (row.status !== "pending") {
+    if (outcome === "not_pending") {
       return yield* failValidation("not_pending", "This approval is no longer pending.", 409)
     }
-    yield* sql`UPDATE approvals SET agent_note = ${validated.text} WHERE id = ${input.approvalId}`.pipe(Effect.orDie)
-    const msgId = `msg_${yield* randomBase64Url(12)}`
-    yield* sql`
-      INSERT INTO approval_messages (id, target_kind, target_id, kind, text, created_at)
-      VALUES (${msgId}, 'approval', ${input.approvalId}, 'note', ${validated.text}, ${now})
-    `.pipe(Effect.orDie)
+    if (outcome === "already_set") {
+      return yield* new CommsValidationError({ status: 409, code: "note_already_set", message: "This approval already has an agent note." })
+    }
     const signals = yield* Effect.serviceOption(ApprovalSignals)
     if (Option.isSome(signals)) yield* signals.value.emitWaiting
     return { ok: true, agentNote: formatAgentText(validated.text) }
@@ -382,6 +454,7 @@ export const readCommsSnapshot = (
       FROM approval_messages
       WHERE target_kind = ${targetKind} AND target_id = ${targetId}
       ORDER BY created_at ASC, rowid ASC
+      LIMIT ${maxSnapshotMessages}
     `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MsgRow))), Effect.orDie)
     const messages: ReadonlyArray<ApprovalMessage> = msgRows.map((m) => ({
       id: m.id,
@@ -446,55 +519,112 @@ export const personAsk = (input: {
     })
     if (!validated.ok) return yield* failValidation(validated.code, validated.message)
     const table = targetTable(input.targetKind)
-    const rows = yield* sql`
-      SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
-      FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))), Effect.orDie)
-    const row = rows[0]
-    if (row === undefined) {
-      return yield* new CommsValidationError({ status: 404, code: "not_found", message: "Item not found." })
-    }
-    if (row.status !== "pending") {
-      return yield* failValidation("not_pending", "This item is no longer pending.", 409)
-    }
-    const effectiveReplyMs =
-      row.reply_timeout_ms ??
-      clampReplyTimeoutSeconds(undefined, settings.defaultReplyTimeoutSeconds, settings.orgMaxReplyTimeoutSeconds) * 1000
-    if (effectiveReplyMs <= 0) {
-      return yield* failValidation("non_interactive", "This job is non-interactive (replyTimeout = 0s).", 422)
-    }
-    if (row.turn_count >= maxAskTurnsPerItem) {
-      return yield* failValidation("max_turns_reached", `Maximum of ${maxAskTurnsPerItem} questions reached on this item.`, 409)
-    }
-    const nextDeadline = refreshedConversationDeadline(row.created_at, row.deadline, now, pendingTtlMs)
-    const turnDeadline = now + effectiveReplyMs
     const msgId = `msg_${yield* randomBase64Url(12)}`
-    yield* Effect.gen(function* () {
+    const txResult = yield* Effect.gen(function* () {
       yield* sql`
         UPDATE ${sql.literal(table)}
-        SET turn_state = 'waiting_for_agent',
-            turn_count = turn_count + 1,
-            turn_deadline = ${turnDeadline},
-            question_delivered_at = NULL,
-            deadline = ${nextDeadline}
-        WHERE id = ${input.targetId} AND status = 'pending'
+        SET turn_state = 'timed_out'
+        WHERE id = ${input.targetId}
+          AND status = 'pending'
+          AND turn_state = 'waiting_for_agent'
+          AND turn_deadline IS NOT NULL
+          AND turn_deadline <= ${now}
       `
+      const rows = yield* sql`
+        SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
+        FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))))
+      const row = rows[0]
+      if (row === undefined) return { kind: "err" as const, status: 404, code: "not_found", message: "Item not found." }
+      if (row.status !== "pending") {
+        return { kind: "err" as const, status: 409, code: "not_pending", message: "This item is no longer pending." }
+      }
+      if (!isLegalTurnTransition(row.turn_state, "ask")) {
+        return { kind: "err" as const, status: 409, code: "already_waiting", message: "Already waiting for the agent to reply." }
+      }
+      const effectiveReplyMs =
+        row.reply_timeout_ms ??
+        clampReplyTimeoutSeconds(undefined, settings.defaultReplyTimeoutSeconds, settings.orgMaxReplyTimeoutSeconds) * 1000
+      if (effectiveReplyMs <= 0) {
+        return { kind: "err" as const, status: 422, code: "non_interactive", message: "This job is non-interactive (replyTimeout = 0s)." }
+      }
+      if (row.turn_count >= maxAskTurnsPerItem) {
+        return {
+          kind: "err" as const,
+          status: 409,
+          code: "max_turns_reached",
+          message: `Maximum of ${maxAskTurnsPerItem} questions reached on this item.`,
+        }
+      }
+      const nextDeadline = refreshedConversationDeadline(row.created_at, row.deadline, now, pendingTtlMs)
+      const turnDeadline = now + effectiveReplyMs
+      const updated =
+        input.targetKind === "approval"
+          ? yield* Effect.gen(function* () {
+              const stateRows = yield* sql`
+                SELECT state FROM approvals WHERE id = ${input.targetId} AND status = 'pending' LIMIT 1
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ state: Schema.String })))))
+              const nextState = stateRows[0] === undefined ? null : extendPendingStateJson(stateRows[0].state, nextDeadline)
+              if (nextState === null) return []
+              return yield* sql`
+                UPDATE approvals
+                SET turn_state = 'waiting_for_agent',
+                    turn_count = turn_count + 1,
+                    turn_deadline = ${turnDeadline},
+                    question_delivered_at = NULL,
+                    deadline = ${nextDeadline},
+                    state = ${nextState}
+                WHERE id = ${input.targetId}
+                  AND status = 'pending'
+                  AND turn_state IN ('waiting_for_person', 'replied', 'timed_out')
+                  AND turn_count < ${maxAskTurnsPerItem}
+                RETURNING id
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+            })
+          : yield* sql`
+              UPDATE ${sql.literal(table)}
+              SET turn_state = 'waiting_for_agent',
+                  turn_count = turn_count + 1,
+                  turn_deadline = ${turnDeadline},
+                  question_delivered_at = NULL,
+                  deadline = ${nextDeadline}
+              WHERE id = ${input.targetId}
+                AND status = 'pending'
+                AND turn_state IN ('waiting_for_person', 'replied', 'timed_out')
+                AND turn_count < ${maxAskTurnsPerItem}
+              RETURNING id
+            `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      if (updated.length !== 1) {
+        return { kind: "err" as const, status: 409, code: "conflict", message: "Item state changed before the question could be sent." }
+      }
       yield* sql`
         INSERT INTO approval_messages (id, target_kind, target_id, kind, text, created_at)
         VALUES (${msgId}, ${input.targetKind}, ${input.targetId}, 'question', ${validated.text}, ${now})
       `
+      return {
+        kind: "ok" as const,
+        agentId: row.agent_id,
+        instanceId: row.instance_id,
+        turnCount: row.turn_count + 1,
+        turnDeadline,
+        deadline: nextDeadline,
+      }
     }).pipe(sql.withTransaction, Effect.orDie)
+
+    if (txResult.kind === "err") {
+      return yield* new CommsValidationError({ status: txResult.status, code: txResult.code, message: txResult.message })
+    }
 
     const signals = yield* ApprovalSignals
     // Invisible backend session-hold release breaks parallel tool-call deadlocks with zero UI checkbox.
-    yield* signals.releaseSessionHolds(row.agent_id, row.instance_id)
+    yield* signals.releaseSessionHolds(txResult.agentId, txResult.instanceId)
     yield* signals.wake(input.targetId)
     return {
       ok: true,
       turnState: "waiting_for_agent" as const,
-      turnCount: row.turn_count + 1,
-      turnDeadline,
-      deadline: nextDeadline,
+      turnCount: txResult.turnCount,
+      turnDeadline: txResult.turnDeadline,
+      deadline: txResult.deadline,
       question: validated.text,
     }
   })
@@ -507,18 +637,44 @@ export const personCancelAsk = (input: {
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const table = targetTable(input.targetKind)
-    const rows = yield* sql`
-      SELECT id FROM ${sql.literal(table)} WHERE id = ${input.targetId} AND status = 'pending' LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))), Effect.orDie)
-    if (rows.length === 0) {
+    const txResult = yield* Effect.gen(function* () {
+      const rows = yield* sql`
+        SELECT id, status, turn_state FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
+      `.pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(
+            Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                status: Schema.String,
+                turn_state: Schema.Literals(["waiting_for_person", "waiting_for_agent", "replied", "timed_out"]),
+              }),
+            ),
+          ),
+        ),
+      )
+      const row = rows[0]
+      if (row === undefined) return "not_found" as const
+      if (row.status !== "pending") return "not_pending" as const
+      if (!isLegalTurnTransition(row.turn_state, "cancel")) return "not_waiting" as const
+      const updated = yield* sql`
+        UPDATE ${sql.literal(table)}
+        SET turn_state = 'waiting_for_person',
+            turn_deadline = NULL
+        WHERE id = ${input.targetId} AND status = 'pending' AND turn_state = 'waiting_for_agent'
+        RETURNING id
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      return updated.length === 1 ? ("ok" as const) : ("not_waiting" as const)
+    }).pipe(sql.withTransaction, Effect.orDie)
+    if (txResult === "not_found") {
       return yield* new CommsValidationError({ status: 404, code: "not_found", message: "Pending item not found." })
     }
-    yield* sql`
-      UPDATE ${sql.literal(table)}
-      SET turn_state = 'waiting_for_person',
-          turn_deadline = NULL
-      WHERE id = ${input.targetId} AND status = 'pending'
-    `.pipe(Effect.orDie)
+    if (txResult === "not_pending") {
+      return yield* failValidation("not_pending", "This item is no longer pending.", 409)
+    }
+    if (txResult === "not_waiting") {
+      return yield* failValidation("not_waiting_for_agent", "No active question to cancel.", 409)
+    }
     const signals = yield* ApprovalSignals
     yield* signals.wake(input.targetId)
     return { ok: true, turnState: "waiting_for_person" as const }
@@ -537,39 +693,59 @@ export const agentAck = (input: {
     const now = yield* Clock.currentTimeMillis
     const settings = yield* readCommsSettings
     const table = targetTable(input.targetKind)
-    const rows = yield* sql`
-      SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
-      FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))), Effect.orDie)
-    const row = rows[0]
-    if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
-      return yield* new CommsValidationError({ status: 404, code: "not_found", message: "No such item for this agent." })
-    }
-    if (row.status !== "pending") {
-      return yield* failValidation("not_pending", "This item is no longer pending.", 409)
-    }
     const clampedSec = clampAckTimeoutSeconds(
       input.timeoutSeconds,
       settings.defaultReplyTimeoutSeconds > 0 ? settings.defaultReplyTimeoutSeconds : 45,
       settings.orgMaxReplyTimeoutSeconds > 0 ? settings.orgMaxReplyTimeoutSeconds : 300,
     )
     const turnDeadline = now + clampedSec * 1000
-    yield* sql`
-      UPDATE ${sql.literal(table)}
-      SET turn_deadline = ${turnDeadline},
-          question_delivered_at = COALESCE(question_delivered_at, ${now})
-      WHERE id = ${input.targetId} AND status = 'pending'
-    `.pipe(Effect.orDie)
+    const txResult = yield* Effect.gen(function* () {
+      const rows = yield* sql`
+        SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
+        FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))))
+      const row = rows[0]
+      if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
+        return "not_found" as const
+      }
+      if (row.status !== "pending") return "not_pending" as const
+      if (row.turn_state !== "waiting_for_agent") return "not_waiting" as const
+      const updated = yield* sql`
+        UPDATE ${sql.literal(table)}
+        SET turn_deadline = ${turnDeadline},
+            question_delivered_at = COALESCE(question_delivered_at, ${now})
+        WHERE id = ${input.targetId} AND status = 'pending' AND turn_state = 'waiting_for_agent'
+        RETURNING id
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      return updated.length === 1 ? ("ok" as const) : ("not_waiting" as const)
+    }).pipe(sql.withTransaction, Effect.orDie)
+    if (txResult === "not_found") {
+      return yield* new CommsValidationError({ status: 404, code: "not_found", message: "No such item for this agent." })
+    }
+    if (txResult === "not_pending") {
+      return yield* failValidation("not_pending", "This item is no longer pending.", 409)
+    }
+    if (txResult === "not_waiting") {
+      return yield* failValidation("not_waiting_for_agent", "No active question is waiting for an acknowledgment.", 409)
+    }
     const signals = yield* ApprovalSignals
     yield* signals.emitWaiting
-    return { ok: true, turnState: row.turn_state, turnDeadline, timeoutSeconds: clampedSec }
+    return {
+      ok: true as const,
+      status: "pending" as const,
+      turn_state: "waiting_for_agent" as const,
+      turnState: "waiting_for_agent" as const,
+      turn_deadline: turnDeadline,
+      turnDeadline,
+      timeoutSeconds: clampedSec,
+    }
   })
 
 /**
  * Agent posts a solicited reply (idempotent on `replyId`), transitions
- * `turn_state = 'replied'`, refreshes `deadline`, emits a pure gate-owned push
- * notification (`"<agent> replied on <summary>"`), and returns whether this call
- * created a new reply.
+ * `turn_state = 'replied'`, refreshes both `approvals.state` JSON and
+ * `deadline` column atomically, emits a pure sanitized gate-owned push
+ * notification, and returns whether this call created a new reply.
  */
 export const commitAgentReply = (input: {
   readonly targetKind: CommsTargetKind
@@ -591,84 +767,165 @@ export const commitAgentReply = (input: {
     })
     if (!validated.ok) return yield* failValidation(validated.code, validated.message)
     const table = targetTable(input.targetKind)
-    const rows = yield* sql`
-      SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
-      FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))), Effect.orDie)
-    const row = rows[0]
-    if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
-      return yield* new CommsValidationError({ status: 404, code: "not_found", message: "No such item for this agent." })
-    }
-    if (row.status !== "pending") {
-      return yield* failValidation("not_pending", "This item is no longer pending.", 409)
-    }
-
-    // Idempotency check on (target_kind, target_id, reply_id).
-    const existingRows = yield* sql`
-      SELECT id, kind, text, reply_id, created_at FROM approval_messages
-      WHERE target_kind = ${input.targetKind} AND target_id = ${input.targetId} AND reply_id = ${input.replyId}
-      LIMIT 1
-    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MsgRow))), Effect.orDie)
-    if (existingRows.length > 0) {
-      return { created: false, reply: formatAgentText(existingRows[0]?.text ?? validated.text), deadline: row.deadline }
-    }
-
-    if (row.turn_state !== "waiting_for_agent" && row.turn_state !== "timed_out") {
-      return yield* failValidation("not_waiting_for_agent", "No active question is waiting for a reply.", 409)
-    }
-
-    const nextDeadline = refreshedConversationDeadline(row.created_at, row.deadline, now, pendingTtlMs)
     const msgId = `msg_${yield* randomBase64Url(12)}`
-    yield* Effect.gen(function* () {
-      yield* sql`
+    const txResult = yield* Effect.gen(function* () {
+      const rows = yield* sql`
+        SELECT id, agent_id, instance_id, status, created_at, deadline, turn_state, turn_count, turn_deadline, question_delivered_at, reply_timeout_ms
+        FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))))
+      const row = rows[0]
+      if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
+        return { kind: "err" as const, status: 404, code: "not_found", message: "No such item for this agent." }
+      }
+      if (row.status !== "pending") {
+        return { kind: "err" as const, status: 409, code: "not_pending", message: "This item is no longer pending." }
+      }
+
+      // Idempotency check on (target_kind, target_id, reply_id) inside the transaction.
+      const existingRows = yield* sql`
+        SELECT id, kind, text, reply_id, created_at FROM approval_messages
+        WHERE target_kind = ${input.targetKind} AND target_id = ${input.targetId} AND reply_id = ${input.replyId}
+        LIMIT 1
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MsgRow))))
+      if (existingRows.length > 0) {
+        return {
+          kind: "existing" as const,
+          reply: formatAgentText(existingRows[0]?.text ?? validated.text),
+          deadline: row.deadline,
+        }
+      }
+
+      if (!isLegalTurnTransition(row.turn_state, "reply")) {
+        return {
+          kind: "err" as const,
+          status: 409,
+          code: "not_waiting_for_agent",
+          message: "No active question is waiting for a reply.",
+        }
+      }
+
+      const nextDeadline = refreshedConversationDeadline(row.created_at, row.deadline, now, pendingTtlMs)
+      const inserted = yield* sql`
         INSERT INTO approval_messages (id, target_kind, target_id, kind, text, reply_id, created_at)
         VALUES (${msgId}, ${input.targetKind}, ${input.targetId}, 'reply', ${validated.text}, ${input.replyId}, ${now})
-      `
-      yield* sql`
-        UPDATE ${sql.literal(table)}
-        SET turn_state = 'replied',
-            turn_deadline = NULL,
-            deadline = ${nextDeadline}
-        WHERE id = ${input.targetId} AND status = 'pending'
-      `
+        ON CONFLICT (target_kind, target_id, reply_id) WHERE reply_id IS NOT NULL DO NOTHING
+        RETURNING id
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      if (inserted.length === 0) {
+        const raced = yield* sql`
+          SELECT id, kind, text, reply_id, created_at FROM approval_messages
+          WHERE target_kind = ${input.targetKind} AND target_id = ${input.targetId} AND reply_id = ${input.replyId}
+          LIMIT 1
+        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MsgRow))))
+        return {
+          kind: "existing" as const,
+          reply: formatAgentText(raced[0]?.text ?? validated.text),
+          deadline: row.deadline,
+        }
+      }
+
+      const updated =
+        input.targetKind === "approval"
+          ? yield* Effect.gen(function* () {
+              const stateRows = yield* sql`
+                SELECT state FROM approvals WHERE id = ${input.targetId} AND status = 'pending' LIMIT 1
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ state: Schema.String })))))
+              const nextState = stateRows[0] === undefined ? null : extendPendingStateJson(stateRows[0].state, nextDeadline)
+              if (nextState === null) return []
+              return yield* sql`
+                UPDATE approvals
+                SET turn_state = 'replied',
+                    turn_deadline = NULL,
+                    deadline = ${nextDeadline},
+                    state = ${nextState}
+                WHERE id = ${input.targetId}
+                  AND status = 'pending'
+                  AND turn_state IN ('waiting_for_agent', 'timed_out')
+                RETURNING id
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+            })
+          : yield* sql`
+              UPDATE ${sql.literal(table)}
+              SET turn_state = 'replied',
+                  turn_deadline = NULL,
+                  deadline = ${nextDeadline}
+              WHERE id = ${input.targetId}
+                AND status = 'pending'
+                AND turn_state IN ('waiting_for_agent', 'timed_out')
+              RETURNING id
+            `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      if (updated.length !== 1) {
+        return { kind: "err" as const, status: 409, code: "not_waiting_for_agent", message: "Item state changed before the reply could be committed." }
+      }
+      return { kind: "created" as const, reply: formatAgentText(validated.text), deadline: nextDeadline }
     }).pipe(sql.withTransaction, Effect.orDie)
 
-    // Pure gate-owned push notification — zero agent free text in APNs, Web Push, or ntfy.
+    if (txResult.kind === "err") {
+      return yield* new CommsValidationError({ status: txResult.status, code: txResult.code, message: txResult.message })
+    }
+    if (txResult.kind === "existing") {
+      return { created: false, reply: txResult.reply, deadline: txResult.deadline }
+    }
+
+    // Pure gate-owned push notification strictly after tx commit — zero agent free text in APNs, Web Push, or ntfy.
     const notifierOpt = yield* Effect.serviceOption(Notifier)
     if (Option.isSome(notifierOpt)) {
-      const pureBody = `${input.agentId} replied on ${input.summary}`
+      const safeAgent = revealInvisible(input.agentId)
+      const safeSummary = quoteSuppliedText(input.summary)
+      const waitTag =
+        input.targetKind === "approval"
+          ? `approval:${input.targetId}`
+          : input.targetKind === "bundle_proposal"
+            ? `bundle_template:${input.targetId}`
+            : `bundle_activate:${input.targetId}`
       yield* notifierOpt.value.notify({
         kind: "approval",
         title: "scro: agent replied",
-        body: pureBody,
+        body: `${safeAgent} replied on ${safeSummary}`,
         url: input.openUrl,
-        ...(input.targetKind === "approval" ? { waits: [`approval:${input.targetId}`] } : {}),
+        waits: [waitTag],
       })
     }
     const signals = yield* ApprovalSignals
     yield* signals.wake(input.targetId)
-    return { created: true, reply: formatAgentText(validated.text), deadline: nextDeadline }
+    return { created: true, reply: txResult.reply, deadline: txResult.deadline }
   })
 
-/** Helper for long-polling a CLI waiter atomically for up to `waitSeconds`. */
+/** Helper for long-polling a CLI waiter atomically for up to `waitSeconds` (honoring `AbortSignal`). */
 export const waitOnCliSignal = <E, R>(input: {
   readonly targetId: string
   readonly agentId: string
   readonly instanceId: string | null
   readonly waitSeconds: number
   readonly stillPending: Effect.Effect<boolean, E, R>
+  readonly signal?: AbortSignal
+  readonly preRegistered?: Deferred.Deferred<void>
 }): Effect.Effect<void, E, R | ApprovalSignals> =>
   Effect.scoped(
     Effect.gen(function* () {
-      if (input.waitSeconds <= 0) return
+      if (input.waitSeconds <= 0 || input.signal?.aborted) return
       const signals = yield* ApprovalSignals
-      const woken = yield* signals.cliWait(input.targetId, {
-        agentId: input.agentId,
-        instanceId: input.instanceId,
-      })
-      if (yield* input.stillPending) {
+      const woken =
+        input.preRegistered ??
+        (yield* signals.cliWait(input.targetId, {
+          agentId: input.agentId,
+          instanceId: input.instanceId,
+        }))
+      if (!(yield* input.stillPending) || input.signal?.aborted) return
+      if (input.signal === undefined) {
         yield* Deferred.await(woken).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
+        return
       }
+      const aborted = Effect.callback<void>((resume) => {
+        if (input.signal?.aborted) {
+          resume(Effect.void)
+          return
+        }
+        const onAbort = () => resume(Effect.void)
+        input.signal?.addEventListener("abort", onAbort, { once: true })
+        return Effect.sync(() => input.signal?.removeEventListener("abort", onAbort))
+      })
+      yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
     }),
   )
 

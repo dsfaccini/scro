@@ -27,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
@@ -864,7 +866,7 @@ func parseConnectRequestOptions(h http.Header, keyVerified bool) requestOptions 
 	}
 	if decoded.AgentNote != nil {
 		note := *decoded.AgentNote
-		if len([]rune(note)) <= maxRequestAgentNoteLen {
+		if utf8.ValidString(note) && len(utf16.Encode([]rune(note))) <= maxRequestAgentNoteLen {
 			opts.agentNote = note
 		}
 	}

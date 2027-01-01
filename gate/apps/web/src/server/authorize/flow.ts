@@ -620,11 +620,16 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
    * for the approval to leave `pending`, woken in-process, or until the proxy
    * process aborts the call. With `0` it only reads the approval.
    */
-  const hold = (id: string, signal: AbortSignal, holdMillisOverride?: number) =>
+  const hold = (
+    id: string,
+    signal: AbortSignal,
+    holdMillisOverride?: number,
+    preRegistered?: Deferred.Deferred<void>,
+  ) =>
     Effect.scoped(
       Effect.gen(function* () {
         const store = yield* gate.approvals
-        const woken = yield* (yield* ApprovalSignals).listen(id)
+        const woken = preRegistered ?? (yield* (yield* ApprovalSignals).listen(id))
         const before = yield* store.find(id)
         const effectiveHold = clampHoldMillis(holdMillisOverride, module.holdMillis)
         if (effectiveHold > 0 && Option.isSome(before) && before.value.state._tag === "Pending") {
@@ -786,9 +791,14 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const { record, created, warning } = opened.success
       const link = approvalUrl(origin, record.id)
       const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
-      if (created) yield* gate.opened(record)
-
-      const after = yield* hold(record.id, signal, call.hold_millis)
+      const after = yield* Effect.scoped(
+        Effect.gen(function* () {
+          // Register listener before `gate.opened` so a sibling `personAsk` during `opened` cannot miss a wakeup.
+          const preListen = yield* (yield* ApprovalSignals).listen(record.id)
+          if (created) yield* gate.opened(record)
+          return yield* hold(record.id, signal, call.hold_millis, preListen)
+        }),
+      )
       // The agent's connection or the window closed while it held: approving later lets one retry through.
       if (signal.aborted) {
         return after.state._tag === "Pending"

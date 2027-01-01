@@ -173,10 +173,20 @@ describe("approval comms browser invariants", () => {
     const page = await context.newPage()
     const approvalId = "apr_comms_1"
     let detail = makeDetail(approvalId)
+    let eventSeq = 1
     assert.strictEqual(await signIn(page, origin, vault, "/approvals"), "/approvals")
     await setRoute(page, `**/api/approval?id=${approvalId}*`, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(detail) }),
     )
+    await setRoute(page, "**/api/waiting/events*", (route) => {
+      const url = new URL(route.request().url())
+      const since = url.searchParams.get("since")
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ seq: eventSeq, changed: since !== null && Number(since) !== eventSeq }),
+      })
+    })
     await setRoute(page, `**/api/approvals/${approvalId}/ask`, (route) => {
       detail = makeDetail(approvalId, {
         turnState: "waiting_for_agent",
@@ -201,6 +211,19 @@ describe("approval comms browser invariants", () => {
     await page.goto(`${origin}/approvals/${approvalId}`, { waitUntil: "networkidle" })
     await page.locator(".comms-orb").waitFor({ state: "visible" })
 
+    // Zero horizontal overflow at 390px.
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    assert.isAtMost(overflow, 0, "expected zero horizontal overflow at 390px")
+
+    // Zero overlap between resting 48px orb and facts box.
+    const orbOverlap = await page.evaluate(() => {
+      const orb = document.querySelector(".comms-orb")?.getBoundingClientRect()
+      const facts = document.querySelector(".ask-facts")?.getBoundingClientRect()
+      if (!orb || !facts) return false
+      return orb.left < facts.right && orb.right > facts.left && orb.top < facts.bottom && orb.bottom > facts.top
+    })
+    assert.isFalse(orbOverlap, "expected resting orb not to overlap .ask-facts")
+
     // Hard bottom-anchor rule: ZERO sibling elements rendered after .ask-foot.
     const afterFootCount = await page.evaluate(() => {
       const foot = document.querySelector(".ask-foot")
@@ -222,11 +245,30 @@ describe("approval comms browser invariants", () => {
     await sheet.waitFor({ state: "visible" })
     assert.strictEqual(await sheet.getAttribute("data-detent"), "medium")
 
+    // Grabber click toggles aria-expanded and medium <-> full detent.
+    const grabber = page.locator(".comms-sheet-grabber-btn")
+    assert.strictEqual(await grabber.getAttribute("aria-expanded"), "false")
+    await grabber.click()
+    assert.strictEqual(await grabber.getAttribute("aria-expanded"), "true")
+    assert.strictEqual(await sheet.getAttribute("data-detent"), "full")
+    await grabber.click()
+    assert.strictEqual(await grabber.getAttribute("aria-expanded"), "false")
+    assert.strictEqual(await sheet.getAttribute("data-detent"), "medium")
+
     // Invariant 1: draft auto-save survives tab switch, dismiss/reopen, and reload.
     const composer = page.locator(".comms-composer-input")
     await composer.fill("Did you verify staging config?")
     await page.locator(".comms-draft-pill").waitFor({ state: "visible" })
     await saveShot(page, "phone-dark-sheet-medium-ask.png")
+
+    // Secret-shaped draft must NOT be persisted in localStorage.
+    await composer.fill("ghp_1234567890abcdef123456")
+    assert.strictEqual(
+      await page.evaluate((id) => localStorage.getItem(`scro:ask-draft:${id}`), approvalId),
+      null,
+      "secret-shaped text must never persist to localStorage",
+    )
+    await composer.fill("Did you verify staging config?")
 
     // Invariant 2: horizontal swipe switches Ask -> Note; inner-scroller guard ignores quick-strip swipe.
     await dispatchSwipe(page, ".comms-quick-strip", { x: 260, y: 500 }, { x: 120, y: 505 })
@@ -234,6 +276,14 @@ describe("approval comms browser invariants", () => {
 
     await dispatchSwipe(page, ".comms-sheet-head", { x: 260, y: 420 }, { x: 120, y: 422 })
     assert.strictEqual(await page.getByRole("tab", { name: /Note/i }).getAttribute("aria-selected"), "true")
+
+    // Check Payload tab and capture screenshot.
+    await page.getByRole("tab", { name: /Payload/i }).click()
+    await page.locator(".comms-payload-panel").waitFor({ state: "visible" })
+    await saveShot(page, "phone-dark-sheet-payload.png")
+
+    // Return to Note tab for full detent test.
+    await page.getByRole("tab", { name: /Note/i }).click()
 
     // Invariant 3: swipe UP medium -> full; swipe DOWN full -> medium (NEVER closed!); swipe DOWN medium -> closed.
     await dispatchSwipe(page, ".comms-sheet-grabber-btn", { x: 200, y: 380 }, { x: 200, y: 260 })
@@ -243,6 +293,27 @@ describe("approval comms browser invariants", () => {
       return el !== null && el.getBoundingClientRect().height >= window.innerHeight * 0.9
     })
     await saveShot(page, "phone-dark-sheet-full-note.png")
+
+    // Scrolled-body vertical drag guard: scrolling inside `.comms-sheet-body` must NOT collapse sheet.
+    const scrolledTo = await page.evaluate(() => {
+      const body = document.querySelector(".comms-sheet-body")
+      if (body === null) return 0
+      const filler = document.createElement("div")
+      filler.id = "comms-scroll-filler"
+      filler.style.flex = "none"
+      filler.style.height = "1200px"
+      body.appendChild(filler)
+      body.scrollTop = 200
+      return body.scrollTop
+    })
+    assert.isAbove(scrolledTo, 100, "expected .comms-sheet-body to be scrolled before drag guard test")
+    await dispatchSwipe(page, ".comms-sheet-body", { x: 200, y: 300 }, { x: 200, y: 460 })
+    assert.strictEqual(await sheet.getAttribute("data-detent"), "full", "dragging scrolled body must not collapse sheet")
+    await page.evaluate(() => {
+      document.querySelector("#comms-scroll-filler")?.remove()
+      const body = document.querySelector(".comms-sheet-body")
+      if (body !== null) body.scrollTop = 0
+    })
 
     await dispatchSwipe(page, ".comms-sheet-grabber-btn", { x: 200, y: 80 }, { x: 200, y: 220 })
     assert.strictEqual(await sheet.isVisible(), true, "swipe down from full MUST return to medium, never close")
@@ -257,37 +328,57 @@ describe("approval comms browser invariants", () => {
     await page.locator(".comms-orb").click()
     assert.strictEqual(await page.locator(".comms-composer-input").inputValue(), "Did you verify staging config?")
 
-    // Send question -> card shows Waiting on laptop.
+    // Send question -> card shows Waiting on laptop and localStorage draft is cleared.
     await page.getByRole("button", { name: /Send to laptop/i }).click()
     await page.locator(".comms-coord-card").waitFor({ state: "visible" })
     assert.include(await page.locator(".comms-coord-card").textContent(), "Waiting on laptop")
+    assert.strictEqual(
+      await page.evaluate((id) => localStorage.getItem(`scro:ask-draft:${id}`), approvalId),
+      null,
+      "draft must clear after sending",
+    )
     await saveShot(page, "phone-dark-waiting.png")
 
-    // Replied state with <AgentText> expanded above .ask-foot.
+    // Live update to Replied WITHOUT page.reload() via /api/waiting/events poll.
     detail = makeDetail(approvalId, {
       turnState: "replied",
       turnCount: 1,
       question: "Did you verify staging config?",
       reply: "Checked staging env vars and dry-run bundle: zero prod bindings.",
     })
-    await page.reload({ waitUntil: "networkidle" })
-    await page.locator(".comms-coord-card.is-replied").waitFor({ state: "visible" })
+    eventSeq += 1
+    await page.locator(".comms-coord-card.is-replied").waitFor({ state: "visible", timeout: 10_000 })
     await saveShot(page, "phone-dark-replied.png")
 
-    // Light-mode phone screenshot.
+    // Light-mode phone screenshots (wait for color-scheme media query to settle).
     await page.emulateMedia({ colorScheme: "light" })
+    await page.waitForFunction(() => window.matchMedia("(prefers-color-scheme: light)").matches)
     await page.reload({ waitUntil: "networkidle" })
     await page.locator(".comms-coord-card.is-replied").waitFor({ state: "visible" })
     await saveShot(page, "phone-light-replied.png")
     await page.locator(".comms-orb").click()
     await saveShot(page, "phone-light-sheet-medium.png")
 
-    // Desktop dark & light screenshots.
+    // Desktop dark resting orb + sheet screenshots.
     await page.setViewportSize(desktop)
     await page.emulateMedia({ colorScheme: "dark" })
+    await page.waitForFunction(() => window.matchMedia("(prefers-color-scheme: dark)").matches)
+    await page.keyboard.press("Escape")
+    await saveShot(page, "desktop-dark-orb.png")
+    await page.locator(".comms-orb").click()
     await saveShot(page, "desktop-dark-sheet-medium.png")
     await page.emulateMedia({ colorScheme: "light" })
+    await page.waitForFunction(() => window.matchMedia("(prefers-color-scheme: light)").matches)
     await saveShot(page, "desktop-light-sheet-medium.png")
+
+    // Terminal state clears any saved draft from localStorage.
+    await page.evaluate((id) => localStorage.setItem(`scro:ask-draft:${id}`, "Stale unsent draft"), approvalId)
+    detail = makeDetail(approvalId, {
+      status: "denied",
+      turnState: "waiting_for_person",
+    })
+    await page.reload({ waitUntil: "networkidle" })
+    await page.waitForFunction((id) => localStorage.getItem(`scro:ask-draft:${id}`) === null, approvalId)
 
     // Dynamic tab omission when non-interactive and note disabled.
     detail = makeDetail(approvalId, { interactive: false, agentNote: null, agentNoteMaxChars: 0, turnState: "waiting_for_person" })
@@ -297,6 +388,7 @@ describe("approval comms browser invariants", () => {
     assert.strictEqual(await page.getByRole("tab", { name: /Note/i }).count(), 0)
     assert.strictEqual(await page.getByRole("tab", { name: /Payload/i }).count(), 1)
 
+    await clearRoute(page, "**/api/waiting/events*")
     await clearRoute(page, `**/api/approval?id=${approvalId}*`)
     await clearRoute(page, `**/api/approvals/${approvalId}/ask`)
     await context.close()

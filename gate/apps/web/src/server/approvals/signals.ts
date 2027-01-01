@@ -9,9 +9,12 @@ export interface SignalSession {
 const sessionKey = (session: SignalSession): string =>
   `${session.agentId.toLowerCase()}\0${session.instanceId ?? ""}`
 
+/** Maximum concurrent CLI long-poll waiters allowed per `(agentId, instanceId)` session. */
+export const maxCliWaitersPerSession = 16
+
 /**
  * In-process wake-ups for held authorize calls, CLI `wait`/`reply --wait`
- * listeners, and waiting-list SSE subscribers.
+ * listeners, and waiting-list change subscribers.
  *
  * It also knows which approvals an authorize call holds on right now, from
  * the moment the call opens or joins the approval until it has its answer. A
@@ -52,9 +55,11 @@ export class ApprovalSignals extends Context.Service<
     held(id: string): Effect.Effect<boolean>
     /** Completes once no authorize call holds on approval `id`; at once when none does. */
     released(id: string): Effect.Effect<void>
-    /** Subscribes to waiting/turn-state change ticks (for `/api/waiting/events` SSE). */
-    subscribeWaiting(listener: () => void): Effect.Effect<void, never, Scope.Scope>
-    /** Emits a waiting/turn-state change tick to all active SSE subscribers. */
+    /** Current monotonically increasing waiting-change sequence number. */
+    readonly waitingSeq: Effect.Effect<number>
+    /** Subscribes to waiting/turn-state change ticks (with the new sequence number). */
+    subscribeWaiting(listener: (seq: number) => void): Effect.Effect<void, never, Scope.Scope>
+    /** Emits a waiting/turn-state change tick to all active subscribers. */
     readonly emitWaiting: Effect.Effect<void>
     /**
      * Wakes every listener and every later one as soon as it listens: the
@@ -67,10 +72,12 @@ export class ApprovalSignals extends Context.Service<
   static readonly layer = Layer.sync(ApprovalSignals, () => {
     const listeners = new Map<string, Set<Deferred.Deferred<void>>>()
     const cliWaiters = new Map<string, Set<Deferred.Deferred<void>>>()
+    const cliWaiterCounts = new Map<string, number>()
     const holds = new Map<string, { count: number; readonly done: Deferred.Deferred<void> }>()
     const sessionIds = new Map<string, Set<string>>()
     const idSessions = new Map<string, Set<string>>()
-    const waitingSubscribers = new Set<() => void>()
+    const waitingSubscribers = new Set<(seq: number) => void>()
+    let waitingSeq = 0
     let nextListen = Deferred.makeUnsafe<void>()
     let ended = false
 
@@ -98,9 +105,11 @@ export class ApprovalSignals extends Context.Service<
     }
 
     const notifyWaiting = () => {
+      waitingSeq++
+      const seq = waitingSeq
       for (const fn of waitingSubscribers) {
         try {
-          fn()
+          fn(seq)
         } catch {
           // A disconnected subscriber must not block wakes.
         }
@@ -143,10 +152,18 @@ export class ApprovalSignals extends Context.Service<
         Effect.acquireRelease(
           Effect.suspend(() => {
             const deferred = Deferred.makeUnsafe<void>()
-            if (ended) Deferred.doneUnsafe(deferred, Effect.void)
+            const skey = session === undefined ? undefined : sessionKey(session)
+            if (ended) {
+              Deferred.doneUnsafe(deferred, Effect.void)
+            } else if (skey !== undefined && (cliWaiterCounts.get(skey) ?? 0) >= maxCliWaitersPerSession) {
+              // Fail-soft cap: immediately resolve excess concurrent CLI waiters instead of growing unboundedly.
+              Deferred.doneUnsafe(deferred, Effect.void)
+              return Effect.succeed(deferred)
+            }
             const set = cliWaiters.get(id) ?? new Set()
             set.add(deferred)
             cliWaiters.set(id, set)
+            if (skey !== undefined) cliWaiterCounts.set(skey, (cliWaiterCounts.get(skey) ?? 0) + 1)
             trackSession(id, session)
             const listened = nextListen
             nextListen = Deferred.makeUnsafe<void>()
@@ -155,8 +172,14 @@ export class ApprovalSignals extends Context.Service<
           (deferred) =>
             Effect.sync(() => {
               const set = cliWaiters.get(id)
-              set?.delete(deferred)
+              const removed = set?.delete(deferred) ?? false
               if (set?.size === 0) cliWaiters.delete(id)
+              if (removed && session !== undefined) {
+                const skey = sessionKey(session)
+                const next = (cliWaiterCounts.get(skey) ?? 1) - 1
+                if (next <= 0) cliWaiterCounts.delete(skey)
+                else cliWaiterCounts.set(skey, next)
+              }
               untrackIfIdle(id)
             }),
         ),
@@ -213,6 +236,7 @@ export class ApprovalSignals extends Context.Service<
           const entry = holds.get(id)
           return entry === undefined ? Effect.void : Deferred.await(entry.done)
         }),
+      waitingSeq: Effect.sync(() => waitingSeq),
       subscribeWaiting: (listener) =>
         Effect.acquireRelease(
           Effect.sync(() => {

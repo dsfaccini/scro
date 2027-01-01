@@ -3,8 +3,25 @@ package proxy
 import (
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"testing"
 )
+
+func TestParseConnectRequestOptionsUTF16NoteLimitAndInvalidUTF8(t *testing.T) {
+	// 1,001 emojis = 1,001 Go runes, but 2,002 UTF-16 code units (> 2,000 limit).
+	over := strings.Repeat("🔥", 1001)
+	h := http.Header{}
+	h.Set(requestOptionsHeader, `{"agent_note":"`+over+`"}`)
+	if got := parseConnectRequestOptions(h, true); got.agentNote != "" {
+		t.Fatalf("expected 2002 UTF-16 unit note to drop fail-soft, got len=%d", len(got.agentNote))
+	}
+	// 1,000 emojis = 2,000 UTF-16 code units (exactly at limit).
+	exact := strings.Repeat("🔥", 1000)
+	h.Set(requestOptionsHeader, `{"agent_note":"`+exact+`"}`)
+	if got := parseConnectRequestOptions(h, true); got.agentNote != exact {
+		t.Fatalf("expected 2000 UTF-16 unit note to pass")
+	}
+}
 
 func TestParseConnectRequestOptionsSuffix(t *testing.T) {
 	h := http.Header{}

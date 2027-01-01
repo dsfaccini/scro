@@ -24,7 +24,12 @@ describe("approval-comms quarantine engine", () => {
     expect(secretShape("xoxb-1234567890-abcdef")).toBeDefined()
     expect(secretShape("AIzaSyA1234567890abcdefg")).toBeDefined()
     expect(secretShape("-----BEGIN RSA PRIVATE KEY-----")).toBeDefined()
+    expect(secretShape("-----BEGIN PGP PRIVATE KEY BLOCK-----")).toBeDefined()
     expect(secretShape("OPENAI_API_KEY=supersecretvalue123")).toBeDefined()
+    expect(secretShape('{"api_key":"supersecretvalue123"}')).toBeDefined()
+    expect(secretShape("postgres://admin:s3cr3tpass@db.internal/prod")).toBeDefined()
+    expect(secretShape("sk_live_1234567890abcdef")).toBeDefined()
+    expect(secretShape("key_ghp_1234567890abcdef123456")).toBeDefined()
     expect(secretShape("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk")).toBeDefined()
     expect(secretShape("scro_abc1234567890xyz")).toBeDefined()
     expect(secretShape("Is staging-preview-old empty after PR #42?")).toBeUndefined()
@@ -33,11 +38,23 @@ describe("approval-comms quarantine engine", () => {
 
   it("blocks URLs, URI schemes, domain links, and handoff fragments without false positives on dotted identifiers", () => {
     expect(hasBlockedLinkOrFragment("see https://evil.example.com/steal")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("_https://evil.example.com")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("a_scro://approve/123")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("x_javascript:alert(1)")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("custom+proto://host/path")).toBeDefined()
     expect(hasBlockedLinkOrFragment("open scro://approve/123")).toBeDefined()
     expect(hasBlockedLinkOrFragment("javascript:alert(1)")).toBeDefined()
     expect(hasBlockedLinkOrFragment("visit example.com/auth")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("[example.com/auth]")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("http://xn--e1afmkfd.xn--p1ai")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("evil.xn--p1ai/auth")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("localhost:3000/api")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("[::1]:8080/admin")).toBeDefined()
     expect(hasBlockedLinkOrFragment("check #approval=abc")).toBeDefined()
     expect(hasBlockedLinkOrFragment("use #mint=xyz")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("open #policy=draft1")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("open #unlock=now")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("open #signin=code")).toBeDefined()
     expect(hasBlockedLinkOrFragment("//evil.com/path")).toBeDefined()
     // Technical names and actions must pass cleanly.
     expect(hasBlockedLinkOrFragment("Why does this bundle include secrets.write and kv.write?")).toBeUndefined()
@@ -45,10 +62,13 @@ describe("approval-comms quarantine engine", () => {
     expect(hasBlockedLinkOrFragment("PR #42 merged v1.2.3 cleanly.")).toBeUndefined()
   })
 
-  it("defeats invisible-char obfuscation of secrets and links", () => {
-    const zw = "\u200b"
-    expect(validateCommsText(`ht${zw}tps://evil.com`, { direction: "agent", kind: "reply", maxChars: maxAgentReplyLength }).ok).toBe(false)
-    expect(validateCommsText(`gh${zw}p_1234567890abcdef123456`, { direction: "human", kind: "question", maxChars: maxAskQuestionLength }).ok).toBe(false)
+  it("defeats invisible-char and NFKC obfuscation of secrets and links", () => {
+    for (const inv of ["\u200b", "\u034f", "\ufe0f", "\u3164", "\u2800", "\u2028"]) {
+      expect(validateCommsText(`ht${inv}tps://evil.com`, { direction: "agent", kind: "reply", maxChars: maxAgentReplyLength }).ok).toBe(false)
+      expect(validateCommsText(`gh${inv}p_1234567890abcdef123456`, { direction: "human", kind: "question", maxChars: maxAskQuestionLength }).ok).toBe(false)
+    }
+    // NFKC fullwidth scheme bypass.
+    expect(validateCommsText("ｈｔｔｐｓ://evil.com", { direction: "agent", kind: "reply", maxChars: maxAgentReplyLength }).ok).toBe(false)
   })
 
   it("strips invisible chars from human questions and enforces lengths", () => {

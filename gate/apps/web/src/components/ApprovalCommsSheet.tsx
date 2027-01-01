@@ -78,11 +78,12 @@ export const draftValidationError = (text: string, agentId: string): string | nu
 export const availableSheetTabs = (input: {
   readonly interactive: boolean
   readonly hasNote: boolean
+  readonly hasPayload?: boolean
 }): ReadonlyArray<SheetTab> => {
   const tabs: Array<SheetTab> = []
   if (input.interactive) tabs.push("ask")
   if (input.hasNote) tabs.push("note")
-  tabs.push("payload")
+  if (input.hasPayload !== false) tabs.push("payload")
   return tabs
 }
 
@@ -117,14 +118,17 @@ export const resolveVerticalDetentSwipe = (input: {
   return null
 }
 
-const isInsideHorizScroller = (target: EventTarget | null, boundary: HTMLElement | null): boolean => {
-  if (!(target instanceof HTMLElement)) return false
-  let cur: HTMLElement | null = target
+const isInsideHorizScroller = (target: EventTarget | null, boundary: Element | null): boolean => {
+  if (!(target instanceof Element)) return false
+  let cur: Element | null = target
   while (cur !== null && cur !== boundary) {
+    const overflowX = typeof window !== "undefined" ? window.getComputedStyle(cur).overflowX : ""
     if (
       cur.classList.contains("comms-quick-strip") ||
       cur.tagName === "PRE" ||
-      cur.tagName === "CODE"
+      cur.tagName === "CODE" ||
+      overflowX === "auto" ||
+      overflowX === "scroll"
     ) {
       if (cur.scrollWidth > cur.clientWidth + 2) return true
     }
@@ -154,6 +158,7 @@ export function CoordinationCard({
   reply,
   questionDeliveredAt,
   busy,
+  error = null,
   onCancel,
 }: {
   readonly agentId: string
@@ -162,6 +167,7 @@ export function CoordinationCard({
   readonly reply: string | null
   readonly questionDeliveredAt: number | null
   readonly busy: boolean
+  readonly error?: string | null
   readonly onCancel: () => void
 }) {
   const safeAgent = revealInvisible(agentId)
@@ -181,6 +187,7 @@ export function CoordinationCard({
             <strong>You:</strong> {question}
           </p>
         )}
+        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
         <div>
           <button type="button" className="comms-quiet-link" disabled={busy} onClick={onCancel}>
             Cancel question
@@ -281,7 +288,8 @@ export function ApprovalCommsOrbAndSheet({
 }) {
   const interactive = detail.interactive !== false
   const hasNote = (detail.agentNoteMaxChars ?? 500) > 0 && detail.agentNote !== undefined && detail.agentNote !== null && detail.agentNote !== ""
-  const tabs = availableSheetTabs({ interactive, hasNote })
+  const hasPayload = payloadContent !== null && payloadContent !== undefined && payloadContent !== false
+  const tabs = availableSheetTabs({ interactive, hasNote, hasPayload })
   const initialTab = useContext(DefaultCommsSheetTab)
   const [open, setOpen] = useState(initialTab !== null)
   const [detent, setDetent] = useState<SheetDetent>("medium")
@@ -308,6 +316,9 @@ export function ApprovalCommsOrbAndSheet({
   } = externalState ?? internalState
   const sheetRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const orbRef = useRef<HTMLButtonElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const wasOpenRef = useRef(open)
   const dragRef = useRef<{
     tracking: boolean
     startX: number
@@ -349,8 +360,14 @@ export function ApprovalCommsOrbAndSheet({
     }
   }, [tabs, activeTab])
 
-  // Escape key closes sheet without losing draft.
+  // Escape key closes sheet without losing draft; move/restore focus on open/close.
   useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      closeBtnRef.current?.focus()
+    } else if (!open && wasOpenRef.current) {
+      orbRef.current?.focus()
+    }
+    wasOpenRef.current = open
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -365,7 +382,9 @@ export function ApprovalCommsOrbAndSheet({
   const updateDraft = (value: string) => {
     setDraft(value)
     setError(null)
-    saveAskDraft(detail.id, value)
+    // Never persist secret-shaped text into localStorage.
+    if (secretShape(value) !== undefined) clearAskDraft(detail.id)
+    else saveAskDraft(detail.id, value)
   }
 
   const sendQuestion = async (text: string) => {
@@ -437,7 +456,9 @@ export function ApprovalCommsOrbAndSheet({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "mouse" && event.button !== 0) return
-    const target = event.target instanceof HTMLElement ? event.target : null
+    const target = event.target instanceof Element ? event.target : null
+    const inChrome = target?.closest(".comms-sheet-grabber-btn, .comms-sheet-head") !== null && target?.closest(".comms-sheet-grabber-btn, .comms-sheet-head") !== undefined
+    const inInput = target?.closest("textarea, input") !== null && target?.closest("textarea, input") !== undefined
     dragRef.current = {
       tracking: true,
       startX: event.clientX,
@@ -445,9 +466,9 @@ export function ApprovalCommsOrbAndSheet({
       lastDx: 0,
       lastDy: 0,
       axis: null,
-      fromChrome: target?.closest(".comms-sheet-grabber-btn, .comms-sheet-head") !== null && target?.closest(".comms-sheet-grabber-btn, .comms-sheet-head") !== undefined,
+      fromChrome: inChrome,
       insideScroller: isInsideHorizScroller(event.target, sheetRef.current),
-      insideInput: target?.closest("textarea, input") !== null && target?.closest("textarea, input") !== undefined,
+      insideInput: inInput,
     }
   }
 
@@ -465,7 +486,7 @@ export function ApprovalCommsOrbAndSheet({
         } else {
           drag.tracking = false
         }
-      } else {
+      } else if (Math.abs(dy) > Math.abs(dx) * 1.1) {
         const atTop = (bodyRef.current?.scrollTop ?? 0) <= 1
         const canMove = drag.fromChrome || atTop
         if (canMove && ((dy > 0) || (dy < 0 && detent === "medium"))) {
@@ -532,12 +553,14 @@ export function ApprovalCommsOrbAndSheet({
           reply={localReply}
           questionDeliveredAt={localDeliveredAt}
           busy={busy || disabled}
+          error={error}
           onCancel={cancelQuestion}
         />
       )}
 
       <div className="comms-dock-bar" aria-label="Open details and messaging">
         <button
+          ref={orbRef}
           type="button"
           className={
             unreadReply
@@ -596,35 +619,91 @@ export function ApprovalCommsOrbAndSheet({
               <span id={titleId} className="visually-hidden">
                 Approval details and messaging
               </span>
-              <div className="comms-sheet-tabs" role="tablist" aria-label="Details">
+              <div
+                className="comms-sheet-tabs"
+                role="tablist"
+                aria-label="Details"
+                onKeyDown={(event) => {
+                  const idx = tabs.indexOf(activeTab)
+                  if (idx < 0 || tabs.length <= 1) return
+                  let nextIdx: number | null = null
+                  if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length
+                  else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length
+                  else if (event.key === "Home") nextIdx = 0
+                  else if (event.key === "End") nextIdx = tabs.length - 1
+                  if (nextIdx === null) return
+                  event.preventDefault()
+                  const nextTab = tabs[nextIdx]
+                  if (nextTab !== undefined) {
+                    setActiveTab(nextTab)
+                    if (nextTab === "ask") setUnreadReply(false)
+                    const el = event.currentTarget.querySelector<HTMLButtonElement>(`#${CSS.escape(`${titleId}-tab-${nextTab}`)}`)
+                    el?.focus()
+                  }
+                }}
+              >
                 {tabs.map((tab) => (
                   <button
                     key={tab}
+                    id={`${titleId}-tab-${tab}`}
                     type="button"
                     role="tab"
+                    tabIndex={activeTab === tab ? 0 : -1}
                     className="comms-sheet-tab"
                     aria-selected={activeTab === tab}
+                    aria-controls={`${titleId}-panel-${tab}`}
                     onClick={() => {
                       setActiveTab(tab)
                       if (tab === "ask") setUnreadReply(false)
                     }}
                   >
-                    {tab === "ask" && <Icon name="inbox" />}
+                    {tab === "ask" && <Icon name="message" />}
                     {tab === "note" && <Icon name="agent" />}
-                    {tab === "payload" && <Icon name="info" />}
+                    {tab === "payload" && <Icon name="code" />}
                     <span>{tabLabels[tab]}</span>
-                    {tab === "ask" && hasDraft && <span className="comms-tab-dot" aria-label="Unsent draft" />}
+                    {tab === "ask" && hasDraft && (
+                      <>
+                        <span className="comms-tab-dot" aria-hidden="true" />
+                        <span className="visually-hidden"> (draft saved)</span>
+                      </>
+                    )}
                   </button>
                 ))}
               </div>
-              <button type="button" className="comms-sheet-close" aria-label="Close" onClick={closeSheet}>
+              <button ref={closeBtnRef} type="button" className="comms-sheet-close" aria-label="Close" onClick={closeSheet}>
                 <Icon name="x" />
               </button>
             </div>
 
             <div ref={bodyRef} className="comms-sheet-body">
               {activeTab === "ask" && interactive && (
-                <div className="comms-ask-panel">
+                <div
+                  id={`${titleId}-panel-ask`}
+                  role="tabpanel"
+                  aria-labelledby={`${titleId}-tab-ask`}
+                  className="comms-ask-panel"
+                >
+                  {isWaiting && (
+                    <div className="comms-coord-card" aria-label={`Waiting on ${safeAgent}`}>
+                      <div className="comms-coord-head">
+                        <span className="comms-coord-status">
+                          <span className="comms-pulse-dot" aria-hidden="true" />
+                          <span>Waiting on {safeAgent}</span>
+                        </span>
+                        <span className="comms-coord-meta">{localDeliveredAt !== null ? "✓ Seen" : "Sending…"}</span>
+                      </div>
+                      {localQuestion !== null && (
+                        <p className="comms-coord-you">
+                          <strong>You:</strong> {localQuestion}
+                        </p>
+                      )}
+                      <div>
+                        <button type="button" className="comms-quiet-link" disabled={busy} onClick={cancelQuestion}>
+                          Cancel question
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="comms-quick-strip-wrap">
                     <div className="comms-quick-strip" role="group" aria-label="Quick suggestions">
                       {quickSuggestions(detail.gate).map((chip) => (
@@ -632,7 +711,7 @@ export function ApprovalCommsOrbAndSheet({
                           key={chip}
                           type="button"
                           className="comms-quick-chip"
-                          disabled={busy || localTurnCount >= maxAskTurnsPerItem}
+                          disabled={busy || isWaiting || localTurnCount >= maxAskTurnsPerItem}
                           onClick={() => sendQuestion(chip)}
                         >
                           {chip}
@@ -650,7 +729,7 @@ export function ApprovalCommsOrbAndSheet({
                       rows={3}
                       maxLength={maxAskQuestionLength}
                       placeholder={`Ask ${safeAgent}…`}
-                      disabled={busy || localTurnCount >= maxAskTurnsPerItem}
+                      disabled={busy || isWaiting || localTurnCount >= maxAskTurnsPerItem}
                       value={draft}
                       onChange={(event) => updateDraft(event.target.value)}
                     />
@@ -666,10 +745,10 @@ export function ApprovalCommsOrbAndSheet({
                   <Button
                     variant="primary"
                     size="lg"
-                    disabled={busy || draft.trim() === "" || validationErr !== null || localTurnCount >= maxAskTurnsPerItem}
+                    disabled={busy || isWaiting || draft.trim() === "" || validationErr !== null || localTurnCount >= maxAskTurnsPerItem}
                     onClick={() => sendQuestion(draft)}
                   >
-                    {busy ? "Sending…" : `Send to ${safeAgent}`}
+                    {busy ? "Sending…" : isWaiting ? `Waiting on ${safeAgent}` : `Send to ${safeAgent}`}
                   </Button>
                   {localTurnCount >= maxAskTurnsPerItem && (
                     <p className="comms-foot-note">Question limit reached ({maxAskTurnsPerItem}/{maxAskTurnsPerItem}).</p>
@@ -678,13 +757,25 @@ export function ApprovalCommsOrbAndSheet({
               )}
 
               {activeTab === "note" && hasNote && detail.agentNote != null && (
-                <div className="comms-note-panel">
-                  <AgentText label={`Note from ${safeAgent}`} text={detail.agentNote} source="agent" />
+                <div
+                  id={`${titleId}-panel-note`}
+                  role="tabpanel"
+                  aria-labelledby={`${titleId}-tab-note`}
+                  className="comms-note-panel"
+                >
+                  <AgentText label={`Note from ${safeAgent}`} text={formatAgentText(detail.agentNote)} source="agent" />
                 </div>
               )}
 
-              {activeTab === "payload" && (
-                <div className="comms-payload-panel">{payloadContent}</div>
+              {activeTab === "payload" && hasPayload && (
+                <div
+                  id={`${titleId}-panel-payload`}
+                  role="tabpanel"
+                  aria-labelledby={`${titleId}-tab-payload`}
+                  className="comms-payload-panel"
+                >
+                  {payloadContent}
+                </div>
               )}
             </div>
           </div>

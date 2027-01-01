@@ -2289,7 +2289,7 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 	// Accept-Encoding goes too: the transport asks for gzip and decodes it,
 	// so no answer arrives encoded (D84). readBody answered Expect.
 	for _, name := range []string{"Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection",
-		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Expect", "Accept-Encoding"} {
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Expect", "Accept-Encoding", requestOptionsHeader} {
 		h.Del(name)
 	}
 	if _, ok := h["User-Agent"]; !ok {
@@ -2369,7 +2369,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	}
 	head.WriteString("Host: " + host + "\r\n")
 	h := req.Header.Clone()
-	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
+	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", requestOptionsHeader} {
 		h.Del(name)
 	}
 	h.Write(&head)

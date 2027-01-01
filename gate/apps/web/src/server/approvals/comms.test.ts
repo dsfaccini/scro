@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { messageRetentionAfterEndMs, maxConversationLifetimeMs } from "@scro/core"
+import { approvalDeadline, messageRetentionAfterEndMs, maxConversationLifetimeMs, pendingTtlMs, transition } from "@scro/core"
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { sqliteLayer } from "../db/sqlite"
@@ -129,6 +129,21 @@ describe("approval comms backend", () => {
         now,
       })
 
+      // Write-once `/note` refuses a second note atomically (409).
+      const noteDupErr = yield* Effect.flip(
+        attachAgentNote({ approvalId: "apr_1", agentId: "laptop", instanceId: "sess_a", note: "Second note" }),
+      )
+      assert.strictEqual(noteDupErr.status, 409)
+      assert.strictEqual(noteDupErr.code, "note_already_set")
+
+      // Cancel / ack outside waiting_for_agent must fail closed (409).
+      const cancelIdle = yield* Effect.flip(personCancelAsk({ targetKind: "approval", targetId: "apr_1" }))
+      assert.strictEqual(cancelIdle.status, 409)
+      const ackIdle = yield* Effect.flip(
+        agentAck({ targetKind: "approval", targetId: "apr_1", agentId: "laptop", instanceId: "sess_a" }),
+      )
+      assert.strictEqual(ackIdle.status, 409)
+
       const signals = yield* ApprovalSignals
       // Simulate sibling apr_2 held in /v1/authorize on same (laptop, sess_a).
       const listened = yield* signals.nextListen
@@ -152,6 +167,11 @@ describe("approval comms backend", () => {
       })
       assert.strictEqual(asked.turnState, "waiting_for_agent")
       assert.strictEqual(asked.question, "Is staging-preview-old empty?")
+      // Asking again while already waiting_for_agent fails closed (409).
+      const askDupErr = yield* Effect.flip(
+        personAsk({ targetKind: "approval", targetId: "apr_1", text: "Second question?" }),
+      )
+      assert.strictEqual(askDupErr.status, 409)
       // Sibling hold MUST wake immediately without changing sibling turn_state.
       yield* Deferred.await(siblingWoken)
       yield* Fiber.join(holdFiber)
@@ -168,7 +188,7 @@ describe("approval comms backend", () => {
       })
       assert.strictEqual(notices.length, 0)
 
-      // Reply commits once (idempotent on replyId) and emits pure gate-owned push with ZERO agent free text.
+      // Reply commits once (idempotent on replyId) and emits pure sanitized gate-owned push with ZERO agent free text.
       const secretFreeReply = "Empty preview fork from merged PR #42."
       const first = yield* commitAgentReply({
         targetKind: "approval",
@@ -182,7 +202,7 @@ describe("approval comms backend", () => {
       })
       assert.isTrue(first.created)
       assert.strictEqual(notices.length, 1)
-      assert.strictEqual(notices[0]?.body, "laptop replied on delete repository org/staging-preview-old")
+      assert.strictEqual(notices[0]?.body, 'laptop replied on "delete repository org/staging-preview-old"')
       assert.isFalse((notices[0]?.body ?? "").includes(secretFreeReply))
       assert.isFalse((notices[0]?.title ?? "").includes(secretFreeReply))
 
@@ -200,6 +220,22 @@ describe("approval comms backend", () => {
       assert.isFalse(dup.created)
       assert.strictEqual(notices.length, 1)
 
+      // Verify zombie-approval regression: approvals.state JSON keeps extendedUntil in sync with deadline
+      // so Approve succeeds past createdAt + pendingTtlMs when conversation refreshed the deadline.
+      const sql = yield* SqlClient.SqlClient
+      const staleCreated = now - pendingTtlMs - 60_000
+      yield* sql`UPDATE approvals SET created_at = ${staleCreated}, state = ${JSON.stringify({ _tag: "Pending", createdAt: staleCreated })}, deadline = ${now + 60_000} WHERE id = 'apr_1'`
+      yield* personAsk({ targetKind: "approval", targetId: "apr_1", text: "Final check?" })
+      const stateRows = yield* sql`SELECT state, deadline FROM approvals WHERE id = 'apr_1'`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ state: Schema.String, deadline: Schema.Number })))),
+      )
+      const parsedState = Schema.decodeUnknownSync(
+        Schema.TaggedStruct("Pending", { createdAt: Schema.Number, extendedUntil: Schema.optionalKey(Schema.Number) }),
+      )(JSON.parse(stateRows[0]?.state ?? "{}"))
+      assert.strictEqual(approvalDeadline(parsedState), stateRows[0]?.deadline)
+      const approved = transition(parsedState, { _tag: "Approve", at: now + 1000, grant: null })
+      assert.strictEqual(approved._tag, "Success")
+
       // Cancel works cleanly while waiting_for_agent.
       yield* personAsk({ targetKind: "approval", targetId: "apr_2", text: "Wait?" })
       yield* personCancelAsk({ targetKind: "approval", targetId: "apr_2" })
@@ -208,12 +244,11 @@ describe("approval comms backend", () => {
 
       // Timeout transitions to timed_out while keeping status pending.
       yield* personAsk({ targetKind: "approval", targetId: "apr_2", text: "Still there?" })
-      const sql = yield* SqlClient.SqlClient
       yield* expireTimedOutTurns(now + 120_000)
       const timedOutSnap = yield* readCommsSnapshot("approval", "apr_2")
       assert.strictEqual(timedOutSnap.turnState, "timed_out")
 
-      // Resolve apr_1 and verify 30-day purge removes messages after retention.
+      // Resolve apr_1 and verify 30-day purge removes messages AND clears approvals.agent_note.
       yield* sql`UPDATE approvals SET status = 'approved' WHERE id = 'apr_1'`
       yield* purgeExpiredComms(now)
       yield* purgeExpiredComms(now + messageRetentionAfterEndMs + 1000)
@@ -221,6 +256,10 @@ describe("approval comms backend", () => {
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))),
       )
       assert.strictEqual(remaining.length, 0)
+      const noteRows = yield* sql`SELECT agent_note FROM approvals WHERE id = 'apr_1'`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ agent_note: Schema.NullOr(Schema.String) })))),
+      )
+      assert.strictEqual(noteRows[0]?.agent_note, null)
 
       // Verify deadline cap stays <= created_at + 24h.
       assert.isTrue((first.deadline ?? 0) <= now + maxConversationLifetimeMs)

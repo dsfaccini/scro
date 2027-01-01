@@ -3,7 +3,7 @@
  * the list for the pages reads every gate's approvals, which import the
  * gates, and the notifier imports `waiting.ts` for every push.
  */
-import { Clock, Effect, Fiber, Option, Result } from "effect"
+import { Clock, Deferred, Effect, Option, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { orderWaiting, SeenRequest, type WaitingItem, type WaitingReply, waitingId } from "../lib/waiting-api"
 import { expireOverdue } from "./approvals/approvals"
@@ -166,61 +166,73 @@ export const seeWaiting = (request: Request) =>
     }),
   )
 
+/** Maximum concurrent bounded waiting-events long-pollers across all browser tabs. */
+const maxWaitingPollers = 64
+let activeWaitingPollers = 0
+
 /**
- * GET /api/waiting/events: authenticated Server-Sent Events stream pushing
- * waiting/turn-state update ticks so Gate Web `Now` refreshes instantly.
+ * GET /api/waiting/events?since=<seq>&wait=<0..25>: R21-compatible bounded
+ * long-poll JSON endpoint returning `{ seq, changed }`.
+ *
+ * Uses normal finite JSON inside `protectedRead` so R21 response hashing
+ * (`snapshotSha256`), session checks, `globalSignoutEpoch`, and device
+ * revocation are enforced on every poll with zero streaming deadlock or OOM.
  */
 export const getWaitingEvents = (request: Request) =>
   respond(
     protectedRead(request, () =>
       Effect.gen(function* () {
+        const url = new URL(request.url)
+        const sinceRaw = url.searchParams.get("since")
+        const since = sinceRaw !== null && /^\d{1,12}$/.test(sinceRaw) ? Number(sinceRaw) : null
+        const waitRaw = url.searchParams.get("wait")
+        const requestedWait = waitRaw !== null && /^\d{1,2}$/.test(waitRaw) ? Number(waitRaw) : 25
+        const waitSeconds = Math.max(0, Math.min(25, requestedWait))
         const signals = yield* ApprovalSignals
-        const encoder = new TextEncoder()
-        let cleanup = () => {}
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            const send = (chunk: string) => {
-              try {
-                controller.enqueue(encoder.encode(chunk))
-              } catch {
-                // Stream already closed.
-              }
-            }
-            send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)
-            const heartbeat = setInterval(() => send(": keepalive\n\n"), 25_000)
-            let unsub = Effect.runFork(
-              Effect.scoped(
-                Effect.gen(function* () {
-                  yield* signals.subscribeWaiting(() => {
-                    send(`event: waiting\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)
-                  })
-                  yield* Effect.never
+        const currentSeq = yield* signals.waitingSeq
+        if (since === null || currentSeq !== since || waitSeconds === 0 || request.signal.aborted) {
+          return Response.json(
+            { seq: currentSeq, changed: since !== null && currentSeq !== since },
+            { headers: { "cache-control": "no-store" } },
+          )
+        }
+        if (activeWaitingPollers >= maxWaitingPollers) {
+          return Response.json({ seq: currentSeq, changed: false }, { headers: { "cache-control": "no-store" } })
+        }
+        const changed = yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                activeWaitingPollers++
+              }),
+              () =>
+                Effect.sync(() => {
+                  activeWaitingPollers = Math.max(0, activeWaitingPollers - 1)
                 }),
-              ),
             )
-            cleanup = () => {
-              clearInterval(heartbeat)
-              Effect.runFork(Fiber.interrupt(unsub))
-              try {
-                controller.close()
-              } catch {
-                // Already closed.
+            const woken = yield* Effect.sync(() => Deferred.makeUnsafe<boolean>())
+            yield* signals.subscribeWaiting((seq) => {
+              if (seq !== since) Deferred.doneUnsafe(woken, Effect.succeed(true))
+            })
+            const afterSub = yield* signals.waitingSeq
+            if (afterSub !== since) return true
+            const aborted = Effect.callback<boolean>((resume) => {
+              if (request.signal.aborted) {
+                resume(Effect.succeed(false))
+                return
               }
-            }
-            request.signal.addEventListener("abort", cleanup, { once: true })
-          },
-          cancel() {
-            cleanup()
-          },
-        })
-        return new Response(stream, {
-          status: 200,
-          headers: {
-            "content-type": "text/event-stream; charset=utf-8",
-            "cache-control": "no-store, no-transform",
-            connection: "keep-alive",
-          },
-        })
+              const onAbort = () => resume(Effect.succeed(false))
+              request.signal.addEventListener("abort", onAbort, { once: true })
+              return Effect.sync(() => request.signal.removeEventListener("abort", onAbort))
+            })
+            const waited = yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(
+              Effect.timeoutOption(waitSeconds * 1000),
+            )
+            return Option.isSome(waited) && waited.value
+          }),
+        )
+        const latestSeq = yield* signals.waitingSeq
+        return Response.json({ seq: latestSeq, changed }, { headers: { "cache-control": "no-store" } })
       }),
     ),
   )

@@ -472,7 +472,7 @@ export const bundleTemplateFinish = vaultCall(
           ),
         )
 
-      return yield* linearizeRelayFinish({
+      const result = yield* linearizeRelayFinish({
         relayName: "bundle_template.finish",
         ceremonyId: body.ceremony_id,
         targetScope: `bundle_template:${data.name}`,
@@ -493,6 +493,8 @@ export const bundleTemplateFinish = vaultCall(
           )(JSON.parse(raw)),
         mapFenceError,
       })
+      yield* (yield* ApprovalSignals).wake(data.proposalId)
+      return result
     }),
 )
 
@@ -850,8 +852,9 @@ export const bundleActivateFinish = vaultCall(
         mapFenceError,
       })
 
+      const signals = yield* ApprovalSignals
+      yield* signals.wake(data.activationId)
       if (settledToWake.size > 0) {
-        const signals = yield* ApprovalSignals
         yield* Effect.forEach(settledToWake, signals.wake, { discard: true })
       }
       return result
