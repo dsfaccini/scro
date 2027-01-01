@@ -42,14 +42,12 @@ import {
 
 export const flyShimHeaderPrefix = shimHeaderPrefix("fly")
 export const flyctlShimHeaderPrefix = shimHeaderPrefix("flyctl")
-export const flyShimVersion = "v1"
+export const flyShimVersion = "v2"
 
 const flySkipPrefixes: ReadonlyArray<string> = [flyShimHeaderPrefix, flyctlShimHeaderPrefix]
 
-/** Exact complete bytes of the current shipped managed `fly` shim. */
-export const flyShimScript: string = renderPosixShim({
+const flyShimOptions = {
   command: "fly",
-  version: flyShimVersion,
   headerComment: [
     "Installed by `scro setup fly`.",
     "Runs the real installed Fly.io CLI (flyctl / fly) through `scro run`.",
@@ -64,12 +62,20 @@ fi`,
     "scro: real flyctl or fly CLI not found on PATH; install flyctl (https://fly.io/docs/flyctl/install/)",
   execRealBlock: `${renderNestedFrameGuard("fly")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `fly` shim retained for exact-byte upgrade. */
+export const flyShimScriptV1: string = renderPosixShim({ ...flyShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `fly` shim. */
+export const flyShimScript: string = renderPosixShim({
+  ...flyShimOptions,
+  version: flyShimVersion,
+  leadingScroFlags: true,
 })
 
-/** Exact complete bytes of the current shipped managed `flyctl` shim. */
-export const flyctlShimScript: string = renderPosixShim({
+const flyctlShimOptions = {
   command: "flyctl",
-  version: flyShimVersion,
   headerComment: [
     "Installed by `scro setup fly`.",
     "Runs the real installed Fly.io CLI (flyctl) through `scro run`.",
@@ -84,6 +90,16 @@ fi`,
     "scro: real flyctl CLI not found on PATH; install flyctl (https://fly.io/docs/flyctl/install/)",
   execRealBlock: `${renderNestedFrameGuard("fly")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `flyctl` shim retained for exact-byte upgrade. */
+export const flyctlShimScriptV1: string = renderPosixShim({ ...flyctlShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `flyctl` shim. */
+export const flyctlShimScript: string = renderPosixShim({
+  ...flyctlShimOptions,
+  version: flyShimVersion,
+  leadingScroFlags: true,
 })
 
 export const formatFlyManualCommand = (resolvedTargetPath: string | undefined): string =>
@@ -99,7 +115,7 @@ export const flyShimConfig: ShimConfig = {
   command: "fly",
   setupSubcommand: "scro setup fly",
   script: flyShimScript,
-  previousShipped: [],
+  previousShipped: [flyShimScriptV1],
   outsideScroNote: flyOutsideScroNote,
   formatManualCommand: formatFlyManualCommand,
   installSummary: "It runs the real installed Fly.io CLI (flyctl / fly) through scro run.",
@@ -110,7 +126,7 @@ export const flyctlShimConfig: ShimConfig = {
   command: "flyctl",
   setupSubcommand: "scro setup fly",
   script: flyctlShimScript,
-  previousShipped: [],
+  previousShipped: [flyctlShimScriptV1],
   outsideScroNote: flyOutsideScroNote,
   formatManualCommand: formatFlyManualCommand,
   installSummary: "It runs the real installed Fly.io CLI (flyctl) through scro run.",

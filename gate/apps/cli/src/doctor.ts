@@ -292,6 +292,37 @@ const flyTokenNames = new Set(["FLY_ACCESS_TOKEN", "FLY_API_TOKEN"])
 /** A Fly.io macaroon token, with or without the `FlyV1 ` scheme word: `fm2_…`, or the older `fm1r_` and `fm1a_`. */
 const flyToken = /^(FlyV1\s+)?fm(2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
 
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+const slackWebhookInText = /https:\/\/hooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/\S+/i
+const flyTokenInText = /(?:^|[\s"'`=:(])(?:FlyV1\s+)?fm(?:2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
+const pemPrivateKeyInText = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
+const scroTokenInText = /(?:^|[\s"'`=:(])scro(?:fw|gw)?_[A-Za-z0-9_-]{12,}/
+const authHeaderSecretInText = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{20,}/i
+const prefixInTextPatterns: ReadonlyArray<readonly [RegExp, string]> = prefixes.map(([prefix, what]) => [
+  new RegExp(`(?:^|[^A-Za-z0-9_-])(${escapeRegExp(prefix)}[A-Za-z0-9_.-]+)`),
+  what,
+])
+
+/**
+ * Checks free text (such as an approval reply or creation-time agent note) for
+ * credential-shaped substrings. Returns a plain description of the match or
+ * `undefined` when none is found. Never returns the matched value.
+ */
+export const secretShape = (text: string): string | undefined => {
+  if (text === "") return undefined
+  if (pemPrivateKeyInText.test(text)) return "a private key"
+  if (slackWebhookInText.test(text)) return slackWebhookWhat
+  if (flyTokenInText.test(text)) return "a Fly.io token"
+  if (scroTokenInText.test(text)) return "a scro token or forwarder secret"
+  if (authHeaderSecretInText.test(text)) return "an authorization credential"
+  for (const [pattern, what] of prefixInTextPatterns) {
+    const match = pattern.exec(text)
+    if (match?.[1] !== undefined && match[1].length >= 20) return what
+  }
+  return undefined
+}
+
 /** The finding of a variable whose name, or whose value `what`, says how scro replaces it, or `undefined`. */
 const knownFinding = (name: string, what: string) => {
   const fix = fixes.get(what)

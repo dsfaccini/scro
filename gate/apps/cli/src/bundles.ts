@@ -25,9 +25,42 @@ import { agentPaths } from "@scro/core/github"
 import { Clock, Console, Effect, Option, Result, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { type ClientError, ScroClient } from "./client"
+import {
+  type CliConfigData,
+  defaultPostReplyWaitTimeoutMs,
+  defaultWaitTimeoutMs,
+  readCliConfig,
+  resolveWaitTimeout,
+} from "./cli-config"
+import {
+  ackBundle,
+  bundleKindOfId,
+  bundleReplyExitCode,
+  formatBundleCommsOutcome,
+  isQuestionPending,
+  replyToBundle,
+  waitForBundleComms,
+} from "./comms"
+import { AgentMachine } from "./intake/source"
 import { checkReason } from "./keys/delete-key"
 import { listApprovals, parseDuration, parseTimeBound, UsageError } from "./operations"
 import { escapeTerminal as e } from "./terminal"
+
+const resolveBundleWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const fallback: CliConfigData = { version: 1 }
+    const cfg = yield* Effect.tryPromise(() => readCliConfig(machine.home)).pipe(
+      Effect.map((r) => r.config),
+      Effect.orElseSucceed(() => fallback),
+    )
+    return yield* resolveWaitTimeout({
+      flag: Option.getOrUndefined(flagTimeout),
+      env: machine.env["SCRO_WAIT_TIMEOUT"],
+      file: cfg.waitTimeout,
+      defaultMs,
+    })
+  })
 
 const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
 const AnyJson = Schema.Unknown
@@ -248,7 +281,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
       allowSensitive: Flag.Boolean("allow-sensitive").pipe(Flag.withDescription("Explicitly opt in to dropping optional sensitive exclusion (marks high-impact)"), Flag.withDefault(false)),
       replace: Flag.Boolean("replace").pipe(Flag.withDescription("Propose an update replacing the current active template version"), Flag.withDefault(false)),
       wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to sign the template"), Flag.withDefault(false)),
-      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2"), Flag.withDefault("90s")),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2 (flag > SCRO_WAIT_TIMEOUT > cli.json > 90s)"), Flag.optional),
     },
     (flags) =>
       Effect.gen(function* () {
@@ -358,27 +391,27 @@ export const makeBundleCommand = <E, R = never>(deps: {
           // The person needs the link while this waits; stderr keeps --json's stdout one document.
           yield* Console.error(`proposal: ${e(propId)}`)
           yield* Console.error(`review on scro: ${e(propUrl)}`)
-          const timeoutMs = yield* parseDuration(flags.timeout)
-          const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
-          while (true) {
-            const poll = yield* ScroClient.use((c) =>
-              c.call("GET", `${agentPaths.bundles}/proposals/${propId}`, AnyJson),
-            )
-            const status = typeof poll === "object" && poll !== null ? String(Reflect.get(poll, "status") ?? "") : ""
-            if (status === "signed") {
-              yield* printJsonOr(json, { proposal: poll, skipped }, [`signed bundle template ${e(flags.name)}`])
-              return
-            }
-            if (status === "rejected" || status === "expired" || status === "withdrawn") {
-              yield* printJsonOr(json, { proposal: poll, skipped }, [`bundle proposal ${e(propId)} ${e(status)}`])
-              return yield* deps.failCode(3)
-            }
-            if ((yield* Clock.currentTimeMillis) >= deadline) {
-              yield* printJsonOr(json, { proposal: poll, skipped }, [`still pending: ${e(propId)}`])
-              return yield* deps.failCode(2)
-            }
-            yield* Effect.sleep("2 seconds")
+          const timeoutMs = yield* resolveBundleWaitTimeout(flags.timeout, defaultWaitTimeoutMs)
+          const poll = yield* waitForBundleComms({
+            kind: "proposals",
+            id: propId,
+            timeoutMillis: timeoutMs,
+            say: (line) => Console.error(e(line)),
+          })
+          if (isQuestionPending(poll)) {
+            yield* printJsonOr(json, { proposal: poll, skipped }, formatBundleCommsOutcome("proposals", propId, poll))
+            return yield* deps.failCode(5)
           }
+          if (poll.status === "signed") {
+            yield* printJsonOr(json, { proposal: poll, skipped }, formatBundleCommsOutcome("proposals", propId, poll))
+            return
+          }
+          if (poll.status === "pending") {
+            yield* printJsonOr(json, { proposal: poll, skipped }, [`still pending: ${e(propId)}`])
+            return yield* deps.failCode(2)
+          }
+          yield* printJsonOr(json, { proposal: poll, skipped }, formatBundleCommsOutcome("proposals", propId, poll))
+          return yield* deps.failCode(3)
         }
         yield* printJsonOr(
           json,
@@ -488,7 +521,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
       uses: Flag.String("uses").pipe(Flag.withDescription("Uses override (<= template maxLimit and cap)"), Flag.optional),
       memberLimit: Flag.String("member-limit").pipe(Flag.withDescription("Per-member limit override m<index>=<minutes>:<uses>"), Flag.atLeast(0)),
       wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to activate the bundle"), Flag.withDefault(false)),
-      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2"), Flag.withDefault("90s")),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2 (flag > SCRO_WAIT_TIMEOUT > cli.json > 90s)"), Flag.optional),
     },
     (flags) =>
       Effect.gen(function* () {
@@ -520,27 +553,27 @@ export const makeBundleCommand = <E, R = never>(deps: {
         if (flags.wait && bundleActivationIdPattern.test(actId)) {
           yield* Console.error(`activation request: ${e(actId)}`)
           yield* Console.error(`approve on scro: ${e(actUrl)}`)
-          const timeoutMs = yield* parseDuration(flags.timeout)
-          const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
-          while (true) {
-            const poll = yield* ScroClient.use((c) =>
-              c.call("GET", `${agentPaths.bundles}/activations/${actId}`, AnyJson),
-            )
-            const status = typeof poll === "object" && poll !== null ? String(Reflect.get(poll, "status") ?? "") : ""
-            if (status === "active") {
-              yield* printJsonOr(json, poll, [`active bundle: ${e(actId)}`])
-              return
-            }
-            if (status === "denied" || status === "expired" || status === "withdrawn" || status === "ended") {
-              yield* printJsonOr(json, poll, [`bundle activation ${e(actId)} ${e(status)}`])
-              return yield* deps.failCode(3)
-            }
-            if ((yield* Clock.currentTimeMillis) >= deadline) {
-              yield* printJsonOr(json, poll, [`still pending: ${e(actId)}`])
-              return yield* deps.failCode(2)
-            }
-            yield* Effect.sleep("2 seconds")
+          const timeoutMs = yield* resolveBundleWaitTimeout(flags.timeout, defaultWaitTimeoutMs)
+          const poll = yield* waitForBundleComms({
+            kind: "activations",
+            id: actId,
+            timeoutMillis: timeoutMs,
+            say: (line) => Console.error(e(line)),
+          })
+          if (isQuestionPending(poll)) {
+            yield* printJsonOr(json, poll, formatBundleCommsOutcome("activations", actId, poll))
+            return yield* deps.failCode(5)
           }
+          if (poll.status === "active") {
+            yield* printJsonOr(json, poll, formatBundleCommsOutcome("activations", actId, poll))
+            return
+          }
+          if (poll.status === "pending") {
+            yield* printJsonOr(json, poll, [`still pending: ${e(actId)}`])
+            return yield* deps.failCode(2)
+          }
+          yield* printJsonOr(json, poll, formatBundleCommsOutcome("activations", actId, poll))
+          return yield* deps.failCode(3)
         }
         yield* printJsonOr(
           json,
@@ -654,8 +687,63 @@ export const makeBundleCommand = <E, R = never>(deps: {
     Command.withSubcommands([deleteWithdraw]),
   )
 
+  const replyCommand = Command.make(
+    "reply",
+    {
+      id: Argument.String("bundle-id").pipe(Argument.withDescription("Bundle proposal id (bdp_…) or activation id (bda_…)")),
+      message: Argument.String("message").pipe(Argument.withDescription("Plain-text answer to the person's question (up to 280 characters)")),
+      noWait: Flag.Boolean("no-wait").pipe(Flag.withDescription("Post the reply and return immediately without waiting for the decision"), Flag.withDefault(false)),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long to wait after replying (flag > SCRO_WAIT_TIMEOUT > cli.json > 15m)"), Flag.optional),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const kind = bundleKindOfId(flags.id)
+        if (kind === undefined) {
+          return yield* new UsageError({ message: `Expected a bundle proposal id (bdp_…) or activation id (bda_…), got ${flags.id}` })
+        }
+        const timeoutMs = yield* resolveBundleWaitTimeout(flags.timeout, defaultPostReplyWaitTimeoutMs)
+        const res = yield* replyToBundle({
+          kind,
+          id: flags.id,
+          message: flags.message,
+          wait: !flags.noWait,
+          timeoutMillis: timeoutMs,
+          say: (line) => Console.error(e(line)),
+        })
+        yield* printJsonOr(json, res, formatBundleCommsOutcome(kind, flags.id, res))
+        const code = bundleReplyExitCode(kind, res)
+        if (code !== 0 && !(flags.noWait && res.status === "pending")) return yield* deps.failCode(code)
+      }),
+  ).pipe(
+    Command.withDescription(
+      "Reply to a question on a pending bundle proposal or activation. Blocks waiting for the person's decision by default (--wait). Exit 0 signed/active, 1 denied/expired, 2 still pending, 5 follow-up question.",
+    ),
+  )
+
+  const ackCommand = Command.make(
+    "ack",
+    {
+      id: Argument.String("bundle-id").pipe(Argument.withDescription("Bundle proposal id (bdp_…) or activation id (bda_…)")),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("Requested working deadline extension (e.g. 2m)"), Flag.optional),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const kind = bundleKindOfId(flags.id)
+        if (kind === undefined) {
+          return yield* new UsageError({ message: `Expected a bundle proposal id (bdp_…) or activation id (bda_…), got ${flags.id}` })
+        }
+        const timeoutSeconds = Option.isSome(flags.timeout)
+          ? Math.max(1, Math.round((yield* parseDuration(flags.timeout.value)) / 1000))
+          : undefined
+        const res = yield* ackBundle({ kind, id: flags.id, timeoutSeconds })
+        yield* printJsonOr(json, res, [`acknowledged ${e(flags.id)}${timeoutSeconds === undefined ? "" : ` (${timeoutSeconds}s)`}`])
+      }),
+  ).pipe(Command.withDescription("Extend the reply deadline on a pending bundle proposal or activation while gathering context"))
+
   return Command.make("bundle").pipe(
-    Command.withDescription("Propose, list, inspect, activate, revoke, and ask to remove cross-gate grant bundles"),
-    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, revokeCommand, deleteCommand]),
+    Command.withDescription("Propose, list, inspect, activate, reply to, acknowledge, revoke, and ask to remove cross-gate grant bundles"),
+    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, replyCommand, ackCommand, revokeCommand, deleteCommand]),
   )
 }

@@ -20,14 +20,16 @@ export interface ForwarderEndpoint {
   readonly isSession: boolean
 }
 
-/** Parses a forwarder `HTTPS_PROXY` URL (`http://AGENT[+LABEL]:scrofw_…@localhost:PORT`). */
+/** Parses a forwarder `HTTPS_PROXY` URL (`http://AGENT[+LABEL][~CTX]:scrofw_…@localhost:PORT`). */
 export const parseForwarderProxyUrl = (raw: string | undefined): ForwarderEndpoint | undefined => {
   if (raw === undefined || raw === "" || !isForwarderUrl(raw)) return undefined
   try {
     const u = new URL(raw)
     const user = decodeURIComponent(u.username)
-    const plus = user.indexOf("+")
-    const agentId = (plus === -1 ? user : user.slice(0, plus)).toLowerCase()
+    const tilde = user.indexOf("~")
+    const beforeTilde = tilde === -1 ? user : user.slice(0, tilde)
+    const plus = beforeTilde.indexOf("+")
+    const agentId = (plus === -1 ? beforeTilde : beforeTilde.slice(0, plus)).toLowerCase()
     const secret = decodeURIComponent(u.password)
     const port = Number(u.port)
     if (!Number.isInteger(port) || port < 1 || port > 65535 || secret === "") return undefined
@@ -36,6 +38,73 @@ export const parseForwarderProxyUrl = (raw: string | undefined): ForwarderEndpoi
   } catch {
     return undefined
   }
+}
+
+const RequestContextReplySchema = Schema.Struct({
+  ctxId: Schema.String,
+  expires_at: Schema.optionalKey(Schema.Number),
+})
+export type RequestContextCreated = typeof RequestContextReplySchema.Type
+
+export interface RegisterRequestContextInput {
+  readonly hold_millis?: number | undefined
+  readonly reply_timeout_millis?: number | undefined
+  readonly agent_note?: string | undefined
+  readonly ttl_seconds?: number | undefined
+}
+
+/**
+ * Registers per-invocation request options on the local forwarder bound to the
+ * caller's exact `Proxy-Authorization` secret. Returns `{ ctxId }`.
+ */
+export const registerForwarderRequestContext = async (
+  endpoint: ForwarderEndpoint,
+  req: RegisterRequestContextInput,
+): Promise<RequestContextCreated> => {
+  const res = await controlRequest(endpoint, "POST", "/_scro/v1/request-context", {
+    ...(req.hold_millis === undefined ? {} : { hold_millis: req.hold_millis }),
+    ...(req.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: req.reply_timeout_millis }),
+    ...(req.agent_note === undefined ? {} : { agent_note: req.agent_note }),
+    ...(req.ttl_seconds === undefined ? {} : { ttl_seconds: req.ttl_seconds }),
+  })
+  if (res.status !== 201) {
+    throw new Error(readError(res.text, res.status))
+  }
+  return Schema.decodeUnknownSync(Schema.fromJsonString(RequestContextReplySchema))(res.text)
+}
+
+/** Attaches `~<suffix>` to a proxy URL's username, replacing any existing `~...` suffix while preserving `+label`. */
+export const applyUsernameSuffixToProxyUrl = (proxyUrl: string, suffix: string | undefined): string => {
+  const schemeIdx = proxyUrl.indexOf("://")
+  if (schemeIdx === -1) return proxyUrl
+  const scheme = proxyUrl.slice(0, schemeIdx)
+  const rest = proxyUrl.slice(schemeIdx + 3)
+  const slashIdx = rest.indexOf("/")
+  const authority = slashIdx === -1 ? rest : rest.slice(0, slashIdx)
+  const atIdx = authority.lastIndexOf("@")
+  if (atIdx === -1) return proxyUrl
+  const userInfo = authority.slice(0, atIdx)
+  const colonIdx = userInfo.indexOf(":")
+  if (colonIdx === -1) return proxyUrl
+  const rawUser = userInfo.slice(0, colonIdx)
+  const tildeIdx = rawUser.indexOf("~")
+  const baseUser = tildeIdx === -1 ? rawUser : rawUser.slice(0, tildeIdx)
+  const afterUser = rest.slice(colonIdx)
+  if (suffix === undefined || suffix === "") return `${scheme}://${baseUser}${afterUser}`
+  return `${scheme}://${baseUser}~${suffix}${afterUser}`
+}
+
+/** Encodes direct non-forwarder token metadata into `~h=<ms>,r=<ms>,n=<ntk_...>`. */
+export const encodeDirectRequestOptionsSuffix = (opts: {
+  readonly holdMillis?: number | undefined
+  readonly replyTimeoutMillis?: number | undefined
+  readonly noteToken?: string | undefined
+}): string | undefined => {
+  const parts: Array<string> = []
+  if (opts.holdMillis !== undefined) parts.push(`h=${Math.round(opts.holdMillis)}`)
+  if (opts.replyTimeoutMillis !== undefined) parts.push(`r=${Math.round(opts.replyTimeoutMillis)}`)
+  if (opts.noteToken !== undefined && opts.noteToken !== "") parts.push(`n=${opts.noteToken}`)
+  return parts.length === 0 ? undefined : parts.join(",")
 }
 
 /** Returns true when `raw` is a forwarder subsession URL (`scrofw_s_…`), which nested `scro run` must preserve. */

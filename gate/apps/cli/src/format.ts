@@ -28,6 +28,7 @@ import {
 } from "@scro/core/github"
 import type { GateActionsReply, GateActionView, GatePolicyReply } from "@scro/core"
 import { Option, Schema } from "effect"
+import type { CommsApproval, CommsApprovals } from "./comms"
 import type { TokenCredential, TokenInfo, TokenReply } from "./keys/wire"
 import type { WhoamiOutput } from "./operations"
 import { escapeLines, escapeTerminal as e } from "./terminal"
@@ -414,24 +415,45 @@ export const formatProposalsTable = (reply: AgentProposals): ReadonlyArray<strin
         reply.proposals.map((p) => [p.id, p.gate, proposalState(p), p.reason]),
       )
 
-export const formatApprovalsTable = (reply: AgentApprovals): ReadonlyArray<string> => {
+const approvalTurnText = (a: AgentApproval | CommsApproval): string => {
+  const turn = "turn_state" in a ? a.turn_state : undefined
+  if (turn !== undefined && turn !== "waiting_for_person") return ` [${turn}]`
+  return ""
+}
+
+const approvalRemainingText = (a: AgentApproval | CommsApproval): string => {
+  const rem = "remainingApprovedSeconds" in a ? a.remainingApprovedSeconds : undefined
+  if (a.status === "approved" && typeof rem === "number" && rem > 0) return ` (${Math.ceil(rem)}s left)`
+  return ""
+}
+
+export const formatApprovalsTable = (reply: AgentApprovals | CommsApprovals): ReadonlyArray<string> => {
   const rows =
     reply.approvals.length === 0
       ? ["no approvals"]
       : formatTable(
-          ["ID", "STATUS", "SUMMARY", "URL"],
-          reply.approvals.map((a) => [a.id, a.status, a.summary, a.status === "pending" ? a.url : "-"]),
+          ["ID", "STATUS", "TURN", "SUMMARY", "URL"],
+          reply.approvals.map((a) => {
+            const turn = "turn_state" in a && a.turn_state !== undefined ? a.turn_state : "-"
+            const status = `${a.status}${approvalRemainingText(a)}`
+            return [a.id, status, turn, a.summary, a.status === "pending" ? a.url : "-"]
+          }),
         )
   return reply.next ? [...rows, `more available: --before ${e(reply.next)}`] : rows
 }
 
 /** Each approval on one line, and under it the next step, as `scro approval wait` prints it (persona-03 §8). */
-export const formatApprovals = (reply: AgentApprovals): ReadonlyArray<string> => {
+export const formatApprovals = (reply: AgentApprovals | CommsApprovals): ReadonlyArray<string> => {
   const rows =
     reply.approvals.length === 0
       ? ["no approvals"]
       : reply.approvals.flatMap((a) => [
-          [e(a.id), a.status, e(a.summary), ...(a.status === "pending" ? [e(a.url)] : [])].join("  "),
+          [
+            e(a.id),
+            `${a.status}${approvalTurnText(a)}${approvalRemainingText(a)}`,
+            e(a.summary),
+            ...(a.status === "pending" ? [e(a.url)] : []),
+          ].join("  "),
           ...escapeLines(a.message).map((line) => `  ${line}`),
         ])
   return reply.next ? [...rows, `more available: scro approval list --before ${e(reply.next)}`] : rows

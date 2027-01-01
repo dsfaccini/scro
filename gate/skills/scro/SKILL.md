@@ -91,9 +91,11 @@ section name without a file is a section of this file.
 ## Managed CLI shims
 
 A shim runs a real CLI, such as `gh`, through `scro run`. Never install one, or
-pass `--shim`, without the person's consent. Read `references/setup.md`,
-"Managed CLI shims in detail", before you install or remove a shim, or log a
-shimmed CLI out.
+pass `--shim`, without the person's consent. Read `references/setup.md` before
+you install, remove, or log a shimmed CLI out. Shims accept leading
+`--scro-note`, `--scro-hold-timeout`, `--scro-reply-timeout`, `--scro-label`,
+`--scro-help` and `--scro--` before the first subcommand or tool flag (use
+`scro run` for unshimmed CLIs/SDKs).
 
 ## Act on every gate message
 
@@ -163,23 +165,18 @@ When scro answers that approval `apr_…` is pending:
 1. Tell the person, in one line, what they approve and where. Use the action,
    the target and the link from the message. Example: "Approve pr.merge on
    acme/web#12 at https://scro.example.com/approvals/apr_x1y2z3".
-2. Run `scro approval wait apr_x1y2z3`. It returns when the person decides, or
-   after 90 seconds. Pass `--timeout 10m` when your shell allows longer
-   commands. Exit 0 means approved, 2 still pending, 3 denied, expired or
-   withdrawn, 4 ended because scro restarted before the person decided. It waits
-   through a restart of scro and says so once.
-3. On approved, send the exact same request again within 15 minutes. scro
-   lets that request through once. On exit 4, send the same request again:
-   it asks the person again, so follow these steps for the new approval.
-4. On still pending, run `scro approval wait <approval-id>` again or continue with other work.
-   `scro approval list --pending` lists what the person has yet to decide.
-5. When you rerouted or no longer need an approval request you opened, run
-   `scro approval withdraw <approval-id>`. It takes back a pending ask, or an approved
-   one you have not sent, so it leaves the person's phone and frees its slot.
-6. When `scro approval list` says a grant also covers later requests, send those
-   without asking the person again. Requests it says still ask, such as
-   force pushes, open an approval as usual.
+2. Run `scro approval wait apr_x1y2z3` (`--timeout 10m` if allowed; flag >
+   `SCRO_WAIT_TIMEOUT` > `cli.json` > `90s`). Exit 0 approved, 2 pending,
+   3 denied/expired/withdrawn, 4 restarted (resend to re-ask), 5 person asked a
+   question: run `scro approval reply <id> "<plain-text>"` (waits by default;
+   `scro approval ack <id> --timeout 2m` if checking takes >15s).
+3. On approved, resend the exact same request within 15 minutes.
+4. On pending, wait again or run `scro approval list --pending`.
+5. Run `scro approval withdraw <id>` for requests you no longer need.
+6. When `scro approval list` names a covering grant, send those without asking.
    Generic gate: `references/gate-messages.md`.
+7. For `>=2` burst calls approved together, pass `--scro-hold-timeout 0s` (or
+   `scro run --hold-timeout 0s -- …`), then `scro approval wait <ids>`.
 
 ## Approve a multi-step task once
 
@@ -233,51 +230,37 @@ shapes, which rule wins, and which edits need a proposal of their own.
 
 ## Leave passkeys and approvals to the person
 
-- Only the person approves and signs, on their own device. Never register a
-  passkey. Never approve from this machine, and never ask the person to.
-- Never ask the person to add a passkey for you or on this machine. You may
-  remind them to add a second passkey on their own device.
+- Only the person approves and signs. Never register a passkey or approve from
+  this machine. You may remind them to add a second passkey on their own device.
 
 ## Ask for a key this machine lacks
 
-- When a command needs an API key this machine has no placeholder for, run
-  `scro key request PRESET`, such as `scro key request deepseek`. It notifies
-  the person and waits up to 100 s. Exit 0: the env file now sets the key's
-  placeholder names; run the command as `scro run -- COMMAND`. Exit 2: not
-  stored yet; tell the person, and run it again to keep waiting.
-- Never ask the person for a key in chat, in a file or in a shell. When they
-  paste one to you, do not use it: run `scro key request PRESET`, so they
-  paste a new key on their phone, and tell them to rotate the pasted one.
-- Read `references/keys.md` for `google-workspace`, a service without a
-  preset, a second key of one service, or any change to a stored key.
+- When a command needs an API key this machine lacks, run
+  `scro key request PRESET`. Exit 0: run `scro run -- COMMAND`. Exit 2: tell the
+  person and run it again.
+- Never ask for a key in chat, a file or a shell. If pasted, do not use it: run
+  `scro key request PRESET` and tell the person to rotate it.
+- Read `references/keys.md` for `google-workspace`, custom services or key changes.
 
 ## When scro itself fails
 
-- When your environment lacks `HTTPS_PROXY`, run each command as
-  `scro run -- COMMAND`.
-- Never add the proxy CA to a keychain or a system trust store, except on a
-  CI runner that ends with its job.
-- Run `scro whoami` first. When it fails with
-  `Could not reach scro at https://scro.agent`, your calls do not go through
-  the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not set up.
-- `scro doctor` lists the bypasses left on this machine and what to do about
-  each, never a value. It changes nothing.
-- After a CLI upgrade, `scro run` updates the unedited copies of this skill.
-  When it or `scro doctor` says a copy differs, run `scro setup skill`.
-- Never print the env file: it holds the machine token or the forwarder
-  secret.
-- Never probe unknown credentials discovered outside your assigned environment, and treat
-  `vault locked` or block refusals as stop signals until the person responds.
+- Without `HTTPS_PROXY`, run `scro run -- COMMAND`.
+- Never add the proxy CA to a keychain or system trust store (except CI runners).
+- Run `scro whoami` first; `scro doctor` lists bypasses (never values) and skill status.
+- Never print the env file (holds the machine token or forwarder secret).
+- After a CLI upgrade, `scro run` updates unedited skill copies; run `scro setup skill` if one differs.
+- Never probe unknown credentials; treat `vault locked` or block refusals as stop signals.
 
 ## Every command and MCP tool
 
 See `references/commands.md`.
 
 - `scro <whoami|doctor|skill|run|gateway|attest|self upgrade>`
+- `scro config <get|set|unset>` (only when asked to change standing defaults)
 - `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release|delete>`
-- `scro approval <list|wait|withdraw>`, `scro grant list`, `scro block list`,
+- `scro approval <list|wait|reply|ack|withdraw>`, `scro grant list`, `scro block list`,
   `scro vault wait`
-- `scro bundle <list|show|request|revoke|propose|propose withdraw|delete|delete withdraw>`
+- `scro bundle <list|show|request|reply|ack|revoke|propose|propose withdraw|delete|delete withdraw>`
 - `scro policy <show|actions|check|propose|proposals|withdraw>`
 - `scro audit <export|export wait|export withdraw>`
 - `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,
@@ -287,6 +270,7 @@ See `references/commands.md`.
 - `scro setup <env|skill|gateway|forwarder|gh|aws|gcloud|google-workspace|azure|cloudflare|hcloud|railway|fly|e2b>`
 - `scro mcp` serves these tools: `whoami`, `actions`, `policy`, `can`,
   `can_request`, `propose_policy_change`, `proposals`, `withdraw_proposal`,
-  `approvals`, `wait_for_approval`, `withdraw_approval`, `grants`, `blocks`,
-  `request_audit_export`, `collect_audit_export`, `withdraw_audit_export`.
+  `approvals`, `wait_for_approval`, `reply_to_approval`, `withdraw_approval`,
+  `grants`, `blocks`, `request_audit_export`, `collect_audit_export`,
+  `withdraw_audit_export`.
   `scro mcp <wrap|adopt>` connects other MCP servers.

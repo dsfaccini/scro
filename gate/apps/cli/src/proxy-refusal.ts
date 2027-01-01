@@ -33,6 +33,54 @@ const extraCAs = (): Array<string> =>
     }
   })
 
+const stripControlChars = (input: string): string => {
+  let out = ""
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    out += code <= 0x1f || code === 0x7f ? " " : (input[i] ?? "")
+  }
+  return out
+}
+
+/**
+ * Surfaces a `question_pending` refusal clearly with the exact `scro approval reply`
+ * command when a `407` or refusal body carries a pending person question.
+ */
+export const formatQuestionPendingRefusal = (text: string): string | undefined => {
+  if (!text.includes("question_pending") && !text.includes("waiting_for_agent")) return undefined
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const id = Reflect.get(parsed, "approval_id") ?? Reflect.get(parsed, "id")
+      const question = Reflect.get(parsed, "question")
+      const qText =
+        typeof question === "string"
+          ? question
+          : typeof question === "object" && question !== null && typeof Reflect.get(question, "text") === "string"
+            ? String(Reflect.get(question, "text"))
+            : undefined
+      const idStr = typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined
+      if (idStr !== undefined) {
+        const lines = [`scro: question_pending (${idStr}): the person asked a question before deciding.`]
+        if (qText !== undefined && qText !== "") lines.push(`Question: ${stripControlChars(qText)}`)
+        lines.push(`Reply with: scro approval reply ${idStr} "<your plain-text answer>"`)
+        return lines.join("\n")
+      }
+    }
+  } catch {
+    // Fall through to plain-text extraction.
+  }
+  const idMatch = /\b((?:apr|bdp|bda)_[A-Za-z0-9_-]{1,64})\b/.exec(text)
+  const cleanLine = stripControlChars((text.split("\n")[0] ?? "").trim())
+  if (idMatch?.[1] !== undefined) {
+    const id = idMatch[1]
+    const cmd = id.startsWith("apr_") ? `scro approval reply ${id}` : `scro bundle reply ${id}`
+    const prefix = cleanLine.startsWith("scro: ") ? cleanLine : `scro: question_pending (${id}): ${cleanLine}`
+    return `${prefix}\nReply with: ${cmd} "<your plain-text answer>"`
+  }
+  return undefined
+}
+
 /**
  * The `scro:` line of a complete `407` answer in `data`; `null` for a complete
  * answer without one, or any other answer; `undefined` while the answer is
@@ -48,7 +96,10 @@ export const refusalIn = (data: Buffer): string | null | undefined => {
   if (lengths.length !== 1 || length === undefined || !/^\d{1,5}$/.test(length)) return null
   const body = data.subarray(end + 4)
   if (body.length < Number(length)) return undefined
-  const [line = ""] = body.subarray(0, Number(length)).toString("utf8").split("\n")
+  const rawBody = body.subarray(0, Number(length)).toString("utf8")
+  const questionRefusal = formatQuestionPendingRefusal(rawBody)
+  if (questionRefusal !== undefined) return questionRefusal
+  const [line = ""] = rawBody.split("\n")
   const text = line.trim()
   return /^scro: [\x20-\x7e]{1,400}$/.test(text) ? text : null
 }

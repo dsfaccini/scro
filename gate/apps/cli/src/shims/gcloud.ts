@@ -26,7 +26,7 @@ import {
 } from "./managed-shim"
 
 export const gcloudShimHeaderPrefix = shimHeaderPrefix("gcloud")
-export const gcloudShimVersion = "v1"
+export const gcloudShimVersion = "v2"
 
 const errorCode = (error: unknown) => (error instanceof Error && "code" in error ? error.code : undefined)
 
@@ -120,10 +120,8 @@ export const scopeGcloudShimLines = (lines: ReadonlyArray<string>): ReadonlyArra
       : line,
   )
 
-/** Exact complete bytes of the current shipped managed `gcloud` shim. */
-export const gcloudShimScript: string = renderPosixShim({
+const gcloudShimOptions = {
   command: "gcloud",
-  version: gcloudShimVersion,
   headerComment: [
     "Installed by `scro setup gcloud`.",
     "Runs the real installed Google Cloud CLI (gcloud) through `scro run`.",
@@ -132,6 +130,16 @@ export const gcloudShimScript: string = renderPosixShim({
     "scro: real gcloud CLI not found on PATH; install Google Cloud CLI (https://cloud.google.com/sdk/docs/install)",
   execRealBlock: `${renderNestedFrameGuard("gcloud")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `gcloud` shim retained for exact-byte upgrade. */
+export const gcloudShimScriptV1: string = renderPosixShim({ ...gcloudShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `gcloud` shim. */
+export const gcloudShimScript: string = renderPosixShim({
+  ...gcloudShimOptions,
+  version: gcloudShimVersion,
+  leadingScroFlags: true,
 })
 
 export const formatGcloudManualCommand = (resolvedTargetPath: string | undefined): string =>
@@ -155,7 +163,7 @@ export const gcloudShimConfig: ShimConfig = {
   command: "gcloud",
   setupSubcommand: "scro setup gcloud",
   script: gcloudShimScript,
-  previousShipped: [],
+  previousShipped: [gcloudShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `gcloud` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatGcloudManualCommand,

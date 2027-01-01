@@ -16,6 +16,7 @@ import { createServer as createTcpServer, isIP, type Server, type Socket } from 
 import { join } from "node:path"
 import { connect as connectTls, type TLSSocket } from "node:tls"
 import { Effect, Result } from "effect"
+import { readCliStandingRequestOptions } from "../cli-config"
 import { storedAgentIdShape } from "../keys/env-file"
 import { adoptedListenersProblem, canBindIPv6Loopback, socketAddress } from "../socket-activation"
 import {
@@ -109,6 +110,8 @@ interface ForwarderAuth {
   readonly agent: string
   /** The `+LABEL` that `scro run --label` adds to the username, else empty. */
   readonly label: string
+  /** Optional `~ctx_<id>` request-context tag stripped before forwarding upstream. */
+  readonly ctxId: string
   readonly secret: string
 }
 
@@ -125,11 +128,14 @@ export const parseProxyBasicAuth = (headers: ReadonlyArray<string>): ForwarderAu
   const colon = decoded.indexOf(":")
   if (colon <= 0) return undefined
   const user = decoded.slice(0, colon)
-  const plus = user.indexOf("+")
-  const agent = plus === -1 ? user : user.slice(0, plus)
+  const tilde = user.indexOf("~")
+  const beforeTilde = tilde === -1 ? user : user.slice(0, tilde)
+  const ctxId = tilde === -1 ? "" : user.slice(tilde + 1)
+  const plus = beforeTilde.indexOf("+")
+  const agent = plus === -1 ? beforeTilde : beforeTilde.slice(0, plus)
   const secret = decoded.slice(colon + 1)
   if (!storedAgentIdShape.test(agent) || secret === "") return undefined
-  return { agent: agent.toLowerCase(), label: plus === -1 ? "" : user.slice(plus), secret }
+  return { agent: agent.toLowerCase(), label: plus === -1 ? "" : beforeTilde.slice(plus), ctxId, secret }
 }
 
 /** Checks whether request headers carry a body framing header (`Transfer-Encoding` or non-zero/malformed `Content-Length`). */
@@ -387,6 +393,8 @@ export interface ForwarderServerOptions {
   readonly lookupPeerUid?: (socket: Socket) => Promise<number | undefined>
   /** Optional OS username -> UID resolver for Linux peer UID enforcement; defaults to `/etc/passwd`. */
   readonly resolveUserUid?: (username: string) => Promise<number | undefined>
+  /** Optional OS username -> home dir resolver for reading standing `~/.config/scro/cli.json` defaults. */
+  readonly resolveUserHome?: (username: string) => Promise<string | undefined>
   /** Optional confinement lease pool range (defaults to `49100..49199`). */
   readonly leasePool?: { readonly start: number; readonly end: number }
   /** Optional periodic expiry sweep interval for active leases (defaults to 1000 ms). */
@@ -511,6 +519,53 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     return nssUid
   }
   const resolveUserUid = options.resolveUserUid ?? defaultResolveUserUid
+  const userHomeCache = new Map<string, string>()
+  const defaultResolveUserHome = async (username: string): Promise<string | undefined> => {
+    const cached = userHomeCache.get(username)
+    if (cached !== undefined) return cached
+    try {
+      const passwd = await readFile("/etc/passwd", "utf8")
+      for (const line of passwd.split("\n")) {
+        const parts = line.split(":")
+        if (parts[0] === username && parts[5] !== undefined && parts[5] !== "") {
+          userHomeCache.set(username, parts[5])
+          return parts[5]
+        }
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  const resolveUserHome = options.resolveUserHome ?? defaultResolveUserHome
+
+  interface RequestContextOptions {
+    readonly hold_millis?: number
+    readonly reply_timeout_millis?: number
+    readonly agent_note?: string
+  }
+  interface RequestContextEntry {
+    readonly agentId: string
+    readonly secretSha256Hex: string
+    readonly expiresAtMs: number
+    readonly options: RequestContextOptions
+  }
+  const requestContexts = new Map<string, RequestContextEntry>()
+  const maxRequestContexts = 1024
+  const defaultRequestContextTtlMs = 15 * 60_000
+  const maxRequestContextTtlMs = 60 * 60_000
+  const sweepRequestContexts = (atMs: number) => {
+    for (const [id, entry] of requestContexts) {
+      if (entry.expiresAtMs <= atMs) requestContexts.delete(id)
+    }
+  }
+  const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
+  const verifySecretMatchesHash = (secret: string, expectedSha256Hex: string): boolean => {
+    if (!/^[0-9a-f]{64}$/.test(expectedSha256Hex)) return false
+    const got = createHash("sha256").update(secret, "utf8").digest()
+    const expected = Buffer.from(expectedSha256Hex, "hex")
+    return got.length === expected.length && timingSafeEqual(got, expected)
+  }
   const lookupPeerUid = async (sock: Socket): Promise<{ readonly checked: boolean; readonly uid?: number }> => {
     if (options.lookupPeerUid !== undefined) {
       const uid = await options.lookupPeerUid(sock)
@@ -997,6 +1052,63 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       return
     }
 
+    if (method === "POST" && target === "/_scro/v1/request-context") {
+      const ctxOpts: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {}
+      const rawHold = obj["hold_millis"]
+      if (rawHold !== undefined) {
+        if (typeof rawHold !== "number" || !Number.isInteger(rawHold) || rawHold < 0 || rawHold > 90_000) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "hold_millis must be an integer between 0 and 90000" })
+          return
+        }
+        ctxOpts.hold_millis = rawHold
+      }
+      const rawReply = obj["reply_timeout_millis"]
+      if (rawReply !== undefined) {
+        if (typeof rawReply !== "number" || !Number.isInteger(rawReply) || rawReply < 0 || rawReply > 900_000) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "reply_timeout_millis must be an integer between 0 and 900000" })
+          return
+        }
+        ctxOpts.reply_timeout_millis = rawReply
+      }
+      const rawNote = obj["agent_note"]
+      if (rawNote !== undefined) {
+        if (typeof rawNote !== "string" || rawNote.length > 2_000) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
+          return
+        }
+        ctxOpts.agent_note = rawNote
+      }
+      const rawTtl = obj["ttl_seconds"]
+      let ttlMs = defaultRequestContextTtlMs
+      if (rawTtl !== undefined) {
+        if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl < 1) {
+          sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
+          return
+        }
+        ttlMs = Math.min(maxRequestContextTtlMs, Math.round(rawTtl * 1000))
+      }
+      const currentMs = nowMs()
+      sweepRequestContexts(currentMs)
+      while (requestContexts.size >= maxRequestContexts) {
+        const oldest = requestContexts.keys().next().value
+        if (oldest === undefined) break
+        requestContexts.delete(oldest)
+      }
+      const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
+      const expiresAtMs = currentMs + ttlMs
+      requestContexts.set(ctxId, {
+        agentId: record.agent_id.toLowerCase(),
+        secretSha256Hex: sha256Hex(auth?.secret ?? ""),
+        expiresAtMs,
+        options: ctxOpts,
+      })
+      sendJson(client, "HTTP/1.1 201 Created", {
+        ctxId,
+        expires_at: Math.floor(expiresAtMs / 1000),
+      })
+      return
+    }
+
     sendJson(client, "HTTP/1.1 404 Not Found", { error: "unknown forwarder control route" })
   }
 
@@ -1023,12 +1135,51 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     readonly record: AgentTokenRecord
     readonly activeSession: ForwarderSession | undefined
     readonly label: string
+    readonly ctxId: string
+    readonly callerSecret: string
     readonly carry: Buffer
     readonly lease?: LeaseEntry
   }): Promise<void> => {
-    const { client, target, record, activeSession, label, lease } = params
+    const { client, target, record, activeSession, label, ctxId, callerSecret, lease } = params
     let carry = params.carry
     const agentKey = record.agent_id.toLowerCase()
+
+    // Resolve hop-by-hop Scro-Request-Options before dialing upstream so invalid/cross-session ctxIds fail closed.
+    let requestOptions: RequestContextOptions | undefined
+    if (ctxId !== "") {
+      const currentMs = nowMs()
+      sweepRequestContexts(currentMs)
+      const entry = requestContexts.get(ctxId)
+      if (
+        entry === undefined ||
+        entry.expiresAtMs <= currentMs ||
+        entry.agentId !== agentKey ||
+        !verifySecretMatchesHash(callerSecret, entry.secretSha256Hex)
+      ) {
+        sendResponse(
+          client,
+          "HTTP/1.1 403 Forbidden",
+          [],
+          "scro: request context not found, expired, or bound to another session\n",
+          true,
+        )
+        options.onLog?.({ agent: record.agent_id, target, status: 403, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+      if (
+        entry.options.hold_millis !== undefined ||
+        entry.options.reply_timeout_millis !== undefined ||
+        entry.options.agent_note !== undefined
+      ) {
+        requestOptions = entry.options
+      }
+    } else {
+      const home = await resolveUserHome(record.user)
+      if (home !== undefined) {
+        const expectedUid = await resolveUserUid(record.user)
+        requestOptions = await readCliStandingRequestOptions(home, expectedUid)
+      }
+    }
     const currentForAgent = agentTunnels.get(agentKey) ?? 0
     if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
       sendResponse(
@@ -1146,13 +1297,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         }
       }
 
-      // The session label goes on as the agent sent it: the proxy process sanitizes it and shows it as unverified.
+      // The session label goes on as the agent sent it; any ~<ctxId> suffix is stripped above.
       const upstreamAuth = Buffer.from(`${record.agent_id}${label}:${record.token}`, "utf8").toString("base64")
+      const requestOptionsHeader =
+        requestOptions === undefined ? undefined : `Scro-Request-Options: ${JSON.stringify(requestOptions)}`
       const connectPayload = [
         `CONNECT ${target} HTTP/1.1`,
         `Host: ${target}`,
         `Proxy-Authorization: Basic ${upstreamAuth}`,
         ...(keyProofHeaderLine === undefined ? [] : [keyProofHeaderLine]),
+        ...(requestOptionsHeader === undefined ? [] : [requestOptionsHeader]),
         "",
         "",
       ].join("\r\n")
@@ -1371,6 +1525,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           record,
           activeSession: matchedSession,
           label: auth?.label ?? "",
+          ctxId: auth?.ctxId ?? "",
+          callerSecret: auth?.secret ?? "",
           carry,
           lease,
         })
@@ -1419,7 +1575,10 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         if (
           hasControlHeader &&
           ((method === "GET" && target === "/_scro/v1/sessions") ||
-            (method === "POST" && (target === "/_scro/v1/sessions" || target === "/_scro/v1/sessions/end")))
+            (method === "POST" &&
+              (target === "/_scro/v1/sessions" ||
+                target === "/_scro/v1/sessions/end" ||
+                target === "/_scro/v1/request-context")))
         ) {
           await handleSessionControl(client, method, target, headerLines, carry)
           return
@@ -1488,6 +1647,8 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
           record,
           activeSession,
           label: auth?.label ?? "",
+          ctxId: auth?.ctxId ?? "",
+          callerSecret: auth?.secret ?? "",
           carry,
         })
         return
