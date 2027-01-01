@@ -210,13 +210,17 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         'Error: Invariant NoLateHoldWake is violated.' NoLateHoldWake
     check SuspendDeadline SuspendDeadline_sleepTriggersRestart 'Fault = "sleepTriggersRestart"' 12 \
         'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
+    check SuspendDeadline SuspendDeadline_expiredRecordTriggersRestart 'Fault = "expiredRecordTriggersRestart"' 12 \
+        'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
     for predicate in \
         WitnessNormalUnlockApproveConsume \
         WitnessSleepPastVaultExpiryLocksBeforeOpen \
         WitnessBackwardNtpStillExpiresOnCont \
         WitnessSleepWithinPendingTtlSurvivesRestartCheck \
         WitnessHoldTimeoutAcrossSleep \
-        WitnessLateApproveTimeoutThenRetryConsume
+        WitnessLateApproveTimeoutThenRetryConsume \
+        WitnessRecordTtlExpiryAfterRollbackNotRestart \
+        WitnessRealProxyRestartExpiresPending
     do
         witness SuspendDeadline 'Fault = "none"' "$predicate"
     done

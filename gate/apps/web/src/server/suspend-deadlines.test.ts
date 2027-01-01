@@ -977,10 +977,32 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
 
   it.effect("enforces holdDeadlineMs on both sides of the decisive post-validation consume sample inside consumeAndDispatchInTx", () =>
     Effect.gen(function* () {
-      // Side 1: jump wall clock past holdDeadlineMs strictly inside
-      // consumeAndDispatchInTx at the decisive post-validation Clock sample
-      // (after postHoldNow and target re-read already passed) -> MUST refuse
-      // with pending_approval, 0 dispatches, and approval preserved.
+      // Helper: wraps SqlClient so we can observe the exact idempotency validation
+      // query (`FROM action_executions`) running INSIDE `consumeAndDispatchInTx`'s
+      // SQLite transaction — strictly AFTER transaction entry and policy/approval
+      // reads, and strictly BEFORE the post-validation `Clock.currentTimeMillis`
+      // sample. Moving the clock sample back to transaction entry causes Side 1
+      // to fail immediately because the clock only advances during validation.
+      const instrumentConsumeValidationSql = (
+        baseSql: SqlClient.SqlClient,
+        isArmed: () => boolean,
+        onIdempotencyValidation: () => void,
+      ): SqlClient.SqlClient =>
+        new Proxy(baseSql, {
+          apply(target, thisArg, argArray) {
+            const first: unknown = argArray[0]
+            if (isArmed() && Array.isArray(first) && first.join(" ").includes("FROM action_executions")) {
+              onIdempotencyValidation()
+            }
+            return Reflect.apply(target, thisArg, argArray)
+          },
+        })
+
+      // Side 1: advance wall clock past holdDeadlineMs DURING final validation
+      // inside `consumeAndDispatchInTx` (right at the idempotency check, strictly
+      // after transaction entry and strictly before the post-validation Clock
+      // sample) -> MUST refuse with pending_approval, 0 dispatches, and approval
+      // preserved as Approved.
       const beforeAction = yield* Effect.promise(() =>
         makePgAction({ actionId: "act_decisive_before", requestId: "req_decisive_before" }),
       )
@@ -994,20 +1016,7 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         },
       })
       const suspend1 = yield* makeSuspendClock
-      let jumpedBeforeSample = false
-      const originalClock1 = suspend1.clock
-      const hookedClock1: Clock.Clock = {
-        ...originalClock1,
-        currentTimeMillis: Effect.suspend(() => {
-          if (inConsumeTx1 && !jumpedBeforeSample) {
-            jumpedBeforeSample = true
-            return suspend1.jumpWallClock(pgGate.module.holdMillis + 1_000).pipe(
-              Effect.andThen(originalClock1.currentTimeMillis),
-            )
-          }
-          return originalClock1.currentTimeMillis
-        }),
-      }
+      let jumpedDuringValidation = false
 
       yield* Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
@@ -1016,6 +1025,15 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         const approvals = yield* pgStores.approvals
         const signals = yield* ApprovalSignals
 
+        const hookedSql1 = instrumentConsumeValidationSql(
+          sql,
+          () => inConsumeTx1 && !jumpedDuringValidation,
+          () => {
+            jumpedDuringValidation = true
+            Effect.runSync(suspend1.jumpWallClock(pgGate.module.holdMillis + 1_000))
+          },
+        )
+
         const makeReq = () =>
           new Request("https://gate.example/v1/authorize-action", {
             method: "POST",
@@ -1023,7 +1041,9 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
             body: JSON.stringify(beforeAction),
           })
 
-        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        const authFiber = yield* Effect.forkChild(
+          authorizeAction(makeReq()).pipe(Effect.provideService(SqlClient.SqlClient, hookedSql1)),
+        )
         yield* holding(1)
         const [approvalId = ""] = yield* approvals.pendingIds(beforeAction.identity.agent_id)
         const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
@@ -1035,7 +1055,7 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
 
         const res = yield* Fiber.join(authFiber)
         assert.strictEqual(targetReads1, 2)
-        assert.isTrue(jumpedBeforeSample)
+        assert.isTrue(jumpedDuringValidation)
         const body = Schema.decodeUnknownSync(
           Schema.Struct({ decision: Schema.String, reason: Schema.String, pending_approval: Schema.Boolean }),
         )(yield* Effect.promise(() => res.json()))
@@ -1046,21 +1066,54 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         assert.strictEqual(execRows[0]?.n, 0)
         const after = yield* approvals.find(approvalId)
         assert.strictEqual(Option.isSome(after) ? after.value.state._tag : "missing", "Approved")
-      }).pipe(Effect.provideService(Clock.Clock, hookedClock1), Effect.provide(layer1))
+      }).pipe(Effect.provideService(Clock.Clock, suspend1.clock), Effect.provide(layer1))
 
-      // Side 2: jump wall clock past holdDeadlineMs strictly AFTER the decisive
-      // consume transaction commits -> MUST allow with 1 dispatch row and Consumed state.
+      // Side 2: advance wall clock past holdDeadlineMs IMMEDIATELY AFTER the
+      // decisive post-validation Clock sample returns (before Consume UPDATE and
+      // dispatch INSERT commit) -> MUST allow with 1 dispatch row and Consumed state.
       const afterAction = yield* Effect.promise(() =>
         makePgAction({ actionId: "act_decisive_after", requestId: "req_decisive_after" }),
       )
-      const layer2 = makePgLayer()
+      let inConsumeTx2 = false
+      let validationRan2 = false
+      let jumpedAfterSample = false
+      let targetReads2 = 0
+      const layer2 = makePgLayer({
+        targets: () => {
+          targetReads2 += 1
+          if (targetReads2 === 2) inConsumeTx2 = true
+          return Option.some(defaultPgTargets)
+        },
+      })
       const suspend2 = yield* makeSuspendClock
+      const originalClock2 = suspend2.clock
+      const hookedClock2: Clock.Clock = {
+        ...originalClock2,
+        currentTimeMillis: Effect.gen(function* () {
+          const sampled = yield* originalClock2.currentTimeMillis
+          if (inConsumeTx2 && validationRan2 && !jumpedAfterSample) {
+            jumpedAfterSample = true
+            // Advance wall clock immediately AFTER the decisive sample returned.
+            yield* suspend2.jumpWallClock(pgGate.module.holdMillis + 1_000)
+          }
+          return sampled
+        }),
+      }
+
       yield* Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         yield* seedPgPolicy(samplePgPolicy, now)
         const sql = yield* SqlClient.SqlClient
         const approvals = yield* pgStores.approvals
         const signals = yield* ApprovalSignals
+
+        const hookedSql2 = instrumentConsumeValidationSql(
+          sql,
+          () => inConsumeTx2 && !validationRan2,
+          () => {
+            validationRan2 = true
+          },
+        )
 
         const makeReq = () =>
           new Request("https://gate.example/v1/authorize-action", {
@@ -1069,7 +1122,9 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
             body: JSON.stringify(afterAction),
           })
 
-        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        const authFiber = yield* Effect.forkChild(
+          authorizeAction(makeReq()).pipe(Effect.provideService(SqlClient.SqlClient, hookedSql2)),
+        )
         yield* holding(1)
         const [approvalId = ""] = yield* approvals.pendingIds(afterAction.identity.agent_id)
         const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
@@ -1079,8 +1134,10 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         `
         yield* signals.wake(approvalId)
         const res = yield* Fiber.join(authFiber)
-        yield* suspend2.jumpWallClock(pgGate.module.holdMillis + 1_000)
 
+        assert.strictEqual(targetReads2, 2)
+        assert.isTrue(validationRan2)
+        assert.isTrue(jumpedAfterSample)
         const body = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String }))(
           yield* Effect.promise(() => res.json()),
         )
@@ -1089,7 +1146,7 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         assert.strictEqual(execRows[0]?.n, 1)
         const after = yield* approvals.find(approvalId)
         assert.strictEqual(Option.isSome(after) ? after.value.state._tag : "missing", "Consumed")
-      }).pipe(Effect.provideService(Clock.Clock, suspend2.clock), Effect.provide(layer2))
+      }).pipe(Effect.provideService(Clock.Clock, hookedClock2), Effect.provide(layer2))
     }),
   )
 })

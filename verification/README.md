@@ -160,14 +160,16 @@ removing selected safeguards produces an invariant violation.
   OS-paused monotonic clock (`monoNow`), covering proxy vault unlock windows, in-flight credential open
   and first-write checks, in-flight holds (splitting wakeup signal from
   transactional consumption), approval pending and consume deadlines, NTP
-  forward/backward wall steps, and gate restart reconciliation.
+  forward/backward wall steps, continuous-TTL request-record eviction (`expired`
+  reason vs missing after proxy restart), and gate restart reconciliation.
   Using purely state-derived invariants, it proves `NoOverdueOpenOrWriteOnWake`,
   `NoExtensionOnBackwardClockStep`, `NoFreshHoldBudgetOnWake`,
   `NoOverdueApprovalConsume`, `NoExpiredHoldConsume`, `NoLateHoldWake`, and
   `SleepDoesNotTriggerRestartExpiry`, with negative fault controls
   (`monoOnlyVault`, `wallOnlyVault`, `freshHoldAfterSleep`,
   `skipConsumeDeadline`, `skipHoldDeadlineOnConsume`, `signalBeforeClockCheck`,
-  `sleepTriggersRestart`) exiting 12 and six witnesses confirming reachability. Paired with
+  `sleepTriggersRestart`, `expiredRecordTriggersRestart`) exiting 12 and eight
+  witnesses confirming reachability. Paired with
   [vault_suspend_test.go](../proxy/internal/vault/vault_suspend_test.go) and
   [suspend-deadlines.test.ts](../gate/apps/web/src/server/suspend-deadlines.test.ts).
 

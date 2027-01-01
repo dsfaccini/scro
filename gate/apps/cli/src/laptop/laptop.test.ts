@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs"
 import { execFileSync } from "node:child_process"
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { rename } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -124,6 +124,8 @@ const makeTestLaptopSystem = (options: {
   readonly inspectSeamErr?: string
   readonly issueCertFail?: string
   readonly failSecondTlsRename?: boolean
+  readonly failTlsWriteAt?: number
+  readonly onRestoreTlsPair?: (linkPath: string) => void
   readonly renamePath?: (oldPath: string, newPath: string) => Promise<void>
   readonly probeNodeRuntime?: (runtimePath: string) => { readonly major: number; readonly version: string } | undefined
   readonly onRun?: (argv: ReadonlyArray<string>) => CommandResult | undefined
@@ -150,6 +152,7 @@ const makeTestLaptopSystem = (options: {
   const runningUnits = new Set<string>()
   const tailscaleCertHosts: Array<string> = []
   let issueCertCount = 0
+  let tlsWriteCount = 0
 
   const layer = Layer.succeed(
     LaptopSystem,
@@ -191,7 +194,8 @@ const makeTestLaptopSystem = (options: {
           return Effect.succeed(runningUnits.has(argv[2] ?? "") ? { code: 0, stdout: "state = running\n", stderr: "" } : { code: 113, stdout: "", stderr: "not found" })
         }
         if (argv[0] === "launchctl" && argv[1] === "bootstrap") {
-          runningUnits.add(argv[3] ?? "")
+          const plist = argv[3] ?? ""
+          runningUnits.add(plist.includes("proxy") ? "system/dev.scro.proxy" : "system/dev.scro.gate")
         }
         if (argv[0] === "systemctl" && argv[1] === "start" && argv[2] !== undefined) {
           runningUnits.add(argv[2])
@@ -201,6 +205,15 @@ const makeTestLaptopSystem = (options: {
         }
         if (argv[0] === "systemctl" && argv[1] === "stop") {
           for (const unit of argv.slice(2)) runningUnits.delete(unit)
+        }
+        if (argv[0] === "systemctl" && argv[1] === "is-active") {
+          const queried = argv.slice(2)
+          const states = queried.map((u) => (runningUnits.has(u) ? "active" : "inactive"))
+          return Effect.succeed({
+            code: states.includes("active") ? 0 : 3,
+            stdout: `${states.join("\n")}\n`,
+            stderr: "",
+          })
         }
         return Effect.succeed({ code: 0, stdout: "", stderr: "" })
       },
@@ -283,7 +296,8 @@ const makeTestLaptopSystem = (options: {
       writeTlsPair: (input) =>
         Effect.tryPromise({
           try: async () => {
-            if (options.failSecondTlsRename === true) {
+            tlsWriteCount += 1
+            if (options.failSecondTlsRename === true || options.failTlsWriteAt === tlsWriteCount) {
               throw new Error("simulated tls symlink rename failure")
             }
             const selfOwner: FileOwner = {
@@ -309,9 +323,12 @@ const makeTestLaptopSystem = (options: {
           },
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
-      restoreTlsPair: (activation) =>
+      restoreTlsPair: (activation, restoreOpts) =>
         Effect.tryPromise({
-          try: () => restoreTlsPairSymlink(activation),
+          try: () => {
+            options.onRestoreTlsPair?.(activation.currentLinkPath)
+            return restoreTlsPairSymlink(activation, restoreOpts)
+          },
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }),
       renamePath: (oldPath, newPath) =>
@@ -1724,28 +1741,47 @@ describe("setupLaptop lifecycle", () => {
         assert.include(nonNodeRes.failure.message, "did not report a Node 24+ version")
       }
 
-      // 4. When no root-owned Node 24+ exists, fails with actionable staging instructions.
-      const noNodeSys = makeTestLaptopSystem({
-        platform: "darwin",
-        users,
-        sourceCheckErr: (p) => (p.endsWith("/node") ? "owned by uid 1000" : undefined),
-        probeNodeRuntime: () => {
-          throw new Error("must never execute untrusted candidate")
-        },
-      })
-      const noNodeRes = yield* Effect.result(
-        setupLaptop({
-          user: "alice", bundle,
-          vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
-          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
-          upgrade: false, remove: false, purgeData: false,
-        }).pipe(Effect.provide(noNodeSys.layer)),
-      )
-      assert.isTrue(Result.isFailure(noNodeRes))
-      if (Result.isFailure(noNodeRes)) {
-        assert.include(noNodeRes.failure.message, "--gate-runtime")
-        assert.include(noNodeRes.failure.message, "sudo install -o 0 -g 0 -m 0755")
+      // 4. When no root-owned Node 24+ exists, fails with actionable staging instructions (macOS and Linux).
+      for (const plat of ["darwin", "linux"] as const) {
+        const noNodeSys = makeTestLaptopSystem({
+          platform: plat,
+          users,
+          sourceCheckErr: (p) => (p.endsWith("/node") ? "owned by uid 1000" : undefined),
+          probeNodeRuntime: () => {
+            throw new Error("must never execute untrusted candidate")
+          },
+        })
+        const noNodeRes = yield* Effect.result(
+          setupLaptop({
+            user: "alice", bundle,
+            vaultOrigin: "https://vault.example.com:8443", uiOrigin: "https://gate.example.com:8444",
+            vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+            upgrade: false, remove: false, purgeData: false,
+          }).pipe(Effect.provide(noNodeSys.layer)),
+        )
+        assert.isTrue(Result.isFailure(noNodeRes))
+        if (Result.isFailure(noNodeRes)) {
+          const grp = plat === "darwin" ? "wheel" : "root"
+          assert.include(noNodeRes.failure.message, "--gate-runtime")
+          assert.include(
+            noNodeRes.failure.message,
+            `sudo install -d -o root -g ${grp} -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g ${grp} -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`,
+          )
+        }
       }
+
+      // Verify `install -d` creates a missing parent directory before `install` copies a runtime binary.
+      const runtimeStageRoot = makeTempDir("scro-runtime-stage-")
+      const fakeNodeSrc = join(runtimeStageRoot, "src-node")
+      writeFileSync(fakeNodeSrc, "#!/bin/sh\necho v24.0.0\n", { mode: 0o755 })
+      const missingParent = join(runtimeStageRoot, "usr-local-lib", "scro-runtime")
+      const stagedNodeDest = join(missingParent, "node")
+      assert.isFalse(existsSync(missingParent))
+      assert.throws(() => execFileSync("install", ["-m", "0755", fakeNodeSrc, stagedNodeDest], { stdio: "pipe" }))
+      execFileSync("install", ["-d", "-m", "0755", missingParent], { stdio: "pipe" })
+      execFileSync("install", ["-m", "0755", fakeNodeSrc, stagedNodeDest], { stdio: "pipe" })
+      assert.strictEqual(readFileSync(stagedNodeDest, "utf8"), "#!/bin/sh\necho v24.0.0\n")
+      assert.strictEqual(lstatSync(stagedNodeDest).mode & 0o777, 0o755)
 
       // 3. Explicit --gate-runtime pointing to Node 22 is refused.
       const oldNodeSys = makeTestLaptopSystem({
@@ -1837,6 +1873,440 @@ describe("setupLaptop lifecycle", () => {
       assert.strictEqual(preserved.action, "upgraded")
       const launchCustom = yield* Effect.promise(() => readLaptopLaunchConfig(sys.paths.launchConfigPath))
       assert.strictEqual(launchCustom?.ca_path, "/etc/ssl/custom-scro-ca.pem")
+    }),
+  )
+
+  for (const platform of ["linux", "darwin"] as const) {
+    it.effect(`retains state-compatible proxy binary and backup snapshots when forward upgrade advances state.json past backup max_proxy_state_version on ${platform}`, () =>
+      Effect.gen(function* () {
+        const bundleV5 = makeBundle("entry", "v5.js", { withNodeModules: true, manifestMaxStateVersion: 5 })
+        const bundleV6 = makeBundle("entry", "v6.js", { withNodeModules: true, manifestMaxStateVersion: 6 })
+        writeFileSync(join(bundleV5, "scro-proxy"), "proxy-binary-v5")
+        writeFileSync(join(bundleV6, "scro-proxy"), "proxy-binary-v6-state-compatible")
+        const tls = makeTlsFixtures()
+        const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+        let advanceStateOnProxyStart = false
+        let statePath = ""
+        let proxyStartedBytes: Array<string> = []
+        let failForwardReadiness = false
+        const sys = makeTestLaptopSystem({
+          platform,
+          users,
+          onRun: (argv) => {
+            const isProxyStart =
+              (platform === "linux" && argv[0] === "systemctl" && argv[1] === "restart" && argv[2] === "scro-proxy.service") ||
+              (platform === "darwin" && argv[0] === "launchctl" && argv[1] === "bootstrap" && (argv[3] ?? "").includes("proxy"))
+            if (isProxyStart && existsSync(sys.paths.proxyBinaryPath)) {
+              proxyStartedBytes.push(readFileSync(sys.paths.proxyBinaryPath, "utf8"))
+              if (advanceStateOnProxyStart) {
+                writeFileSync(statePath, JSON.stringify({ version: 6 }) + "\n")
+                advanceStateOnProxyStart = false
+              }
+            }
+            return undefined
+          },
+          readinessResult: () =>
+            failForwardReadiness
+              ? { ok: false, reason: "scro-gate failed cold-start readiness (exit 78)" }
+              : { ok: true },
+        })
+        statePath = join(sys.paths.proxyDataDir, "state.json")
+
+        // Install v5 and persist max_proxy_state_version = 5.
+        yield* setupLaptop({
+          user: "alice",
+          bundle: bundleV5,
+          gateRuntime: "/usr/local/bin/node",
+          vaultOrigin: "https://vault.example.com:8443",
+          uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert,
+          vaultTlsKey: tls.vaultKey,
+          uiTlsCert: tls.uiCert,
+          uiTlsKey: tls.uiKey,
+          upgrade: false,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer))
+        const installedCfg = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+        assert.strictEqual(installedCfg?.max_proxy_state_version, 5)
+
+        // Also verify legacy installs without max_proxy_state_version in laptop.json default to 5.
+        assert.isDefined(installedCfg)
+        if (installedCfg !== undefined) {
+          const { max_proxy_state_version: _omit, ...legacyCfg } = installedCfg
+          writeFileSync(sys.paths.configPath, JSON.stringify(legacyCfg), { mode: 0o600 })
+        }
+        writeFileSync(statePath, JSON.stringify({ version: 5 }) + "\n")
+
+        proxyStartedBytes = []
+        advanceStateOnProxyStart = true
+        failForwardReadiness = true
+        const upgRes = yield* Effect.result(
+          setupLaptop({
+            bundle: bundleV6,
+            gateRuntime: "/usr/local/bin/node",
+            upgrade: true,
+            remove: false,
+            purgeData: false,
+          }).pipe(Effect.provide(sys.layer)),
+        )
+        assert.isTrue(Result.isFailure(upgRes))
+        if (Result.isFailure(upgRes)) {
+          assert.include(upgRes.failure.message, "version 6")
+          assert.include(upgRes.failure.message, "max_proxy_state_version (5)")
+          assert.include(upgRes.failure.message, ".upgrade-backup-")
+        }
+        // State-compatible v6 proxy binary is retained; v5 binary was NEVER restored or started against v6 state!
+        assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), "proxy-binary-v6-state-compatible")
+        assert.deepStrictEqual(proxyStartedBytes, ["proxy-binary-v6-state-compatible"])
+        // Backup directory (with backup-meta.json) and gate-tree backup snapshot remain on disk!
+        const backupDirs = readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-"))
+        assert.strictEqual(backupDirs.length, 1)
+        const metaRaw = readFileSync(join(sys.paths.baseDir, backupDirs[0] ?? "", "backup-meta.json"), "utf8")
+        assert.include(metaRaw, '"max_proxy_state_version": 5')
+        const prevGateDirs = readdirSync(sys.paths.installDir).filter((n) => n.startsWith(".gate.prev."))
+        assert.strictEqual(prevGateDirs.length, 1)
+      }),
+    )
+  }
+
+  it.effect("protects against Linux proxy socket-activation advancing state.json before scro-gate.service restart fails", () =>
+    Effect.gen(function* () {
+      const bundleV5 = makeBundle("binary", undefined, { manifestMaxStateVersion: 5 })
+      const bundleV6 = makeBundle("binary", undefined, { manifestMaxStateVersion: 6 })
+      writeFileSync(join(bundleV5, "scro-proxy"), "proxy-binary-v5")
+      writeFileSync(join(bundleV6, "scro-proxy"), "proxy-binary-v6-socket-activated")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let upgradePhase = false
+      let statePath = ""
+      let proxyRestartsAfterAdvance = 0
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (upgradePhase && argv[0] === "systemctl" && argv[1] === "start" && argv[2] === "scro-proxy-fetch.socket") {
+            // Simulate socket activation launching the newly staged v6 scro-proxy and migrating state.json -> 6.
+            writeFileSync(statePath, JSON.stringify({ version: 6 }) + "\n")
+          }
+          if (upgradePhase && argv[0] === "systemctl" && argv[1] === "restart" && argv[2] === "scro-gate.service") {
+            return { code: 1, stdout: "", stderr: "gate restart failed after proxy socket activation" }
+          }
+          if (upgradePhase && argv[0] === "systemctl" && argv[1] === "restart" && argv[2] === "scro-proxy.service") {
+            proxyRestartsAfterAdvance += 1
+          }
+          return undefined
+        },
+      })
+      statePath = join(sys.paths.proxyDataDir, "state.json")
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV5,
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert,
+        vaultTlsKey: tls.vaultKey,
+        uiTlsCert: tls.uiCert,
+        uiTlsKey: tls.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      writeFileSync(statePath, JSON.stringify({ version: 5 }) + "\n")
+
+      upgradePhase = true
+      const res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV6,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(res))
+      if (Result.isFailure(res)) {
+        assert.include(res.failure.message, "version 6")
+        assert.include(res.failure.message, "max_proxy_state_version (5)")
+        assert.include(res.failure.message, ".upgrade-backup-")
+      }
+      assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), "proxy-binary-v6-socket-activated")
+      assert.strictEqual(proxyRestartsAfterAdvance, 0)
+      assert.strictEqual(
+        readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+    }),
+  )
+
+  it.effect("verifies restored-service readiness before cleanupBackup and retains all snapshots when restored readiness fails", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2.js", { withNodeModules: true })
+      writeFileSync(join(bundleV1, "scro-proxy"), "proxy-v1")
+      writeFileSync(join(bundleV2, "scro-proxy"), "proxy-v2")
+      const tls1 = makeTlsFixtures()
+      const tls2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      // Case 1: forward readiness fails AND restored-service readiness fails after restart exits 0 -> retain ALL snapshots.
+      let readinessQueue: Array<ServiceReadinessResult> = [{ ok: true }]
+      let readinessCalls = 0
+      const failRecoverySys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        readinessResult: () => {
+          readinessCalls += 1
+          return readinessQueue.shift() ?? { ok: true }
+        },
+      })
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls1.vaultCert,
+        vaultTlsKey: tls1.vaultKey,
+        uiTlsCert: tls1.uiCert,
+        uiTlsKey: tls1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(failRecoverySys.layer))
+
+      readinessCalls = 0
+      readinessQueue = [
+        { ok: false, reason: "forward v2 readiness failed (exit 78)" },
+        { ok: false, reason: "restored v1 service exited early (exit 1)" },
+      ]
+      const failRecoveryRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tls2.vaultCert,
+          vaultTlsKey: tls2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(failRecoverySys.layer)),
+      )
+      assert.isTrue(Result.isFailure(failRecoveryRes))
+      assert.strictEqual(readinessCalls, 2)
+      if (Result.isFailure(failRecoveryRes)) {
+        assert.include(failRecoveryRes.failure.message, "forward v2 readiness failed")
+        assert.include(failRecoveryRes.failure.message, "restored services failed readiness after rollback")
+        assert.include(failRecoveryRes.failure.message, "restored v1 service exited early")
+        assert.include(failRecoveryRes.failure.message, ".upgrade-backup-")
+      }
+      // Binary, gate-tree, TLS, and unit backup snapshots MUST all remain on disk!
+      assert.strictEqual(
+        readdirSync(failRecoverySys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.strictEqual(
+        readdirSync(failRecoverySys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        1,
+      )
+      // Both original and staged vault TLS version directories are preserved.
+      assert.isAtLeast(
+        readdirSync(failRecoverySys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        2,
+      )
+
+      // Case 2: forward readiness fails, restored-service readiness SUCCEEDS -> snapshots are cleaned up.
+      let okRecoveryQueue: Array<ServiceReadinessResult> = [{ ok: true }]
+      const okRecoverySys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        readinessResult: () => okRecoveryQueue.shift() ?? { ok: true },
+      })
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls1.vaultCert,
+        vaultTlsKey: tls1.vaultKey,
+        uiTlsCert: tls1.uiCert,
+        uiTlsKey: tls1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(okRecoverySys.layer))
+
+      okRecoveryQueue = [
+        { ok: false, reason: "forward v2 readiness failed" },
+        { ok: true },
+      ]
+      const okRecoveryRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tls2.vaultCert,
+          vaultTlsKey: tls2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(okRecoverySys.layer)),
+      )
+      assert.isTrue(Result.isFailure(okRecoveryRes))
+      assert.strictEqual(readFileSync(okRecoverySys.paths.proxyBinaryPath, "utf8"), "proxy-v1")
+      assert.strictEqual(
+        readdirSync(okRecoverySys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        0,
+      )
+      assert.strictEqual(
+        readdirSync(okRecoverySys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        0,
+      )
+      assert.strictEqual(
+        readdirSync(okRecoverySys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        1,
+      )
+    }),
+  )
+
+  it.effect("rejects Linux deactivating and empty post-stop status before replacing binaries or inspecting state.json", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("binary")
+      const bundleV2 = makeBundle("binary")
+      writeFileSync(join(bundleV1, "scro-proxy"), "proxy-original")
+      writeFileSync(join(bundleV2, "scro-proxy"), "proxy-replacement-must-not-write")
+      const tls = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      for (const badCase of [
+        { label: "deactivating", stdout: "inactive\ninactive\ninactive\ndeactivating\n", code: 3 },
+        { label: "empty", stdout: "", code: 1 },
+      ]) {
+        let injectBadIsActive = false
+        const sys = makeTestLaptopSystem({
+          platform: "linux",
+          users,
+          onRun: (argv) => {
+            if (injectBadIsActive && argv[0] === "systemctl" && argv[1] === "is-active") {
+              return { code: badCase.code, stdout: badCase.stdout, stderr: "" }
+            }
+            return undefined
+          },
+        })
+        yield* setupLaptop({
+          user: "alice",
+          bundle: bundleV1,
+          vaultOrigin: "https://vault.example.com:8443",
+          uiOrigin: "https://gate.example.com:8444",
+          vaultTlsCert: tls.vaultCert,
+          vaultTlsKey: tls.vaultKey,
+          uiTlsCert: tls.uiCert,
+          uiTlsKey: tls.uiKey,
+          upgrade: false,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer))
+
+        // Corrupt state.json AFTER initial install; if pre-stop fails closed before inspecting
+        // state.json under the lock, the pre-stop error (not a JSON/version error) must win
+        // once preflight passes — test with valid state.json on preflight and verify stop rejects
+        // before binary replacement.
+        writeFileSync(join(sys.paths.proxyDataDir, "state.json"), JSON.stringify({ version: 5 }) + "\n")
+        injectBadIsActive = true
+        const res = yield* Effect.result(
+          setupLaptop({
+            bundle: bundleV2,
+            upgrade: true,
+            remove: false,
+            purgeData: false,
+          }).pipe(Effect.provide(sys.layer)),
+        )
+        assert.isTrue(Result.isFailure(res), badCase.label)
+        if (Result.isFailure(res)) {
+          assert.include(res.failure.message, "could not confirm terminal stopped state before upgrade")
+          if (badCase.label === "deactivating") {
+            assert.include(res.failure.message, "deactivating")
+          } else {
+            assert.include(res.failure.message, "empty/indeterminate")
+          }
+        }
+        assert.strictEqual(readFileSync(sys.paths.proxyBinaryPath, "utf8"), "proxy-original")
+        assert.strictEqual(
+          readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+          0,
+        )
+      }
+    }),
+  )
+
+  it.effect("quiesces services before rolling back first TLS surface when rotating second TLS surface fails", () =>
+    Effect.gen(function* () {
+      const bundle = makeBundle("binary")
+      const tlsV1 = makeTlsFixtures()
+      const tlsV2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      const events: Array<string> = []
+      let failUiTls = false
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        failTlsWriteAt: 4, // calls 1,2 are initial install vault+ui; call 3 is upgrade vault (succeeds); call 4 is upgrade ui (fails!)
+        onRun: (argv) => {
+          if (failUiTls && argv[0] === "systemctl" && argv[1] === "stop" && argv.includes("scro-gate.service")) {
+            events.push("quiesce-stop")
+          }
+          return undefined
+        },
+        onRestoreTlsPair: (linkPath) => {
+          events.push(`restore-tls:${linkPath}`)
+        },
+      })
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle,
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      const origVaultCert = readFileSync(sys.paths.vaultTlsCertPath, "utf8")
+      const origVaultKey = readFileSync(sys.paths.vaultTlsKeyPath, "utf8")
+      const origUiCert = readFileSync(sys.paths.uiTlsCertPath, "utf8")
+      const origUiKey = readFileSync(sys.paths.uiTlsKeyPath, "utf8")
+
+      failUiTls = true
+      const res = yield* Effect.result(
+        setupLaptop({
+          bundle,
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          uiTlsCert: tlsV2.uiCert,
+          uiTlsKey: tlsV2.uiKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+      assert.isTrue(Result.isFailure(res))
+      // Services MUST be quiesced BEFORE vault-current symlink is rolled back!
+      const stopIdx = events.indexOf("quiesce-stop")
+      const restoreIdx = events.findIndex((e) => e.startsWith("restore-tls:"))
+      assert.isAbove(stopIdx, -1)
+      assert.isAbove(restoreIdx, stopIdx)
+      // First surface (vault-current) rolled back cleanly to v1, second surface (ui-current) remained v1.
+      assert.strictEqual(readFileSync(sys.paths.vaultTlsCertPath, "utf8"), origVaultCert)
+      assert.strictEqual(readFileSync(sys.paths.vaultTlsKeyPath, "utf8"), origVaultKey)
+      assert.strictEqual(readFileSync(sys.paths.uiTlsCertPath, "utf8"), origUiCert)
+      assert.strictEqual(readFileSync(sys.paths.uiTlsKeyPath, "utf8"), origUiKey)
     }),
   )
 })

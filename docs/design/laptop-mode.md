@@ -1,6 +1,6 @@
 # Laptop deployment
 
-Status: implemented with automated non-root qualification on Linux and macOS (host `systemd`/`launchd` daemon installation, live `tailscale cert` renewal, and third-party interactive agent harness runs are verified outside non-root CI harnesses; macOS service setup uses unprivileged loopback ports until launchd multi-socket activation is added).
+Status: implemented with automated CI qualification on Linux (`.github/workflows/seam-e2e.yml` running `gate/e2e/src/whole-agent-qualification.test.ts`) and macOS (`.github/workflows/macos-se-check.yml` running `gate/apps/cli/src/confinement/macos-whole-agent.test.ts`); root `launchd`/`systemd` unit activation, live ACME/Tailscale renewal, and interactive third-party harness TUI sessions are separate host-qualification steps outside CI; macOS service setup uses unprivileged loopback ports until launchd multi-socket activation is added.
 
 See [`gate/docs/deploy/laptop.md`](../../gate/docs/deploy/laptop.md) for the
 user guide. This document records the design, platform comparison, and
@@ -622,7 +622,7 @@ approver device.
   clocks stop during sleep
   ([Apple Mach time](https://developer.apple.com/documentation/kernel/mach),
   [Linux clock_gettime(2)](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)),
-  both processes use suspend-aware dual clocks:
+  both processes use suspend-aware clocks:
   - The proxy vault tracks `CLOCK_BOOTTIME` on Linux (`clock_linux.go`),
     wall clock minus `kern.boottime` on Darwin (`clock_darwin.go`), and the
     wall clock (`ContinuousNow` in `proxy/internal/vault/vault.go`) with a
@@ -847,8 +847,23 @@ the implementation:
 - **Seam transport and suspend deadlines.** Private Unix-socket seams
   (`SCRO_GATE_SEAM_SOCKET`, `SCRO_GATE_PROXY_FETCH_SOCKET`) with
   `SCRO_GATE_UI_ONLY=true` and `SCRO_GATE_TRUST_PROXY=false` are implemented.
-  Vault unlock windows, approval deadlines, and hold budgets use
-  suspend-aware dual clocks modeled in `verification/tla/SuspendDeadline.tla`.
+  As detailed in section 5, the proxy vault tracks suspend-aware dual clocks
+  (wall time plus `CLOCK_BOOTTIME` on Linux or wall minus `kern.boottime` on
+  macOS), while the gate enforces approval deadlines and hold budgets against
+  wall-clock epoch deadlines (`Date.now()` / `Clock.currentTimeMillis`) with
+  `awaitUntilWallClock`; both are modeled in
+  `verification/tla/SuspendDeadline.tla`.
+- **Automated CI qualification vs. host release testing.**
+  `.github/workflows/seam-e2e.yml` (`gate/e2e/src/whole-agent-qualification.test.ts`)
+  qualifies Unix-socket gate+proxy, `setupLaptop` staging/unit
+  rendering/`doctor`, nested global-npm `scro`, active `confinement why`, PTY
+  `SIGINT`, and Linux `bwrap --unshare-net` whole-agent `gh` + MCP + passkey
+  approval. `.github/workflows/macos-se-check.yml`
+  (`gate/apps/cli/src/confinement/macos-whole-agent.test.ts`) qualifies macOS
+  deny-default `system.sb` Seatbelt (`403` lease probe, `.git`/hook write
+  denial, HID/Mach checks). Root `launchd`/`systemd` unit activation, live
+  ACME/Tailscale renewal, and interactive third-party harness TUI sessions are
+  separate host-qualification steps.
 - **Telemetry.** `SCRO_GATE_DEPLOYMENT=laptop` is emitted in both Linux
   systemd and macOS LaunchDaemon gate units, and `gate_uds_seam` and
   `gate_cookie_free_session` optional flags are recorded when active

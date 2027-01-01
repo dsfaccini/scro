@@ -13,13 +13,17 @@ bundled skill seeding inside isolated sandbox `$HOME`, `Effect.acquireRelease`
 teardown safety, active-profile/namespace/runtime-bind-aware
 `scro forwarder confinement why`, private Unix-socket seams, suspend-aware
 deadlines, and `sudo scro setup laptop` are implemented and covered by
-automated non-root qualification (`gate/e2e/src/whole-agent-qualification.test.ts`,
-`scripts/build-laptop-bundle.test.mjs`, and platform confinement suites in
-`gate/apps/cli/src/confinement/`). Automated CI qualification runs in non-root
-harnesses (testing `setupLaptop` unit rendering, staging, atomic TLS, and live
-UDS seam readiness without installing live host `systemd`/`launchd` daemons,
-running live `tailscale cert`, or driving third-party interactive agent
-harnesses; those host-daemon steps remain operator/host verification outside CI).
+automated CI qualification: `.github/workflows/seam-e2e.yml`
+(`gate/e2e/src/whole-agent-qualification.test.ts`) qualifies Unix-socket
+gate+proxy, `setupLaptop` staging/unit rendering/`doctor`, nested global-npm
+`scro`, active `confinement why`, PTY `SIGINT`, and Linux `bwrap --unshare-net`
+whole-agent `gh` + MCP + passkey approval; `.github/workflows/macos-se-check.yml`
+(`gate/apps/cli/src/confinement/macos-whole-agent.test.ts`) qualifies macOS
+deny-default `system.sb` Seatbelt (`403` lease probe, `.git`/hook write denial,
+HID/Mach checks); and `scripts/build-laptop-bundle.test.mjs` verifies bundle
+packaging. Root `launchd`/`systemd` unit activation, live ACME/Tailscale
+renewal, and interactive third-party harness TUI sessions are separate
+host-qualification steps outside CI.
 On macOS, `sudo scro setup laptop` currently refuses port 443 and `--tailnet-ip`
 (use non-privileged loopback ports until launchd multi-socket activation is
 added). Both approval surfaces keep the amber same-address notice.
