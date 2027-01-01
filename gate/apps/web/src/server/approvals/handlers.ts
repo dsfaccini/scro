@@ -11,11 +11,13 @@ import {
   type GateTypes,
   grantExpiresAt,
   grantGroupMatches,
+  intentActionNames,
   loopholeText,
   maxGroupSize,
   maxSelectedValues,
   PersonAskBody,
   renderBounds,
+  sortBatchMembers,
   stripInvisible,
 } from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
@@ -250,6 +252,31 @@ const detailOf = <T extends GateTypes>(
             .toSorted((a, b) => a.state.createdAt - b.state.createdAt)
             .slice(0, maxGroupSize - 1)
             .map((r) => r.id)
+    // Collect all pending approvals for this agent across every gate for generalized burst signing (`approval.batch`).
+    const batchCandidates = yield* everyGate((g) =>
+      Effect.flatMap(g.approvals, (s) =>
+        Effect.map(s.listPending, (rows) =>
+          rows
+            .filter((r) => r.agentId.toLowerCase() === record.agentId.toLowerCase())
+            .map((r) => {
+              const gKey = approvalGroupKey(r.intent)
+              return {
+                id: r.id,
+                gate: g.module.id,
+                fullGroupKey: gKey === null ? null : `${g.module.id}\n${gKey}`,
+                createdAt: r.state.createdAt,
+                highImpact: intentActionNames(r.intent).some((action) => g.policyPages.agentGuide.highImpact(action)),
+              }
+            }),
+        ),
+      ),
+    )
+    const sortedBatch = sortBatchMembers(batchCandidates.flat()).slice(0, maxGroupSize)
+    const batchIds = sortedBatch.length >= 2 ? sortedBatch.map((m) => m.id) : []
+    const batchHasHighImpact = sortedBatch.some((m) => m.highImpact)
+    const firstFullKey = sortedBatch[0]?.fullGroupKey ?? null
+    const batchHeterogeneous =
+      sortedBatch.length >= 2 && (firstFullKey === null || sortedBatch.some((m) => m.fullGroupKey !== firstFullKey))
     const now = yield* Clock.currentTimeMillis
     const blocks = yield* AgentBlocks
     const blockedUntil = yield* blocks.blockedUntil(record.agentId, now)
@@ -370,6 +397,7 @@ const detailOf = <T extends GateTypes>(
       settledBy,
       agentPending,
       group: others.length === 0 ? [] : [record.id, ...others],
+      ...(batchIds.length === 0 ? {} : { batchIds, batchHasHighImpact, batchHeterogeneous }),
       repeatOf: Option.match(repeated, { onNone: () => null, onSome: (r) => ({ id: r.id, approvedAt: r.approvedAt ?? r.state.createdAt }) }),
       askContext,
       next: nextRequest(pending, record),

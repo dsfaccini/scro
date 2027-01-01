@@ -83,6 +83,8 @@ export const waitingReply = Effect.gen(function* () {
           gates: [...new Set(p.members.map((m) => m.gate))].toSorted(),
           highImpact: p.highImpact,
           displayHint: p.displayHint,
+          ...(p.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: p.replacesApprovalIds }),
+          ...(p.scopeDelta === null ? {} : { scopeDelta: p.scopeDelta }),
         })
       }
     }
@@ -100,6 +102,8 @@ export const waitingReply = Effect.gen(function* () {
           gates: [...new Set(a.members.map((m) => m.gate))].toSorted(),
           highImpact: a.highImpact,
           displayHint: a.displayHint,
+          ...(a.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: a.replacesApprovalIds }),
+          ...(a.scopeDelta === null ? {} : { scopeDelta: a.scopeDelta }),
         })
       }
     }

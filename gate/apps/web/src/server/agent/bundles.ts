@@ -45,6 +45,7 @@ import {
 } from "../approvals/comms"
 import { ApprovalSignals } from "../approvals/signals"
 import { checkTemplateChangeSize, revalidateActivationMember, validateTemplateMember } from "../bundles/floor"
+import { evaluateReplacesForBundle } from "../bundles/replaces"
 import {
   type BundleActivationRecord,
   type BundleProposalRecord,
@@ -98,6 +99,8 @@ const proposalView = (p: BundleProposalRecord, origin: string) => ({
   decidedAt: p.decidedAt,
   resultVersion: p.resultVersion,
   resultDigest: p.resultDigest,
+  ...(p.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: p.replacesApprovalIds }),
+  ...(p.scopeDelta === null ? {} : { scopeDelta: p.scopeDelta }),
   url: `${origin}/approvals`,
 })
 
@@ -116,6 +119,8 @@ const activationView = (a: BundleActivationRecord, origin: string) => ({
   decidedAt: a.decidedAt,
   endedAt: a.endedAt,
   endReason: a.endReason,
+  ...(a.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: a.replacesApprovalIds }),
+  ...(a.scopeDelta === null ? {} : { scopeDelta: a.scopeDelta }),
   url: `${origin}/approvals`,
 })
 
@@ -202,6 +207,25 @@ export const createBundleProposal = (call: AgentCall) =>
     }
     const members: ReadonlyArray<BundleTemplateMember> = canonical.success
     const highImpact = members.some((m) => m.highImpact)
+    const replacesIds = body.replacesApprovalIds ?? []
+    const evaluatedReplaces =
+      replacesIds.length === 0
+        ? null
+        : yield* evaluateReplacesForBundle({
+            replacesApprovalIds: replacesIds,
+            bundleMembers: members.map((m) => ({
+              memberKey: m.memberKey,
+              gate: m.gate,
+              action: m.action,
+              scope: m.scope,
+            })),
+            expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
+          }).pipe(
+            Effect.catchTag("ReplacementError", (err) =>
+              Effect.succeed(Response.json({ error: err.code, message: err.message }, { status: err.status })),
+            ),
+          )
+    if (evaluatedReplaces instanceof Response) return evaluatedReplaces
     const nextVersion = baseVersion === null ? 1 : baseVersion + 1
     const sizeCheck = checkTemplateChangeSize({
       name: body.name,
@@ -226,6 +250,12 @@ export const createBundleProposal = (call: AgentCall) =>
       allowedAgents: normalizedAgents.success,
       members,
       highImpact,
+      ...(evaluatedReplaces === null
+        ? {}
+        : {
+            replacesApprovalIds: evaluatedReplaces.replacesApprovalIds,
+            scopeDelta: evaluatedReplaces.scopeDelta,
+          }),
     })
     const { origin } = yield* WebConfig
     return agentJson({ proposal: proposalView(prop, origin), skipped: [] }, { status: 201 })
@@ -423,6 +453,27 @@ export const requestBundleActivation = (call: AgentCall, name: string) =>
       return floorResponse(409, "Every member of this bundle is already allowed by standing policy; nothing to grant.", [])
     }
     const highImpact = members.some((m) => m.highImpact)
+    const replacesIds = body.replacesApprovalIds ?? []
+    const evaluatedReplaces =
+      replacesIds.length === 0
+        ? null
+        : yield* evaluateReplacesForBundle({
+            replacesApprovalIds: replacesIds,
+            bundleMembers: members
+              .filter((m) => m.disposition === "mint" && m.scope !== null)
+              .map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope ?? {},
+              })),
+            expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
+          }).pipe(
+            Effect.catchTag("ReplacementError", (err) =>
+              Effect.succeed(Response.json({ error: err.code, message: err.message }, { status: err.status })),
+            ),
+          )
+    if (evaluatedReplaces instanceof Response) return evaluatedReplaces
     const activation = yield* bundles.createActivation({
       templateName: tmpl.name,
       templateVersion: tmpl.version,
@@ -433,6 +484,12 @@ export const requestBundleActivation = (call: AgentCall, name: string) =>
       displayHint: body.displayHint ?? null,
       members,
       highImpact,
+      ...(evaluatedReplaces === null
+        ? {}
+        : {
+            replacesApprovalIds: evaluatedReplaces.replacesApprovalIds,
+            scopeDelta: evaluatedReplaces.scopeDelta,
+          }),
     })
     const { origin } = yield* WebConfig
     return agentJson(activationView(activation, origin), { status: 201 })

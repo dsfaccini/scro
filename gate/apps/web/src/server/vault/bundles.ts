@@ -52,6 +52,7 @@ import {
   revalidateActivationMember,
   validateTemplateMember,
 } from "../bundles/floor"
+import { evaluateReplacesForBundle, withdrawReplacedApprovalsInTx } from "../bundles/replaces"
 import { GrantBundles } from "../bundles/store"
 import { Ceremonies } from "../ceremonies"
 import { sha256Hex } from "../device-proof"
@@ -75,6 +76,8 @@ const TemplateCeremony = Schema.fromJsonString(
     members: Schema.Array(Schema.Unknown),
     allowedAgents: Schema.Array(Schema.String),
     description: Schema.NullOr(Schema.String),
+    replacesApprovalIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    requiresEscalationConfirm: Schema.optionalKey(Schema.Boolean),
   }),
 )
 
@@ -89,6 +92,8 @@ const ActivateCeremony = Schema.fromJsonString(
     change: Schema.String,
     nonce: Schema.String,
     highImpact: Schema.Boolean,
+    replacesApprovalIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    requiresEscalationConfirm: Schema.optionalKey(Schema.Boolean),
     policySnapshots: Schema.Array(
       Schema.Struct({
         gate: Schema.String,
@@ -223,6 +228,34 @@ export const bundleTemplateBegin = vaultCall(
       if (highImpact) {
         context.push(contextLine("High impact", "Contains high-impact actions. Confirm before signing.", "danger"))
       }
+      const replacesDelta =
+        prop.replacesApprovalIds.length === 0
+          ? null
+          : yield* evaluateReplacesForBundle({
+              replacesApprovalIds: prop.replacesApprovalIds,
+              bundleMembers: validatedMembers.map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope,
+              })),
+            }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
+      if (replacesDelta !== null) {
+        const d = replacesDelta.scopeDelta
+        if (d.showReplacesFraming) {
+          context.push(contextLine("Replaces pending requests", `Replaces ${d.replacedCount} exact pending request(s).`, "info"))
+        } else {
+          if (d.widenedScope.length > 0) {
+            context.push(contextLine("Widened scope", `${d.widenedScope.length} member(s) widen scope beyond original request(s).`, "danger"))
+          }
+          if (d.addedAction.length > 0) {
+            context.push(contextLine("Added action", `${d.addedAction.length} new action(s) not in replaced request(s).`, "danger"))
+          }
+          if (d.uncoveredOriginal.length > 0) {
+            context.push(contextLine("Uncovered request", `${d.uncoveredOriginal.length} request(s) stay pending (not covered).`, "warning"))
+          }
+        }
+      }
       const model: BundleTemplateModel = {
         v: renderModelVersion,
         gate: null,
@@ -262,6 +295,12 @@ export const bundleTemplateBegin = vaultCall(
           members: validatedMembers,
           allowedAgents: [...prop.allowedAgents],
           description: prop.description,
+          ...(prop.replacesApprovalIds.length === 0
+            ? {}
+            : {
+                replacesApprovalIds: [...prop.replacesApprovalIds],
+                requiresEscalationConfirm: replacesDelta?.scopeDelta.requiresEscalationConfirm ?? false,
+              }),
         },
       })
       return { ceremony_id: ceremonyId, model }
@@ -357,6 +396,7 @@ export const bundleTemplateFinish = vaultCall(
     ceremony_id: Id128,
     confirm_loosening: Schema.Boolean,
     confirm_high_impact: Schema.Boolean,
+    confirm_escalation: Schema.optionalKey(Schema.Boolean),
     assertion: VaultAssertion,
   }),
   (body) =>
@@ -374,6 +414,9 @@ export const bundleTemplateFinish = vaultCall(
       if (data.highImpact && !body.confirm_high_impact) {
         return yield* vaultError("high_impact_unconfirmed", "Confirm the high-impact member action(s) before signing.")
       }
+      if (data.requiresEscalationConfirm === true && body.confirm_escalation !== true) {
+        return yield* vaultError("escalation_unconfirmed", "Confirm the widened or added actions beyond the replaced request(s) before signing.")
+      }
       const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(data.change), "Signing a bundle template")
       const signatureText = JSON.stringify(body.assertion)
       const templateDigest = sha256Hex(data.change)
@@ -382,6 +425,8 @@ export const bundleTemplateFinish = vaultCall(
       const bundles = yield* GrantBundles
       const gates = yield* Gates
       const sql = yield* SqlClient.SqlClient
+      const withdrawnToWake = new Set<string>()
+      const replacesApprovalIds = data.replacesApprovalIds ?? []
 
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
@@ -448,6 +493,29 @@ export const bundleTemplateFinish = vaultCall(
           now,
         })
         .pipe(
+          Effect.andThen(
+            replacesApprovalIds.length === 0
+              ? Effect.void
+              : evaluateReplacesForBundle({
+                  replacesApprovalIds,
+                  bundleMembers: members.map((m) => ({
+                    memberKey: m.memberKey,
+                    gate: m.gate,
+                    action: m.action,
+                    scope: m.scope,
+                  })),
+                }).pipe(
+                  Effect.flatMap(({ scopeDelta }) =>
+                    withdrawReplacedApprovalsInTx({
+                      replacesApprovalIds,
+                      scopeDelta,
+                      replacedBy: data.proposalId,
+                      now,
+                      deferWakes: withdrawnToWake,
+                    }),
+                  ),
+                ),
+          ),
           // The template the person signed endorses the values its members name.
           Effect.andThen(
             endorseBundleTemplateMembers({
@@ -469,6 +537,9 @@ export const bundleTemplateFinish = vaultCall(
             Effect.fail(
               vaultError(err.code === "stale_bundle" ? "stale_bundle" : "not_pending", err.message),
             ),
+          ),
+          Effect.catchTag("ReplacementError", (err) =>
+            Effect.fail(vaultError(err.code, err.message)),
           ),
         )
 
@@ -493,7 +564,11 @@ export const bundleTemplateFinish = vaultCall(
           )(JSON.parse(raw)),
         mapFenceError,
       })
-      yield* (yield* ApprovalSignals).wake(data.proposalId)
+      const signals = yield* ApprovalSignals
+      yield* signals.wake(data.proposalId)
+      if (withdrawnToWake.size > 0) {
+        yield* Effect.forEach(withdrawnToWake, signals.wake, { discard: true })
+      }
       return result
     }),
 )
@@ -636,6 +711,36 @@ export const bundleActivateBegin = vaultCall(
       if (act.displayHint !== null) {
         context.push(contextLine("Session label (untrusted)", revealInvisible(act.displayHint), "info"))
       }
+      const replacesDelta =
+        act.replacesApprovalIds.length === 0
+          ? null
+          : yield* evaluateReplacesForBundle({
+              replacesApprovalIds: act.replacesApprovalIds,
+              bundleMembers: members
+                .filter((m) => m.disposition === "mint" && m.scope !== null)
+                .map((m) => ({
+                  memberKey: m.memberKey,
+                  gate: m.gate,
+                  action: m.action,
+                  scope: m.scope ?? {},
+                })),
+            }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
+      if (replacesDelta !== null) {
+        const d = replacesDelta.scopeDelta
+        if (d.showReplacesFraming) {
+          context.push(contextLine("Replaces pending requests", `Replaces ${d.replacedCount} exact pending request(s).`, "info"))
+        } else {
+          if (d.widenedScope.length > 0) {
+            context.push(contextLine("Widened scope", `${d.widenedScope.length} member(s) widen scope beyond original request(s).`, "danger"))
+          }
+          if (d.addedAction.length > 0) {
+            context.push(contextLine("Added action", `${d.addedAction.length} new action(s) not in replaced request(s).`, "danger"))
+          }
+          if (d.uncoveredOriginal.length > 0) {
+            context.push(contextLine("Uncovered request", `${d.uncoveredOriginal.length} request(s) stay pending (not covered).`, "warning"))
+          }
+        }
+      }
       const gateById = new Map(gates.map((g) => [g.id, g]))
       for (const m of members) {
         if (m.disposition !== "mint" || m.scope === null || context.length >= renderBounds.context) continue
@@ -683,6 +788,12 @@ export const bundleActivateBegin = vaultCall(
           nonce,
           highImpact,
           policySnapshots,
+          ...(act.replacesApprovalIds.length === 0
+            ? {}
+            : {
+                replacesApprovalIds: [...act.replacesApprovalIds],
+                requiresEscalationConfirm: replacesDelta?.scopeDelta.requiresEscalationConfirm ?? false,
+              }),
         },
       })
       return { ceremony_id: ceremonyId, model }
@@ -693,6 +804,7 @@ export const bundleActivateFinish = vaultCall(
   Schema.Struct({
     ceremony_id: Id128,
     confirm_high_impact: Schema.Boolean,
+    confirm_escalation: Schema.optionalKey(Schema.Boolean),
     assertion: VaultAssertion,
   }),
   (body) =>
@@ -707,6 +819,9 @@ export const bundleActivateFinish = vaultCall(
       if (data.highImpact && !body.confirm_high_impact) {
         return yield* vaultError("high_impact_unconfirmed", "Confirm the high-impact member action(s) before activating.")
       }
+      if (data.requiresEscalationConfirm === true && body.confirm_escalation !== true) {
+        return yield* vaultError("escalation_unconfirmed", "Confirm the widened or added actions beyond the replaced request(s) before activating.")
+      }
       const signer = yield* verifiedSigner(body.assertion, changeChallenge(data.change))
       const signatureText = JSON.stringify(body.assertion)
       const decodedChange = Schema.decodeUnknownResult(Schema.fromJsonString(BundleActivateSignedChange))(data.change)
@@ -718,6 +833,7 @@ export const bundleActivateFinish = vaultCall(
       const bundles = yield* GrantBundles
       const gates = yield* Gates
       const settledToWake = new Set<string>()
+      const replacesApprovalIds = data.replacesApprovalIds ?? []
 
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
@@ -812,6 +928,26 @@ export const bundleActivateFinish = vaultCall(
               ),
             ),
           )
+        if (replacesApprovalIds.length > 0) {
+          const evaluatedReplaces = yield* evaluateReplacesForBundle({
+            replacesApprovalIds,
+            bundleMembers: signedChange.members
+              .filter((m) => m.disposition === "mint" && m.scope !== null)
+              .map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope ?? {},
+              })),
+          }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
+          yield* withdrawReplacedApprovalsInTx({
+            replacesApprovalIds,
+            scopeDelta: evaluatedReplaces.scopeDelta,
+            replacedBy: data.activationId,
+            now,
+            deferWakes: settledToWake,
+          }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
+        }
         yield* applyBundleActivationSideEffects({
           gates,
           agentId: data.agentId,

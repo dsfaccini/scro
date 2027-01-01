@@ -768,11 +768,22 @@ export function ApprovalDecision({
           aria-label="Your decision"
         >
           {error !== null && <ErrorBanner>{error}</ErrorBanner>}
-          {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
-            <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
-              Review and approve all {detail.group.length}
-            </Button>
-          )}
+          {onApproveGroup !== undefined &&
+            pick._tag === "Once" &&
+            (() => {
+              const batchIds = detail.batchIds ?? []
+              const useBatch = batchIds.length > 1 && (detail.batchHeterogeneous === true || batchIds.length > detail.group.length)
+              const count = useBatch ? batchIds.length : detail.group.length
+              if (count <= 1) return null
+              const label = useBatch
+                ? `Review & approve all ${count}${detail.batchHasHighImpact === true ? " (includes high-impact)" : ""}`
+                : `Review and approve all ${count}`
+              return (
+                <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
+                  {label}
+                </Button>
+              )
+            })()}
           <div className="ask-buttons">
             <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
               Deny

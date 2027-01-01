@@ -82,6 +82,7 @@ and repeats:
   template high-impact. Pass it only when the task changes such files, and say
   so to the person.
 - `--replace` proposes a new version of a template that exists.
+- `--replaces ID[,ID…]` (repeatable or comma-separated) on `scro bundle propose` or `scro bundle request` links pending approvals of this agent session to be superseded atomically when the person commits the bundle. Any widened scope or added action is highlighted separately and requires explicit confirmation; uncovered approvals stay pending.
 - Do not use `--from-logs` or `--audit-file` yet. They build members from past
   approvals and leave out fields the gates need, such as `repo` or `width`, so
   scro refuses them: write the members with `--file`

@@ -6768,3 +6768,125 @@ html:has(.ask) {
     transition: none;
   }
 }
+
+.now-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.now-burst-btn {
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.scope-delta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-sunken);
+}
+
+.scope-delta.is-escalation {
+  border-color: var(--deny-border);
+}
+
+.scope-delta-banner {
+  margin: 0;
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.scope-delta-banner.is-alert {
+  color: var(--deny-fg);
+}
+
+.scope-delta-banner.is-partial {
+  color: var(--ask-fg);
+}
+
+.scope-delta-banner.is-exact {
+  color: var(--allow-fg);
+}
+
+.scope-delta-bucket {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.scope-delta-bucket.is-danger {
+  border-color: var(--deny-border);
+  background: var(--deny-soft);
+}
+
+.scope-delta-bucket.is-warn {
+  border-color: var(--ask-border);
+  background: var(--ask-soft);
+}
+
+.scope-delta-bucket.is-ok {
+  border-color: var(--allow-border);
+  background: var(--allow-soft);
+}
+
+.scope-delta-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.scope-delta-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.scope-delta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+
+.scope-delta-summary {
+  word-break: break-word;
+}
+
+.scope-delta-reasons {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.scope-delta-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--deny-border);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scope-delta-confirm input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}

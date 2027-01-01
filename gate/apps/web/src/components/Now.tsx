@@ -1,8 +1,8 @@
-import { formatInstanceScope, offerNoun, revealInvisible, withArticle } from "@scro/core"
+import { formatInstanceScope, maxGroupSize, offerNoun, revealInvisible, withArticle } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
-import { errorMessage, postJson } from "../lib/client"
+import { approveGroupOnVault, errorMessage, postJson } from "../lib/client"
 import { Ok } from "../lib/api"
 import { gateName } from "../lib/gate-name"
 import type { NowAllowed, NowBundle, NowNo, NowYes } from "../lib/now-api"
@@ -15,6 +15,7 @@ import { DisplayHint } from "./AgentBlock"
 import { AllowedGrantCard, BundleDraftModal } from "./AllowedGrantCard"
 import { Icon } from "./icons"
 import { QueueItem } from "./QueueItem"
+import { ScopeDeltaView } from "./ScopeDeltaView"
 import { Button, ErrorBanner } from "./ui"
 
 // The Now page's sections (docs/design/in-force-now.md §3.1, C226): what
@@ -304,8 +305,17 @@ export function WaitingSection({
     if (last !== undefined && last.agentId === item.agentId) last.items.push(item)
     else groups.push({ agentId: item.agentId, items: [item] })
   }
-  const resolveButton = (target: ResolveTarget, label: string, name: string) => (
-    <Button size="sm" disabled={busy} aria-label={name} onClick={() => onResolve(target)}>
+  const [escalationConfirmed, setEscalationConfirmed] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleEscalation = (id: string, checked: boolean) => {
+    setEscalationConfirmed((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+  const resolveButton = (target: ResolveTarget, label: string, name: string, extraDisabled = false) => (
+    <Button size="sm" disabled={busy || extraDisabled} aria-label={name} onClick={() => onResolve(target)}>
       {label}
     </Button>
   )
@@ -495,36 +505,78 @@ export function WaitingSection({
           meta: `since ${clockTime(item.since)} · check it on its VM`,
           button: null,
         }
-      case "bundle_template":
+      case "bundle_template": {
+        const needsEscalation = item.scopeDelta?.requiresEscalationConfirm === true
+        const isConfirmed = escalationConfirmed.has(item.id)
         return {
-          sentence: <>Sign bundle template: <code>{revealInvisible(item.name)}</code></>,
+          sentence: (
+            <>
+              Sign bundle template: <code>{revealInvisible(item.name)}</code>
+            </>
+          ),
           details: (
             <>
               <p>
-                {item.baseVersion === null ? "New template" : `Updates v${item.baseVersion}`} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.map(gateName).join(", ")}.
+                {item.baseVersion === null ? "New template" : `Updates v${item.baseVersion}`} · {item.memberCount}{" "}
+                {item.memberCount === 1 ? "member" : "members"} · {item.gates.map(gateName).join(", ")}.
               </p>
               {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
               {item.highImpact && <p>Contains high-impact member actions.</p>}
+              {item.scopeDelta !== undefined && (
+                <ScopeDeltaView
+                  delta={item.scopeDelta}
+                  confirmed={isConfirmed}
+                  onConfirmedChange={(next) => toggleEscalation(item.id, next)}
+                  disabled={busy}
+                />
+              )}
             </>
           ),
           meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.map(gateName).join(", ")} · filed ${clockTime(item.at)}`,
-          button: resolveButton(item, "Review", `Review bundle template ${revealInvisible(item.name)}`),
+          button: resolveButton(
+            item,
+            "Review",
+            `Review bundle template ${revealInvisible(item.name)}`,
+            needsEscalation && !isConfirmed,
+          ),
         }
-      case "bundle_activate":
+      }
+      case "bundle_activate": {
+        const needsEscalation = item.scopeDelta?.requiresEscalationConfirm === true
+        const isConfirmed = escalationConfirmed.has(item.id)
         return {
-          sentence: <>Activate bundle: <code>{revealInvisible(item.templateName)}</code></>,
+          sentence: (
+            <>
+              Activate bundle: <code>{revealInvisible(item.templateName)}</code>
+            </>
+          ),
           details: (
             <>
               <p>
-                Template v{item.templateVersion} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} · {item.gates.map(gateName).join(", ")}.
+                Template v{item.templateVersion} · {item.memberCount} {item.memberCount === 1 ? "member" : "members"} ·{" "}
+                {item.gates.map(gateName).join(", ")}.
               </p>
               {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
               {item.highImpact && <p>Contains high-impact member actions.</p>}
+              {item.scopeDelta !== undefined && (
+                <ScopeDeltaView
+                  delta={item.scopeDelta}
+                  confirmed={isConfirmed}
+                  onConfirmedChange={(next) => toggleEscalation(item.id, next)}
+                  disabled={busy}
+                />
+              )}
             </>
           ),
           meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.map(gateName).join(", ")} · asked ${clockTime(item.at)}`,
-          button: resolveButton(item, "Review", `Review bundle activation ${revealInvisible(item.templateName)}`),
+          button: resolveButton(
+            item,
+            "Review",
+            `Review bundle activation ${revealInvisible(item.templateName)}`,
+            needsEscalation && !isConfirmed,
+          ),
         }
+      }
       case "bundle_remove":
         return {
           sentence: <>Asks to remove bundle template: <code>{revealInvisible(item.templateName)}</code></>,
@@ -588,19 +640,41 @@ export function WaitingSection({
         <p className="muted">Nothing is waiting for you.</p>
       ) : (
         <div className="stack stack-sm">
-          {groups.map((group, n) => (
-            <div key={`${group.agentId ?? "vault"}-${n}`} className="now-agent">
-              {grouped && group.agentId !== null && (
-                <h3 className="now-agent-name row">
-                  <Icon name="agent" />
-                  <code className="machine-chip" translate="no">
-                    {revealInvisible(group.agentId)}
-                  </code>
-                </h3>
-              )}
-              <ul className="list">{group.items.map(row)}</ul>
-            </div>
-          ))}
+          {groups.map((group, n) => {
+            const approvalIds = group.items
+              .filter((it): it is Extract<WaitingItem, { readonly kind: "approval" }> => it.kind === "approval")
+              .map((it) => it.approval.id)
+              .slice(0, maxGroupSize)
+            return (
+              <div key={`${group.agentId ?? "vault"}-${n}`} className="now-agent">
+                {((grouped && group.agentId !== null) || approvalIds.length >= 2) && (
+                  <div className="now-agent-head">
+                    {grouped && group.agentId !== null && (
+                      <h3 className="now-agent-name row">
+                        <Icon name="agent" />
+                        <code className="machine-chip" translate="no">
+                          {revealInvisible(group.agentId)}
+                        </code>
+                      </h3>
+                    )}
+                    {approvalIds.length >= 2 && (
+                      <Button
+                        size="sm"
+                        className="now-burst-btn"
+                        disabled={busy}
+                        onClick={() => {
+                          void approveGroupOnVault(approvalIds, "batch")
+                        }}
+                      >
+                        Review &amp; approve all {approvalIds.length}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <ul className="list">{group.items.map(row)}</ul>
+              </div>
+            )
+          })}
         </div>
       )}
     </NowSection>

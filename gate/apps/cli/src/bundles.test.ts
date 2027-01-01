@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { createServer } from "node:http"
-import { collectMembersFromLogs } from "./bundles"
+import { collectMembersFromLogs, parseReplacesIds } from "./bundles"
 import { runCli } from "./run-cli"
 
 describe("scro bundle CLI helpers", () => {
@@ -38,6 +38,17 @@ describe("scro bundle CLI helpers", () => {
     assert.lengthOf(askResult.violations, 1)
     assert.strictEqual(askResult.violations[0]?.code, "no_grant_cap")
   })
+
+  it.effect("parses repeatable and comma-separated --replaces approval ids and rejects invalid or duplicate ids", () =>
+    Effect.gen(function* () {
+      const a = `apr_${"a".repeat(16)}`
+      const b = `apr_${"b".repeat(16)}`
+      const c = `apr_${"c".repeat(16)}`
+      assert.deepStrictEqual(yield* parseReplacesIds([`${a},${b}`, c]), [a, b, c])
+      assert.strictEqual((yield* Effect.flip(parseReplacesIds(["not-an-id"])))._tag, "UsageError")
+      assert.strictEqual((yield* Effect.flip(parseReplacesIds([a, a])))._tag, "UsageError")
+    }),
+  )
 })
 
 describe("scro bundle request --wait", () => {

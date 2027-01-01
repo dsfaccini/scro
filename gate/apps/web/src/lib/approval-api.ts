@@ -447,6 +447,14 @@ export const ApprovalDetail = Schema.Struct({
    */
   group: Schema.Array(Schema.String),
   /**
+   * Generalized burst batch across all gates and heterogeneous actions for the
+   * same agent (`approval.batch`), high-impact members pinned to the top; empty
+   * when fewer than 2 pending approvals exist for this agent.
+   */
+  batchIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  batchHasHighImpact: Schema.optionalKey(Schema.Boolean),
+  batchHeterogeneous: Schema.optionalKey(Schema.Boolean),
+  /**
    * A pending approval that repeats one the person approved within the hour
    * before it whose request never went through (C226, in-force-now §4.1.3):
    * that approval and when it was approved; `null` otherwise.

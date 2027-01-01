@@ -5,11 +5,19 @@
  * group challenge.
  */
 import { readFileSync } from "node:fs"
-import { approvalGroupChallenge, approvalGroupChange, challengeDigest, parseCanonicalJson } from "@scro/core"
+import {
+  approvalBatchChallenge,
+  approvalBatchChange,
+  approvalGroupChallenge,
+  approvalGroupChange,
+  challengeDigest,
+  parseCanonicalJson,
+} from "@scro/core"
 import { defaultPolicy } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { SqlClient } from "effect/sql"
 import {
   approvalDetail,
   brokerCall,
@@ -19,8 +27,10 @@ import {
   newAuthenticator,
   pendingApprovals,
   runOutHold,
+  setUp,
   setUpPhone,
   signIn,
+  signPolicy,
   tap,
   TestBrowser,
   TestWorld,
@@ -245,6 +255,166 @@ const Vector = Schema.Struct({
   members: Schema.Array(Schema.Struct({ id: Schema.String, digest: Schema.String })),
   change: Schema.String,
   challenge: Schema.String,
+})
+
+const BatchBegun = Schema.Struct({
+  ceremony_id: Schema.String,
+  batch_kind: Schema.Literal("approval.batch"),
+  heterogeneous: Schema.Boolean,
+  has_high_impact: Schema.Boolean,
+  auto_return_allowed: Schema.Boolean,
+  members: Schema.Array(
+    Schema.Struct({
+      approval_id: Schema.String,
+      gate: Schema.String,
+      high_impact: Schema.Boolean,
+      model: Schema.Struct({
+        ceremony: Schema.Literal("approval"),
+        grant: Schema.Null,
+        signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+        context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String })),
+      }),
+    }),
+  ),
+})
+
+const batchChallengeOf = (begun: typeof BatchBegun.Type) =>
+  Effect.gen(function* () {
+    const members = yield* Effect.forEach(begun.members, (m) =>
+      Effect.map(
+        Effect.orDie(
+          challengeDigest({
+            intent: Result.getOrThrow(parseCanonicalJson(m.model.signed.change)),
+            grantScope: null,
+            nonce: Result.getOrThrow(Base64Url.decode(m.model.signed.nonce)),
+          }),
+        ),
+        (digest) => ({ id: m.approval_id, digest }),
+      ),
+    )
+    return {
+      change: approvalBatchChange(members),
+      challenge: Base64Url.encode(yield* approvalBatchChallenge(members)),
+    }
+  })
+
+describe("generalized burst batching (approval.batch)", () => {
+  const batchPolicy = {
+    ...defaultPolicy(["octo"]),
+    rules: [
+      ...defaultPolicy(["octo"]).rules,
+      { action: "label.add", repo: "octo/hello", when: { label: "bug" }, mode: "ask" as const },
+    ],
+  }
+
+  it.effect("signs heterogeneous actions in one tap, pins high-impact first, requires confirm_high_impact, disables auto_return, and excludes agent text", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(batchPolicy)
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      return yield* Effect.gen(function* () {
+        const browser = new TestBrowser()
+        const phone = newAuthenticator()
+        assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+        assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy: batchPolicy, confirmLoosening: true })).status, 200)
+        // Enable skipApprovalDone to verify auto_return stays disabled for heterogeneous/high-impact batches.
+        assert.strictEqual((yield* vaultCall("settings.skip_approval_done", { skip_approval_done: true })).status, 200)
+        const h1 = yield* Effect.forkChild(
+          brokerCall({
+            method: "POST",
+            url: "https://api.github.com/repos/octo/hello/issues/12/labels",
+            body: JSON.stringify({ labels: ["bug"] }),
+          }),
+        )
+        const h2 = yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        assert.strictEqual(ids.length, 2)
+        const [firstId = "", secondId = ""] = ids
+
+        // Attach a creation-time note directly to prove Vault never renders it.
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`UPDATE approvals SET agent_note = 'UNTRUSTED_NOTE_MUST_NOT_REACH_VAULT' WHERE id = ${firstId}`
+        const detail = yield* approvalDetail(browser, firstId)
+        assert.isDefined(detail.batchIds)
+        assert.strictEqual(detail.batchIds?.length, 2)
+        assert.isTrue(detail.batchHeterogeneous)
+
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: [firstId, secondId], mode: "batch" }).pipe(
+          Effect.flatMap(decode(BatchBegun)),
+        )
+        assert.notInclude(JSON.stringify(begun), "UNTRUSTED_NOTE_MUST_NOT_REACH_VAULT")
+        assert.strictEqual(begun.batch_kind, "approval.batch")
+        assert.isTrue(begun.heterogeneous)
+        assert.isFalse(begun.auto_return_allowed)
+        // High-impact member (pr.merge) is pinned to the top.
+        assert.isTrue(begun.has_high_impact)
+        assert.isTrue(begun.members[0]?.high_impact)
+
+        const { challenge } = yield* batchChallengeOf(begun)
+        const assertion = yield* tap(phone, challenge)
+        // Missing confirm_high_impact refuses with 409 high_impact_unconfirmed.
+        const unconfirmed = yield* vaultCall("approvals.finish", { ceremony_id: begun.ceremony_id, assertion })
+        assert.deepStrictEqual(refusal(unconfirmed), [409, "high_impact_unconfirmed"])
+
+        // Fresh ceremony with explicit confirmation commits atomically and disables auto_return.
+        const begun2 = yield* vaultCall("approvals.begin", { approval_ids: [firstId, secondId], mode: "batch" }).pipe(
+          Effect.flatMap(decode(BatchBegun)),
+        )
+        const assertion2 = yield* tap(phone, (yield* batchChallengeOf(begun2)).challenge)
+        const finished = yield* vaultCall("approvals.finish", {
+          ceremony_id: begun2.ceremony_id,
+          confirm_high_impact: true,
+          assertion: assertion2,
+        })
+        assert.strictEqual(finished.status, 200)
+        assert.deepStrictEqual(finished.body, { ok: true })
+        const store = yield* ApprovalStore
+        // Woken held calls may consume immediately after atomic post-commit wake.
+        for (const id of ids) assert.include(["Approved", "Consumed"], Option.getOrThrow(yield* store.find(id)).state._tag)
+        yield* runOutHold(0)
+        assert.strictEqual((yield* Fiber.join(h1)).decision, "allow")
+        assert.strictEqual((yield* Fiber.join(h2)).decision, "allow")
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
+
+  it.effect("rolls back ALL members atomically when one changes mid-finish (AtomicBatchCommit)", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(batchPolicy)
+      world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: "1".repeat(40), title: "a", labels: [] })
+      return yield* Effect.gen(function* () {
+        const browser = new TestBrowser()
+        const phone = newAuthenticator()
+        assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+        assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy: batchPolicy, confirmLoosening: true })).status, 200)
+        yield* Effect.forkChild(
+          brokerCall({
+            method: "POST",
+            url: "https://api.github.com/repos/octo/hello/issues/12/labels",
+            body: JSON.stringify({ labels: ["bug"] }),
+          }),
+        )
+        yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
+        yield* holding(2)
+        const ids = yield* pendingApprovals(browser)
+        const begun = yield* vaultCall("approvals.begin", { approval_ids: ids, mode: "batch" }).pipe(
+          Effect.flatMap(decode(BatchBegun)),
+        )
+        const secondMemberId = begun.members[1]?.approval_id ?? ""
+        const assertion = yield* tap(phone, (yield* batchChallengeOf(begun)).challenge)
+        Object.assign(moving, { id: secondMemberId, looks: 0 })
+        const stopped = yield* vaultCall("approvals.finish", {
+          ceremony_id: begun.ceremony_id,
+          confirm_high_impact: true,
+          assertion,
+        })
+        assert.deepStrictEqual(refusal(stopped), [409, "intent_changed"])
+        const store = yield* ApprovalStore
+        // ALL members remain Pending — zero partial commit!
+        for (const id of ids) assert.strictEqual(Option.getOrThrow(yield* store.find(id)).state._tag, "Pending")
+      }).pipe(Effect.provide(worldLayer(world, undefined, joinsMidFinish)))
+    }),
+  )
 })
 
 describe("the approval group change, shared with the vault page", () => {
