@@ -15,7 +15,7 @@
  */
 import { spawn } from "node:child_process"
 import { constants as fsConstants } from "node:fs"
-import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
+import { access, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
 import { constants, tmpdir, userInfo } from "node:os"
 import { basename, dirname, isAbsolute, join, relative } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
@@ -549,6 +549,42 @@ const findRuntimeScriptArgIndex = (args: ReadonlyArray<string>): number => {
   return -1
 }
 
+const readShebangCommand = async (filePath: string): Promise<string | undefined> => {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(filePath, "r")
+    const buf = Buffer.alloc(256)
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
+    if (bytesRead < 3 || buf[0] !== 0x23 || buf[1] !== 0x21) return undefined
+    const header = buf.subarray(2, bytesRead).toString("utf8")
+    const newlineIdx = header.indexOf("\n")
+    const line = (newlineIdx === -1 ? header : header.slice(0, newlineIdx)).replace(/\r$/, "").trim()
+    if (line === "") return undefined
+    const tokens = line.split(/\s+/)
+    const first = tokens[0]
+    if (first === undefined || !isAbsolute(first)) return undefined
+    if (first === "/usr/bin/env" || first === "/bin/env") {
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i] ?? ""
+        if (tok === "" || tok === "--") continue
+        if (tok === "-u" || tok === "-C" || tok === "--chdir" || tok === "--unset") {
+          i++
+          continue
+        }
+        if (tok.startsWith("-")) continue
+        if (tok.includes("=")) continue
+        return tok
+      }
+      return undefined
+    }
+    return first
+  } catch {
+    return undefined
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
+
 export const collectWholeAgentExecAndBinds = async (input: {
   readonly selfArgv: ReadonlyArray<string>
   readonly command: ReadonlyArray<string>
@@ -617,11 +653,37 @@ export const collectWholeAgentExecAndBinds = async (input: {
     return boundAny
   }
 
+  const isUserDocHomePath = (candidate: string): boolean => {
+    if (!isWithin(candidate, input.realHome)) return false
+    const rel = relative(input.realHome, candidate).replaceAll("\\", "/")
+    const firstSeg = rel.split("/")[0] ?? ""
+    return USER_DOC_HOME_DIRS.has(firstSeg)
+  }
+
+  const visitedShebangs = new Set<string>()
+  const bindShebangInterpreter = async (resolvedFile: string, depth = 0): Promise<void> => {
+    if (depth >= 2 || visitedShebangs.has(resolvedFile)) return
+    visitedShebangs.add(resolvedFile)
+    const interpCmd = await readShebangCommand(resolvedFile)
+    if (interpCmd === undefined) return
+    const interp = await resolveCommandWithEntry(interpCmd, input.sanitizedPath)
+    if (interp === undefined) return
+    const execOk = await access(interp.resolvedPath, fsConstants.X_OK).then(
+      () => true,
+      () => false,
+    )
+    if (!execOk) return
+    if (isUserDocHomePath(interp.resolvedPath) || isUserDocHomePath(interp.entryPath)) return
+    await bindHomeToolFile(interp.resolvedPath, interp.entryPath)
+    await bindShebangInterpreter(interp.resolvedPath, depth + 1)
+  }
+
   const execBin = input.selfArgv[0]
   if (execBin !== undefined && execBin !== "") {
     const entry = await resolveCommandWithEntry(execBin, input.sanitizedPath)
     if (entry !== undefined) {
       const bound = await bindHomeToolFile(entry.resolvedPath, entry.entryPath)
+      await bindShebangInterpreter(entry.resolvedPath)
       if (bound || !isWithin(entry.resolvedPath, input.realHome) || isWithin(entry.resolvedPath, input.checkoutRoot)) {
         resolvedSelfArgv[0] = entry.resolvedPath
       }
@@ -643,6 +705,7 @@ export const collectWholeAgentExecAndBinds = async (input: {
   const pathScro = await resolveCommandWithEntry("scro", input.sanitizedPath)
   if (pathScro !== undefined) {
     await bindHomeToolFile(pathScro.resolvedPath, pathScro.entryPath)
+    await bindShebangInterpreter(pathScro.resolvedPath)
   }
 
   const targetCmd = input.command[0]
@@ -652,6 +715,7 @@ export const collectWholeAgentExecAndBinds = async (input: {
       const inHomeOutsideCheckout =
         isWithin(entry.resolvedPath, input.realHome) && !isWithin(entry.resolvedPath, input.checkoutRoot)
       const bound = await bindHomeToolFile(entry.resolvedPath, entry.entryPath)
+      await bindShebangInterpreter(entry.resolvedPath)
       if (inHomeOutsideCheckout) {
         if (bound) resolvedCommand[0] = entry.resolvedPath
       } else if (targetCmd.includes("/")) {

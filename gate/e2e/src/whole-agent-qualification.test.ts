@@ -169,7 +169,14 @@ const resolveRealGhDir = (): string => {
 }
 
 const resolveNodeBinary = (): string => {
-  if (typeof Bun === "undefined") return process.execPath
+  const hostHome = process.env["HOME"] ?? ""
+  const isHostHomePath = (p: string) => hostHome !== "" && p.startsWith(`${hostHome}/`)
+  if (process.platform === "darwin") {
+    for (const candidate of ["/opt/homebrew/bin/node", "/usr/local/bin/node"]) {
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  if (typeof Bun === "undefined" && !isHostHomePath(process.execPath)) return process.execPath
   try {
     return execFileSync("which", ["node"], { encoding: "utf8" }).trim()
   } catch {
@@ -542,6 +549,14 @@ beforeAll(async () => {
     { mode: 0o755 },
   )
   symlinkSync("../lib/node_modules/@scro/cli/bin/scro.mjs", join(npmBin, "scro"))
+
+  // Also expose `node` inside a version-manager bin dir under `agentHome` so
+  // `#!/usr/bin/env node` resolves through `collectWholeAgentExecAndBinds` even on CI
+  // runners where the host toolcache directory is world-writable (`0777`) and stripped
+  // by `sanitizePathForSandbox`.
+  const nvmNodeBin = join(agentHome, ".nvm", "versions", "node", "v24.0.0", "bin")
+  mkdirSync(nvmNodeBin, { recursive: true, mode: 0o755 })
+  symlinkSync(nodeBinPath, join(nvmNodeBin, "node"))
 }, 180_000)
 
 afterAll(async () => {
@@ -936,6 +951,7 @@ describe("whole-agent full-chain laptop qualification", () => {
     writeFileSync(workloadPath, workloadPy, { mode: 0o644 })
 
     const localBin = join(agentHome, ".local", "bin")
+    const nvmNodeBin = join(agentHome, ".nvm", "versions", "node", "v24.0.0", "bin")
     // Put npmBinDir before localBin so `scro` inside the confined session resolves through
     // the global-npm symlink (`~/.npm-global/bin/scro` -> `@scro/cli` -> hoisted `@scro/cli-platform`).
     const childPromise = run(
@@ -945,7 +961,7 @@ describe("whole-agent full-chain laptop qualification", () => {
         cwd: agentWork,
         env: {
           HOME: agentHome,
-          PATH: `${npmBinDir}:${localBin}:${dirname(nodeBinPath)}:${resolveRealGhDir()}:/usr/bin:/bin`,
+          PATH: `${npmBinDir}:${nvmNodeBin}:${localBin}:${dirname(nodeBinPath)}:${resolveRealGhDir()}:/usr/bin:/bin`,
           GH_CONFIG_DIR: join(agentHome, "gh"),
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
