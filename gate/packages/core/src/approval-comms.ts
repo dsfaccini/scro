@@ -108,6 +108,8 @@ const isExtendedInvisible = (cp: number): boolean =>
   cp === 0x1160 ||
   cp === 0x17b4 ||
   cp === 0x17b5 ||
+  (cp >= 0x180b && cp <= 0x180d) ||
+  cp === 0x180f ||
   cp === 0x2028 ||
   cp === 0x2029 ||
   cp === 0x2800 ||
@@ -224,18 +226,20 @@ export const secretShape = (text: string): string | undefined => {
 }
 
 const anySchemeAuthorityPattern = /[a-z][a-z0-9+.-]*:\/\//i
-const blockedSchemePattern = /(?:^|[^A-Za-z0-9])(?:https?|scro|javascript|data|vbscript|file|ftp|mailto|tel):/i
+const blockedSchemePattern =
+  /(?:^|[^A-Za-z0-9])(?:https?|scro|javascript|data|vbscript|file|ftp|mailto|tel|itms-services|shortcuts|sms|otpauth|ssh):/i
 const blockedFragmentPattern = /#(?:approval|mint|policy|unlock|unfreeze|offer|request|renew|credential|machine|setup|code|bind|signin)=/i
 const protocolRelativePattern = /(?:^|[\s(<"'[:])\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
 const domainLinkPattern =
   /(?:^|[\s(<"'[:])(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|dev|app|ai|co|edu|gov|me|sh|uk|de|fr|jp|ly|gg|xyz|cloud|site|info|biz|tv|to|cc|so|is|it|nl|se|no|fi|pl|ru|cn|au|ca|br|xn--[a-z0-9-]+)(?:[:/?#][^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/i
+const bareDomainPathPattern = /(?:^|[^A-Za-z0-9.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,24}(?::\d{1,5})?\//i
 const ipv4UrlPattern = /(?:^|[\s(<"'[:])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/
 const localhostPortPattern = /(?:^|[\s(<"'[:])localhost:\d{1,5}(?:\/[^\s)]*)?(?=$|[\s)>.,"'!?;:\]])/i
-const ipv6UrlPattern = /\[[0-9a-f:]*:[0-9a-f:]*\](?::\d+)?(?:\/[^\s)]*)?/i
+const ipv6UrlPattern = /\[[0-9a-f]*:[0-9a-f:]*:[0-9a-f:]*\](?::\d+)?(?:\/[^\s)]*)?/i
 
 /**
- * Blocks URLs, URI schemes, protocol-relative links, domain links, localhost
- * ports, IPv4/IPv6 URLs, punycode links, and Vault hash fragments.
+ * Blocks URLs, URI schemes, protocol-relative links, domain links, bare-domain
+ * paths/ports, localhost ports, IPv4/IPv6 URLs, punycode links, and Vault hash fragments.
  */
 export const hasBlockedLinkOrFragment = (text: string): string | undefined => {
   for (const candidate of detectionForms(text)) {
@@ -244,7 +248,7 @@ export const hasBlockedLinkOrFragment = (text: string): string | undefined => {
     if (protocolRelativePattern.test(candidate)) return "links are not allowed"
     if (localhostPortPattern.test(candidate)) return "links are not allowed"
     if (ipv6UrlPattern.test(candidate)) return "IP addresses and URLs are not allowed"
-    if (domainLinkPattern.test(candidate)) return "domain links are not allowed"
+    if (domainLinkPattern.test(candidate) || bareDomainPathPattern.test(candidate)) return "domain links are not allowed"
     if (ipv4UrlPattern.test(candidate)) return "IP addresses and URLs are not allowed"
   }
   return undefined

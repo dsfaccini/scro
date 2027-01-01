@@ -35,6 +35,7 @@ import {
 } from "@scro/core"
 import { Clock, Deferred, Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import { waitingId } from "../../lib/waiting-api"
 import { randomBase64Url } from "../crypto"
 import { ApiError } from "../http"
 import { Notifier } from "../notify/notifier"
@@ -226,7 +227,7 @@ export const purgeExpiredComms = (now: number) =>
     `.pipe(Effect.orDie)
     const cutoff = now - messageRetentionAfterEndMs
     // Clear `approvals.agent_note` for ended approvals past the 30-day retention window
-    // (using message `resolved_at` when present, else falling back to `deadline`).
+    // (using message `resolved_at` when present, else falling back to COALESCE(deadline, approved_at, created_at)).
     yield* sql`
       UPDATE approvals
       SET agent_note = NULL
@@ -240,7 +241,7 @@ export const purgeExpiredComms = (now: number) =>
               AND m.resolved_at IS NOT NULL
               AND m.resolved_at <= ${cutoff}
           )
-          OR (deadline IS NOT NULL AND deadline <= ${cutoff})
+          OR COALESCE(deadline, approved_at, created_at) <= ${cutoff}
         )
     `.pipe(Effect.orDie)
     yield* sql`DELETE FROM approval_messages WHERE resolved_at IS NOT NULL AND resolved_at <= ${cutoff}`.pipe(Effect.orDie)
@@ -385,11 +386,14 @@ export const attachAgentNote = (input: {
       if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
         return "not_found" as const
       }
-      if (row.status !== "pending") return "not_pending" as const
+      if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) return "not_pending" as const
       if (row.agent_note !== null) return "already_set" as const
       const updated = yield* sql`
         UPDATE approvals SET agent_note = ${validated.text}
-        WHERE id = ${input.approvalId} AND status = 'pending' AND agent_note IS NULL
+        WHERE id = ${input.approvalId}
+          AND status = 'pending'
+          AND (deadline IS NULL OR deadline > ${now})
+          AND agent_note IS NULL
         RETURNING id
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
       if (updated.length !== 1) return "already_set" as const
@@ -489,13 +493,21 @@ export const stampQuestionDelivered = (targetKind: CommsTargetKind, targetId: st
     const sql = yield* SqlClient.SqlClient
     const now = yield* Clock.currentTimeMillis
     const table = targetTable(targetKind)
-    yield* sql`
+    const updated = yield* sql`
       UPDATE ${sql.literal(table)}
-      SET question_delivered_at = COALESCE(question_delivered_at, ${now})
-      WHERE id = ${targetId} AND turn_state = 'waiting_for_agent'
-    `.pipe(Effect.orDie)
-    const signals = yield* Effect.serviceOption(ApprovalSignals)
-    if (Option.isSome(signals)) yield* signals.value.emitWaiting
+      SET question_delivered_at = ${now}
+      WHERE id = ${targetId}
+        AND turn_state = 'waiting_for_agent'
+        AND question_delivered_at IS NULL
+      RETURNING id
+    `.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))),
+      Effect.orDie,
+    )
+    if (updated.length === 1) {
+      const signals = yield* Effect.serviceOption(ApprovalSignals)
+      if (Option.isSome(signals)) yield* signals.value.emitWaiting
+    }
   })
 
 /**
@@ -536,7 +548,7 @@ export const personAsk = (input: {
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TargetRow))))
       const row = rows[0]
       if (row === undefined) return { kind: "err" as const, status: 404, code: "not_found", message: "Item not found." }
-      if (row.status !== "pending") {
+      if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) {
         return { kind: "err" as const, status: 409, code: "not_pending", message: "This item is no longer pending." }
       }
       if (!isLegalTurnTransition(row.turn_state, "ask")) {
@@ -576,6 +588,7 @@ export const personAsk = (input: {
                     state = ${nextState}
                 WHERE id = ${input.targetId}
                   AND status = 'pending'
+                  AND (deadline IS NULL OR deadline > ${now})
                   AND turn_state IN ('waiting_for_person', 'replied', 'timed_out')
                   AND turn_count < ${maxAskTurnsPerItem}
                 RETURNING id
@@ -590,6 +603,7 @@ export const personAsk = (input: {
                   deadline = ${nextDeadline}
               WHERE id = ${input.targetId}
                 AND status = 'pending'
+                AND (deadline IS NULL OR deadline > ${now})
                 AND turn_state IN ('waiting_for_person', 'replied', 'timed_out')
                 AND turn_count < ${maxAskTurnsPerItem}
               RETURNING id
@@ -636,10 +650,11 @@ export const personCancelAsk = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const now = yield* Clock.currentTimeMillis
     const table = targetTable(input.targetKind)
     const txResult = yield* Effect.gen(function* () {
       const rows = yield* sql`
-        SELECT id, status, turn_state FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
+        SELECT id, status, deadline, turn_state FROM ${sql.literal(table)} WHERE id = ${input.targetId} LIMIT 1
       `.pipe(
         Effect.flatMap(
           Schema.decodeUnknownEffect(
@@ -647,6 +662,7 @@ export const personCancelAsk = (input: {
               Schema.Struct({
                 id: Schema.String,
                 status: Schema.String,
+                deadline: Schema.NullOr(Schema.Number),
                 turn_state: Schema.Literals(["waiting_for_person", "waiting_for_agent", "replied", "timed_out"]),
               }),
             ),
@@ -655,13 +671,16 @@ export const personCancelAsk = (input: {
       )
       const row = rows[0]
       if (row === undefined) return "not_found" as const
-      if (row.status !== "pending") return "not_pending" as const
+      if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) return "not_pending" as const
       if (!isLegalTurnTransition(row.turn_state, "cancel")) return "not_waiting" as const
       const updated = yield* sql`
         UPDATE ${sql.literal(table)}
         SET turn_state = 'waiting_for_person',
             turn_deadline = NULL
-        WHERE id = ${input.targetId} AND status = 'pending' AND turn_state = 'waiting_for_agent'
+        WHERE id = ${input.targetId}
+          AND status = 'pending'
+          AND (deadline IS NULL OR deadline > ${now})
+          AND turn_state = 'waiting_for_agent'
         RETURNING id
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
       return updated.length === 1 ? ("ok" as const) : ("not_waiting" as const)
@@ -708,13 +727,16 @@ export const agentAck = (input: {
       if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
         return "not_found" as const
       }
-      if (row.status !== "pending") return "not_pending" as const
+      if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) return "not_pending" as const
       if (row.turn_state !== "waiting_for_agent") return "not_waiting" as const
       const updated = yield* sql`
         UPDATE ${sql.literal(table)}
         SET turn_deadline = ${turnDeadline},
             question_delivered_at = COALESCE(question_delivered_at, ${now})
-        WHERE id = ${input.targetId} AND status = 'pending' AND turn_state = 'waiting_for_agent'
+        WHERE id = ${input.targetId}
+          AND status = 'pending'
+          AND (deadline IS NULL OR deadline > ${now})
+          AND turn_state = 'waiting_for_agent'
         RETURNING id
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
       return updated.length === 1 ? ("ok" as const) : ("not_waiting" as const)
@@ -777,7 +799,7 @@ export const commitAgentReply = (input: {
       if (row === undefined || row.agent_id !== input.agentId.toLowerCase() || row.instance_id !== input.instanceId) {
         return { kind: "err" as const, status: 404, code: "not_found", message: "No such item for this agent." }
       }
-      if (row.status !== "pending") {
+      if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) {
         return { kind: "err" as const, status: 409, code: "not_pending", message: "This item is no longer pending." }
       }
 
@@ -805,6 +827,58 @@ export const commitAgentReply = (input: {
       }
 
       const nextDeadline = refreshedConversationDeadline(row.created_at, row.deadline, now, pendingTtlMs)
+      // Run guarded UPDATE BEFORE INSERT so a lost race never leaves an orphan reply row.
+      const updated =
+        input.targetKind === "approval"
+          ? yield* Effect.gen(function* () {
+              const stateRows = yield* sql`
+                SELECT state FROM approvals
+                WHERE id = ${input.targetId}
+                  AND status = 'pending'
+                  AND (deadline IS NULL OR deadline > ${now})
+                LIMIT 1
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ state: Schema.String })))))
+              const nextState = stateRows[0] === undefined ? null : extendPendingStateJson(stateRows[0].state, nextDeadline)
+              if (nextState === null) return []
+              return yield* sql`
+                UPDATE approvals
+                SET turn_state = 'replied',
+                    turn_deadline = NULL,
+                    deadline = ${nextDeadline},
+                    state = ${nextState}
+                WHERE id = ${input.targetId}
+                  AND status = 'pending'
+                  AND (deadline IS NULL OR deadline > ${now})
+                  AND turn_state IN ('waiting_for_agent', 'timed_out')
+                RETURNING id
+              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+            })
+          : yield* sql`
+              UPDATE ${sql.literal(table)}
+              SET turn_state = 'replied',
+                  turn_deadline = NULL,
+                  deadline = ${nextDeadline}
+              WHERE id = ${input.targetId}
+                AND status = 'pending'
+                AND (deadline IS NULL OR deadline > ${now})
+                AND turn_state IN ('waiting_for_agent', 'timed_out')
+              RETURNING id
+            `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
+      if (updated.length !== 1) {
+        const raced = yield* sql`
+          SELECT id, kind, text, reply_id, created_at FROM approval_messages
+          WHERE target_kind = ${input.targetKind} AND target_id = ${input.targetId} AND reply_id = ${input.replyId}
+          LIMIT 1
+        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MsgRow))))
+        if (raced.length > 0) {
+          return {
+            kind: "existing" as const,
+            reply: formatAgentText(raced[0]?.text ?? validated.text),
+            deadline: row.deadline,
+          }
+        }
+        return { kind: "err" as const, status: 409, code: "not_waiting_for_agent", message: "Item state changed before the reply could be committed." }
+      }
       const inserted = yield* sql`
         INSERT INTO approval_messages (id, target_kind, target_id, kind, text, reply_id, created_at)
         VALUES (${msgId}, ${input.targetKind}, ${input.targetId}, 'reply', ${validated.text}, ${input.replyId}, ${now})
@@ -823,40 +897,6 @@ export const commitAgentReply = (input: {
           deadline: row.deadline,
         }
       }
-
-      const updated =
-        input.targetKind === "approval"
-          ? yield* Effect.gen(function* () {
-              const stateRows = yield* sql`
-                SELECT state FROM approvals WHERE id = ${input.targetId} AND status = 'pending' LIMIT 1
-              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ state: Schema.String })))))
-              const nextState = stateRows[0] === undefined ? null : extendPendingStateJson(stateRows[0].state, nextDeadline)
-              if (nextState === null) return []
-              return yield* sql`
-                UPDATE approvals
-                SET turn_state = 'replied',
-                    turn_deadline = NULL,
-                    deadline = ${nextDeadline},
-                    state = ${nextState}
-                WHERE id = ${input.targetId}
-                  AND status = 'pending'
-                  AND turn_state IN ('waiting_for_agent', 'timed_out')
-                RETURNING id
-              `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
-            })
-          : yield* sql`
-              UPDATE ${sql.literal(table)}
-              SET turn_state = 'replied',
-                  turn_deadline = NULL,
-                  deadline = ${nextDeadline}
-              WHERE id = ${input.targetId}
-                AND status = 'pending'
-                AND turn_state IN ('waiting_for_agent', 'timed_out')
-              RETURNING id
-            `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
-      if (updated.length !== 1) {
-        return { kind: "err" as const, status: 409, code: "not_waiting_for_agent", message: "Item state changed before the reply could be committed." }
-      }
       return { kind: "created" as const, reply: formatAgentText(validated.text), deadline: nextDeadline }
     }).pipe(sql.withTransaction, Effect.orDie)
 
@@ -874,10 +914,10 @@ export const commitAgentReply = (input: {
       const safeSummary = quoteSuppliedText(input.summary)
       const waitTag =
         input.targetKind === "approval"
-          ? `approval:${input.targetId}`
+          ? waitingId.approval(input.targetId)
           : input.targetKind === "bundle_proposal"
-            ? `bundle_template:${input.targetId}`
-            : `bundle_activate:${input.targetId}`
+            ? waitingId.bundleTemplate(input.targetId)
+            : waitingId.bundleActivate(input.targetId)
       yield* notifierOpt.value.notify({
         kind: "approval",
         title: "scro: agent replied",
@@ -886,8 +926,10 @@ export const commitAgentReply = (input: {
         waits: [waitTag],
       })
     }
+    // Emit waiting tick for UI refresh WITHOUT calling signals.wake(targetId),
+    // which would self-wake the caller's own pre-registered `reply?wait=60` cliWaiter in 0ms.
     const signals = yield* ApprovalSignals
-    yield* signals.wake(input.targetId)
+    yield* signals.emitWaiting
     return { created: true, reply: txResult.reply, deadline: txResult.deadline }
   })
 

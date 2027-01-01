@@ -50,20 +50,29 @@ describe("approval-comms quarantine engine", () => {
     expect(hasBlockedLinkOrFragment("evil.xn--p1ai/auth")).toBeDefined()
     expect(hasBlockedLinkOrFragment("localhost:3000/api")).toBeDefined()
     expect(hasBlockedLinkOrFragment("[::1]:8080/admin")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("evil.online/login")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("evil.tech/login")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("evil.link/login")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("open_evil.com/x")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("itms-services://install")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("shortcuts://run-shortcut")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("sms:+15551234567")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("otpauth://totp/acme")).toBeDefined()
+    expect(hasBlockedLinkOrFragment("ssh:git@example")).toBeDefined()
     expect(hasBlockedLinkOrFragment("check #approval=abc")).toBeDefined()
     expect(hasBlockedLinkOrFragment("use #mint=xyz")).toBeDefined()
     expect(hasBlockedLinkOrFragment("open #policy=draft1")).toBeDefined()
     expect(hasBlockedLinkOrFragment("open #unlock=now")).toBeDefined()
     expect(hasBlockedLinkOrFragment("open #signin=code")).toBeDefined()
     expect(hasBlockedLinkOrFragment("//evil.com/path")).toBeDefined()
-    // Technical names and actions must pass cleanly.
+    // Technical names, versions, and [HH:MM] timestamps must pass cleanly.
     expect(hasBlockedLinkOrFragment("Why does this bundle include secrets.write and kv.write?")).toBeUndefined()
     expect(hasBlockedLinkOrFragment("Did you verify users.sql and backfill.py on staging?")).toBeUndefined()
-    expect(hasBlockedLinkOrFragment("PR #42 merged v1.2.3 cleanly.")).toBeUndefined()
+    expect(hasBlockedLinkOrFragment("PR #42 merged v1.2.3 cleanly at [12:34].")).toBeUndefined()
   })
 
   it("defeats invisible-char and NFKC obfuscation of secrets and links", () => {
-    for (const inv of ["\u200b", "\u034f", "\ufe0f", "\u3164", "\u2800", "\u2028"]) {
+    for (const inv of ["\u200b", "\u034f", "\u180b", "\u180f", "\ufe0f", "\u3164", "\u2800", "\u2028"]) {
       expect(validateCommsText(`ht${inv}tps://evil.com`, { direction: "agent", kind: "reply", maxChars: maxAgentReplyLength }).ok).toBe(false)
       expect(validateCommsText(`gh${inv}p_1234567890abcdef123456`, { direction: "human", kind: "question", maxChars: maxAskQuestionLength }).ok).toBe(false)
     }

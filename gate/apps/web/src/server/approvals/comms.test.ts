@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { approvalDeadline, messageRetentionAfterEndMs, maxConversationLifetimeMs, pendingTtlMs, transition } from "@scro/core"
-import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { sqliteLayer } from "../db/sqlite"
 import { type Notice, Notifier } from "../notify/notifier"
@@ -263,6 +263,52 @@ describe("approval comms backend", () => {
 
       // Verify deadline cap stays <= created_at + 24h.
       assert.isTrue((first.deadline ?? 0) <= now + maxConversationLifetimeMs)
+
+      // Regression: commitAgentReply must NOT self-wake a pre-registered cliWait listener.
+      yield* seedApproval("apr_wait", "laptop", "sess_a", now)
+      yield* personAsk({ targetKind: "approval", targetId: "apr_wait", text: "Confirm target?" })
+      const committedLatch = yield* Deferred.make<void>()
+      const waitFiber = yield* Effect.forkChild(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const d = yield* signals.cliWait("apr_wait", { agentId: "laptop", instanceId: "sess_a" })
+            const committed = yield* commitAgentReply({
+              targetKind: "approval",
+              targetId: "apr_wait",
+              agentId: "laptop",
+              instanceId: "sess_a",
+              replyId: "rid_wait_1",
+              message: "Confirmed staging target.",
+              summary: "delete preview",
+              openUrl: "https://scro.test/approvals/apr_wait",
+            })
+            assert.isTrue(committed.created)
+            // Must still be waiting (NOT self-woken by commitAgentReply).
+            const immediate = yield* Deferred.poll(d)
+            assert.strictEqual(immediate._tag, "None")
+            yield* Deferred.succeed(committedLatch, undefined)
+            yield* Deferred.await(d)
+            return true
+          }),
+        ),
+      )
+      yield* Deferred.await(committedLatch)
+      assert.isUndefined(waitFiber.pollUnsafe())
+      yield* signals.wake("apr_wait")
+      assert.isTrue(yield* Fiber.join(waitFiber))
+
+      // Regression: overdue unswept pending approvals cannot be resurrected by ask/reply/ack/cancel/note.
+      const clockNow = yield* Clock.currentTimeMillis
+      yield* seedApproval("apr_overdue", "laptop", "sess_a", clockNow - 2 * pendingTtlMs)
+      yield* sql`UPDATE approvals SET deadline = ${clockNow - 1000} WHERE id = 'apr_overdue'`
+      const overdueAsk = yield* Effect.flip(personAsk({ targetKind: "approval", targetId: "apr_overdue", text: "Too late?" }))
+      assert.strictEqual(overdueAsk.status, 409)
+      assert.strictEqual(overdueAsk.code, "not_pending")
+      const overdueNote = yield* Effect.flip(
+        attachAgentNote({ approvalId: "apr_overdue", agentId: "laptop", instanceId: "sess_a", note: "Late note" }),
+      )
+      assert.strictEqual(overdueNote.status, 409)
+      assert.strictEqual(overdueNote.code, "not_pending")
     }).pipe(Effect.provide(layer))
   })
 })

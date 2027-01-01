@@ -174,18 +174,46 @@ describe("approval comms browser invariants", () => {
     const approvalId = "apr_comms_1"
     let detail = makeDetail(approvalId)
     let eventSeq = 1
+    const eventWaiters: Array<() => void> = []
+    let notifyPollReady: (() => void) | null = null
+    const pollReadyPromise = () =>
+      eventWaiters.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            notifyPollReady = resolve
+          })
     assert.strictEqual(await signIn(page, origin, vault, "/approvals"), "/approvals")
     await setRoute(page, `**/api/approval?id=${approvalId}*`, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(detail) }),
     )
-    await setRoute(page, "**/api/waiting/events*", (route) => {
+    await setRoute(page, "**/api/waiting/events*", async (route) => {
       const url = new URL(route.request().url())
       const since = url.searchParams.get("since")
-      return route.fulfill({
+      if (since === null || Number(since) !== eventSeq) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ seq: eventSeq, changed: since !== null && Number(since) !== eventSeq }),
+        })
+        return
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 25_000)
+        eventWaiters.push(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+        if (notifyPollReady !== null) {
+          const fn = notifyPollReady
+          notifyPollReady = null
+          fn()
+        }
+      })
+      await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ seq: eventSeq, changed: since !== null && Number(since) !== eventSeq }),
-      })
+        body: JSON.stringify({ seq: eventSeq, changed: Number(since) !== eventSeq }),
+      }).catch(() => undefined)
     })
     await setRoute(page, `**/api/approvals/${approvalId}/ask`, (route) => {
       detail = makeDetail(approvalId, {
@@ -323,6 +351,7 @@ describe("approval comms browser invariants", () => {
     assert.strictEqual(await sheet.isVisible(), false, "swipe down from medium closes sheet")
 
     // Reload and confirm draft persisted in localStorage.
+    while (eventWaiters.length > 0) eventWaiters.pop()?.()
     await page.reload({ waitUntil: "networkidle" })
     assert.strictEqual(await page.locator(".comms-orb").getAttribute("data-has-draft"), "true")
     await page.locator(".comms-orb").click()
@@ -339,7 +368,9 @@ describe("approval comms browser invariants", () => {
     )
     await saveShot(page, "phone-dark-waiting.png")
 
-    // Live update to Replied WITHOUT page.reload() via /api/waiting/events poll.
+    // Live update to Replied WITHOUT page.reload() via /api/waiting/events long-poll.
+    // Wait until the active long-poll has registered in `eventWaiters` before bumping `eventSeq`.
+    await pollReadyPromise()
     detail = makeDetail(approvalId, {
       turnState: "replied",
       turnCount: 1,
@@ -347,6 +378,7 @@ describe("approval comms browser invariants", () => {
       reply: "Checked staging env vars and dry-run bundle: zero prod bindings.",
     })
     eventSeq += 1
+    while (eventWaiters.length > 0) eventWaiters.pop()?.()
     await page.locator(".comms-coord-card.is-replied").waitFor({ state: "visible", timeout: 10_000 })
     await saveShot(page, "phone-dark-replied.png")
 
