@@ -11,7 +11,7 @@
  * immediately on End (`person`), a deny covering that width, a machine block,
  * or the person tapping Forget.
  */
-import { canonicalJson } from "@scro/core"
+import { canonicalJson, effectivePrincipalId } from "@scro/core"
 import { Context, Effect, Layer, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Clock } from "effect"
@@ -94,26 +94,32 @@ export const forgetGrantRememberedPicksInTx = (grantId: string) =>
 export class RememberedPicks extends Context.Service<
   RememberedPicks,
   {
-    /** Stores or replaces the newest remembered grant for `(gate, agentId, kind)`. */
+    /** Stores or replaces the newest remembered grant for `(principalId, gate, agentId, kind)`. */
     remember(input: {
+      readonly principalId?: string | undefined
       readonly gate: string
       readonly agentId: string
       readonly kind: string
       readonly grantId: string
       readonly signedAt: number
     }): Effect.Effect<void>
-    /** Deletes rows older than 7 days for the gate/agent, then returns active rows for the agent joined with `grants`. */
-    activeForAgent(gate: string, agentId: string, now: number): Effect.Effect<ReadonlyArray<RememberedRow>>
-    /** Purges expired rows and returns every active remembered pick joined with `grants`. */
-    list(now: number): Effect.Effect<ReadonlyArray<RememberedRow>>
-    /** Forgets one remembered pick by `(gate, agentId, kind)`. Returns whether a row was removed. */
-    forget(input: { readonly gate: string; readonly agentId: string; readonly kind: string }): Effect.Effect<boolean>
+    /** Deletes rows older than 7 days for the principal/gate/agent, then returns active rows for the agent joined with `grants`. */
+    activeForAgent(gate: string, agentId: string, now: number, principalId?: string): Effect.Effect<ReadonlyArray<RememberedRow>>
+    /** Purges expired rows and returns every active remembered pick for `principalId` (default `"owner"`) joined with `grants`. */
+    list(now: number, principalId?: string): Effect.Effect<ReadonlyArray<RememberedRow>>
+    /** Forgets one remembered pick by `(principalId, gate, agentId, kind)`. Returns whether a row was removed. */
+    forget(input: {
+      readonly principalId?: string | undefined
+      readonly gate: string
+      readonly agentId: string
+      readonly kind: string
+    }): Effect.Effect<boolean>
     /** Forgets any remembered pick referencing `grantId`. */
     forgetForGrant(grantId: string): Effect.Effect<void>
-    /** Forgets all remembered picks for `agentId` across every gate. */
+    /** Forgets all remembered picks for `agentId` across every gate and principal. */
     forgetAgent(agentId: string): Effect.Effect<void>
-    /** Forgets the given kinds for `(gate, agentId)`. */
-    forgetKinds(gate: string, agentId: string, kinds: ReadonlyArray<string>): Effect.Effect<void>
+    /** Forgets the given kinds for `(principalId, gate, agentId)`. */
+    forgetKinds(gate: string, agentId: string, kinds: ReadonlyArray<string>, principalId?: string): Effect.Effect<void>
   }
 >()("@scro/web/server/approvals/remembered-picks/RememberedPicks") {
   static readonly layer = Layer.effect(
@@ -122,56 +128,58 @@ export class RememberedPicks extends Context.Service<
       const sql = yield* SqlClient.SqlClient
 
       const forAgentRows = SqlSchema.findAll({
-        Request: Schema.Struct({ gate: Schema.String, agentId: Schema.String, cutoff: Schema.Number }),
+        Request: Schema.Struct({ principalId: Schema.String, gate: Schema.String, agentId: Schema.String, cutoff: Schema.Number }),
         Result: RememberedRow,
-        execute: ({ gate, agentId, cutoff }) =>
+        execute: ({ principalId, gate, agentId, cutoff }) =>
           sql`SELECT rp.gate, rp.agent_id, rp.kind, rp.grant_id, rp.signed_at, g.scope
               FROM remembered_picks rp
               JOIN grants g ON g.id = rp.grant_id
-              WHERE rp.gate = ${gate} AND rp.agent_id = ${agentId} AND rp.signed_at > ${cutoff}
+              WHERE rp.principal_id = ${principalId} AND rp.gate = ${gate} AND rp.agent_id = ${agentId} AND rp.signed_at > ${cutoff}
               ORDER BY rp.signed_at DESC`,
       })
 
       const allRows = SqlSchema.findAll({
-        Request: Schema.Number,
+        Request: Schema.Struct({ principalId: Schema.String, cutoff: Schema.Number }),
         Result: RememberedRow,
-        execute: (cutoff) =>
+        execute: ({ principalId, cutoff }) =>
           sql`SELECT rp.gate, rp.agent_id, rp.kind, rp.grant_id, rp.signed_at, g.scope
               FROM remembered_picks rp
               JOIN grants g ON g.id = rp.grant_id
-              WHERE rp.signed_at > ${cutoff}
+              WHERE rp.principal_id = ${principalId} AND rp.signed_at > ${cutoff}
               ORDER BY rp.signed_at DESC`,
       })
 
       return RememberedPicks.of({
-        remember: ({ gate, agentId, kind, grantId, signedAt }) =>
-          sql`INSERT INTO remembered_picks (gate, agent_id, kind, grant_id, signed_at)
-              VALUES (${gate}, ${agentId.toLowerCase()}, ${kind}, ${grantId}, ${signedAt})
-              ON CONFLICT (gate, agent_id, kind) DO UPDATE SET
+        remember: ({ principalId, gate, agentId, kind, grantId, signedAt }) =>
+          sql`INSERT INTO remembered_picks (principal_id, gate, agent_id, kind, grant_id, signed_at)
+              VALUES (${effectivePrincipalId(principalId)}, ${gate}, ${agentId.toLowerCase()}, ${kind}, ${grantId}, ${signedAt})
+              ON CONFLICT (principal_id, gate, agent_id, kind) DO UPDATE SET
                 grant_id = excluded.grant_id,
                 signed_at = excluded.signed_at
               WHERE excluded.signed_at >= remembered_picks.signed_at`.pipe(Effect.asVoid, Effect.orDie),
 
-        activeForAgent: (gate, agentId, now) => {
+        activeForAgent: (gate, agentId, now, principalId) => {
           const cutoff = now - rememberedPickMaxAgeMs
           const lower = agentId.toLowerCase()
-          return sql`DELETE FROM remembered_picks WHERE gate = ${gate} AND agent_id = ${lower} AND signed_at <= ${cutoff}`.pipe(
-            Effect.andThen(forAgentRows({ gate, agentId: lower, cutoff })),
+          const pid = effectivePrincipalId(principalId)
+          return sql`DELETE FROM remembered_picks WHERE principal_id = ${pid} AND gate = ${gate} AND agent_id = ${lower} AND signed_at <= ${cutoff}`.pipe(
+            Effect.andThen(forAgentRows({ principalId: pid, gate, agentId: lower, cutoff })),
             Effect.orDie,
           )
         },
 
-        list: (now) => {
+        list: (now, principalId) => {
           const cutoff = now - rememberedPickMaxAgeMs
-          return sql`DELETE FROM remembered_picks WHERE signed_at <= ${cutoff}`.pipe(
-            Effect.andThen(allRows(cutoff)),
+          const pid = effectivePrincipalId(principalId)
+          return sql`DELETE FROM remembered_picks WHERE principal_id = ${pid} AND signed_at <= ${cutoff}`.pipe(
+            Effect.andThen(allRows({ principalId: pid, cutoff })),
             Effect.orDie,
           )
         },
 
-        forget: ({ gate, agentId, kind }) =>
+        forget: ({ principalId, gate, agentId, kind }) =>
           sql`DELETE FROM remembered_picks
-              WHERE gate = ${gate} AND agent_id = ${agentId.toLowerCase()} AND kind = ${kind}
+              WHERE principal_id = ${effectivePrincipalId(principalId)} AND gate = ${gate} AND agent_id = ${agentId.toLowerCase()} AND kind = ${kind}
               RETURNING grant_id`.pipe(
             Effect.map((rows) => rows.length > 0),
             Effect.orDie,
@@ -183,12 +191,14 @@ export class RememberedPicks extends Context.Service<
         forgetAgent: (agentId) =>
           sql`DELETE FROM remembered_picks WHERE agent_id = ${agentId.toLowerCase()}`.pipe(Effect.asVoid, Effect.orDie),
 
-        forgetKinds: (gate, agentId, kinds) => {
+        forgetKinds: (gate, agentId, kinds, principalId) => {
           if (kinds.length === 0) return Effect.void
           const lower = agentId.toLowerCase()
+          const pid = effectivePrincipalId(principalId)
           return Effect.forEach(
             kinds,
-            (kind) => sql`DELETE FROM remembered_picks WHERE gate = ${gate} AND agent_id = ${lower} AND kind = ${kind}`,
+            (kind) =>
+              sql`DELETE FROM remembered_picks WHERE principal_id = ${pid} AND gate = ${gate} AND agent_id = ${lower} AND kind = ${kind}`,
             { discard: true },
           ).pipe(Effect.orDie)
         },
@@ -197,13 +207,13 @@ export class RememberedPicks extends Context.Service<
   )
 }
 
-/** GET /api/remembered-picks: active remembered picks for Settings (session-only). */
+/** GET /api/remembered-picks: active remembered picks for the calling principal (session-only). */
 export const listRememberedPicksRoute = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
-        const rows = yield* (yield* RememberedPicks).list(now)
+        const rows = yield* (yield* RememberedPicks).list(now, effectivePrincipalId(session.principalId))
         const gateById = new Map((yield* Gates).map((g) => [g.id, g]))
         const picks = yield* Effect.forEach(rows, (row) => {
           const served = gateById.get(row.gate)
@@ -233,7 +243,7 @@ export const listRememberedPicksRoute = (request: Request) =>
 export const forgetRememberedPickRoute = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      const { body } = yield* readAuthenticatedJson(ForgetRememberedPickRequest, request)
+      const { session, body } = yield* readAuthenticatedJson(ForgetRememberedPickRequest, request)
       const store = yield* RememberedPicks
       if ("grantId" in body) {
         yield* store.forgetForGrant(body.grantId)
@@ -242,7 +252,12 @@ export const forgetRememberedPickRoute = (request: Request) =>
       if (body.gate === "" || body.agentId === "" || body.kind === "") {
         return yield* new ApiError({ status: 400, message: "Missing remembered pick identifier" })
       }
-      yield* store.forget({ gate: body.gate, agentId: body.agentId, kind: body.kind })
+      yield* store.forget({
+        principalId: effectivePrincipalId(session.principalId),
+        gate: body.gate,
+        agentId: body.agentId,
+        kind: body.kind,
+      })
       return Response.json({ ok: true })
     }),
   )

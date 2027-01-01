@@ -30,7 +30,7 @@ import { sha256Hex } from "../device-proof"
 import { type FenceError, linearizeRelayFinish } from "../fence"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
+import { changeChallenge, checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const auditExportKindSet: ReadonlySet<string> = new Set(auditExportKinds)
 
@@ -211,8 +211,14 @@ export const auditExportFinish = vaultCall(
       }
       const change = decodedChange.success
 
-      // Verify WebAuthn assertion BEFORE committing any snapshot to SQLite.
-      const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(changeJson), "Exporting audit history")
+      // Verify WebAuthn assertion and audit.export authority BEFORE committing any snapshot to SQLite.
+      const challenge = changeChallenge(changeJson)
+      const signer = yield* requireAuthority(
+        yield* verifiedSigner(body.assertion, challenge),
+        "audit.export",
+        undefined,
+        "Exporting audit history",
+      )
       const signatureText = JSON.stringify(body.assertion)
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
@@ -243,6 +249,16 @@ export const auditExportFinish = vaultCall(
           nonce,
         })
         .pipe(
+          Effect.tap(() =>
+            recordApprovalSignature({
+              targetKind: "audit_export",
+              targetId: exportId,
+              signer,
+              challenge,
+              signatureJson: signatureText,
+              signedAt: snapshotAt,
+            }),
+          ),
           Effect.map(() => ({ ok: true as const, export_id: exportId })),
           Effect.catchTags({
             AuditExportNotFoundError: () => Effect.fail(vaultError("not_found", "This audit export request no longer exists.")),

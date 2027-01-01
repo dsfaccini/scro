@@ -1,3 +1,4 @@
+import { effectivePrincipalId } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { textSizeOf } from "../lib/text-size-cookie"
@@ -26,6 +27,8 @@ export interface Session {
   readonly tokenHash: string
   /** The credential id, on the proxy process's list, of the passkey that signed in on the vault page. */
   readonly passkeyId: string
+  /** Durable human principal owning this session (defaults to `"owner"`). */
+  readonly principalId?: string
   readonly expiresAt: number
   /** Known installation id (`B32`), present in enforced R21 sessions. */
   readonly deviceId?: string | null
@@ -41,6 +44,7 @@ export interface Session {
 export interface StagedSessionInput {
   readonly tokenHash: string
   readonly passkeyId: string
+  readonly principalId?: string
   readonly deviceId: string
   readonly uiDeviceId: string
   readonly bindingId: string
@@ -53,6 +57,7 @@ export interface StagedSessionInput {
 const SessionRow = Schema.Struct({
   token_hash: Schema.String,
   passkey_id: Schema.String,
+  principal_id: Schema.String,
   expires_at: Schema.Number,
   device_id: Schema.NullOr(Schema.String),
   ui_device_id: Schema.NullOr(Schema.String),
@@ -75,6 +80,7 @@ const GateMetaLightRow = Schema.Struct({
 const rowToSession = (row: typeof SessionRow.Type): Session => ({
   tokenHash: row.token_hash,
   passkeyId: row.passkey_id,
+  principalId: row.principal_id,
   expiresAt: row.expires_at,
   deviceId: row.device_id,
   uiDeviceId: row.ui_device_id,
@@ -88,7 +94,7 @@ export class Sessions extends Context.Service<
   Sessions,
   {
     /** Starts a staged-mode (gen 0) session for a passkey that signed in on the vault page. Returns the cookie token. */
-    start(passkeyId: string): Effect.Effect<string>
+    start(passkeyId: string, principalId?: string): Effect.Effect<string>
     /** Inserts an enforced R21 session strictly unpublished (`published = 0`) during Class 2 Tx #2. */
     stageEnforced(input: StagedSessionInput): Effect.Effect<void>
     /** Flips a staged session to `published = 1` during Class 2 Tx #3a; returns `true` iff `changes === 1`. */
@@ -112,8 +118,10 @@ export class Sessions extends Context.Service<
     touchEnforced(tokenHash: string): Effect.Effect<void>
     /** Ends one session, live or not. In enforced mode marks push subscriptions ended/ineligible instead of deleting retained security-notice rows. */
     end(tokenHash: string): Effect.Effect<void>
-    /** Ends every session, on every device. Push subscriptions stay, so no session silences another device (C272). */
-    readonly endAll: Effect.Effect<void>
+    /** Ends every session of one principal (default `"owner"`), bumping `principal_signout_epochs`. Push subscriptions stay retained (C272). */
+    endAll(principalId?: string): Effect.Effect<void>
+    /** Ends every session across the entire vault, on every device and principal. Push subscriptions stay retained (C272). */
+    readonly endAllVaultWide: Effect.Effect<void>
     /**
      * Ends the sessions of every passkey not in `credentialIds`, the proxy
      * process's list. Its push subscriptions get lock alerts only, for
@@ -139,7 +147,7 @@ export class Sessions extends Context.Service<
               FROM gate_meta WHERE id = 1`,
       })
 
-      const start = (passkeyId: string) =>
+      const start = (passkeyId: string, principalId?: string) =>
         Effect.gen(function* () {
           const token = yield* randomBase64Url(32)
           const now = yield* Clock.currentTimeMillis
@@ -147,6 +155,7 @@ export class Sessions extends Context.Service<
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: sha256Base64Url(token),
             passkey_id: passkeyId,
+            principal_id: effectivePrincipalId(principalId),
             created_at: now,
             expires_at: now + sessionIdleMillis,
             enforcement_generation: 0,
@@ -161,6 +170,7 @@ export class Sessions extends Context.Service<
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: input.tokenHash,
             passkey_id: input.passkeyId,
+            principal_id: effectivePrincipalId(input.principalId),
             created_at: now,
             expires_at: now + sessionIdleMillis,
             device_id: input.deviceId,
@@ -341,7 +351,7 @@ export class Sessions extends Context.Service<
           sql`UPDATE sessions
               SET expires_at = min(${now + sessionIdleMillis}, created_at + ${sessionMaxMillis})
               WHERE token_hash = ${tokenHash} AND published = 1 AND expires_at > ${now}
-              RETURNING token_hash, passkey_id, expires_at, device_id, ui_device_id, binding_id,
+              RETURNING token_hash, passkey_id, principal_id, expires_at, device_id, ui_device_id, binding_id,
                         enforcement_generation, device_revocation_version, global_signout_epoch`,
       })
 
@@ -357,7 +367,7 @@ export class Sessions extends Context.Service<
         }),
         Result: SessionRow,
         execute: (p) =>
-          sql`SELECT token_hash, passkey_id, expires_at, device_id, ui_device_id, binding_id,
+          sql`SELECT token_hash, passkey_id, principal_id, expires_at, device_id, ui_device_id, binding_id,
                      enforcement_generation, device_revocation_version, global_signout_epoch
               FROM sessions
               WHERE token_hash = ${p.tokenHash}
@@ -432,7 +442,40 @@ export class Sessions extends Context.Service<
           }
         }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
-      const endAll = Effect.gen(function* () {
+      const endAll = (principalId?: string) =>
+        Effect.gen(function* () {
+          const pid = effectivePrincipalId(principalId)
+          yield* sql`
+            INSERT INTO principal_signout_epochs (principal_id, epoch) VALUES (${pid}, 1)
+            ON CONFLICT (principal_id) DO UPDATE SET epoch = epoch + 1
+          `
+          const distinctSessions = yield* SqlSchema.findAll({
+            Request: Schema.String,
+            Result: Schema.Struct({ session_hash: Schema.String }),
+            execute: (p) =>
+              sql`SELECT DISTINCT ps.session_hash
+                  FROM push_subscriptions ps
+                  JOIN sessions s ON s.token_hash = ps.session_hash
+                  WHERE s.principal_id = ${p} AND ps.status != 'staged'`,
+          })(pid).pipe(Effect.catchCause(() => Effect.succeed([])))
+          for (const row of distinctSessions) {
+            yield* retireSessions(row.session_hash)
+          }
+          yield* sql`
+            UPDATE push_subscriptions
+            SET ordinary_eligible = 0, status = 'ended'
+            WHERE session_hash IN (SELECT token_hash FROM sessions WHERE principal_id = ${pid})
+              AND status != 'staged'
+          `
+          yield* sql`
+            DELETE FROM push_subscriptions
+            WHERE session_hash IN (SELECT token_hash FROM sessions WHERE principal_id = ${pid})
+              AND status = 'staged'
+          `
+          yield* sql`DELETE FROM sessions WHERE principal_id = ${pid}`
+        }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
+
+      const endAllVaultWide = Effect.gen(function* () {
         const distinctSessions = yield* SqlSchema.findAll({
           Request: Schema.Void,
           Result: Schema.Struct({ session_hash: Schema.String }),
@@ -469,6 +512,7 @@ export class Sessions extends Context.Service<
         touchEnforced,
         end,
         endAll,
+        endAllVaultWide,
         keepPasskeys,
       })
     }),

@@ -5,6 +5,7 @@ import {
   BundleRemoveSignedChange,
   BundleTemplateSignedChange,
   canonicalJson,
+  effectivePrincipalId,
   type GateTypes,
   nextVersion,
 } from "@scro/core"
@@ -240,7 +241,7 @@ export const logoutEverywhere = (request: Request) =>
           globalSignoutEpoch: nextEpoch,
         })
       } else {
-        yield* (yield* Sessions).endAll
+        yield* (yield* Sessions).endAll(effectivePrincipalId(session.principalId))
       }
       yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: {} })
       return Response.json(

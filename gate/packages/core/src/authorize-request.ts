@@ -8,6 +8,7 @@ import { Effect, Result, Schema } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
 import { hmacSha256, sha256, utf8 } from "./digest"
 import { gateIdPattern } from "./gate-module"
+import { Actor, WorkspaceId } from "./principal"
 
 /** Base64url without padding, in its one canonical spelling. */
 const Base64UrlUnpadded = Schema.String.check(
@@ -239,6 +240,10 @@ export const AuthorizeRequest = Schema.Struct({
   agent_id: Schema.NonEmptyString,
   /** Proxy-verified immutable instance identity under `agent_id`, `jwt:<trust_id>:<key>` (`docs/design/jwt-trust.md` §3). Absent for capability tokens from `token.mint`. Not covered by `request_hash`. */
   instance_id: Schema.optionalKey(InstanceId),
+  /** Optional logical workspace id (defaults to `"default"` when omitted). Not covered by `request_hash`. */
+  workspace_id: Schema.optionalKey(WorkspaceId),
+  /** Optional proxy-verified caller actor identity metadata. Never populated from untrusted client headers. Not covered by `request_hash`. */
+  actor: Schema.optionalKey(Actor),
   /** Sanitized untrusted display hint (WAG nickname, sandbox_name, or local session label). Display-only; never matched by policy rules or `request_hash`. */
   display_hint: Schema.optionalKey(
     Schema.String.check(

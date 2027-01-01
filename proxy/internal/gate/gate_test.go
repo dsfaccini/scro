@@ -697,3 +697,96 @@ func TestNoCallOnAConnectionTheGateClosed(t *testing.T) {
 		t.Fatalf("Authorize after %v idle = %+v, %v; want allow", closeAfter, d, err)
 	}
 }
+
+func TestWorkspaceIDAndActorWireOmissionAndValidation(t *testing.T) {
+	t.Parallel()
+	var seen []map[string]json.RawMessage
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Errorf("decode raw: %v", err)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, raw)
+		mu.Unlock()
+		var req wireRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("decode wireRequest: %v", err)
+			return
+		}
+		allowWithHash(w, req)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New(testGateProcess(t, srv.URL), time.Second, nil, nil)
+
+	// 1. Omitted when unset — zero wire change for solo mode.
+	base := sampleRequest(nil)
+	if d, err := c.Authorize(context.Background(), base); err != nil || !d.Allow {
+		t.Fatalf("baseline Authorize = %+v, %v", d, err)
+	}
+	// 2. Included when set, and request_hash still matches (allowWithHash verifies).
+	withActor := sampleRequest(nil)
+	withActor.WorkspaceID = "payments-prod"
+	withActor.Actor = &Actor{
+		PrincipalID: "alice@example.com",
+		Subject:     "sub-123",
+		Issuer:      "https://idp.example.com",
+		Groups:      []string{"platform-oncall"},
+		AuthMethod:  "oidc",
+	}
+	if d, err := c.Authorize(context.Background(), withActor); err != nil || !d.Allow {
+		t.Fatalf("withActor Authorize = %+v, %v", d, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("seen %d requests, want 2", len(seen))
+	}
+	if _, ok := seen[0]["workspace_id"]; ok {
+		t.Errorf("unset workspace_id must be omitted from wire JSON")
+	}
+	if _, ok := seen[0]["actor"]; ok {
+		t.Errorf("nil actor must be omitted from wire JSON")
+	}
+	if got := string(seen[1]["workspace_id"]); got != `"payments-prod"` {
+		t.Errorf("workspace_id = %s, want %q", got, "payments-prod")
+	}
+	var gotActor Actor
+	if err := json.Unmarshal(seen[1]["actor"], &gotActor); err != nil {
+		t.Fatalf("unmarshal actor: %v", err)
+	}
+	if !reflect.DeepEqual(&gotActor, withActor.Actor) {
+		t.Errorf("actor = %+v, want %+v", gotActor, *withActor.Actor)
+	}
+
+	// 3. Invalid workspace_id or actor fails closed before hitting the gate.
+	for name, mutate := range map[string]func(*Request){
+		"workspace space":      func(r *Request) { r.WorkspaceID = "bad space" },
+		"workspace too long":   func(r *Request) { r.WorkspaceID = strings.Repeat("w", 65) },
+		"actor bad principal":  func(r *Request) { r.Actor = &Actor{PrincipalID: "alice smith"} },
+		"actor control issuer": func(r *Request) { r.Actor = &Actor{Issuer: "https://idp\n.example"} },
+		"actor empty group":    func(r *Request) { r.Actor = &Actor{Groups: []string{""}} },
+		"actor too many groups": func(r *Request) {
+			groups := make([]string, 65)
+			for i := range groups {
+				groups[i] = "g"
+			}
+			r.Actor = &Actor{Groups: groups}
+		},
+	} {
+		bad := sampleRequest(nil)
+		mutate(&bad)
+		if _, err := c.Authorize(context.Background(), bad); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}

@@ -5,7 +5,7 @@
  * transaction, and wakes held authorize calls. The queue holds every gate's
  * approvals, so expiring and blocking an agent run over every gate (C74).
  */
-import { approvalDeadline, approvedTtlMs, canonicalJson, type GateTypes, grantExpiresAt, intentBodyHmac, sameButBodyHmac } from "@scro/core"
+import { approvalDeadline, approvedTtlMs, canonicalJson, effectivePrincipalId, type GateTypes, grantExpiresAt, intentBodyHmac, sameButBodyHmac } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { type Signer, signerRecord } from "../assertion"
@@ -602,9 +602,10 @@ export const approveApproval = <T extends GateTypes, R>(
       // Remember the newest signed grant per kind (approval-scopes §5.2).
       const rememberedKind = gate.pages.rememberedKind?.(grant.scope) ?? null
       if (rememberedKind !== null) {
-        yield* sql`INSERT INTO remembered_picks (gate, agent_id, kind, grant_id, signed_at)
-                   VALUES (${gate.module.id}, ${approved.agentId.toLowerCase()}, ${rememberedKind}, ${grant.id}, ${at})
-                   ON CONFLICT (gate, agent_id, kind) DO UPDATE SET
+        const principalId = effectivePrincipalId(input.signer.principalId)
+        yield* sql`INSERT INTO remembered_picks (principal_id, gate, agent_id, kind, grant_id, signed_at)
+                   VALUES (${principalId}, ${gate.module.id}, ${approved.agentId.toLowerCase()}, ${rememberedKind}, ${grant.id}, ${at})
+                   ON CONFLICT (principal_id, gate, agent_id, kind) DO UPDATE SET
                      grant_id = excluded.grant_id,
                      signed_at = excluded.signed_at
                    WHERE excluded.signed_at >= remembered_picks.signed_at`.pipe(Effect.orDie)

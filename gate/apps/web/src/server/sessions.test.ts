@@ -1,13 +1,16 @@
 import { createECDH, randomBytes } from "node:crypto"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Option, Schema } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { decode, newAuthenticator, setUp, signIn, TestBrowser, TestWorld, worldLayer } from "../../test/harness"
 import { appLayer } from "./app-layer"
 import { listApprovals } from "./approvals/handlers"
+import { RememberedPicks } from "./approvals/remembered-picks"
 import { defaultSessionIdleMillis, sessionMaxMillis, WebConfig } from "./config"
 import { pushSubscribe } from "./notify/handlers"
 import { PushSubscriptions } from "./notify/push-subscriptions"
+import { PersonSettings } from "./person-settings"
 import { logoutEverywhere, sessionStatus } from "./session-routes"
 import { currentSession, sessionCookie, Sessions } from "./sessions"
 
@@ -109,5 +112,68 @@ describe("sign out everywhere", () => {
         ["https://push.example/send/phone", "https://push.example/send/laptop"],
       )
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("scopes endAll, person_settings, and remembered_picks by principal_id while endAllVaultWide revokes all", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Sessions
+      const settings = yield* PersonSettings
+      const picks = yield* RememberedPicks
+      const sql = yield* SqlClient.SqlClient
+
+      const alicePhone = yield* sessions.start("pk_alice_1", "alice")
+      const aliceLaptop = yield* sessions.start("pk_alice_2", "alice")
+      const bobLaptop = yield* sessions.start("pk_bob_1", "bob")
+
+      // Separate settings per principal.
+      yield* settings.forPrincipal("alice").setAfterDecision("list")
+      yield* settings.forPrincipal("alice").setSkipApprovalDone(true)
+      yield* settings.forPrincipal("bob").setAfterDecision("next")
+      yield* settings.forPrincipal("bob").setSkipApprovalDone(false)
+
+      // Separate remembered picks per principal for the same (gate, agent_id, kind).
+      yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at)
+                 VALUES ('apr_pa', 'github', 'laptop', 'fp_a', 's', '{}', 'req_a', 'approved', '{}', 1),
+                        ('apr_pb', 'github', 'laptop', 'fp_b', 's', '{}', 'req_b', 'approved', '{}', 1)`
+      const scope = JSON.stringify({
+        agentId: "laptop",
+        action: "label.add",
+        repo: "o/r",
+        wholeRepo: true,
+        targets: {},
+        limit: { minutes: 30, uses: 5 },
+      })
+      yield* sql`INSERT INTO grants (id, gate, approval_id, agent_id, scope, created_at, expires_at, uses, used)
+                 VALUES ('gr_pa', 'github', 'apr_pa', 'laptop', ${scope}, 10, 999999999, 5, 0),
+                        ('gr_pb', 'github', 'apr_pb', 'laptop', ${scope}, 10, 999999999, 5, 0)`
+      yield* picks.remember({ principalId: "alice", gate: "github", agentId: "laptop", kind: "k1", grantId: "gr_pa", signedAt: 100 })
+      yield* picks.remember({ principalId: "bob", gate: "github", agentId: "laptop", kind: "k1", grantId: "gr_pb", signedAt: 100 })
+
+      // Alice signs out everywhere: only Alice's sessions end and her epoch bumps.
+      yield* sessions.endAll("alice")
+      assert.isTrue(Option.isNone(yield* sessions.find(alicePhone)))
+      assert.isTrue(Option.isNone(yield* sessions.find(aliceLaptop)))
+      const bobFound = yield* sessions.find(bobLaptop)
+      assert.strictEqual(Option.map(bobFound, (s) => s.principalId).pipe(Option.getOrUndefined), "bob")
+
+      const epochs = yield* sql`SELECT principal_id, epoch FROM principal_signout_epochs ORDER BY principal_id`
+      assert.deepStrictEqual(epochs, [{ principal_id: "alice", epoch: 1 }])
+
+      // Bob's settings and remembered picks remain untouched.
+      assert.strictEqual(yield* settings.forPrincipal("alice").afterDecision, "list")
+      assert.strictEqual(yield* settings.forPrincipal("bob").afterDecision, "next")
+      assert.strictEqual(yield* settings.forPrincipal("alice").skipApprovalDone, true)
+      assert.strictEqual(yield* settings.forPrincipal("bob").skipApprovalDone, false)
+
+      assert.deepStrictEqual((yield* picks.list(200, "alice")).map((r) => r.grant_id), ["gr_pa"])
+      assert.deepStrictEqual((yield* picks.list(200, "bob")).map((r) => r.grant_id), ["gr_pb"])
+      assert.isTrue(yield* picks.forget({ principalId: "alice", gate: "github", agentId: "laptop", kind: "k1" }))
+      assert.lengthOf(yield* picks.list(200, "alice"), 0)
+      assert.deepStrictEqual((yield* picks.list(200, "bob")).map((r) => r.grant_id), ["gr_pb"])
+
+      // Explicit vault-wide revocation ends Bob's session too.
+      yield* sessions.endAllVaultWide
+      assert.isTrue(Option.isNone(yield* sessions.find(bobLaptop)))
+    }).pipe(Effect.provide(idleLayer())),
   )
 })

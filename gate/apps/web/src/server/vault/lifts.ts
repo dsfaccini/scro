@@ -7,7 +7,7 @@
  */
 import { canonicalJson } from "@scro/core"
 import { contextLine, renderModelVersion, type UnfreezeModel } from "@scro/core/github"
-import { Effect, Option, Result, Schema } from "effect"
+import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { Audit } from "../audit"
 import { Ceremonies } from "../ceremonies"
@@ -17,7 +17,7 @@ import { sha256Hex } from "../device-proof"
 import { type FenceError, linearizeRelayFinish } from "../fence"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
+import { changeChallenge, checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const notFrozen = vaultError("not_frozen", "This freeze already ended or changed. Open the Now page again.")
 
@@ -81,7 +81,13 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
     const ceremony = yield* (yield* Ceremonies).take({ id: body.ceremony_id, kind: "unfreeze", schema: UnfreezeCeremony })
     if (Option.isNone(ceremony)) return yield* ceremonyGone
     const { prRepo, pr, frozenAt, change } = ceremony.value
-    const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(change), "Unfreezing a branch")
+    const challenge = changeChallenge(change)
+    const signer = yield* requireAuthority(
+      yield* verifiedSigner(body.assertion, challenge),
+      "policy.sign",
+      { gate: "github" },
+      "Unfreezing a branch",
+    )
     const sql = yield* SqlClient.SqlClient
     const mapFenceError = (err: FenceError) =>
       vaultError(
@@ -124,6 +130,14 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
           signer,
           data: { repo: f.repo, branch: f.branch, prRepo, pr, reason: "lifted", change },
           signature: signatureText,
+        })
+        yield* recordApprovalSignature({
+          targetKind: "branch_unfreeze",
+          targetId: `${prRepo}#${pr}:${frozenAt}`,
+          signer,
+          challenge,
+          signatureJson: signatureText,
+          signedAt: yield* Clock.currentTimeMillis,
         })
         return true
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
