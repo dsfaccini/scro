@@ -1629,6 +1629,31 @@ export const runWithEnvFile = (
             undefined,
             "could not start whole-agent confinement session",
           )
+          let effectiveSessionProxyUrl = minted.proxy_url
+          const mintedEndpoint = { ...mintEndpoint, secret: minted.secret }
+          if (standingFromFile !== undefined) {
+            yield* Effect.tryPromise(() => setForwarderStandingDefaults(mintedEndpoint, standingFromFile)).pipe(
+              Effect.ignore,
+            )
+          }
+          if (hasExplicitRequestOptions) {
+            const ctxRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  registerForwarderRequestContext(mintedEndpoint, {
+                    hold_millis: explicitHoldMs,
+                    reply_timeout_millis: explicitReplyMs,
+                    agent_note: effectiveNote,
+                    ttl_seconds: sessionOptions?.ttlSeconds,
+                  }),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (Result.isFailure(ctxRes)) {
+              return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
+            effectiveSessionProxyUrl = applyUsernameSuffixToProxyUrl(minted.proxy_url, ctxRes.success.ctxId)
+          }
 
           if (preflight.backend === "darwin-seatbelt") {
             if (minted.lease === undefined) {
@@ -1674,7 +1699,7 @@ export const runWithEnvFile = (
                   buildWholeAgentChildEnv({
                     parentEnv: machine.env,
                     extracted,
-                    sessionProxyUrl: minted.proxy_url,
+                    sessionProxyUrl: effectiveSessionProxyUrl,
                     realHome: basePolicy.realHome,
                     realCwd: basePolicy.realCwd,
                     caBundlePath,
@@ -1832,7 +1857,7 @@ export const runWithEnvFile = (
                 buildWholeAgentChildEnv({
                   parentEnv: machine.env,
                   extracted,
-                  sessionProxyUrl: minted.proxy_url,
+                  sessionProxyUrl: effectiveSessionProxyUrl,
                   realHome: basePolicy.realHome,
                   realCwd: basePolicy.realCwd,
                   caBundlePath,

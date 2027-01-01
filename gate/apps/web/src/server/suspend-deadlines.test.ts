@@ -47,6 +47,7 @@ import {
 } from "../../test/harness"
 import { appLayer } from "./app-layer"
 import { findApprovalOn } from "./approvals/approvals"
+import { waitOnCliSignal } from "./approvals/comms"
 import { restartCheck } from "./approvals/restart-check"
 import { ApprovalSignals } from "./approvals/signals"
 import { authorizeAction } from "./authorize/authorize-action"
@@ -1252,4 +1253,75 @@ describe("restart-check.ts suspend/wake deadlines", () => {
       }
     }),
   )
+
+  it.effect("does not stamp question_delivered_at or return waiting_for_agent instructions when an approved approval's hold expires", () => {
+    const { layer } = githubWorldLayer()
+    return Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const run = Effect.gen(function* () {
+        const { browser } = yield* setUpPhone
+        const sql = yield* SqlClient.SqlClient
+        const signals = yield* ApprovalSignals
+        const held = yield* Effect.forkChild(brokerCall(merge))
+        const [id = ""] = yield* pendingApprovals(browser)
+        yield* holding(1)
+        const now = yield* Clock.currentTimeMillis
+        const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
+        yield* sql`
+          UPDATE approvals
+          SET status = 'approved',
+              state = ${approvedState},
+              approved_at = ${now},
+              deadline = ${now + approvedTtlMs},
+              turn_state = 'waiting_for_agent',
+              turn_count = 1,
+              question_delivered_at = NULL
+          WHERE id = ${id}
+        `
+        yield* sql`
+          INSERT INTO approval_messages (id, target_kind, target_id, kind, text, created_at)
+          VALUES ('msg_test_q', 'approval', ${id}, 'question', 'Is this safe to merge?', ${now})
+        `
+        yield* suspend.jumpWallClock(githubModule.holdMillis + 1_000)
+        yield* signals.wake(id)
+        const reply = yield* Fiber.join(held)
+        assert.strictEqual(reply.decision, "deny")
+        assert.match(denyReason(reply), /is waiting for approval/)
+        assert.notMatch(denyReason(reply), /scro approval reply/)
+        assert.notMatch(denyReason(reply), /asked a question/)
+        const rows = yield* sql`
+          SELECT question_delivered_at FROM approvals WHERE id = ${id}
+        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ question_delivered_at: Schema.NullOr(Schema.Number) })))))
+        assert.strictEqual(rows[0]?.question_delivered_at, null)
+      })
+      yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("waitOnCliSignal exits promptly when wall clock jumps past waitSeconds across sleep", () => {
+    const { layer } = githubWorldLayer()
+    return Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const run = Effect.gen(function* () {
+        const ac = new AbortController()
+        const waited = yield* Effect.forkChild(
+          waitOnCliSignal({
+            targetId: "apr_sleep_test",
+            agentId: "box1",
+            instanceId: null,
+            waitSeconds: 60,
+            stillPending: Effect.succeed(true),
+            signal: ac.signal,
+          }),
+        )
+        yield* Effect.yieldNow
+        yield* suspend.adjustTimers(1_000)
+        assert.isUndefined(waited.pollUnsafe())
+        yield* suspend.jumpWallClock(65_000)
+        yield* suspend.adjustTimers(1_000)
+        yield* Fiber.join(waited)
+      })
+      yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
+    }).pipe(Effect.provide(layer))
+  })
 })

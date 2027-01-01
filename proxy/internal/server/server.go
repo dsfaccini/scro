@@ -507,6 +507,10 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if len(cfg.ProxyHosts) > 0 {
 		primaryProxyHost = cfg.ProxyHosts[0]
 	}
+	keycheckDial := upstreamDial
+	if keycheckDial == nil {
+		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil)
+	}
 	adminHandler, err := admin.New(admin.Options{
 		Counters:             counts,
 		HostedClaim:          cfg.HostedClaim,
@@ -537,7 +541,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
 		Intakes:                adminIntakes,
 		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),
+		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
 		JWTTrustChecker:        jwtVerifier,
 		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {

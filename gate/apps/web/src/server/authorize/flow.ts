@@ -355,7 +355,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     commitFreeze: Effect.Effect<void, never, R>,
     holdGuard?: {
       readonly deadlineMs: number
-      readonly onExpired: Effect.Effect<Outcome, never, ApprovalSignals | SqlClient.SqlClient>
+      readonly onExpired: Effect.Effect<Outcome, never, ApprovalSignals>
     },
   ) =>
     Effect.gen(function* () {
@@ -842,7 +842,31 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const { record, created, warning } = opened.success
       const link = approvalUrl(origin, record.id)
       const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
-      const waitingOutcome = () =>
+      const plainWaitingOutcome = (): Effect.Effect<Outcome, never, ApprovalSignals> =>
+        Effect.gen(function* () {
+          if (yield* (yield* ApprovalSignals).stopping) {
+            const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
+            return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+          }
+          // With no hold this is the ask refusal: no call waited on the approval, so approving lets the next retry through.
+          // It names each action that asks, with its operation and targets (aws-gate.md §5).
+          const asked = decision.actions.filter((d) => d.mode === "ask").map((d) => module.describe(d.action))
+          const subject = asked.length > 1 ? `a request with ${asked.join(" and ")}` : (asked[0] ?? summary)
+          // owner addition 4: a loosening only the person makes is theirs to draft, from the approval page.
+          const theirs = decision.actions.some((d) => d.mode === "ask" && module.onlyThePerson?.(d.action) === true)
+          const stop = theirs
+            ? `\nIf the person wants such requests to stop asking, "Stop asking" on that page drafts the rule for them to sign; do not hand them rule JSON.`
+            : ""
+          const notes = (module.askNotes?.(decision) ?? []).map((note) => `\n${note}`).join("")
+          const effectiveHold = clampHoldMillis(call.hold_millis, module.holdMillis)
+          const message =
+            effectiveHold === 0
+              ? `scro: ${subject} is waiting for approval (approval ${record.id})${notes}\nApprove it at ${link}, then run the same request again within 15 minutes.${stop}`
+              : `scro: ${summary} is waiting for approval${notes}\nApprove it at ${link} (approval ${record.id}), then retry the same command within 15 minutes.${stop}`
+          return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+        })
+
+      const pendingWaitingOutcome = () =>
         Effect.gen(function* () {
           if (yield* (yield* ApprovalSignals).stopping) {
             const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
@@ -864,22 +888,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
               sessionPendingIds,
             })
           }
-          // With no hold this is the ask refusal: no call waited on the approval, so approving lets the next retry through.
-          // It names each action that asks, with its operation and targets (aws-gate.md §5).
-          const asked = decision.actions.filter((d) => d.mode === "ask").map((d) => module.describe(d.action))
-          const subject = asked.length > 1 ? `a request with ${asked.join(" and ")}` : (asked[0] ?? summary)
-          // owner addition 4: a loosening only the person makes is theirs to draft, from the approval page.
-          const theirs = decision.actions.some((d) => d.mode === "ask" && module.onlyThePerson?.(d.action) === true)
-          const stop = theirs
-            ? `\nIf the person wants such requests to stop asking, "Stop asking" on that page drafts the rule for them to sign; do not hand them rule JSON.`
-            : ""
-          const notes = (module.askNotes?.(decision) ?? []).map((note) => `\n${note}`).join("")
-          const effectiveHold = clampHoldMillis(call.hold_millis, module.holdMillis)
-          const message =
-            effectiveHold === 0
-              ? `scro: ${subject} is waiting for approval (approval ${record.id})${notes}\nApprove it at ${link}, then run the same request again within 15 minutes.${stop}`
-              : `scro: ${summary} is waiting for approval${notes}\nApprove it at ${link} (approval ${record.id}), then retry the same command within 15 minutes.${stop}`
-          return pendingDeny(403, "waiting", message, record.id, warning === undefined ? {} : { warning })
+          return yield* plainWaitingOutcome()
         })
 
       const { record: after, timedOut, holdDeadlineMs } = yield* Effect.scoped(
@@ -912,7 +921,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
             return deny(403, "expired", `scro: approval ${record.id} for ${summary} expired\nRetry to ask again.`, record.id)
           }
           if (timedOut) {
-            return yield* waitingOutcome()
+            return yield* plainWaitingOutcome()
           }
           // A later request that joined may have moved the approval to its own fingerprint: the tap was for that one.
           if (after.fingerprint !== fingerprint) {
@@ -930,7 +939,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           const holdGuard =
             holdDeadlineMs === undefined
               ? undefined
-              : { deadlineMs: holdDeadlineMs, onExpired: waitingOutcome() }
+              : { deadlineMs: holdDeadlineMs, onExpired: plainWaitingOutcome() }
           const outcome = yield* consumeApproved(call, policy, capturedVersion, decision, after, credential, signal, commitFreeze, holdGuard)
           if (Option.isSome(outcome)) return outcome.value
           return Option.getOrElse(
@@ -945,7 +954,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
             () => used,
           )
         case "Pending":
-          return yield* waitingOutcome()
+          return yield* pendingWaitingOutcome()
         case "Denied":
           return deny(403, "denied-by-person", deniedMessage(after, summary, yield* Clock.currentTimeMillis), record.id)
         case "Expired":

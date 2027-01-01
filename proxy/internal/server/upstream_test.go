@@ -323,12 +323,14 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 		netip.MustParseAddrPort("203.0.113.9:443"),
 	}, nil)
 	resolver := staticServerResolver{
-		"blocked.local": {netip.MustParseAddr("127.0.0.1")},
-		"mixed.example": {netip.MustParseAddr("198.51.100.50"), netip.MustParseAddr("203.0.113.9")},
-		"api.example":   {netip.MustParseAddr("198.51.100.50")},
-		"ok.local":      {netip.MustParseAddr("127.0.0.1")},
-		"gate.internal": {netip.MustParseAddr("127.0.0.1")},
-		"localhost":     {netip.MustParseAddr("127.0.0.1")},
+		"blocked.local":         {netip.MustParseAddr("127.0.0.1")},
+		"blocked-mixed.example": {netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.50")},
+		"mixed-bypass.example":  {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("198.51.100.50")},
+		"api.example":           {netip.MustParseAddr("198.51.100.50")},
+		"ok.local":              {netip.MustParseAddr("127.0.0.1")},
+		"gate.internal":         {netip.MustParseAddr("127.0.0.1")},
+		"localhost":             {netip.MustParseAddr("127.0.0.1")},
+		"empty.example":         {},
 	}
 	var directCalls []string
 	var proxyBaseCalls int
@@ -343,42 +345,59 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 		return c1, nil
 	})
 
-	// Blocked IP literals and mapped IPv6 literal are refused before dialing.
+	// Blocked IP literals, mapped IPv6 literal, blocked hostnames, and empty/unresolvable
+	// hostnames are refused before dialing either directly or through the proxy.
 	for _, target := range []string{
 		"127.0.0.1:3000",
 		"[::ffff:127.0.0.1]:3000",
 		"203.0.113.9:443",
 		"blocked.local:3000",
-		"mixed.example:443",
 		"gate.internal:3000",
+		"gate.internal.:3000",
 		"localhost:3000",
+		"empty.example:443",
+		"unresolvable.example:443",
 	} {
 		if _, err := dial(context.Background(), "tcp", target); err == nil {
 			t.Errorf("expected %s to be refused", target)
 		}
 	}
 	if len(directCalls) != 0 || proxyBaseCalls != 0 {
-		t.Fatalf("blocked targets triggered dial: direct=%v proxyBase=%d", directCalls, proxyBaseCalls)
+		t.Fatalf("blocked/unresolvable targets triggered dial: direct=%v proxyBase=%d", directCalls, proxyBaseCalls)
 	}
 
-	// Unblocked hostname preserves CONNECT host:port.
+	// Non-bypassed hostname pins the validated IP literal in CONNECT <ip>:<port>.
 	c, err := dial(context.Background(), "tcp", "api.example:443")
 	if err != nil {
 		t.Fatalf("api.example:443 failed: %v", err)
 	}
 	_ = c.Close()
-	if got := <-connectTargets; got != "api.example:443" {
-		t.Fatalf("CONNECT target = %q, want api.example:443", got)
+	if got := <-connectTargets; got != "198.51.100.50:443" {
+		t.Fatalf("CONNECT target = %q, want 198.51.100.50:443", got)
 	}
 
-	// Non-bypassed hostname with no local DNS record forwards CONNECT host:port.
-	c, err = dial(context.Background(), "tcp", "proxy-only.example:443")
+	// Mixed blocked + unblocked skips blocked IP and pins the unblocked IP in CONNECT.
+	c, err = dial(context.Background(), "tcp", "blocked-mixed.example:443")
 	if err != nil {
-		t.Fatalf("proxy-only.example:443 failed: %v", err)
+		t.Fatalf("blocked-mixed.example:443 failed: %v", err)
 	}
 	_ = c.Close()
-	if got := <-connectTargets; got != "proxy-only.example:443" {
-		t.Fatalf("CONNECT target = %q, want proxy-only.example:443", got)
+	if got := <-connectTargets; got != "198.51.100.50:443" {
+		t.Fatalf("CONNECT target = %q, want 198.51.100.50:443", got)
+	}
+
+	// Mixed bypassed + public dials the bypassed IP directly without touching the proxy.
+	proxyBefore := proxyBaseCalls
+	c, err = dial(context.Background(), "tcp", "mixed-bypass.example:9443")
+	if err != nil {
+		t.Fatalf("mixed-bypass.example:9443 failed: %v", err)
+	}
+	_ = c.Close()
+	if proxyBaseCalls != proxyBefore {
+		t.Fatalf("mixed bypassed+public hit proxy %d times", proxyBaseCalls-proxyBefore)
+	}
+	if len(directCalls) != 1 || directCalls[0] != "tcp:127.0.0.1:9443" {
+		t.Fatalf("unexpected direct calls: %v", directCalls)
 	}
 
 	// Unblocked bypassed hostname dials validated IP directly.
@@ -387,18 +406,39 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 		t.Fatalf("ok.local:9443 failed: %v", err)
 	}
 	_ = c.Close()
-	if len(directCalls) != 1 || directCalls[0] != "tcp:127.0.0.1:9443" {
+	if len(directCalls) != 2 || directCalls[1] != "tcp:127.0.0.1:9443" {
 		t.Fatalf("unexpected direct calls: %v", directCalls)
 	}
 
-	// Unix sockets pass straight through to base.
+	// Unix sockets pass straight through to base both with and without proxyURL.
 	c, err = dial(context.Background(), "unix", "/tmp/test.sock")
 	if err != nil {
 		t.Fatalf("unix socket dial failed: %v", err)
 	}
 	_ = c.Close()
-	if len(directCalls) != 2 || directCalls[1] != "unix:/tmp/test.sock" {
+	if len(directCalls) != 3 || directCalls[2] != "unix:/tmp/test.sock" {
 		t.Fatalf("unexpected direct calls after unix: %v", directCalls)
+	}
+	directOnly := newBlockedUpstreamProxyDialer(nil, nil, nil, blocked, resolver, func(_ context.Context, network, addr string) (net.Conn, error) {
+		directCalls = append(directCalls, network+":"+addr)
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	})
+	c, err = directOnly(context.Background(), "unix", "/tmp/direct.sock")
+	if err != nil {
+		t.Fatalf("nil-proxy unix socket dial failed: %v", err)
+	}
+	_ = c.Close()
+	if len(directCalls) != 4 || directCalls[3] != "unix:/tmp/direct.sock" {
+		t.Fatalf("unexpected direct calls after nil-proxy unix: %v", directCalls)
+	}
+
+	// Canceled context returns context.Canceled immediately on lookup failure.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dial(canceledCtx, "tcp", "unresolvable.example:443"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled lookup err = %v, want context.Canceled", err)
 	}
 
 	// Bypassed hostname failing local DNS fails closed (never falls back to proxy).
@@ -426,5 +466,36 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 	jtr := jc.Transport.(*http.Transport)
 	if _, err := jtr.DialContext(context.Background(), "tcp", "10.20.1.5:443"); err == nil {
 		t.Fatal("expected jwksClientWith to refuse blocked endpoint inside JWKSAllowCIDRs")
+	}
+}
+
+func TestUpstreamProxyOversizedConnectResponse(t *testing.T) {
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		c, err := proxyLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := http.ReadRequest(br); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\nX-Pad: "))
+		_, _ = c.Write([]byte(strings.Repeat("a", maxProxyConnectResponseBytes+4096)))
+		_, _ = c.Write([]byte("\r\n\r\n"))
+	}()
+	proxyURL, err := url.Parse("http://" + proxyLn.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := newUpstreamProxyDialer(proxyURL, nil, func(string, netip.Addr) bool { return false }, nil)
+	_, err = dial(context.Background(), "tcp", "example.com:443")
+	if err == nil || !strings.Contains(err.Error(), "exceeded maximum size") {
+		t.Fatalf("expected oversized CONNECT response error, got %v", err)
 	}
 }
