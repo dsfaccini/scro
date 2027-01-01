@@ -81,7 +81,7 @@ env_set() {
 # The keys install's flags and migrate-from write. reset keeps only these; configure_scro derives
 # the rest.
 HOST_KEYS=(SCRO_HOST_NETWORK SCRO_GATE_HOST SCRO_VAULT_HOST SCRO_HOST_ADMIN SCRO_HOST_AGENT_USER SCRO_HOST_EXTRA_SELF_ADDRS
-  SCRO_HOST_TAILNET_TAG SCRO_GATE_TELEMETRY)
+  SCRO_HOST_TAILNET_TAG SCRO_GATE_TELEMETRY SCRO_UPDATE_CHECK)
 # Every name deploy/.env may hold: migrate-from refuses any other.
 ENV_KEYS=("${HOST_KEYS[@]}" SCRO_PROXY_SELF_ADDRS SCRO_GATE_SEAM_SECRET SCRO_TAILNET_IP SCRO_GATE_PROXY_CREDENTIAL_ID
   SCRO_PROXY_VAULT_TRUSTED_PROXY SCRO_R21_VAULT_TRUSTED_PROXY SCRO_R21_PROXY_IPV4 SCRO_R21_GATE_IPV4
@@ -2462,7 +2462,7 @@ url, allowed_csv = sys.argv[1], sys.argv[2]
 allowed = {h for h in allowed_csv.split(",") if h}
 if not allowed:
     sys.exit("empty host allowlist")
-if not url or any(ord(c) <= 0x20 or ord(c) == 0x7f for c in url) or "\\" in url:
+if not url or any(ord(c) <= 0x20 or ord(c) >= 0x7f for c in url) or "\\" in url:
     sys.exit("invalid URL characters")
 p = urllib.parse.urlsplit(url)
 if p.scheme != "https":
@@ -2534,9 +2534,9 @@ self_upgrade_fetch() {
     : >"$out"
     : >"$hdr"
     rc=0
-    http_code=$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.3 --netrc-file /dev/null \
+    http_code=$(curl -q -g --proto '=https' --proto-redir '=https' --tlsv1.3 --netrc-file /dev/null \
       --max-redirs 0 --connect-timeout 15 --max-time "$timeout" --max-filesize "$max_bytes" \
-      -sS -A scro -D "$hdr" -o "$out" -w '%{http_code}' "$url") || rc=$?
+      -sS -A scro -D "$hdr" -o "$out" -w '%{http_code}' -- "$url") || rc=$?
     if [[ $rc -ne 0 ]]; then
       rm -f "$out" "$hdr"
       if [[ $rc -eq 63 ]]; then
@@ -2596,7 +2596,7 @@ required = {"v", "version", "publishedAt", "changelogUrl", "summary", "security"
 semver_re = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 pub_re = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 slug_re = re.compile(r"^[a-z0-9_-]+$")
-ctrl_re = re.compile(r"[\x00-\x1f\x7f]")
+ctrl_re = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 url_prefix = "https://scro.dev/docs/reference/changelog/#"
 
 def no_dups(pairs):
@@ -2726,7 +2726,8 @@ print(actual)
 }
 
 # self_upgrade_validate_compose_and_release RELEASE_FILE COMPOSE_FILE TAG: validates release.json
-# (exact owner ghcr.io/dsfaccini) and every image: line in compose.yml; prints release.json JSON.
+# (exact owner ghcr.io/dsfaccini) and compose.yml against a strict closed block-YAML subset (plus
+# duplicate-key-rejecting PyYAML SafeLoader AST checks when PyYAML is importable); prints release.json.
 self_upgrade_validate_compose_and_release() {
   python3 -c '
 import json, re, sys
@@ -2737,6 +2738,11 @@ tag = sys.argv[3]
 bare_ver = tag[1:]
 if len(rel_bytes) > 1048576 or len(cmp_bytes) > 1048576:
     sys.exit("scro-host: invalid deploy bundle: release.json or compose.yml exceeds 1 MiB")
+
+ALLOWED_TOP_KEYS = {"name", "services", "networks", "volumes"}
+REQUIRED_SERVICES = {"proxy", "gate", "caddy"}
+FORBIDDEN_KEYS = {"build", "extends", "privileged", "network_mode", "pid", "ipc", "userns_mode"}
+CADDY_RE = re.compile(r"^caddy:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$")
 
 def no_dups(pairs):
     d = {}
@@ -2764,6 +2770,26 @@ def strip_inline_comment(val):
         raise ValueError("unterminated quote in compose.yml")
     return val.rstrip()
 
+def strip_quoted_scalars(val):
+    # Used only to inspect unquoted structural characters for YAML tags/anchors/aliases/merge keys.
+    out = []
+    quote = None
+    i = 0
+    while i < len(val):
+        ch = val[i]
+        if quote:
+            if ch == quote and not (quote == "\"" and i > 0 and val[i - 1] == "\\"):
+                quote = None
+        else:
+            if ch in ("\"", "\x27") and (i == 0 or val[i - 1] in (" ", "\t", ":", "[", "{", ",")):
+                quote = ch
+            else:
+                out.append(ch)
+        i += 1
+    if quote is not None:
+        raise ValueError("unterminated quote in compose.yml")
+    return "".join(out)
+
 def validate_release_json(raw):
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dups)
     if type(data) is not dict:
@@ -2787,41 +2813,107 @@ def validate_release_json(raw):
             raise ValueError(f"release.json images.{svc} is not pinned to ghcr.io/dsfaccini/scro-{svc}:{bare_ver}@sha256:<digest>")
     return data
 
-def validate_compose_images(raw, expected_images):
-    text = raw.decode("utf-8")
+def validate_image_map(found, expected_images):
+    if set(found.keys()) != REQUIRED_SERVICES:
+        missing = sorted(REQUIRED_SERVICES - set(found.keys()))
+        extra = sorted(set(found.keys()) - REQUIRED_SERVICES)
+        raise ValueError(f"compose.yml service images mismatch (missing={missing}, extra={extra})")
+    for svc in ("proxy", "gate"):
+        if found[svc] != expected_images[svc]:
+            raise ValueError(f"compose.yml {svc} image {found[svc]!r} does not match release.json {expected_images[svc]!r}")
+    caddy_img = found["caddy"]
+    if not CADDY_RE.fullmatch(caddy_img):
+        raise ValueError(f"compose.yml caddy image {caddy_img!r} must be digest-pinned caddy:<tag>@sha256:<digest>")
+
+def validate_compose_block_subset(text, expected_images):
     in_services = False
-    services_indent = None
     svc_indent = None
     current_svc = None
-    found = {}
-    image_key_re = re.compile(r"^([ \t]*)(?:-\s+)?([\"\x27]?)image\2[ \t]*:[ \t]*(.*)$")
-    any_image_key_re = re.compile(r"(?:^|[{,\s])([\"\x27]?)image\1\s*:")
-    key_line_re = re.compile(r"^([ ]*)([A-Za-z0-9_.-]+)[ ]*:(?:[ ]|$)")
-    caddy_re = re.compile(r"^caddy:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$")
+    top_keys = set()
+    svc_keys = set()
+    found_images = {}
 
-    total_image_hits = 0
+    bare_key_re = re.compile(r"^([ ]*)([A-Za-z0-9_.-]+)[ ]*:(?:[ ]|$)(.*)$")
+    seq_scalar_re = re.compile(r"^[ ]*-[ ]+(?:([\"\x27])(?:\\.|(?!\1).)*\1|[^\x27\":]+)$")
+    seq_map_key_re = re.compile(r"^[ ]*-[ ]+([A-Za-z0-9_.-]+)[ ]*:(?:[ ]|$)")
+    quoted_key_re = re.compile(r"^[ ]*(?:-[ ]+)?[\"\x27]")
+    image_line_re = re.compile(r"^([ ]*)image[ ]*:[ ]*(.*)$")
+
     for lineno, raw_line in enumerate(text.splitlines(), 1):
+        if "\x00" in raw_line:
+            raise ValueError(f"compose.yml line {lineno}: NUL byte is forbidden")
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
         if raw_line.startswith("\t") or re.match(r"^ +\t", raw_line):
             raise ValueError(f"compose.yml line {lineno}: tabs in indentation are forbidden")
+        if re.match(r"^(?:---|\.\.\.)(?:\s|$)", raw_line):
+            raise ValueError(f"compose.yml line {lineno}: multi-document YAML marker is forbidden")
+        if re.match(r"^[ ]*\?(?:\s|$)", raw_line):
+            raise ValueError(f"compose.yml line {lineno}: explicit YAML mapping key is forbidden")
+
         uncommented = strip_inline_comment(raw_line)
-        if not uncommented:
+        if not uncommented.strip():
             continue
-        if any_image_key_re.findall(uncommented):
-            m_img = image_key_re.match(raw_line)
-            if not m_img:
-                outside = re.sub(r"\"(?:\\.|[^\"\\])*\"|\x27[^\x27]*\x27", "", uncommented)
-                if any_image_key_re.search(outside):
+
+        # Reject flow mapping braces anywhere outside variable interpolation.
+        no_interp = re.sub(r"\x24\{[^{}]*\}", "", uncommented)
+        if "{" in no_interp or "}" in no_interp:
+            raise ValueError(f"compose.yml line {lineno}: flow mapping braces are forbidden")
+
+        # Reject YAML tags, anchors, aliases, and merge keys outside quoted scalars.
+        structural = strip_quoted_scalars(uncommented)
+        if "!" in structural or "&" in structural or "*" in structural:
+            raise ValueError(f"compose.yml line {lineno}: YAML tags, anchors, or aliases are forbidden")
+        if re.search(r"(?:^|\s)<<\s*:", structural):
+            raise ValueError(f"compose.yml line {lineno}: YAML merge key is forbidden")
+
+        # Reject quoted mapping keys (allow only quoted sequence scalar entries like - "80:80").
+        if quoted_key_re.match(uncommented) and not seq_scalar_re.match(uncommented):
+            raise ValueError(f"compose.yml line {lineno}: quoted mapping key is forbidden")
+
+        # Reject inline sequence mappings for image or forbidden keys (e.g. - image:).
+        m_seq_map = seq_map_key_re.match(uncommented)
+        if m_seq_map:
+            sk = m_seq_map.group(1)
+            if sk == "image" or sk in FORBIDDEN_KEYS:
+                raise ValueError(f"compose.yml line {lineno}: forbidden sequence mapping key {sk!r}")
+            continue
+
+        # Check bare mapping keys.
+        m_key = bare_key_re.match(uncommented)
+        if m_key:
+            indent = len(m_key.group(1))
+            key = m_key.group(2)
+            if key in FORBIDDEN_KEYS:
+                raise ValueError(f"compose.yml line {lineno}: forbidden key {key!r}")
+            if indent == 0:
+                if key in top_keys:
+                    raise ValueError(f"compose.yml line {lineno}: duplicate top-level key {key!r}")
+                if key not in ALLOWED_TOP_KEYS:
+                    raise ValueError(f"compose.yml line {lineno}: disallowed top-level key {key!r}")
+                top_keys.add(key)
+                in_services = key == "services"
+                svc_indent = None
+                current_svc = None
+            elif in_services:
+                if svc_indent is None:
+                    svc_indent = indent
+                if indent == svc_indent:
+                    if key in svc_keys:
+                        raise ValueError(f"compose.yml line {lineno}: duplicate service {key!r}")
+                    if key not in REQUIRED_SERVICES:
+                        raise ValueError(f"compose.yml line {lineno}: disallowed service {key!r}")
+                    svc_keys.add(key)
+                    current_svc = key
+                elif indent < svc_indent:
+                    raise ValueError(f"compose.yml line {lineno}: inconsistent service indentation")
+            if key == "image":
+                m_img = image_line_re.match(uncommented)
+                if not m_img:
                     raise ValueError(f"compose.yml line {lineno}: unsupported image: syntax")
-            else:
-                total_image_hits += 1
-                indent = len(m_img.group(1))
-                val_raw = strip_inline_comment(m_img.group(3)).strip()
+                val_raw = m_img.group(2).strip()
                 if not val_raw:
                     raise ValueError(f"compose.yml line {lineno}: empty image value")
-                if val_raw[0] in ("&", "*", "!"):
-                    raise ValueError(f"compose.yml line {lineno}: YAML anchor/alias/tag on image is forbidden")
                 if (val_raw.startswith("\"") and val_raw.endswith("\"")) or (val_raw.startswith("\x27") and val_raw.endswith("\x27")):
                     if len(val_raw) < 2:
                         raise ValueError(f"compose.yml line {lineno}: invalid quoted image value")
@@ -2830,70 +2922,107 @@ def validate_compose_images(raw, expected_images):
                     val = val_raw
                 if not val or "$" in val or any(c.isspace() for c in val) or "#" in val:
                     raise ValueError(f"compose.yml line {lineno}: invalid image reference {val!r}")
-                if not in_services or current_svc is None or svc_indent is None or indent <= svc_indent:
+                if not in_services or current_svc is None or svc_indent is None or indent != svc_indent + 2:
                     raise ValueError(f"compose.yml line {lineno}: image: outside services.<name>")
-                if current_svc in found:
+                if current_svc in found_images:
                     raise ValueError(f"compose.yml line {lineno}: duplicate image: for service {current_svc}")
-                if indent != svc_indent + 2:
-                    raise ValueError(f"compose.yml line {lineno}: unexpected indentation for image: in service {current_svc}")
-                found[current_svc] = val
-                continue
+                found_images[current_svc] = val
+        elif re.search(r"(?:^|\s)image[ ]*:", uncommented):
+            raise ValueError(f"compose.yml line {lineno}: unsupported image: syntax")
 
-        m_key = key_line_re.match(uncommented)
-        if m_key:
-            indent = len(m_key.group(1))
-            key = m_key.group(2)
-            if indent == 0:
-                in_services = key == "services"
-                services_indent = 0 if in_services else None
-                svc_indent = None
-                current_svc = None
-            elif in_services and services_indent == 0:
-                if svc_indent is None:
-                    svc_indent = indent
-                if indent == svc_indent:
-                    current_svc = key
-                elif indent < svc_indent:
-                    in_services = False
-                    current_svc = None
+    if "services" not in top_keys:
+        raise ValueError("compose.yml is missing top-level services:")
+    if svc_keys != REQUIRED_SERVICES:
+        raise ValueError(f"compose.yml services must be exactly {sorted(REQUIRED_SERVICES)}, got {sorted(svc_keys)}")
+    validate_image_map(found_images, expected_images)
 
-    if total_image_hits != len(found):
-        raise ValueError("compose.yml image: count mismatch")
-    for svc in ("proxy", "gate"):
-        if svc not in found:
-            raise ValueError(f"compose.yml is missing image: for service {svc}")
-    for svc, ref in found.items():
-        if svc in ("proxy", "gate"):
-            if ref != expected_images[svc]:
-                raise ValueError(f"compose.yml {svc} image {ref!r} does not match release.json {expected_images[svc]!r}")
-        elif svc == "caddy":
-            if not caddy_re.fullmatch(ref):
-                raise ValueError(f"compose.yml caddy image {ref!r} must be digest-pinned caddy:<tag>@sha256:<digest>")
-        else:
-            raise ValueError(f"compose.yml contains unexpected image: for service {svc!r}")
+def validate_compose_pyyaml(text, expected_images):
+    try:
+        import yaml
+    except ImportError:
+        return
+
+    class StrictLoader(yaml.SafeLoader):
+        pass
+
+    def construct_mapping_no_dups(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise ValueError("YAML merge key is forbidden")
+            key = loader.construct_object(key_node, deep=deep)
+            if type(key) is not str:
+                raise ValueError(f"non-string YAML mapping key {key!r} is forbidden")
+            if key in mapping:
+                raise ValueError(f"duplicate YAML key {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    def construct_forbidden_tag(loader, suffix, node):
+        raise ValueError(f"YAML tag !{suffix} is forbidden")
+
+    StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping_no_dups)
+    StrictLoader.add_multi_constructor("", construct_forbidden_tag)
+
+    docs = list(yaml.load_all(text, Loader=StrictLoader))
+    if len(docs) != 1 or type(docs[0]) is not dict:
+        raise ValueError("compose.yml must be a single YAML mapping")
+    doc = docs[0]
+    if not set(doc.keys()).issubset(ALLOWED_TOP_KEYS):
+        raise ValueError(f"compose.yml has disallowed top-level keys: {sorted(set(doc.keys()) - ALLOWED_TOP_KEYS)}")
+    services = doc.get("services")
+    if type(services) is not dict or set(services.keys()) != REQUIRED_SERVICES:
+        raise ValueError("compose.yml services must be exactly proxy, gate, and caddy")
+
+    def walk_forbidden(obj, path):
+        if type(obj) is dict:
+            for k, v in obj.items():
+                if k in FORBIDDEN_KEYS:
+                    raise ValueError(f"compose.yml contains forbidden key {k!r} at {path}")
+                if k == "image" and path not in ("services.proxy", "services.gate", "services.caddy"):
+                    raise ValueError(f"compose.yml contains unexpected image: at {path}")
+                walk_forbidden(v, f"{path}.{k}" if path else k)
+        elif type(obj) is list:
+            for item in obj:
+                walk_forbidden(item, path)
+
+    walk_forbidden(doc, "")
+    found = {}
+    for svc in REQUIRED_SERVICES:
+        entry = services[svc]
+        if type(entry) is not dict or type(entry.get("image")) is not str:
+            raise ValueError(f"compose.yml service {svc} is missing string image:")
+        found[svc] = entry["image"]
+    validate_image_map(found, expected_images)
 
 try:
     rel = validate_release_json(rel_bytes)
-    validate_compose_images(cmp_bytes, rel["images"])
+    text = cmp_bytes.decode("utf-8")
+    validate_compose_block_subset(text, rel["images"])
+    validate_compose_pyyaml(text, rel["images"])
     print(json.dumps(rel))
 except Exception as exc:
     sys.exit(f"scro-host: invalid deploy bundle: {exc}")
 ' "$1" "$2" "$3"
 }
 
-# self_upgrade_validate_bundle TAR_FILE TAG [EXTRACT_DIR]:
+# self_upgrade_validate_bundle TAR_FILE TAG [EXTRACT_DIR] [META_PARENT]:
 # streams gzip decompression under a strict 16 MiB cumulative byte cap and <= 256 entry cap,
-# validates every tar entry, forbids host-state files and compose.build.yml, validates
-# release.json and every image: line in compose.yml via self_upgrade_validate_compose_and_release,
-# and prints release.json on stdout. When EXTRACT_DIR is given, extracts validated files safely.
+# validates every tar entry, forbids host-state files (including directory prefixes) and
+# compose.build.yml, requires host/scro-host (executable) and host/upgrade-notice.py, validates
+# release.json and compose.yml BEFORE extracting anything, and prints release.json on stdout.
 self_upgrade_validate_bundle() {
-  local tar_path=$1 tag=$2 extract_dir=${3:-} meta_dir rel_json rc=0
-  meta_dir=$(mktemp -d)
+  local tar_path=$1 tag=$2 extract_dir=${3:-} meta_parent=${4:-} meta_dir rel_json rc=0
+  if [[ -n $meta_parent ]]; then
+    meta_dir=$(mktemp -d "$meta_parent/meta.XXXXXX")
+  else
+    meta_dir=$(mktemp -d)
+  fi
   chmod 700 "$meta_dir"
   python3 -c '
 import gzip, os, sys, tarfile
 
-tar_path, meta_dir, extract_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+tar_path, meta_dir = sys.argv[1], sys.argv[2]
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ENTRIES = 256
 MAX_META_BYTES = 1024 * 1024
@@ -2903,9 +3032,15 @@ FORBIDDEN_PATHS = {
     "gate/deploy/versions.json",
     "gate/deploy/compose.build.yml",
 }
-REQUIRED_FILES = {
+REQUIRED_META = {
     "gate/deploy/compose.yml": "compose.yml",
     "gate/deploy/release.json": "release.json",
+}
+REQUIRED_FILES = {
+    "gate/deploy/compose.yml",
+    "gate/deploy/release.json",
+    "gate/deploy/host/scro-host",
+    "gate/deploy/host/upgrade-notice.py",
 }
 
 class BoundedReader:
@@ -2926,7 +3061,7 @@ class BoundedReader:
 def normalize_member(raw_name, is_dir):
     if not raw_name or "\x00" in raw_name or "\\" in raw_name:
         raise ValueError(f"unsafe archive path {raw_name!r}")
-    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in raw_name):
+    if any(ord(c) < 0x20 or (0x7f <= ord(c) <= 0x9f) or c in ("\u2028", "\u2029") for c in raw_name):
         raise ValueError(f"control character in archive path {raw_name!r}")
     if raw_name.startswith("/"):
         raise ValueError(f"absolute archive path {raw_name!r}")
@@ -2948,9 +3083,9 @@ def normalize_member(raw_name, is_dir):
         raise ValueError(f"unsafe path segment in {raw_name!r}")
     return "/".join(parts)
 
-def inspect_archive():
+try:
     seen = {}
-    found_meta = set()
+    found_files = set()
     entry_count = 0
     total_declared = 0
     with open(tar_path, "rb") as raw_fh, gzip.GzipFile(fileobj=raw_fh, mode="rb") as gz:
@@ -2970,7 +3105,8 @@ def inspect_archive():
                 rel = normalize_member(member.name, is_dir)
                 if not rel:
                     continue
-                if rel.lower() in FORBIDDEN_PATHS:
+                rel_lower = rel.lower()
+                if any(rel_lower == p or rel_lower.startswith(p + "/") for p in FORBIDDEN_PATHS):
                     raise ValueError(f"forbidden file in deploy bundle: {rel}")
                 if rel in seen:
                     raise ValueError(f"duplicate archive entry: {rel}")
@@ -2981,31 +3117,68 @@ def inspect_archive():
                     raise ValueError(f"uncompressed archive size exceeds {MAX_BYTES} bytes")
                 seen[rel] = is_dir
                 if not is_dir:
+                    if rel == "gate/deploy/host/scro-host" and not (member.mode & 0o100):
+                        raise ValueError("gate/deploy/host/scro-host must be executable")
                     ef = tf.extractfile(member)
                     if ef is None:
                         raise ValueError(f"unreadable archive entry: {rel}")
-                    if rel in REQUIRED_FILES:
+                    if rel in REQUIRED_META:
                         if member.size > MAX_META_BYTES:
                             raise ValueError(f"{rel} exceeds {MAX_META_BYTES} bytes")
-                        dst = os.path.join(meta_dir, REQUIRED_FILES[rel])
+                        dst = os.path.join(meta_dir, REQUIRED_META[rel])
                         with open(dst, "wb") as out_fh:
                             while True:
                                 chunk = ef.read(65536)
                                 if not chunk:
                                     break
                                 out_fh.write(chunk)
-                        found_meta.add(rel)
                     else:
                         while ef.read(65536):
                             pass
+                    found_files.add(rel)
         while bounded.read(65536):
             pass
-    missing = set(REQUIRED_FILES.keys()) - found_meta
+    missing = REQUIRED_FILES - found_files
     if missing:
         names = ", ".join(sorted(missing))
         raise ValueError(f"missing required file(s): {names}")
+except Exception as exc:
+    sys.exit(f"scro-host: invalid deploy bundle: {exc}")
+' "$tar_path" "$meta_dir" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    rel_json=$(self_upgrade_validate_compose_and_release "$meta_dir/release.json" "$meta_dir/compose.yml" "$tag") || rc=$?
+  fi
+  rm -rf "$meta_dir"
+  [[ $rc -eq 0 ]] || return "$rc"
+  if [[ -n $extract_dir ]]; then
+    python3 -c '
+import gzip, os, sys, tarfile
 
-def extract_archive():
+tar_path, extract_dir = sys.argv[1], sys.argv[2]
+MAX_BYTES = 16 * 1024 * 1024
+
+class BoundedReader:
+    def __init__(self, stream, limit):
+        self._stream = stream
+        self._limit = limit
+        self.total = 0
+    def read(self, size=-1):
+        if size == 0:
+            return b""
+        remaining = self._limit - self.total + 1
+        chunk = self._stream.read(remaining if size is None or size < 0 else min(size, remaining))
+        self.total += len(chunk)
+        if self.total > self._limit:
+            raise ValueError(f"decompressed archive exceeds {self._limit} bytes")
+        return chunk
+
+def normalize_member(raw_name, is_dir):
+    if raw_name in ("scro", "scro/"):
+        return ""
+    rel = raw_name[len("scro/"):]
+    return rel.rstrip("/") if is_dir else rel
+
+try:
     root_real = os.path.realpath(extract_dir)
     os.chmod(root_real, 0o700)
     with open(tar_path, "rb") as raw_fh, gzip.GzipFile(fileobj=raw_fh, mode="rb") as gz:
@@ -3050,19 +3223,10 @@ def extract_archive():
                     os.chmod(target, mode)
         while bounded.read(65536):
             pass
-
-try:
-    inspect_archive()
-    if extract_dir:
-        extract_archive()
 except Exception as exc:
     sys.exit(f"scro-host: invalid deploy bundle: {exc}")
-' "$tar_path" "$meta_dir" "$extract_dir" || rc=$?
-  if [[ $rc -eq 0 ]]; then
-    rel_json=$(self_upgrade_validate_compose_and_release "$meta_dir/release.json" "$meta_dir/compose.yml" "$tag") || rc=$?
+' "$tar_path" "$extract_dir" || return $?
   fi
-  rm -rf "$meta_dir"
-  [[ $rc -eq 0 ]] || return "$rc"
   printf '%s\n' "$rel_json"
 }
 
@@ -3103,20 +3267,31 @@ self_upgrade_receipt_valid() {
   python3 -c '
 import json, os, stat, sys
 receipt, staged, tag, expected_sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+
+def no_dups(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        d[k] = v
+    return d
+
 try:
     parent = os.path.dirname(receipt)
     pst = os.lstat(parent)
     if not stat.S_ISDIR(pst.st_mode) or pst.st_uid != 0 or (stat.S_IMODE(pst.st_mode) & 0o022) != 0:
         sys.exit(1)
-    rst = os.lstat(receipt)
-    if not stat.S_ISREG(rst.st_mode) or rst.st_uid != 0 or stat.S_IMODE(rst.st_mode) != 0o600 or rst.st_nlink != 1 or rst.st_size > 4096:
-        sys.exit(1)
     dst = os.lstat(staged)
     if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != 0 or stat.S_IMODE(dst.st_mode) != 0o700:
         sys.exit(1)
+    if os.path.lexists(os.path.join(staged, "gate/deploy/compose.build.yml")):
+        sys.exit(1)
     fd = os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+        rst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(rst.st_mode) or rst.st_uid != 0 or stat.S_IMODE(rst.st_mode) != 0o600 or rst.st_nlink != 1 or rst.st_size > 4096:
+            sys.exit(1)
+        data = json.load(fh, object_pairs_hook=no_dups)
     if type(data) is not dict or set(data.keys()) != {"tag", "sha256"}:
         sys.exit(1)
     if data["tag"] != tag or data["sha256"] != expected_sha:
@@ -3246,7 +3421,7 @@ self_upgrade_discover() {
   printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$tag" "github" "" "" "" "" ""
 }
 
-cmd_self_upgrade() {
+cmd_self_upgrade() (
   local mode=stage pinned="" allow_downgrade=0 new=$SCRO.new
   local cur tag source security no_rollback summary duration changelog_url cmp_res
   local tmp="" stage_dir="" keep_receipt=0 sha_file="" tar_file="" expected_sha="" actual_sha="" rel_json=""
@@ -3373,11 +3548,11 @@ cmd_self_upgrade() {
       die "could not download deploy bundle for $tag"
     actual_sha=$(self_upgrade_verify_sha256 "$sha_file" "$tar_file" "$tag") || exit 1
     if [[ $mode == dry-run ]]; then
-      rel_json=$(self_upgrade_validate_bundle "$tar_file" "$tag") || exit 1
+      rel_json=$(self_upgrade_validate_bundle "$tar_file" "$tag" "" "$tmp") || exit 1
     else
       stage_dir=$(mktemp -d "${SCRO}.stage.XXXXXX")
       chmod 700 "$stage_dir"
-      rel_json=$(self_upgrade_validate_bundle "$tar_file" "$tag" "$stage_dir") || exit 1
+      rel_json=$(self_upgrade_validate_bundle "$tar_file" "$tag" "$stage_dir" "$tmp") || exit 1
     fi
   fi
 
@@ -3429,8 +3604,7 @@ cmd_self_upgrade() {
   fi
   self_upgrade_warn_rollback "$SCRO" "$new" "${no_rollback:-false}"
   cmd_upgrade --apply
-  trap - EXIT
-}
+)
 
 # upgrade stages the deploy bundle's tar on stdin, pulls its images, or builds a source tree's as
 # :staged, and prints the restart plan.
@@ -3499,6 +3673,7 @@ cmd_upgrade() {
       mv "$old" "$SCRO"
       chmod 700 "$SCRO"
       rm -f "$rolled/gate/deploy/.env"
+      rm -f "$SELF_UPGRADE_RECEIPT"
       log "rolling back to $(tree_version "$SCRO"); the rolled-back tree, without its deploy/.env, is in $rolled"
       # Keep the notice-capable kit when the previous tree predates the notice.
       exec "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
@@ -3518,10 +3693,10 @@ print(s["proxy"]["image"], s["gate"]["image"])
       read -r proxy_image gate_image <<<"$image_refs"
       proxy_image=$(docker image inspect -f '{{.Id}}' "$proxy_image")
       gate_image=$(docker image inspect -f '{{.Id}}' "$gate_image")
-      if [[ -e /run/scro-host/upgrade-notice ]]; then
+      if [[ -e $SELF_UPGRADE_NOTICE ]]; then
         python3 "$KIT/upgrade-notice.py" resume "$proxy_id"
       fi
-      if [[ ! -e /run/scro-host/upgrade-notice && -n $proxy_id ]] &&
+      if [[ ! -e $SELF_UPGRADE_NOTICE && -n $proxy_id ]] &&
         { service_needs_recreate proxy >/dev/null || service_needs_recreate gate >/dev/null; }; then
         python3 "$KIT/upgrade-notice.py" start "$proxy_id" "$(tree_version "$SCRO")" "${2:-$proxy_image}" "$(network)" ||
           die "the installed services are still running. Fix the agent update notice, then run sudo scro-host upgrade --finish"
