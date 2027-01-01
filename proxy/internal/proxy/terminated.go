@@ -1317,6 +1317,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
 			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyPreviewLimit: bodyPreviewLimit, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
+			HoldMillis: s.reqOpts.holdMillis, ReplyTimeoutMillis: s.reqOpts.replyTimeoutMillis, AgentNote: s.reqOpts.agentNote,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.
@@ -2288,7 +2289,7 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 	// Accept-Encoding goes too: the transport asks for gzip and decodes it,
 	// so no answer arrives encoded (D84). readBody answered Expect.
 	for _, name := range []string{"Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection",
-		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Expect", "Accept-Encoding"} {
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Expect", "Accept-Encoding", requestOptionsHeader} {
 		h.Del(name)
 	}
 	if _, ok := h["User-Agent"]; !ok {
@@ -2368,7 +2369,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	}
 	head.WriteString("Host: " + host + "\r\n")
 	h := req.Header.Clone()
-	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
+	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", requestOptionsHeader} {
 		h.Del(name)
 	}
 	h.Write(&head)

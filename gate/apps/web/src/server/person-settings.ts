@@ -1,3 +1,11 @@
+import {
+  clampAgentNoteMaxChars,
+  clampReplyTimeoutSeconds,
+  defaultAgentNoteMaxChars,
+  defaultOrgMaxReplyTimeoutSeconds,
+  defaultReplyTimeoutSeconds,
+  hardMaxReplyTimeoutSeconds,
+} from "@scro/core"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { AfterDecision, SettingsRequest, SettingsResponse } from "../lib/approval-api"
@@ -17,8 +25,17 @@ export class PersonSettings extends Context.Service<
     readonly afterDecision: Effect.Effect<AfterDecision>
     /** Whether approval passkey taps skip the vault confirmation screen and return straight to scro. */
     readonly skipApprovalDone: Effect.Effect<boolean>
+    /** Max characters for creation-time agent notes (`0..2000`, default `500`). */
+    readonly agentNoteMaxChars: Effect.Effect<number>
+    /** Default `Ask agent` reply timeout in seconds (`0..900`, default `45`). */
+    readonly defaultReplyTimeoutSeconds: Effect.Effect<number>
+    /** Max `Ask agent` reply timeout ceiling in seconds (`0..900`, default `300`). */
+    readonly orgMaxReplyTimeoutSeconds: Effect.Effect<number>
     setAfterDecision(value: AfterDecision): Effect.Effect<void>
     setSkipApprovalDone(value: boolean): Effect.Effect<void>
+    setAgentNoteMaxChars(value: number): Effect.Effect<void>
+    setDefaultReplyTimeoutSeconds(value: number): Effect.Effect<void>
+    setOrgMaxReplyTimeoutSeconds(value: number): Effect.Effect<void>
   }
 >()("@scro/web/server/person-settings/PersonSettings") {
   static readonly layer = Layer.effect(
@@ -30,9 +47,19 @@ export class PersonSettings extends Context.Service<
         Result: Schema.Struct({
           after_decision: AfterDecision,
           skip_approval_done: Schema.Literals([0, 1]),
+          agent_note_max_chars: Schema.Number,
+          default_reply_timeout_seconds: Schema.Number,
+          org_max_reply_timeout_seconds: Schema.Number,
         }),
-        execute: () => sql`SELECT after_decision, skip_approval_done FROM person_settings WHERE id = 1`,
+        execute: () =>
+          sql`SELECT after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds
+              FROM person_settings WHERE id = 1`,
       })
+      const ensureRow = sql`
+        INSERT INTO person_settings (id, after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds)
+        VALUES (1, 'next', 0, ${defaultAgentNoteMaxChars}, ${defaultReplyTimeoutSeconds}, ${defaultOrgMaxReplyTimeoutSeconds})
+        ON CONFLICT (id) DO NOTHING
+      `.pipe(Effect.asVoid, Effect.orDie)
       return PersonSettings.of({
         afterDecision: find().pipe(
           Effect.map(Option.match({ onNone: (): AfterDecision => "next", onSome: (row) => row.after_decision })),
@@ -42,17 +69,82 @@ export class PersonSettings extends Context.Service<
           Effect.map(Option.match({ onNone: () => false, onSome: (row) => row.skip_approval_done === 1 })),
           Effect.orDie,
         ),
-        setAfterDecision: (value) =>
-          sql`INSERT INTO person_settings (id, after_decision, skip_approval_done)
-              VALUES (1, ${value}, 0)
-              ON CONFLICT (id) DO UPDATE SET after_decision = excluded.after_decision`.pipe(Effect.asVoid, Effect.orDie),
-        setSkipApprovalDone: (value) =>
-          sql`INSERT INTO person_settings (id, after_decision, skip_approval_done)
-              VALUES (1, 'next', ${value ? 1 : 0})
-              ON CONFLICT (id) DO UPDATE SET skip_approval_done = excluded.skip_approval_done`.pipe(
-            Effect.asVoid,
-            Effect.orDie,
+        agentNoteMaxChars: find().pipe(
+          Effect.map(
+            Option.match({
+              onNone: () => defaultAgentNoteMaxChars,
+              onSome: (row) => row.agent_note_max_chars,
+            }),
           ),
+          Effect.orDie,
+        ),
+        defaultReplyTimeoutSeconds: find().pipe(
+          Effect.map(
+            Option.match({
+              onNone: () => defaultReplyTimeoutSeconds,
+              onSome: (row) => row.default_reply_timeout_seconds,
+            }),
+          ),
+          Effect.orDie,
+        ),
+        orgMaxReplyTimeoutSeconds: find().pipe(
+          Effect.map(
+            Option.match({
+              onNone: () => defaultOrgMaxReplyTimeoutSeconds,
+              onSome: (row) => row.org_max_reply_timeout_seconds,
+            }),
+          ),
+          Effect.orDie,
+        ),
+        setAfterDecision: (value) =>
+          Effect.gen(function* () {
+            yield* ensureRow
+            yield* sql`UPDATE person_settings SET after_decision = ${value} WHERE id = 1`.pipe(Effect.asVoid, Effect.orDie)
+          }),
+        setSkipApprovalDone: (value) =>
+          Effect.gen(function* () {
+            yield* ensureRow
+            yield* sql`UPDATE person_settings SET skip_approval_done = ${value ? 1 : 0} WHERE id = 1`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            )
+          }),
+        setAgentNoteMaxChars: (value) =>
+          Effect.gen(function* () {
+            const clamped = clampAgentNoteMaxChars(value)
+            yield* ensureRow
+            yield* sql`UPDATE person_settings SET agent_note_max_chars = ${clamped} WHERE id = 1`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            )
+          }),
+        setDefaultReplyTimeoutSeconds: (value) =>
+          Effect.gen(function* () {
+            const max = yield* find().pipe(
+              Effect.map(
+                Option.match({
+                  onNone: () => defaultOrgMaxReplyTimeoutSeconds,
+                  onSome: (row) => row.org_max_reply_timeout_seconds,
+                }),
+              ),
+              Effect.orDie,
+            )
+            const clamped = clampReplyTimeoutSeconds(value, defaultReplyTimeoutSeconds, max)
+            yield* ensureRow
+            yield* sql`UPDATE person_settings SET default_reply_timeout_seconds = ${clamped} WHERE id = 1`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            )
+          }),
+        setOrgMaxReplyTimeoutSeconds: (value) =>
+          Effect.gen(function* () {
+            const clampedMax = Math.max(0, Math.min(hardMaxReplyTimeoutSeconds, Math.trunc(value)))
+            yield* ensureRow
+            yield* sql`UPDATE person_settings SET org_max_reply_timeout_seconds = ${clampedMax}, default_reply_timeout_seconds = min(default_reply_timeout_seconds, ${clampedMax}) WHERE id = 1`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            )
+          }),
       })
     }),
   )
@@ -67,6 +159,9 @@ export const getSettings = (request: Request) =>
         const settings: SettingsResponse = {
           afterDecision: yield* store.afterDecision,
           skipApprovalDone: yield* store.skipApprovalDone,
+          agentNoteMaxChars: yield* store.agentNoteMaxChars,
+          defaultReplyTimeoutSeconds: yield* store.defaultReplyTimeoutSeconds,
+          orgMaxReplyTimeoutSeconds: yield* store.orgMaxReplyTimeoutSeconds,
         }
         return Response.json(settings)
       }),
@@ -78,12 +173,25 @@ export const settingsRoute = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(SettingsRequest, request)
-      if (body.afterDecision === undefined && body.skipApprovalDone === undefined) {
+      if (
+        body.afterDecision === undefined &&
+        body.skipApprovalDone === undefined &&
+        body.agentNoteMaxChars === undefined &&
+        body.defaultReplyTimeoutSeconds === undefined &&
+        body.orgMaxReplyTimeoutSeconds === undefined
+      ) {
         return yield* new ApiError({ status: 400, message: "No setting provided." })
       }
       const store = yield* PersonSettings
       if (body.afterDecision !== undefined) yield* store.setAfterDecision(body.afterDecision)
       if (body.skipApprovalDone !== undefined) yield* store.setSkipApprovalDone(body.skipApprovalDone)
+      if (body.agentNoteMaxChars !== undefined) yield* store.setAgentNoteMaxChars(body.agentNoteMaxChars)
+      if (body.orgMaxReplyTimeoutSeconds !== undefined) {
+        yield* store.setOrgMaxReplyTimeoutSeconds(body.orgMaxReplyTimeoutSeconds)
+      }
+      if (body.defaultReplyTimeoutSeconds !== undefined) {
+        yield* store.setDefaultReplyTimeoutSeconds(body.defaultReplyTimeoutSeconds)
+      }
       return Response.json({ ok: true })
     }),
   )

@@ -257,6 +257,18 @@ type Request struct {
 	// body preview; body_sha256 still covers the whole body. It is excluded
 	// from request_hash.
 	Mail *workspace.Mail
+	// HoldMillis overrides the gate's inline proxy hold duration in ms when
+	// non-nil (clamped on the gate to [0 .. module.holdMillis]). Excluded from
+	// request_hash and request records.
+	HoldMillis *int
+	// ReplyTimeoutMillis overrides the approval's Ask agent reply timeout in ms
+	// when non-nil (clamped on the gate to [0 .. orgMaxReplyTimeout]). Excluded
+	// from request_hash and request records.
+	ReplyTimeoutMillis *int
+	// AgentNote is an optional untrusted creation-time note or staged ntk_...
+	// token for the gate UI only. Excluded from request_hash and request
+	// records so agent text never reaches the vault page.
+	AgentNote string
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -380,6 +392,10 @@ type wireRequest struct {
 	// GoogleAccount and Mail are omitted off the gate googleworkspace.
 	GoogleAccount string          `json:"google_account,omitempty"`
 	Mail          *workspace.Mail `json:"mail,omitempty"`
+	// Per-request approval communication options; excluded from request_hash and request records.
+	HoldMillis         *int   `json:"hold_millis,omitempty"`
+	ReplyTimeoutMillis *int   `json:"reply_timeout_millis,omitempty"`
+	AgentNote          string `json:"agent_note,omitempty"`
 }
 
 type wireResponse struct {
@@ -471,28 +487,31 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		signing = &s
 	}
 	payload, err := json.Marshal(wireRequest{
-		RequestID:        r.RequestID,
-		Gate:             r.Gate,
-		AgentID:          r.AgentID,
-		InstanceID:       r.InstanceID,
-		DisplayHint:      r.DisplayHint,
-		AgentAddr:        r.AgentAddr,
-		CredentialIDs:    r.CredentialIDs,
-		CredentialStamps: r.CredentialStamps,
-		Method:           r.Method,
-		URL:              r.URL,
-		Headers:          r.Headers,
-		BodyB64:          base64.RawURLEncoding.EncodeToString(preview),
-		BodyTruncated:    truncated,
-		BodySHA256:       wireSHA,
-		BodyStreamed:     r.BodyStreamed,
-		BodyPreviewLimit: wireLimit,
-		Signing:          signing,
-		AskRule:          r.AskRule,
-		MCPSchemaSHA256:  r.MCPSchemaSHA256,
-		MCPTrimmedFields: r.MCPTrimmedFields,
-		GoogleAccount:    r.GoogleAccount,
-		Mail:             r.Mail,
+		RequestID:          r.RequestID,
+		Gate:               r.Gate,
+		AgentID:            r.AgentID,
+		InstanceID:         r.InstanceID,
+		DisplayHint:        r.DisplayHint,
+		AgentAddr:          r.AgentAddr,
+		CredentialIDs:      r.CredentialIDs,
+		CredentialStamps:   r.CredentialStamps,
+		Method:             r.Method,
+		URL:                r.URL,
+		Headers:            r.Headers,
+		BodyB64:            base64.RawURLEncoding.EncodeToString(preview),
+		BodyTruncated:      truncated,
+		BodySHA256:         wireSHA,
+		BodyStreamed:       r.BodyStreamed,
+		BodyPreviewLimit:   wireLimit,
+		Signing:            signing,
+		AskRule:            r.AskRule,
+		MCPSchemaSHA256:    r.MCPSchemaSHA256,
+		MCPTrimmedFields:   r.MCPTrimmedFields,
+		GoogleAccount:      r.GoogleAccount,
+		Mail:               r.Mail,
+		HoldMillis:         r.HoldMillis,
+		ReplyTimeoutMillis: r.ReplyTimeoutMillis,
+		AgentNote:          r.AgentNote,
 	})
 	if err != nil {
 		return Decision{}, err

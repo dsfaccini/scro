@@ -480,12 +480,12 @@ async function prepareProtectedProof(
   return { headers: { "X-Scro-Device-Proof": header }, snap }
 }
 
-export const getJson = async <T>(path: string, schema: Schema.Decoder<T>): Promise<T> => {
+export const getJson = async <T>(path: string, schema: Schema.Decoder<T>, signal?: AbortSignal): Promise<T> => {
   const { headers, snap } = await prepareProtectedProof("GET", path, "")
   if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed before request dispatch.")
   }
-  return read(await fetch(path, { headers }), schema, path, snap)
+  return read(await fetch(path, { headers, ...(signal === undefined ? {} : { signal }) }), schema, path, snap)
 }
 
 export const postJson = async <T>(path: string, body: unknown, schema: Schema.Decoder<T>): Promise<T> => {

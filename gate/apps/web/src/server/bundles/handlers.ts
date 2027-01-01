@@ -25,6 +25,7 @@ import {
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { checkTemplateChangeSize, validateTemplateMember } from "./floor"
 import { GrantBundles, uiProposalInstanceId } from "./store"
+import { ApprovalSignals } from "../approvals/signals"
 import { WebConfig } from "../config"
 import { everyGate, Gates, type AnyGate } from "../gate-registry"
 import { ApiError, respond } from "../http"
@@ -330,6 +331,7 @@ export const rejectBundleProposal = (request: Request) =>
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle template proposal is no longer pending." })
       }
+      yield* (yield* ApprovalSignals).wake(body.proposalId)
       return Response.json({ ok: true })
     }),
   )
@@ -345,6 +347,7 @@ export const denyBundleActivation = (request: Request) =>
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle activation request is no longer pending." })
       }
+      yield* (yield* ApprovalSignals).wake(body.activationId)
       return Response.json({ ok: true })
     }),
   )

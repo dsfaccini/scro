@@ -31,6 +31,7 @@ import { chipWords, endsAbout, otherUnit, parseDurationInput, spanWords } from "
 import type { ApprovalPick } from "../ui-flows/approval"
 import { DisplayHint } from "./AgentBlock"
 import { AgentWaitIndicator } from "./AgentWaitIndicator"
+import { ApprovalCommsOrbAndSheet, CoordinationCard, useApprovalComms } from "./ApprovalCommsSheet"
 import { Icon } from "./icons"
 import { ProviderLabel } from "./ProviderIcon"
 import { SeveralWord } from "./SeveralWord"
@@ -434,6 +435,7 @@ export function ApprovalDecision({
   const footRef = useRef<HTMLDivElement>(null)
   const cancelled = useRef(false)
   const factsId = useId()
+  const comms = useApprovalComms(detail)
   useEffect(() => {
     if (!denying && cancelled.current) denyButton.current?.focus()
     cancelled.current = denying
@@ -666,95 +668,120 @@ export function ApprovalDecision({
         </div>
       </div>
 
+      <CoordinationCard
+        agentId={detail.agentId}
+        turnState={comms.localTurnState}
+        question={comms.localQuestion}
+        reply={comms.localReply}
+        questionDeliveredAt={comms.localDeliveredAt}
+        busy={comms.busy || held}
+        error={comms.error}
+        onCancel={async () => {
+          comms.setBusy(true)
+          comms.setError(null)
+          try {
+            await postJson(`/api/approvals/${encodeURIComponent(detail.id)}/cancel-ask`, {}, Ok)
+            comms.setLocalTurnState("waiting_for_person")
+            comms.setLocalDeliveredAt(null)
+          } catch (cause) {
+            comms.setError(cause instanceof Error ? cause.message : "Could not cancel question.")
+          } finally {
+            comms.setBusy(false)
+          }
+        }}
+      />
+
       {facts !== null && (
         <section className="ask-facts" aria-label="About this request" id={factsId}>
           {facts}
         </section>
       )}
 
-      <div
-        className={footSticky ? "ask-foot is-sticky" : "ask-foot is-inline"}
-        ref={footRef}
-        role="group"
-        aria-label="Your decision"
-      >
-        {error !== null && <ErrorBanner>{error}</ErrorBanner>}
-        {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
-          <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
-            Review and approve all {detail.group.length}
-          </Button>
-        )}
-        <div className="ask-buttons">
-          <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
-            Deny
-          </Button>
-          <Button size="lg" variant="primary" disabled={held || prefixError !== null} aria-busy={opening || undefined} onClick={onApprove}>
-            {approveWords(pick)}
-          </Button>
+      <div className={footSticky ? "ask-bottom-rail is-sticky" : "ask-bottom-rail is-inline"}>
+        <ApprovalCommsOrbAndSheet
+          detail={detail}
+          disabled={held}
+          externalState={comms}
+          hideCoordCard
+          payloadContent={
+            <div className="ask-more-body">
+              <h2 className="visually-hidden">Request details</h2>
+              {alwaysAllow !== undefined && (
+                <div className="ask-always">
+                  <a className="ask-link" href={alwaysAllowHref(alwaysAllow)}>
+                    <span>
+                      Always allow{" "}
+                      <code>
+                        {revealInvisible(alwaysAllow.bot)} {revealInvisible(alwaysAllow.command)}
+                      </code>{" "}
+                      on <code>{alwaysAllow.repo}</code>
+                    </span>
+                  </a>
+                  <Hint label="About always allowing this">It opens a draft rule you review and sign. Any other text to the bot still asks.</Hint>
+                </div>
+              )}
+              <dl className="ask-list">
+                <dt>Approval</dt>
+                <dd>
+                  <code>{detail.id}</code>
+                </dd>
+                {width !== undefined && (
+                  <>
+                    <dt>The grant</dt>
+                    <dd>{revealInvisible(width.reach)}</dd>
+                  </>
+                )}
+                {reach !== undefined && (
+                  <>
+                    <dt>The policy change</dt>
+                    <dd>{revealInvisible(machine?.sentence ?? reach.sentence)}</dd>
+                  </>
+                )}
+                {noTime !== null && (
+                  <>
+                    <dt>Why only once</dt>
+                    <dd>{noTime}</dd>
+                  </>
+                )}
+                {capReason !== null && (
+                  <>
+                    <dt>Time limit</dt>
+                    <dd>{capReason}</dd>
+                  </>
+                )}
+                {locked.map(({ text, reason }) => (
+                  <Fragment key={text}>
+                    <dt>Not offered: {text}</dt>
+                    <dd>{reason}</dd>
+                  </Fragment>
+                ))}
+              </dl>
+              {details}
+            </div>
+          }
+        />
+
+        <div
+          className={footSticky ? "ask-foot is-sticky" : "ask-foot is-inline"}
+          ref={footRef}
+          role="group"
+          aria-label="Your decision"
+        >
+          {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+          {onApproveGroup !== undefined && detail.group.length > 1 && pick._tag === "Once" && (
+            <Button size="lg" className="ask-grey" disabled={held} onClick={onApproveGroup}>
+              Review and approve all {detail.group.length}
+            </Button>
+          )}
+          <div className="ask-buttons">
+            <Button size="lg" className="ask-grey" ref={denyButton} disabled={held} onClick={() => setDenying(true)}>
+              Deny
+            </Button>
+            <Button size="lg" variant="primary" disabled={held || prefixError !== null} aria-busy={opening || undefined} onClick={onApprove}>
+              {approveWords(pick)}
+            </Button>
+          </div>
         </div>
-      </div>
-
-      <div className="ask-after">
-        {alwaysAllow !== undefined && (
-          <div className="ask-always">
-            <a className="ask-link" href={alwaysAllowHref(alwaysAllow)}>
-              <span>
-                Always allow{" "}
-                <code>
-                  {revealInvisible(alwaysAllow.bot)} {revealInvisible(alwaysAllow.command)}
-                </code>{" "}
-                on <code>{alwaysAllow.repo}</code>
-              </span>
-            </a>
-            <Hint label="About always allowing this">It opens a draft rule you review and sign. Any other text to the bot still asks.</Hint>
-          </div>
-        )}
-
-        <details className="ask-more">
-          <summary>
-            <Icon name="chevron" />
-            Request details
-          </summary>
-          <div className="ask-more-body">
-            <dl className="ask-list">
-              <dt>Approval</dt>
-              <dd>
-                <code>{detail.id}</code>
-              </dd>
-              {width !== undefined && (
-                <>
-                  <dt>The grant</dt>
-                  <dd>{revealInvisible(width.reach)}</dd>
-                </>
-              )}
-              {reach !== undefined && (
-                <>
-                  <dt>The policy change</dt>
-                  <dd>{revealInvisible(machine?.sentence ?? reach.sentence)}</dd>
-                </>
-              )}
-              {noTime !== null && (
-                <>
-                  <dt>Why only once</dt>
-                  <dd>{noTime}</dd>
-                </>
-              )}
-              {capReason !== null && (
-                <>
-                  <dt>Time limit</dt>
-                  <dd>{capReason}</dd>
-                </>
-              )}
-              {locked.map(({ text, reason }) => (
-                <Fragment key={text}>
-                  <dt>Not offered: {text}</dt>
-                  <dd>{reason}</dd>
-                </Fragment>
-              ))}
-            </dl>
-            {details}
-          </div>
-        </details>
       </div>
     </div>
   )

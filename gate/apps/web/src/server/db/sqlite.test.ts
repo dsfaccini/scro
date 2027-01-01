@@ -45,6 +45,7 @@ describe("sqlite", () => {
       for (const table of [
         "account_checks",
         "agent_blocks",
+        "approval_messages",
         "approvals",
         "audit",
         "ceremonies",
@@ -73,6 +74,7 @@ describe("sqlite", () => {
         "sessions",
         "sign_counts",
         "signins",
+        "staged_agent_notes",
         "staged_start_over_authorizations",
         "teardown_resources",
         "update_check_state",

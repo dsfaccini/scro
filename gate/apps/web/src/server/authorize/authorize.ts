@@ -144,7 +144,11 @@ export const authorize = (request: Request) =>
         agentId: call.value.agent_id,
         data: { ...describeCall(call.value), decision: answer.decision, reason: outcome.reason, actions: [], status: 503 },
       })
-      return Response.json(answer)
+      const warningHeader = outcome._tag === "Deny" ? outcome.warning : undefined
+    return Response.json(
+      answer,
+      warningHeader === undefined ? undefined : { headers: { "x-scro-warning": warningHeader } },
+    )
     }
     // Every `Allow` path inside `gate.value.decide` (policy-allow, `consumeApproved`,
     // `spendGrants`) rechecks `confirmedAuthority` and commits its costs atomically
@@ -176,5 +180,9 @@ export const authorize = (request: Request) =>
         ...(outcome._tag === "Allow" && outcome.grantIds !== undefined ? { grants: outcome.grantIds } : {}),
       },
     })
-    return Response.json(answer)
+    const warningHeader = outcome._tag === "Deny" ? outcome.warning : undefined
+    return Response.json(
+      answer,
+      warningHeader === undefined ? undefined : { headers: { "x-scro-warning": warningHeader } },
+    )
   })

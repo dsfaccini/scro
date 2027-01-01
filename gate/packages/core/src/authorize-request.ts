@@ -290,6 +290,16 @@ export const AuthorizeRequest = Schema.Struct({
   google_account: Schema.optionalKey(Schema.NonEmptyString),
   /** The message a Gmail request carries, on `gate: "googleworkspace"`. Not covered by `request_hash`. */
   mail: Schema.optionalKey(MailPreview),
+  /** Optional per-request proxy inline hold ceiling override in ms, clamped to `[0 .. module.holdMillis]`. Not covered by `request_hash`. */
+  hold_millis: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(90_000)),
+  ),
+  /** Optional per-request `Ask agent` reply timeout override in ms, clamped to `[0 .. orgMaxReplyTimeout]`. Not covered by `request_hash`. */
+  reply_timeout_millis: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(900_000)),
+  ),
+  /** Optional untrusted creation-time agent note or staged `ntk_...` token. Not covered by `request_hash`. */
+  agent_note: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000))),
 }).check(
   Schema.makeFilter((call) =>
     call.mail === undefined || (call.body_b64 === "" && call.body_truncated) ? undefined : "expected a call with a mail preview to carry no body and body_truncated",

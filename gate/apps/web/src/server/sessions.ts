@@ -97,8 +97,8 @@ export class Sessions extends Context.Service<
     deleteStaged(stagedRowId: string): Effect.Effect<void>
     /** Whether a published session with `tokenHash` is currently live and unexpired. */
     isPublishedActive(tokenHash: string): Effect.Effect<boolean>
-    /** The live published session of a staged cookie token. Moves its idle end and renews its push subscriptions. */
-    find(token: string): Effect.Effect<Option.Option<Session>>
+    /** The live published session of a staged cookie token; `touch: false` avoids moving push subscription `seen_at`. */
+    find(token: string, options?: { readonly touch?: boolean }): Effect.Effect<Option.Option<Session>>
     /** Read-only lookup of a live published enforced session matching `tokenHash` and its bound tuple (NEVER extends expiry or `seen_at`!). */
     findEnforced(input: {
       readonly tokenHash: string
@@ -372,12 +372,14 @@ export class Sessions extends Context.Service<
 
       // Each signed-in request is a visit: the push subscriptions this session
       // registered live `pushSubscriptionIdleMillis` past it.
-      const find = (token: string) =>
+      const find = (token: string, options?: { readonly touch?: boolean }) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const row = yield* findRow({ tokenHash: sha256Base64Url(token), now })
           if (Option.isNone(row)) return Option.none<Session>()
-          yield* sql`UPDATE push_subscriptions SET seen_at = ${now} WHERE session_hash = ${row.value.token_hash} AND status != 'staged'`
+          if (options?.touch !== false) {
+            yield* sql`UPDATE push_subscriptions SET seen_at = ${now} WHERE session_hash = ${row.value.token_hash} AND status != 'staged'`
+          }
           return Option.some(rowToSession(row.value))
         }).pipe(Effect.orDie)
 
@@ -585,7 +587,7 @@ export const readLocalMeta = Effect.gen(function* () {
 })
 
 /** The session the request's cookie names, if it is live and valid for the active enforcement generation. */
-export const currentSession = (request: Request) =>
+export const currentSession = (request: Request, options?: { readonly touch?: boolean }) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
     const sessions = yield* Sessions
@@ -616,7 +618,7 @@ export const currentSession = (request: Request) =>
         globalSignoutEpoch: meta.globalSignoutEpoch,
       })
     }
-    return yield* sessions.find(raw.value)
+    return yield* sessions.find(raw.value, options)
   })
 
 /** Non-bearer `sessionBinding` view for `GET /api/session` and `POST /api/signin/finish` (§1.5). */
@@ -684,6 +686,7 @@ export const authorizeGateRequest = (
   request: Request,
   purpose: Exclude<HttpV1Purpose, "vault.read" | "gate.signin_finish">,
   rawBodyBytes: Uint8Array = new Uint8Array(),
+  options: { readonly touchSession?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const config = yield* WebConfig
@@ -701,7 +704,7 @@ export const authorizeGateRequest = (
 
     // Staged (gen === 0): preserve existing cookie-only auth.
     if (meta.enforcementGeneration < 1) {
-      const session = yield* currentSession(request)
+      const session = yield* currentSession(request, { touch: options.touchSession !== false })
       if (Option.isNone(session)) {
         return yield* new ApiError({ status: 401, message: "Sign in on the vault page first" })
       }
@@ -830,8 +833,11 @@ export const authorizeGateRequest = (
       return yield* new ApiError({ status: 401, message: "proof_replayed: request nonce already used." })
     }
 
-    // 7. Renew session idle expiry & push subscription `seen_at` ONLY AFTER proof & authority succeeded (GS-B1).
-    yield* (yield* Sessions).touchEnforced(session.tokenHash)
+    // 7. Renew session idle expiry & push subscription `seen_at` ONLY AFTER proof & authority succeeded (GS-B1),
+    // unless caller marked this a passive read (`touchSession: false`).
+    if (options.touchSession !== false) {
+      yield* (yield* Sessions).touchEnforced(session.tokenHash)
+    }
 
     return {
       session,
@@ -986,10 +992,12 @@ const assertLocalPublicationLive = (
 export const protectedRead = <R>(
   request: Request,
   gather: (session: Session) => Effect.Effect<Response, ApiError, R>,
-  options: { readonly rawBodyBytes?: Uint8Array } = {},
+  options: { readonly rawBodyBytes?: Uint8Array; readonly touchSession?: boolean } = {},
 ) =>
   Effect.gen(function* () {
-    const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes)
+    const auth = yield* authorizeGateRequest(request, "gate.read", options.rawBodyBytes, {
+      touchSession: options.touchSession !== false,
+    })
     yield* countSession(auth.session.tokenHash, textSizeOf(request.headers.get("cookie")))
     if (!auth.enforced || auth.decision === undefined) {
       const response = yield* gather(auth.session)
