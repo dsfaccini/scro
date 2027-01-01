@@ -8,12 +8,12 @@ import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
+  gatewayKeyHost, gatewayPlaceholder, gatewayRegion, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
-  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning, JWT_PLACEHOLDER_PREFIX, supportsJwtPlaceholder,
+  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning, isJwtPlaceholder, supportsJwtPlaceholder,
 } from "./dotenv.js";
 
 // LINKED_VIEW names the view a link leaves in the address bar in place of its
@@ -5020,7 +5020,13 @@ function importProblem(row, ids, p, uses) {
   if (!stored && row.id !== row.newId) return `${row.id} is no longer stored. Store this one as a new credential.`;
   const labelProblem = textProblem("label", rowLabel(row), 100);
   if (labelProblem) return `Label: ${labelProblem}.`;
-  const holder = heldBy(proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id), row.id);
+  let proposed = "";
+  try {
+    proposed = proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id);
+  } catch (err) {
+    return err.message;
+  }
+  const holder = heldBy(proposed, row.id);
   if (holder) return `The stored ${holder.id} holds the placeholder the page builds from the preset and this id.`;
   if (hasTemplates(p)) {
     const regions = words(row.regions);
@@ -6921,7 +6927,10 @@ const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 // person never types one.
 function proposePlaceholder(rules, id, chosen, format = "") {
   const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id, format);
-  return v.placeholderValid(p) ? p : "";
+  if (!v.placeholderValid(p)) {
+    throw new PageError("bad_request", `the proposed placeholder for ${id} is invalid (must be 1 to 256 of A-Z, a-z, 0-9, '_', '.' and '-', holding scro)`);
+  }
+  return p;
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
 // null: the proxy process refuses a put that leaves one placeholder held twice.
@@ -9639,7 +9648,7 @@ async function takeOffer(k, o) {
   k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
-  k.placeholderFormat = o.placeholder_format || (k.request && k.request.placeholder_format) || "";
+  k.placeholderFormat = o.placeholder_format || "";
   if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
 }
 
@@ -9803,6 +9812,7 @@ function findKeyClash(k) {
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
+  if (isJwtPlaceholder(old.placeholder) !== ((k.offer.placeholder_format || "") === "jwt")) return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
@@ -10390,6 +10400,7 @@ function openManualKeyEntry(k) {
     setGate(LLM_GATE);
     syncLlmOptin();
   }
+  syncJwtPlaceholderOptin();
   if ((k.placeholderFormat === "jwt" || k.offer.placeholder_format === "jwt") && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
     form.jwt_placeholder.checked = true;
   }
@@ -10943,7 +10954,7 @@ function storedOfPreset(p, r, token) {
   const wantJWT = r.placeholder_format === "jwt";
   return credentials.find((c) => allowAndAsk(c).some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
     && env.every((n) => (c.env || []).includes(n))
-    && (!wantJWT || (c.placeholder || "").startsWith(JWT_PLACEHOLDER_PREFIX))) || null;
+    && isJwtPlaceholder(c.placeholder) === wantJWT) || null;
 }
 
 // The request's screen reads it every 2 s while visible: an offer that
@@ -11007,6 +11018,7 @@ async function pasteKey(k, field) {
   const r = k.request;
   k.offer = { pasted: true, sealed: { enc: v.b64u(enc), ciphertext: v.b64u(ciphertext) }, sealed_sha256: await v.sealedSha256(enc, ciphertext),
     length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id],
+    placeholder_format: k.placeholderFormat || "",
     ...(r.custom ? customOffer(r.custom) : {}) };
   if (ak && ak.data === k && ak.state === "waitingForKey") sendKey("pasted");
 }
@@ -14814,8 +14826,21 @@ function jwtPlaceholderIncompatibility(presetName, gate, rules) {
       return `Not available for ${inj.scheme} credentials.`;
     }
   }
-  const hosts = rules ? allowAndAsk(rules).map((r) => r && r.host).filter(Boolean) : [];
-  if (hosts.length && gatewayPlaceholder(hosts)) {
+  const allow = (rules && rules.allow) || [];
+  const ask = (rules && rules.ask) || [];
+  const deny = (rules && rules.deny) || [];
+  for (const p of presetsNaming(presetCache, { allow, ask, deny, inject, gate: gate || "" })) {
+    if (!supportsJwtPlaceholder(p.name)) {
+      return `Not available for ${p.name}.`;
+    }
+  }
+  const hosts = [
+    ...allow.map((r) => r && r.host),
+    ...ask.map((r) => r && r.host),
+    ...deny.map((r) => r && r.host),
+    ...inject.map((i) => i && i.host),
+  ].filter(Boolean);
+  if (hosts.some((host) => gatewayRegion(host) !== null)) {
     return "Not available for pydantic-ai-gateway.";
   }
   return "";

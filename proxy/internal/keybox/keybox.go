@@ -462,7 +462,7 @@ func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer
 	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
 	n.Code = code(n.ID, n.SealedSHA256)
 	if n.Replaces == "" && n.Batch == nil {
-		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
+		n.Answers, n.For = b.answersLocked(n)
 	}
 	b.offers = append(b.offers, &n)
 	return copyOffer(&n), nil

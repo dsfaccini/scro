@@ -135,3 +135,84 @@ func TestRulesRequests(t *testing.T) {
 		t.Fatalf("after adjusted DecideRulesRequests: %+v %v", adjusted, err)
 	}
 }
+
+func TestFormatAwareOfferPairingAndCustomMatching(t *testing.T) {
+	e := newEnv(t)
+	jwtReq, created, err := e.box.AskWithFormat("openai", "", []string{"OPENAI_JWT_KEY"}, store.PlaceholderFormatJWT, buildbox)
+	if err != nil || !created {
+		t.Fatalf("AskWithFormat jwt: %v %v", created, err)
+	}
+	plainReq, created, err := e.box.AskWithFormat("openai", "", []string{"OPENAI_API_KEY"}, store.PlaceholderFormatDefault, mac)
+	if err != nil || !created {
+		t.Fatalf("AskWithFormat plain: %v %v", created, err)
+	}
+
+	// Plain offer must NOT attach to jwtReq.
+	plainOffer := offer(10, "openai")
+	plainOffer.Env = []string{"OPENAI_JWT_KEY"}
+	plainOffer.PlaceholderFormat = store.PlaceholderFormatDefault
+	sentPlain, err := e.box.Send(plainOffer, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sentPlain.Answers != nil {
+		t.Fatalf("plain offer unexpectedly answered request %x", sentPlain.Answers)
+	}
+
+	// JWT offer with matching env attaches to jwtReq, never plainReq.
+	jwtOffer := offer(11, "openai")
+	jwtOffer.Env = []string{"OPENAI_JWT_KEY"}
+	jwtOffer.PlaceholderFormat = store.PlaceholderFormatJWT
+	sentJWT, err := e.box.Send(jwtOffer, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sentJWT.Answers, jwtReq.ID) {
+		t.Fatalf("jwt offer answered %x, want %x", sentJWT.Answers, jwtReq.ID)
+	}
+
+	// Matching plain offer attaches to plainReq.
+	plainOffer2 := offer(12, "openai")
+	plainOffer2.Env = []string{"OPENAI_API_KEY"}
+	plainOffer2.PlaceholderFormat = store.PlaceholderFormatDefault
+	sentPlain2, err := e.box.Send(plainOffer2, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sentPlain2.Answers, plainReq.ID) {
+		t.Fatalf("plain offer answered %x, want %x", sentPlain2.Answers, plainReq.ID)
+	}
+
+	// Custom proposal format matching & AnsweredBy.
+	prop := CustomProposal{
+		Hosts:  []string{"api.example.com"},
+		Allow:  []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/**"}},
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}},
+		Label:  "Example",
+	}
+	jwtPlaceholder, err := store.FormatJWTPlaceholder("scro-custom-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainCred := store.Credential{ID: "custom-plain", Allow: prop.Allow, Deny: prop.Deny, Inject: prop.Inject, Env: []string{"EXAMPLE_KEY"}, Placeholder: "scro-custom-plain"}
+	jwtCred := store.Credential{ID: "custom-jwt", Allow: prop.Allow, Deny: prop.Deny, Inject: prop.Inject, Env: []string{"EXAMPLE_KEY"}, Placeholder: jwtPlaceholder}
+	if _, ok := prop.AnsweredBy([]store.Credential{plainCred}, []string{"EXAMPLE_KEY"}, store.PlaceholderFormatJWT); ok {
+		t.Fatal("plain credential answered jwt custom proposal")
+	}
+	if _, ok := prop.AnsweredBy([]store.Credential{jwtCred}, []string{"EXAMPLE_KEY"}, store.PlaceholderFormatDefault); ok {
+		t.Fatal("jwt credential answered plain custom proposal")
+	}
+	if got, ok := prop.AnsweredBy([]store.Credential{plainCred, jwtCred}, []string{"EXAMPLE_KEY"}, store.PlaceholderFormatJWT); !ok || got.ID != "custom-jwt" {
+		t.Fatalf("AnsweredBy(jwt) = (%q, %v), want (custom-jwt, true)", got.ID, ok)
+	}
+	if prop.Matches(plainCred, store.PlaceholderFormatJWT) {
+		t.Fatal("Matches(plainCred, jwt) = true, want false")
+	}
+	if prop.Matches(jwtCred, store.PlaceholderFormatDefault) {
+		t.Fatal("Matches(jwtCred, default) = true, want false")
+	}
+	if !prop.Matches(jwtCred, store.PlaceholderFormatJWT) {
+		t.Fatal("Matches(jwtCred, jwt) = false, want true")
+	}
+}

@@ -76,7 +76,7 @@ const commentLine = /^# [^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]*$/u
  * one other variable, quoted. Lower case names too, since a placeholder
  * name may have them.
  */
-const assignmentLine = /^export ([A-Za-z_][A-Za-z0-9_]{0,63})=(?:[A-Za-z0-9_.-]+|"\$[A-Za-z_][A-Za-z0-9_]*")$/
+const assignmentLine = /^export ([A-Za-z_][A-Za-z0-9_]{0,63})=(?:[A-Za-z0-9_.-]{1,256}|"\$[A-Za-z_][A-Za-z0-9_]*")$/
 
 const proxyLine = /^export HTTPS_PROXY=/
 

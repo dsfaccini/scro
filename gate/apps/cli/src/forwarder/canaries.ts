@@ -107,7 +107,13 @@ export const samplePlaceholderDecoy = (preset = "api", format: PlaceholderFormat
     suffix += base32Alphabet[(raw[i] ?? 0) & 31] ?? "a"
   }
   const base = `scro-${cleanPreset}-${suffix}`
-  return format === "jwt" ? `${jwtPlaceholderPrefix}${base.replace(/\./g, "-")}` : base
+  if (format !== "jwt") return base
+  if (base.startsWith(jwtPlaceholderPrefix)) {
+    throw new Error("placeholder base is already JWT-formatted")
+  }
+  let tail = base.replace(/\./g, "-")
+  if (tail.length % 4 === 1) tail += "-A"
+  return `${jwtPlaceholderPrefix}${tail}`
 }
 
 /** Loads the existing 32-byte `local_canary_key` without creating one; returns `undefined` if absent. */

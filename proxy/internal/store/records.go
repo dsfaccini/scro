@@ -262,6 +262,10 @@ func ValidateEnv(env []string) error {
 	return nil
 }
 
+// LegacyMaxPlaceholderLen is the maximum placeholder length understood by
+// state.json version 5 and earlier readers.
+const LegacyMaxPlaceholderLen = 128
+
 // MaxPlaceholderLen bounds a credential's placeholder.
 const MaxPlaceholderLen = 256
 

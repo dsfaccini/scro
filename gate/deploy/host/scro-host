@@ -2079,6 +2079,30 @@ print(c["volumes"][m[0]["source"]]["name"])') || return 1
   docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null || true
 }
 
+# proxy_data_dir_strict: like proxy_data_dir, but fails closed on any docker volume inspect error
+# other than an explicit missing volume.
+proxy_data_dir_strict() {
+  local vol out rc=0
+  vol=$(compose config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+p = c["services"]["proxy"]
+d = (p.get("environment") or {}).get("SCRO_PROXY_DATA_DIR") or "/data"
+m = [v for v in p.get("volumes") or [] if v.get("target") == d]
+if len(m) != 1 or m[0].get("type") != "volume":
+    sys.exit("scro-host: the proxy data directory is not one named volume; nothing changed")
+print(c["volumes"][m[0]["source"]]["name"])') || return 1
+  out=$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    if [[ ${out,,} == *"no such volume"* ]]; then
+      return 0
+    fi
+    echo "scro-host: cannot inspect proxy data volume $vol: $out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
 # renew VOLUME...: deploy/.env again from install's settings only, with a new seam secret, scro's
 # containers and images removed and pulled again, or built again from a source tree, and the
 # named compose volumes deleted. Whoever had root until now could have copied or edited all of them.
@@ -2144,15 +2168,15 @@ cmd_rotate() {
   log "done: a new seam secret, proxy CA and TLS keys. Unlock the vault. Machine tokens stay valid; each machine needs the new proxy CA, from Show setup lines of its token on the vault page; in the tailnet model, a DNS token to set"
 }
 
-# schema_facts ROOT: the gate migrations and the proxy stateVersion of the tree at ROOT, as JSON. A
-# deploy bundle lists them in release.json; a source tree holds the files. Fails closed when either
-# cannot be read.
+# schema_facts ROOT: the gate migrations, the highest proxy stateVersion, and the base stateVersion
+# of the tree at ROOT, as JSON. A deploy bundle lists them in release.json; a source tree holds the
+# files. Fails closed when either cannot be read.
 schema_facts() {
   python3 -c '
 import json, os, re, sys
 root = sys.argv[1]
 release = os.path.join(root, "gate/deploy/release.json")
-migrations, state = None, None
+migrations, state, base_state = None, None, None
 if os.path.exists(release):
     try:
         data = json.load(open(release))
@@ -2161,12 +2185,17 @@ if os.path.exists(release):
     if isinstance(data, dict):
         migrations = data.get("gateMigrations")
         state = data.get("proxyStateVersion")
+        base_state = data.get("proxyBaseStateVersion")
+        if base_state is None and type(state) is int:
+            base_state = state
     if not (
         isinstance(migrations, list)
         and migrations
         and all(isinstance(m, str) and m for m in migrations)
         and type(state) is int
         and state >= 1
+        and type(base_state) is int
+        and 1 <= base_state <= state
     ):
         sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
 else:
@@ -2175,34 +2204,67 @@ else:
         migrations = [f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))]
     store = os.path.join(root, "proxy/internal/store/store.go")
     if os.path.isfile(store):
-        m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", open(store).read(), re.M)
+        text = open(store).read()
+        m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", text, re.M)
         if not m:
             sys.exit(f"scro-host: cannot roll back: could not read stateVersion in {store}")
         state = int(m.group(1))
+        bm = re.search(r"^\s*const\s+baseStateVersion\s*=\s*(\d+)\b", text, re.M)
+        base_state = int(bm.group(1)) if bm else state
+        if not (1 <= base_state <= state):
+            sys.exit(f"scro-host: cannot roll back: invalid baseStateVersion in {store}")
     if not migrations or state is None:
         sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {root}")
-print(json.dumps({"migrations": migrations, "state": state}))
+print(json.dumps({"migrations": migrations, "state": state, "base_state": base_state}))
 ' "$1"
 }
 
-# rollback_check CUR OLD: refuses rollback across a new gate migration, a higher proxy
-# stateVersion, or a missing image of OLD (Q10).
+# rollback_check CUR OLD: refuses rollback across a new gate migration, an incompatible proxy
+# stateVersion, or a missing image of OLD (Q10). When CUR raises stateVersion conditionally
+# (base_state <= OLD.state < CUR.state), inspects the live state.json version and refuses when
+# state.json exceeds OLD.state or cannot be read.
 rollback_check() {
-  local cur=$1 old=$2 cur_facts old_facts inputs cur_built svc img need
+  local cur=$1 old=$2 cur_facts old_facts need_live_check data inputs cur_built svc img need
   [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
   cur_facts=$(schema_facts "$cur") || exit 1
   old_facts=$(schema_facts "$old") || exit 1
-  __CUR=$cur_facts __OLD=$old_facts __ROOT=$old python3 -c '
+  need_live_check=$(__CUR=$cur_facts __OLD=$old_facts __ROOT=$old python3 -c '
 import json, os, sys
 cur, old = json.loads(os.environ["__CUR"]), json.loads(os.environ["__OLD"])
 added = sorted(set(cur["migrations"] or []) - set(old["migrations"] or []))
 if added:
     names, root = ", ".join(added), os.environ["__ROOT"]
     sys.exit(f"scro-host: cannot roll back: this tree added gate migration(s) ({names}) that {root} does not have; fix forward instead")
-c, o = cur["state"], old["state"]
+c, cb, o = cur["state"], cur["base_state"], old["state"]
+if cb is not None and o is not None and cb > o:
+    sys.exit(f"scro-host: cannot roll back: this tree raised proxy stateVersion from {o} to {cb}; fix forward instead")
 if c is not None and o is not None and c > o:
-    sys.exit(f"scro-host: cannot roll back: this tree raised proxy stateVersion from {o} to {c}; fix forward instead")
+    print("yes")
+else:
+    print("no")
+') || exit 1
+  if [[ $need_live_check == "yes" ]]; then
+    data=$(proxy_data_dir_strict) || die "cannot roll back: could not locate proxy data directory to inspect state.json"
+    if [[ -n $data ]]; then
+      [[ -d $data && -r $data && -x $data ]] || die "cannot roll back: proxy data directory $data is not readable; fix forward instead"
+      if [[ -e $data/state.json || -L $data/state.json ]]; then
+        __STATE="$data/state.json" __OLD=$old_facts __ROOT=$old python3 -c '
+import json, os, sys
+path = os.environ["__STATE"]
+old_max = json.loads(os.environ["__OLD"])["state"]
+root = os.environ["__ROOT"]
+try:
+    ver = json.load(open(path)).get("version")
+except Exception:
+    sys.exit(f"scro-host: cannot roll back: could not read state.json version at {path}; fix forward instead")
+if type(ver) is not int or ver < 1:
+    sys.exit(f"scro-host: cannot roll back: could not read state.json version at {path}; fix forward instead")
+if ver > old_max:
+    sys.exit(f"scro-host: cannot roll back: state.json is at version {ver}, which {root} (max stateVersion {old_max}) cannot read; fix forward instead")
 ' || exit 1
+      fi
+    fi
+  fi
   inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
   cur_built=$(build_inputs "$cur") || die "cannot roll back: could not inspect $cur"
   while read -r svc img _; do

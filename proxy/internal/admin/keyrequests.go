@@ -147,7 +147,7 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 			v.Answered = true
 		}
 		if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
-			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env); ok {
+			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env, r.PlaceholderFormat); ok {
 				v.Answered, v.CredentialID = true, c.ID
 			}
 		}
@@ -196,7 +196,7 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 		return v
 	}
 	if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
-		if c, ok := presets.Answer(st.Tokens[i], st.Credentials, r.Preset, r.Env, r.NamesOf); ok {
+		if c, ok := presets.AnswerWithFormat(st.Tokens[i], st.Credentials, r.Preset, r.Env, r.NamesOf, r.PlaceholderFormat); ok {
 			v.Answered, v.CredentialID = true, c.ID
 		}
 	}

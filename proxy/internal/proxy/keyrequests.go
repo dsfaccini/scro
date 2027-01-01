@@ -146,6 +146,20 @@ type rulesAskBody struct {
 	Inject      []store.Injection `json:"inject,omitempty"`
 }
 
+func placeholderFormatLabel(format string) string {
+	if store.EffectivePlaceholderFormat(format) == store.PlaceholderFormatJWT {
+		return "jwt"
+	}
+	return "default"
+}
+
+func oppositePlaceholderFormat(format string) string {
+	if store.EffectivePlaceholderFormat(format) == store.PlaceholderFormatJWT {
+		return store.PlaceholderFormatDefault
+	}
+	return store.PlaceholderFormatJWT
+}
+
 func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender keybox.Sender,
 	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
 	switch path {
@@ -220,7 +234,8 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			}
 		}
 		creds := p.cfg.Credentials.Credentials()
-		if c, ok := presets.RequestAnswer(tok, creds, in.Preset, in.Env); ok {
+		wantFormat := store.EffectivePlaceholderFormat(in.PlaceholderFormat)
+		if c, ok := presets.RequestAnswerWithFormat(tok, creds, in.Preset, in.Env, wantFormat); ok {
 			second := ""
 			if len(in.Env) == 0 {
 				second = "; for a second key of " + in.Preset + ", ask with --env and names of its own"
@@ -228,8 +243,21 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			return refuse(intakeRefusal{http.StatusConflict, "has_credential",
 				"this token already uses " + c.ID + " (" + strings.Join(c.Env, ", ") + "). If the env file lacks it, run scro setup env" + second}, "")
 		}
+		if c, ok := presets.RequestAnswerWithFormat(tok, creds, in.Preset, in.Env, oppositePlaceholderFormat(wantFormat)); ok {
+			return refuse(intakeRefusal{http.StatusConflict, "name_taken",
+				"this token already uses " + c.ID + " (" + strings.Join(c.Env, ", ") + ") with " +
+					placeholderFormatLabel(oppositePlaceholderFormat(wantFormat)) + " placeholder format, not " +
+					placeholderFormatLabel(wantFormat) + "; ask under a separate --env name for a " +
+					placeholderFormatLabel(wantFormat) + " key"}, "")
+		}
 		for _, name := range in.Env {
 			if c, ok := presets.NameHolder(tok, creds, name, store.Credential{Gate: preset.Gate}); ok {
+				if !store.MatchesPlaceholderFormat(c, wantFormat) {
+					return refuse(intakeRefusal{http.StatusConflict, "name_taken",
+						name + " is held by " + c.ID + " with " + placeholderFormatLabel(store.CredentialPlaceholderFormat(c)) +
+							" placeholder format, not " + placeholderFormatLabel(wantFormat) +
+							"; ask under a separate --env name for a " + placeholderFormatLabel(wantFormat) + " key"}, "")
+				}
 				return refuse(intakeRefusal{http.StatusConflict, "name_taken",
 					name + " is a placeholder name of " + c.ID + ", which this token uses; ask under a name of its own"}, "")
 			}
@@ -263,7 +291,7 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 		}
 		if r.Custom != nil {
 			v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt}
-			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(tok, p.cfg.Credentials.Credentials()), r.Env); ok {
+			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(tok, p.cfg.Credentials.Credentials()), r.Env, r.PlaceholderFormat); ok {
 				v.State, v.CredentialID, v.Env = "answered", c.ID, nonNil(c.Env)
 			} else if r.State == keybox.RequestRejected {
 				v.State, v.Rejected = "rejected", true
@@ -315,7 +343,7 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			return answer(http.StatusOK, v)
 		}
 		v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt}
-		if c, ok := presets.Answer(tok, p.cfg.Credentials.Credentials(), r.Preset, r.Env, r.NamesOf); ok {
+		if c, ok := presets.AnswerWithFormat(tok, p.cfg.Credentials.Credentials(), r.Preset, r.Env, r.NamesOf, r.PlaceholderFormat); ok {
 			v.State, v.CredentialID, v.Env = "answered", c.ID, nonNil(c.Env)
 		}
 		return answer(http.StatusOK, v)
@@ -496,17 +524,32 @@ func (p *Proxy) askCustom(in customAskBody, env []string, placeholderFormat stri
 		}
 	}
 	names := slices.Sorted(slices.Values(env))
-	if err := p.cfg.Keys.CheckCustomOffer(keybox.Offer{Preset: presets.Custom, Hosts: in.Hosts, Allow: in.Allow, Ask: in.Ask, Deny: in.Deny, Inject: in.Inject, Env: names}); err != nil {
+	wantFormat := store.EffectivePlaceholderFormat(placeholderFormat)
+	if err := p.cfg.Keys.CheckCustomOffer(keybox.Offer{Preset: presets.Custom, Hosts: in.Hosts, Allow: in.Allow, Ask: in.Ask, Deny: in.Deny, Inject: in.Inject, Env: names, PlaceholderFormat: wantFormat}); err != nil {
 		return bad(err.Error())
 	}
 	prop := keybox.CustomProposal{Hosts: sortedUnique(in.Hosts), Allow: in.Allow, Ask: in.Ask, Deny: in.Deny, Inject: in.Inject, Label: in.Label}
 	creds := p.cfg.Credentials.Credentials()
-	if c, ok := prop.AnsweredBy(presets.TokenCredentials(tok, creds), names); ok {
+	tokCreds := presets.TokenCredentials(tok, creds)
+	if c, ok := prop.AnsweredBy(tokCreds, names, wantFormat); ok {
 		return refuse(intakeRefusal{http.StatusConflict, "has_credential",
 			"this token already uses " + c.ID + " (" + strings.Join(c.Env, ", ") + "). If the env file lacks it, run scro setup env"}, "")
 	}
+	if c, ok := prop.AnsweredBy(tokCreds, names, oppositePlaceholderFormat(wantFormat)); ok {
+		return refuse(intakeRefusal{http.StatusConflict, "name_taken",
+			"this token already uses " + c.ID + " (" + strings.Join(c.Env, ", ") + ") with " +
+				placeholderFormatLabel(oppositePlaceholderFormat(wantFormat)) + " placeholder format, not " +
+				placeholderFormatLabel(wantFormat) + "; ask under a separate --env name for a " +
+				placeholderFormatLabel(wantFormat) + " key"}, "")
+	}
 	for _, name := range names {
 		if c, ok := presets.NameHolder(tok, creds, name, store.Credential{}); ok {
+			if !store.MatchesPlaceholderFormat(c, wantFormat) {
+				return refuse(intakeRefusal{http.StatusConflict, "name_taken",
+					name + " is held by " + c.ID + " with " + placeholderFormatLabel(store.CredentialPlaceholderFormat(c)) +
+						" placeholder format, not " + placeholderFormatLabel(wantFormat) +
+						"; ask under a separate --env name for a " + placeholderFormatLabel(wantFormat) + " key"}, "")
+			}
 			return refuse(intakeRefusal{http.StatusConflict, "name_taken",
 				name + " is a placeholder name of " + c.ID + ", which this token uses; ask under a name of its own"}, "")
 		}

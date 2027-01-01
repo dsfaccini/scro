@@ -300,6 +300,9 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if err := store.ValidateFields(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
 		return err
 	}
+	if err := presets.CheckPlaceholderFormatEligibility(o.PlaceholderFormat, gate, o.Allow, o.Ask, deny, o.Inject, o.Fields); err != nil {
+		return err
+	}
 	return checkEnv(env)
 }
 
@@ -328,6 +331,9 @@ func CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject
 	}
 	c.Inject = inject
 	if err := store.ValidateFields(c); err != nil {
+		return err
+	}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(c), c.Gate, allow, ask, deny, inject, c.Fields); err != nil {
 		return err
 	}
 	return checkRules(allow, ask, deny, inject, c.Gate)
@@ -368,6 +374,9 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 	}
 	if err := checkOfferReach(o, a.addFields); err != nil {
 		return keybox.Offer{}, err
+	}
+	if !store.MatchesPlaceholderFormat(a.fields().credential(), o.PlaceholderFormat) {
+		return keybox.Offer{}, badRequest("the action placeholder format does not match the offer's placeholder_format")
 	}
 	if o.MCPOAuth != nil {
 		if a.MCPOAuth == nil ||
@@ -671,6 +680,9 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		if want == "" || o.Preset != want {
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer's preset does not match the stored credential")
 		}
+	}
+	if o.Replaces == "" && !store.MatchesPlaceholderFormat(stored, o.PlaceholderFormat) {
+		return store.Credential{}, keybox.Offer{}, badRequest("the stored credential's placeholder format does not match the offer's placeholder_format")
 	}
 	sealsGoogle := slices.ContainsFunc(stored.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
 	if err := keybox.CheckRoots(stored.Gate, sealsGoogle, o.GoogleRoot, o.AzureRoot); err != nil {

@@ -845,21 +845,8 @@ func (a *credentialFields) check() error {
 	if err := store.ValidatePlaceholder(a.Placeholder); err != nil {
 		return err
 	}
-	if store.IsJWTPlaceholder(a.Placeholder) {
-		if a.Gate == sigv4.Gate || a.Gate == slack.Gate || a.Gate == mcp.Gate || a.Gate == "pg" {
-			return errors.New("JWT-shaped placeholder is not allowed for this gate")
-		}
-		for _, inj := range a.Inject {
-			switch inj.Scheme {
-			case store.SchemeSigV4, store.SchemeMCPOAuth, store.SchemePGPassword:
-				return errors.New("JWT-shaped placeholder is not allowed for this injection scheme")
-			}
-		}
-		for _, p := range presets.Of(store.Credential{Allow: a.Allow, Ask: a.Ask, Inject: a.Inject, Gate: a.Gate, Placeholder: a.Placeholder}) {
-			if !p.SupportsJWTPlaceholder() {
-				return fmt.Errorf("JWT-shaped placeholder is not allowed for preset %s", p.Name)
-			}
-		}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(a.credential()), a.Gate, a.Allow, a.Ask, a.Deny, a.Inject, a.Fields); err != nil {
+		return err
 	}
 	if err := store.ValidateFolder(a.Folder); err != nil {
 		return err

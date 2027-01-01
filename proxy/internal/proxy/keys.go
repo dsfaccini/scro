@@ -264,13 +264,13 @@ func checkPresetNames(c customFields) string {
 }
 
 // offerWithPreset is the keybox offer a Custom or static-key MCP offer's fields make, for the check.
-func (c customFields) offerWithPreset(preset string, allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields}
+func (c customFields) offerWithPreset(preset, placeholderFormat string, allow []allowlist.Rule) keybox.Offer {
+	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields, PlaceholderFormat: placeholderFormat}
 }
 
 // offer is the keybox offer a Custom offer's fields make, for the check.
 func (c customFields) offer(allow []allowlist.Rule) keybox.Offer {
-	return c.offerWithPreset(presets.Custom, allow)
+	return c.offerWithPreset(presets.Custom, store.PlaceholderFormatDefault, allow)
 }
 
 var (
@@ -432,7 +432,7 @@ func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused 
 			problem = err.Error()
 		}
 		if problem == "" {
-			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
+			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.PlaceholderFormat, in.Allow)); err != nil {
 				return nil, nil, &keysBadCustom, err.Error()
 			}
 		}
@@ -758,7 +758,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if problem := checkOfferPlaceholderFormat(preset, in.PlaceholderFormat); problem != "" {
 			return refuse(keysBadBody, problem)
 		}
-		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.Allow)); err != nil {
+		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.PlaceholderFormat, in.Allow)); err != nil {
 			return refuse(keysBadCustom, err.Error())
 		}
 		if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(preset, in.Env, forAgents); code != "" {
