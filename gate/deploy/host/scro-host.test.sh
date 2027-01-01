@@ -1998,13 +1998,17 @@ import json, os, sys
 data = json.load(open(os.environ["__CAPTURED"]))
 want_target = os.environ["__EXPECT_TARGET"]
 want_from = os.environ["__EXPECT_FROM"]
+want_pre_old = want_target + ".old"
 got_target = data.get("target")
 got_from = data.get("from")
+got_pre_old = data.get("pre_swap_old")
 got_max = data.get("target_max_state")
 if got_target != want_target:
     sys.exit(f"target={got_target!r}, want {want_target!r}")
 if got_from != want_from:
     sys.exit(f"from={got_from!r}, want {want_from!r}")
+if got_pre_old != want_pre_old:
+    sys.exit(f"pre_swap_old={got_pre_old!r}, want {want_pre_old!r}")
 if got_max != 4:
     sys.exit(f"target_max_state={got_max!r}, want 4")
 ' || fail "[$mode] pending-rollback.json metadata mismatch after normal --rollback"
@@ -2047,6 +2051,168 @@ if got_max != 4:
   }
   run_rollback_finish_resume incompatible
   run_rollback_finish_resume compatible
+
+  # Boundary test (a): write_pending_rollback failure before any docker tag or mv leaves $SCRO,
+  # $SCRO.old, and docker tags completely untouched (works even as root: file blocks mkdir -p).
+  local wf_dir=$fixture/wal-fail wf_scro=$fixture/wal-fail/scro wf_log=$fixture/wal-fail/events.log
+  mkdir -p "$wf_scro/gate/deploy/host" "$wf_scro.old/gate/deploy" "$wf_dir/proxy-data" "$wf_dir/run"
+  printf 'blocker\n' >"$wf_dir/not-a-dir"
+  printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$wf_scro/gate/deploy/release.json"
+  printf 'services: {}\n' >"$wf_scro/gate/deploy/compose.yml"
+  printf 'SCRO_HOST_NETWORK=public\n' >"$wf_scro/gate/deploy/.env"
+  printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$wf_scro.old/gate/deploy/release.json"
+  printf 'services: {}\n' >"$wf_scro.old/gate/deploy/compose.yml"
+  printf '{"version": 4}\n' >"$wf_dir/proxy-data/state.json"
+  : >"$wf_log"
+  rc=0
+  out=$(
+    SCRO=$wf_scro
+    DEPLOY=$wf_scro/gate/deploy
+    HOST=$DEPLOY/host
+    PENDING_ROLLBACK=$wf_dir/not-a-dir/pending-rollback.json
+    SELF_UPGRADE_RECEIPT=$wf_dir/run/staged-self-upgrade.json
+    require_root() { return 0; }
+    lock_host_transition() { return 0; }
+    r21_tree() { return 1; }
+    proxy_data_dir_strict() { printf '%s\n' "$wf_dir/proxy-data"; }
+    build_inputs() { printf 'proxy scro-proxy:local\ngate scro-gate:local\n'; }
+    rollback_image() { printf '%s\n' "scro-proxy:previous"; }
+    record_images() { echo "record-images" >>"$wf_log"; }
+    compose() {
+      case "$*" in
+        "ps -q proxy") echo "cid-proxy" ;;
+        *) echo "compose:$*" >>"$wf_log" ;;
+      esac
+    }
+    docker() {
+      case "$1 $2" in
+        "inspect -f") echo "sha256:compatproxy" ;;
+        "image inspect") echo "sha256:compatproxy" ;;
+        "tag "*) echo "docker-tag:$*" >>"$wf_log" ;;
+        *) return 0 ;;
+      esac
+    }
+    cmd_upgrade --rollback 2>&1
+  ) || rc=$?
+  [[ $rc -ne 0 && $out == *"could not persist pending rollback context; nothing changed"* ]] ||
+    fail "write_pending_rollback failure did not fail closed: rc=$rc out=$out"
+  [[ ! -s $wf_log ]] || fail "write_pending_rollback failure mutated tags or state: $(cat "$wf_log")"
+  [[ $(tree_version "$wf_scro") == v0.9.2 && $(tree_version "$wf_scro.old") == v0.9.1 &&
+     ! -e $wf_scro.rolled-back && ! -e $wf_scro.old/gate/deploy/.env && -f $wf_scro/gate/deploy/.env ]] ||
+    fail "write_pending_rollback failure left trees modified"
+  echo "ok: write_pending_rollback failure leaves trees and docker tags untouched"
+
+  # Boundary test (b): mid-swap crash (between first mv and second mv, with pending-rollback.json
+  # already persisted by WAL) still completes the swap, enforces quiescent v5 state.json check on
+  # fresh-process --finish, refuses to start v0.9.1, restores v0.9.2 + tags, and clears the WAL.
+  local ms_dir=$fixture/mid-swap ms_scro=$fixture/mid-swap/scro ms_proxy=$fixture/mid-swap/proxy-data ms_log=$fixture/mid-swap/events.log
+  local ms_pending=$fixture/mid-swap/run/pending-rollback.json ms_notice=$fixture/mid-swap/run/upgrade-notice ms_receipt=$fixture/mid-swap/run/staged-self-upgrade.json
+  mkdir -p "$ms_scro/gate/deploy/host" "$ms_scro.old/gate/deploy" "$ms_proxy" "$ms_dir/run" "$ms_dir/gates"
+  printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$ms_scro/gate/deploy/release.json"
+  printf 'services: {}\n' >"$ms_scro/gate/deploy/compose.yml"
+  printf 'SCRO_HOST_NETWORK=public\n' >"$ms_scro/gate/deploy/.env"
+  printf 'SCRO_PROXY_GATES=none\n' >"$ms_scro/gate/deploy/proxy-gate.env.example"
+  printf '#!/usr/bin/env python3\n' >"$ms_scro/gate/deploy/host/upgrade-notice.py"
+  printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$ms_scro.old/gate/deploy/release.json"
+  printf 'services: {}\n' >"$ms_scro.old/gate/deploy/compose.yml"
+  printf 'SCRO_PROXY_GATES=none\n' >"$ms_scro.old/gate/deploy/proxy-gate.env.example"
+  printf '{"version": 4}\n' >"$ms_proxy/state.json"
+  cat >"$ms_scro/gate/deploy/host/scro-host" <<'MSWRAP'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$TEST_REAL_KIT"
+SCRO=$TEST_SCRO
+DEPLOY=$SCRO/gate/deploy
+HOST=$DEPLOY/host
+KIT=$TEST_ROLLED/gate/deploy/host
+PENDING_ROLLBACK=$TEST_PENDING
+SELF_UPGRADE_NOTICE=$TEST_NOTICE
+SELF_UPGRADE_RECEIPT=$TEST_RECEIPT
+GATES_DIR=$TEST_GATES_DIR
+GATES_FILE=$GATES_DIR/proxy-gate.env
+IMAGES=$TEST_CASE_DIR/run/images
+require_root() { return 0; }
+lock_host_transition() { return 0; }
+r21_tree() { return 1; }
+proxy_data_dir_strict() { printf '%s\n' "$TEST_PROXY_DIR"; }
+service_needs_recreate() { echo "its image changed"; return 0; }
+write_planned_restart() { echo "planned-restart:$1" >>"$TEST_LOG"; }
+setup_audit() { echo "setup-audit" >>"$TEST_LOG"; }
+record_images() { echo "record-images:$(tree_version "$1")" >>"$TEST_LOG"; }
+record_proxy_version() { echo "record-proxy-version" >>"$TEST_LOG"; }
+backend_ready() { echo "backend-ready:$1" >>"$TEST_LOG"; }
+restore_agent_route() { echo "restore-agent-route:$1:$2" >>"$TEST_LOG"; }
+start_caddy() { echo "start-caddy" >>"$TEST_LOG"; }
+wait_for_unlock() { echo "wait-for-unlock" >>"$TEST_LOG"; }
+finish_images() { echo "finish-images:ok" >>"$TEST_LOG"; return 0; }
+cmd_status() { return 0; }
+compose() {
+  local tree_ver
+  tree_ver=$(tree_version "$SCRO")
+  case "$*" in
+    "ps -q proxy") echo "cid-proxy" ;;
+    "ps -q gate") echo "cid-gate" ;;
+    "stop gate") echo "stop-gate:$tree_ver" >>"$TEST_LOG" ;;
+    "stop proxy")
+      echo "stop-proxy:$tree_ver" >>"$TEST_LOG"
+      printf '{"version": 5}\n' >"$TEST_PROXY_DIR/state.json"
+      ;;
+    "config --format json")
+      printf '{"services":{"proxy":{"image":"scro-proxy:local"},"gate":{"image":"scro-gate:local"}}}\n'
+      ;;
+    "up -d --no-build --force-recreate --no-deps proxy") echo "up-downgraded-proxy:$tree_ver" >>"$TEST_LOG" ;;
+    "up -d --no-build --no-deps proxy") echo "up-restored-proxy:$tree_ver" >>"$TEST_LOG" ;;
+    "up -d --no-build --no-deps gate") echo "up-restored-gate:$tree_ver" >>"$TEST_LOG" ;;
+    *) echo "compose:$*:$tree_ver" >>"$TEST_LOG" ;;
+  esac
+}
+docker() {
+  case "$1 $2" in
+    "tag sha256:compatproxy") echo "docker-tag:$2=$3" >>"$TEST_LOG" ;;
+    "tag sha256:compatgate") echo "docker-tag:$2=$3" >>"$TEST_LOG" ;;
+    "image inspect")
+      case "${5:-}" in
+        scro-proxy:local) echo "sha256:compatproxy" ;;
+        scro-gate:local) echo "sha256:compatgate" ;;
+        *) echo "sha256:compatproxy" ;;
+      esac
+      ;;
+    *) return 0 ;;
+  esac
+}
+if [[ ${1:-} == upgrade ]]; then shift; fi
+cmd_upgrade "$@"
+MSWRAP
+  chmod +x "$ms_scro/gate/deploy/host/scro-host"
+  # Persist WAL before swap, copy .env as --rollback does, then simulate crash after first mv.
+  (
+    PENDING_ROLLBACK=$ms_pending
+    write_pending_rollback "$ms_scro.rolled-back" $'scro-proxy:local sha256:compatproxy\nscro-gate:local sha256:compatgate' "$ms_scro" "$ms_scro.old" "$ms_scro.old"
+  ) || fail "mid-swap write_pending_rollback failed"
+  install -m 600 "$ms_scro/gate/deploy/.env" "$ms_scro.old/gate/deploy/.env"
+  mv "$ms_scro" "$ms_scro.rolled-back"
+  [[ ! -e $ms_scro && -d $ms_scro.rolled-back && -d $ms_scro.old ]] || fail "mid-swap fixture setup invalid"
+  : >"$ms_log"
+  rc=0
+  out=$(
+    env -i PATH="$PATH" HOME="$HOME" \
+      TEST_REAL_KIT="$kit" TEST_SCRO="$ms_scro" TEST_ROLLED="$ms_scro.rolled-back" \
+      TEST_PENDING="$ms_pending" TEST_NOTICE="$ms_notice" TEST_RECEIPT="$ms_receipt" \
+      TEST_GATES_DIR="$ms_dir/gates" TEST_CASE_DIR="$ms_dir" TEST_PROXY_DIR="$ms_proxy" \
+      TEST_LOG="$ms_log" \
+      bash "$ms_scro.rolled-back/gate/deploy/host/scro-host" --finish "" "$ms_scro" 2>&1
+  ) || rc=$?
+  [[ $rc -ne 0 ]] || fail "mid-swap fresh-process --finish unexpectedly succeeded: $out"
+  [[ $out == *"state.json is at version 5"* &&
+     $out == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored v0.9.2"* ]] ||
+    fail "unexpected mid-swap fresh-process --finish output: $out"
+  ! grep -q "up-downgraded-proxy" "$ms_log" ||
+    fail "downgraded proxy started after mid-swap resume: $(cat "$ms_log")"
+  grep -qx "up-restored-proxy:v0.9.2" "$ms_log" ||
+    fail "compatible proxy not restored after mid-swap resume: $(cat "$ms_log")"
+  [[ $(tree_version "$ms_scro") == v0.9.2 && ! -e $ms_pending ]] ||
+    fail "mid-swap resume did not restore v0.9.2 and clear pending-rollback.json"
+  echo "ok: mid-swap interruption resumes via WAL, catches v5 state.json, restores v0.9.2, and clears WAL"
 )
 
 if [[ ${1:-} == --rollback-quiescent-only ]]; then
