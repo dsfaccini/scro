@@ -183,7 +183,7 @@ on the Mac while Maya watches. Codex runs unattended on `buildbox`, an agent fac
 |---|---|---|---|
 | Mac | gh's login: a `gho_` token in the keychain, accounts `maya` (active) and `maya-acme` | the active account only (`ghSource`, `gate/apps/cli/src/intake/sources/gh.ts`) | as left behind, never uploaded (C452) |
 | Mac | that token again in git's `osxkeychain` helper, where gh wrote it (cli/cli `git_credential.go`) | no: no keychain, no helper | no |
-| Mac | `~/.ssh/id_ed25519`, remotes `git@github.com:acme/web.git` | GitHub SSH remotes and submodules in this repo, `insteadOf` rules to them, and GitHub hosts (`github.com`, `ssh.github.com`, `gist.github.com`) in `~/.ssh/config`; not key files or `ssh-agent` | no |
+| Mac | `~/.ssh/id_ed25519`, remotes `git@github.com:acme/web.git` | GitHub SSH remotes and submodules in this repo, `insteadOf` rules to them, and GitHub hosts (`github.com`, `ssh.github.com`, `gist.github.com`) in `~/.ssh/config`; `~/.ssh/id_*` files and `ssh-agent` keys, as doctor notes | no |
 | Mac | `GITHUB_PERSONAL_ACCESS_TOKEN` in Claude Code's config for GitHub's MCP server | yes (`fromMcpConfigs`, `doctor.ts`) | no |
 | buildbox | `GH_TOKEN=github_pat_…` in `~/.bashrc`, a token in `~/.git-credentials`, a deploy key | the first two (`fromRcFiles`, `gitCredentialHost` in `doctor.ts`) | none |
 | GitHub | org secret `RELEASE_PAT`, which a push workflow reads | not on a machine | no: GitHub never returns a secret value |
@@ -214,7 +214,7 @@ is 1 tap. The vault assigns a `github-…` id in group `github` (C149).
 | Cannot move | Replaced by |
 |---|---|
 | gh's login | the per-owner tokens; gh sends `GH_TOKEN`'s placeholder |
-| SSH and deploy keys | HTTPS remotes through the proxy; scro serves no SSH (`proxy/PRODUCT.md`, "Out of scope") |
+| SSH and deploy keys | HTTPS remotes through the proxy for GitHub, whose gate sees no SSH; for your own servers, SSH keys in the vault (`docs/design/ssh-keys.md`) |
 | the MCP server's PAT | `GITHUB_PERSONAL_ACCESS_TOKEN` among the credential's placeholder names (C209); the server starts under `scro run --` |
 | Actions secrets | a new key, or the planned OIDC path (`docs/design/github-actions-setup.md` §4.6) |
 | a ghcr.io classic token | stays outside scro. The Docker check in doctor reports a nonempty inline `auth` or `identitytoken` entry. The [accepted registry design](container-registries.md#8-scro-doctor-and-scro-key-import) adds saved-login reporting in Stage 1 and vault custody in Stage 2. Implementation is pending. |
@@ -245,7 +245,7 @@ offers discovery on the repos it read, as one draft: G6.
 | gh's login | `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke --hostname github.com --user NAME`, per account `gh auth status` lists. `--no-revoke` removes the local login and git helpers' github.com credentials and calls nothing (cli/cli v2.106.0 and v2.106.1 `pkg/cmd/auth/logout/logout.go`, verified). Without it, gh revokes through `DELETE /applications/<client id>/token` (`internal/authflow/revoke.go`), which `githubDeny` refuses through scro (`/applications/**` in `proxy/internal/presets/presets.go`) and which kills a vaulted copy without scro. gh before 2.106.0 has no `--no-revoke` and revokes nothing (v2.105.0, verified) | the active account only, named by the gh doctor ran (C452) |
 | git's helpers | `printf 'protocol=https\nhost=github.com\n\n' \| git credential reject` reaches every helper ([git-credential](https://git-scm.com/docs/git-credential)) | store files only |
 | variables, rc lines, `.env` values | delete them, or set them to the placeholder | yes |
-| SSH keys, deploy keys | remove them from the machine, and from GitHub when they lived on an agent factory; `git config --global url."https://github.com/".insteadOf git@github.com:`; `gh config set git_protocol https` | SSH remotes and submodules here, `insteadOf` rules to GitHub over SSH (after applying the rest, so this step's rule clears the remotes it rewrites), and GitHub hosts in `~/.ssh/config`; key files, `ssh-agent` and `credential.helper`: G4 |
+| SSH keys, deploy keys | remove them from the machine, and from GitHub when they lived on an agent factory; `git config --global url."https://github.com/".insteadOf git@github.com:`; `gh config set git_protocol https` | SSH remotes and submodules here, `insteadOf` rules to GitHub over SSH (after applying the rest, so this step's rule clears the remotes it rewrites), and GitHub hosts in `~/.ssh/config`; `~/.ssh/id_*` files and `ssh-agent` keys, as doctor notes; `credential.helper`: G4 |
 | the MCP server's PAT | the placeholder (§4.3) | yes |
 | old tokens, a PAT in an Actions secret | revoke at GitHub; delete the secret, or move it to an environment with reviewers | — |
 
@@ -564,7 +564,7 @@ attaching. Its release notes name such credentials.
 | G1 | ~~The intake review offers to store gh's `gho_` token; list it as left behind, "make a fine-grained token"~~ Fixed (C452): `scro import` uploads no gh token and lists gh's login as left behind | `ghSource`, `intake/sources/gh.ts` |
 | G2 | ~~Doctor's gh fix leaves `HTTPS_PROXY` set~~ Fixed (C452): the fix is `--no-revoke`, which calls nothing | `fromImportSources`, `doctor.ts` |
 | G3 | Doctor reads only the active gh account, and `hosts.yml` never under `GH_CONFIG_DIR` | `runDoctor`, `ghSource` |
-| G4 | Doctor lists no SSH key file or `ssh-agent` key. It notes a `credential.helper` that applies to the scro proxy URL (C-machine-token-stays-in-scro) | `doctor.ts` |
+| G4 | Doctor notes `~/.ssh/id_*` files and `ssh-agent` keys, but reads no `IdentityFile`. It notes a `credential.helper` that applies to the scro proxy URL (C-machine-token-stays-in-scro) | `doctor.ts` |
 | G5 | ~~Doctor reads no harness config that starts an MCP server (`~/.claude.json`, `~/.codex/config.toml`)~~ Fixed (C547): `fromMcpConfigs` flags remote MCP servers, direct or through an MCP bridge (`mcp-remote`, `mcp-proxy`, `supergateway`, `mcp-proxy-for-aws`, `railway mcp`), and real tokens in MCP configs, across the configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue and Goose, and Claude Code plugins; one for a gated service whose only credentials are placeholders passes, as do loopback URLs, and any other remote MCP server, one whose host is a variable included, is a doctor note. It does not read Amp's VS Code setting `amp.mcpServers` | `doctor.ts` |
 | G6 | Onboarding's last step starts the workflow scan and offers chatops discovery as one draft | `Onboarding.tsx` |
 | G7 | `scro request-key github --owner`, not refused while the token uses another owner's credential | `keyrequests.go` |

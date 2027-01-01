@@ -15,6 +15,7 @@ releases; see [CHANGELOG.md](CHANGELOG.md).
 | Asset | Where it lives | Security property |
 |---|---|---|
 | Upstream credentials and Google roots | Encrypted inside `state.json` in the proxy process; plaintext in RAM only while the vault is unlocked and a request is matched/attached | Never stored plaintext on disk; never returned to the agent machine or gate process |
+| SSH private keys | Encrypted like every credential; plaintext in proxy process RAM only while it signs one approved login | Never leaves the proxy process; each signature rests on a passkey assertion the proxy process verified |
 | Vault key | Derived/unwrapped on the approver device from WebAuthn PRF; held in proxy process RAM only during an open unlock window | Never written to disk in plaintext; zeroed when the window ends or the process stops |
 | Machine tokens (`scro_…`) and enrolled P-256 machine keys | Token forwarder store (`0700` dir, `0600` files) under `_scro`/`scro` (or `env` file in non-forwarder fallback); hardware keys live in Secure Enclave or TPM 2.0 when available | Authorizes allowlisted proxy calls only; key-bound tokens require a per-`CONNECT` `Scro-Key-Proof` |
 | Forwarder secrets (`scrofw_…`) and session secrets (`scrofw_s_…`) | Agent env file (`0600`) or forwarder RAM | Loopback-only credentials for the local token forwarder; session secrets may only narrow parent scope |
@@ -100,6 +101,12 @@ Reports demonstrating any of the following on the latest release are in scope:
     trimming, or `inputSchema` SHA-256 pinning;
   - causing the proxy to follow an unchecked redirect or inject credentials
     based on a spoofed `Host` header.
+- **SSH signature without its approval.** The proxy process signs an SSH login
+  with no passkey assertion over that login's nonce and no grant it verified,
+  for a server other than the one whose host key signed the session (unless the
+  key was imported with `--legacy-target`), or after a
+  lock or a block. This holds even when the gate process or its database is
+  corrupt.
 - **Machine-identity or session-attenuation bypass.**
   - An enrolled key-bound machine token (`key_tier` present) authenticates to
     the proxy listener without a valid `Scro-Key-Proof` bound to that exact
@@ -164,7 +171,7 @@ vulnerabilities:
    endpoint can return a browser passkey's wrapped vault key. Unwrapping it
    requires the authenticator's WebAuthn PRF output.
 7. **Credentials or transports on the agent machine that bypass scro.** Real
-   tokens, SSH keys (`git+ssh`), browser cookies, git credential helpers,
+   tokens, SSH key files and other SSH agents, browser cookies, git credential helpers,
    instance roles, or unmanaged remote MCP servers left on the machine bypass
    scro completely. `scro doctor` flags readable bypasses; it cannot inspect
    every keychain, helper, or connector.
@@ -213,12 +220,19 @@ vulnerabilities:
     fencing in manual Compose) are evaluated against the documented guarantees
     of that specific mode. Named PostgreSQL guarantees cover only brokered calls
     on `pg.scro.agent`.
-18. **Planned controls not yet shipped.** Missing protections that are
+18. **What one SSH approval gives.** An approved login is a full SSH connection:
+    scro sees no command in it, and the command on the approval page is what the
+    machine reports. An open connection outlives a lock or a block, unless the
+    machine uses `scro setup ssh --lifeline`, which a process of the agents' OS
+    user can turn off. A login signed with a key imported with
+    `--legacy-target` may name no host key, so its signature works on any server
+    that takes that key.
+19. **Planned controls not yet shipped.** Missing protections that are
     explicitly documented as planned (such as `scro-proxy lockdown`,
     `scro-proxy suspend`, recovery contacts, active recovery-passkey override
     beyond enrollment, multi-person RBAC, or `vault.rotate`) are roadmap items,
     not vulnerabilities.
-19. **Unsupported deployment topologies.** Deployments listed in
+20. **Unsupported deployment topologies.** Deployments listed in
     [`gate/docs/deploy/unsupported.md`](gate/docs/deploy/unsupported.md)
     (Cloudflare Workers/Containers, third-party TLS-terminating proxies or
     tunnels in front of the vault or proxy host, scale-to-zero, multiple gate

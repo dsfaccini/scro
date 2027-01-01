@@ -1,0 +1,131 @@
+# SSH keys in the vault
+
+Status: built, on by default. It does nothing until the person stores an SSH
+key. `SCRO_PROXY_SSH_BROKER=off` turns it off.
+
+An agent logs in to a server with plain `ssh`, and the private key never leaves
+the vault. The person approves the login on their phone, and the proxy process
+signs that one login. The decision is C-ssh-keys.
+
+## One login
+
+1. `ssh` connects to the server itself. The traffic does not pass through scro.
+2. `ssh` asks scro's SSH agent for a signature. OpenSSH 8.9 or later first
+   tells the agent which host key signed this session
+   (`session-bind@openssh.com`).
+3. scro's SSH agent passes the login to the SSH broker, `ssh.scro.agent` on the
+   proxy listener, as `POST /v1/sign`.
+4. The SSH broker checks that the login names the host key that signed the
+   session. It finds the SSH target with that host key, and checks the remote
+   user and the key against the target.
+5. It makes a 32-byte nonce for this login and asks the gate process
+   (`action.v1`, `proxy/docs/seam.md`).
+6. The gate process applies the SSH policy. The person sees the target, its
+   environment, the remote user, the key and the host key, and approves with a
+   passkey.
+7. The gate process answers with the signed intent, the grant if the person
+   picked one, and the passkey assertion. The SSH broker verifies the assertion
+   over its own nonce, and compares each signed value with the login it holds.
+8. It checks again that the vault is unlocked, the machine is not blocked, and
+   the key and the target did not change. Then it opens the key, signs and
+   wipes the key from memory.
+
+A login waits up to 90 seconds.
+
+## What is signed for, and what is not
+
+- **One approval gives a full SSH connection.** scro sees the login, not the
+  commands. The approval page can show the command the client's machine
+  reports, marked as unverified.
+- **The gate process cannot grant a login.** An edited gate database, or a gate
+  process that answers `allow` to everything, gets no signature: the proxy
+  process needs an assertion over its own nonce.
+- **A grant covers one user on one server with one key**, for one machine or one
+  session group, for at most 8 hours and 200 logins. The SSH broker keeps the
+  grants it verified in memory. A lock, the end of the unlock window or a
+  restart of the proxy process ends them all. A block ends that machine's, and a
+  new token, an edited SSH target or a changed key stops the grants they had.
+  The gate process may still list such a grant; the next login asks again.
+- **A server nobody enrolled** asks each time, without a grant, and the page
+  says so.
+- **A login through a forwarded agent** (`ssh -A`) is denied by the default
+  policy. `ssh -J` needs no forwarding.
+- **The scro VM itself** is refused, since an agent there could reach scro. The
+  SSH broker knows it by the host keys it can read in `/etc/ssh` and by the
+  address the client or the SSH target names. In a container it reads no host
+  keys, so a login under an alias can still reach the approval page, as a server
+  nobody enrolled.
+- **A key created in the vault has no copy.** scro shows its private half to no
+  one, so a server that lets in only that key needs a second way in.
+
+## Keys and targets
+
+`scro ssh key create` has the vault make the key. `scro ssh key import` seals an
+existing one for the vault. Each waits for a tap on the vault page.
+
+| Type | Use |
+|---|---|
+| `p384` | The default: ECDSA P-384, which every current server takes |
+| `mldsa44-ed25519` | A post-quantum composite key, for servers on OpenSSH 10.6 or later |
+| `p521`, `rsa3072` | For a server that needs them |
+
+Imported Ed25519 and P-256 keys work and carry the date 2027-12-31, by which to
+replace them. scro signs with RSA only under SHA-2.
+
+An SSH target (`ssh.target.v1`) names a server by its host keys: its
+environment, address, allowed remote users, allowed keys and approver. Host
+keys come from the person's file, never from a scan scro makes.
+
+**Older servers.** A login that names no host key can be replayed to another
+server. scro signs one only with a key imported with `--legacy-target`, which ties
+the key to one SSH target. When the client proves the server's host key, it must be
+that target's. When it proves none, the approval page says so, and the signature
+works on every server that takes that key. Put such a key on that one server.
+
+## Who may approve
+
+The policy and the target each name an approver. The stricter one holds.
+
+| Value | Who |
+|---|---|
+| `ios_if_paired` | The default. Once an iPhone is paired, only a phone passkey |
+| `ios_required` | Only a phone passkey. Without a paired iPhone every login is refused |
+| `any_passkey` | Any passkey whose roles let it approve |
+
+A phone passkey is the scro app's passkey, or the passkey that paired or set up
+a known iPhone. The proxy process checks the target's value itself, and
+`ios_if_paired` for a server nobody enrolled. Only the gate process knows the
+policy's value, so set a requirement you rely on in the target.
+
+## The machine
+
+`scro setup ssh` writes `~/.config/scro/ssh_config` and includes it first in
+`~/.ssh/config`. It names scro's SSH agent for every host, and turns off agent
+forwarding and shared connections, since either would carry a login nobody
+approved. `ssh` starts the SSH agent on demand. Key files that `~/.ssh/config`
+names still work. `scro doctor` notes the `~/.ssh/id_*` files and the keys in
+another SSH agent, and reads no `IdentityFile`.
+
+- The SSH agent holds no key and no approval. What it says about the client is
+  unverified, and scro uses it only to refuse or to display.
+- After `scro setup ssh`, `scro run` with `--session`, `--confinement sandbox`,
+  `--only` or `--agent` starts an SSH agent of that session, with the session's credentials. Confinement hides the
+  machine's own.
+- `scro setup ssh --lifeline` carries each connection through `scro ssh dial`.
+  It asks the SSH broker every 5 seconds whether the connection may stay, and
+  closes it after a lock, a block or the end of its session, or within 15
+  seconds without an answer.
+- **SSH around the SSH agent.** The proxy listener refuses SSH through a blind
+  tunnel for a machine that may use an SSH key, on any port.
+  `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it for every machine. Neither stops a
+  machine that can reach the server directly with a key of its own.
+
+## Verification
+
+- `verification/tla/SshHostboundSign.tla` models the gate process as the
+  adversary, with a lock or a block at every step.
+- `proxy/internal/sshbroker/sign_replay_test.go` drives the same schedules
+  against the SSH broker.
+- `gate/e2e/src/ssh.test.ts` runs the CLI, the gate process and the proxy
+  process together. It plays the SSH client and the host key over the SSH agent
+  protocol, and runs no SSH server.

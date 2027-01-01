@@ -598,6 +598,40 @@ step after enrollment rather than modifying policy from the CLI.
 `--disable-canaries` and `--remove` unlink only unmodified receipt-matched files.
 `scro doctor` exposes no canary manifest or query flag.
 
+## SSH logins
+
+To let the agents log in to your servers with a key that stays in the vault:
+
+1. Run `scro setup ssh`. It includes `~/.config/scro/ssh_config` first in
+   `~/.ssh/config`, so every `ssh` on this login asks scro's SSH agent for keys,
+   in place of any other agent. `scro setup ssh --remove` undoes it.
+2. Make a key with `scro ssh key create ID`, or move one with
+   `scro ssh key import ID --file FILE`, which takes a file without a
+   passphrase. Store it on the vault page.
+3. Add the public key it prints to `~/.ssh/authorized_keys` on each server. Keep
+   a second way in: nobody can export a key the vault made.
+4. Enroll each server with
+   `scro ssh target add ID --host HOST --user USER --hostkey-file FILE`. Take
+   FILE from the server itself, `/etc/ssh/ssh_host_*_key.pub`, or from a
+   `known_hosts` you trust.
+5. Run `ssh USER@HOST` and approve it on your phone. Then delete the old key
+   files. `scro doctor` notes the ones named `~/.ssh/id_*`, and no others.
+
+Keep HTTPS remotes for GitHub: scro's `github` gate does not see a push over
+SSH, so one tap on a login would approve any push.
+
+When a host in `~/.ssh/config` sets `IdentitiesOnly yes`, write
+`scro ssh key pubkey ID` to a `.pub` file and name it as that host's
+`IdentityFile`.
+
+<details><summary>End open connections on a lock or a block</summary>
+
+An approved connection stays open after the vault locks. With
+`scro setup ssh --lifeline`, scro closes it within seconds of a lock, a block or
+the end of its session.
+
+</details>
+
 ## Named PostgreSQL (`pg.scro.agent`)
 
 With `SCRO_PROXY_PG_BROKER=on`, enroll with `scro pg target put --file <path>`

@@ -892,7 +892,7 @@ fetch listener, the passkey read:
 ```
 GET {fetch listener}/v1/passkeys
 Authorization: Bearer {seam secret}
-→ 200 {"passkeys": [{"credential_id": "…", "name": "iPhone", "public_key": "…", "alg": -7, "kind": "unlocks", "backup_eligible": true, "created_at": "2026-11-01T09:30:00Z"}]}
+→ 200 {"passkeys": [{"credential_id": "…", "name": "iPhone", "public_key": "…", "alg": -7, "kind": "unlocks", "backup_eligible": true, "ios_device_enrolled": true, "created_at": "2026-11-01T09:30:00Z"}]}
 ```
 
 - The bearer is the seam secret, raw, as for `/v1/fetch`. A missing or wrong
@@ -905,7 +905,9 @@ Authorization: Bearer {seam secret}
   gate's pages show for it. `backup_eligible` is the BE flag its registration
   carried, `true` for a passkey that can sync and `false` for one on this
   device only, and absent for a passkey stored before the proxy process read
-  it (C280). `created_at` is RFC 3339. The list is in
+  it (C280). `app` is `true` for a scro app passkey, and `ios_device_enrolled`
+  for one that paired or set up a known iPhone; each is absent otherwise.
+  `created_at` is RFC 3339. The list is in
   `state.json` order, and holds no other member: no sign count, PRF salt,
   wrapped vault key or record MAC.
 - On the review demo, the passkey read reports `"approves only"` for app
@@ -1570,6 +1572,37 @@ Non-HTTP named PostgreSQL operations use three seam endpoints when
   for policy pinning and drift checks.
 
 Shared canonical test vectors live in `proxy/docs/testdata/action_v1.json`.
+
+## SSH logins (`action.v1`, `ssh.scro.agent`)
+
+The SSH broker uses the same two calls for each login, with `gate` `ssh`
+(`SCRO_PROXY_SSH_BROKER`, default `on`; `docs/design/ssh-keys.md`). What differs
+from a named PostgreSQL operation:
+
+- The call also carries `ssh_nonce` (32 bytes, base64url), which the gate process
+  uses as the approval's nonce; `proxy_verified_grant_ids`, the only grants the
+  gate process may use for this login; and `peer_hint`, unverified text it never
+  signs.
+- An `allow` carries `proof` (`{intent_text, grant_text, assertion}`) after a tap,
+  or the `grant_id` of a verified grant. The proxy process verifies the assertion
+  over `ssh_nonce`, and signs nothing for an `allow` with neither.
+- `GET /v1/ssh-targets` on the fetch listener (seam bearer auth; `503` while
+  locked) answers the SSH targets. The gate process refuses a login when that
+  read fails.
+- A login ends at a lock and at a block of its machine, even when the lock or
+  the block ends first.
+
+The agent side, `https://ssh.scro.agent` on the proxy listener under the machine
+token:
+
+- `GET /v1/identities` and `GET /v1/targets` list the SSH keys the token may use
+  and the SSH targets one of them may log in to.
+- `POST /v1/sign` takes `{public_key_blob_b64, data_b64, flags, session_binds,
+  dial_host?, peer_hint?}` and answers `{signature_b64}`.
+- `POST /v1/dial-check` takes `{host, port}` and answers `{ok, lease_ttl_ms}`.
+- A refusal is `{error, message, approval_id?, approval_url?}`.
+- `POST /v1/ssh-key-offers` and `/v1/ssh-target-offers` on `scro.agent`, each with
+  `/result`, propose a key or a target. They need a primary machine token.
 
 ## Cloudflare store-choice policy read
 
