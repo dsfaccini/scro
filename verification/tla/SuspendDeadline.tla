@@ -43,10 +43,8 @@ VARIABLES
     sleptWhilePending,         \* Whether Sleep occurred while approval was pending
     proxyHasRecord,            \* Whether proxy still holds the pending approval's in-memory request record
     holdState,                 \* "idle" | "holding" | "ended_timeout" | "ended_woken"
-    holdDeadlineWall,          \* Active wall-clock deadline for the in-flight hold
-    holdDeadlineCont,          \* Active continuous-clock deadline for the in-flight hold
+    holdDeadlineWall,          \* Active wall-clock deadline for the in-flight hold (gate uses wall clock)
     holdInitDeadlineWall,      \* Initial wall-clock deadline captured at StartHold
-    holdInitDeadlineCont,      \* Initial continuous-clock deadline captured at StartHold
     sleptWhileHolding,         \* Whether Sleep occurred while hold was active
     credOp,                    \* "none" | "opened" | "written"
     proxyRestarted,            \* Count of proxy restarts (0 or 1)
@@ -65,7 +63,7 @@ vars == <<
     wallNow, contNow, monoNow, ntpStepped,
     vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
     apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-    holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+    holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
     credOp, proxyRestarted,
     overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
     refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep
@@ -79,8 +77,10 @@ VaultCheckTriggers ==
       [] Fault = "wallOnlyVault" -> wallNow >= vaultExpWall
       [] OTHER                   -> VaultOverdue
 
+\* Gate hold deadlines are checked against wall time (wallNow), matching
+\* `wall-clock.ts`, `flow.ts`, and `authorize-action.ts`.
 HoldOverdue ==
-    wallNow >= holdDeadlineWall \/ contNow >= holdDeadlineCont
+    wallNow >= holdDeadlineWall
 
 Init ==
     /\ wallNow = InitClock
@@ -99,9 +99,7 @@ Init ==
     /\ proxyHasRecord = FALSE
     /\ holdState = "idle"
     /\ holdDeadlineWall = 0
-    /\ holdDeadlineCont = 0
     /\ holdInitDeadlineWall = 0
-    /\ holdInitDeadlineCont = 0
     /\ sleptWhileHolding = FALSE
     /\ credOp = "none"
     /\ proxyRestarted = 0
@@ -130,7 +128,7 @@ Sleep(dt) ==
     /\ UNCHANGED <<monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono,
                    apprState, apprDeadline, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -148,7 +146,7 @@ Tick(dt) ==
     /\ UNCHANGED <<ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -164,7 +162,7 @@ NtpBackwardStep(dt) ==
     /\ UNCHANGED <<contNow, monoNow,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -180,7 +178,7 @@ NtpForwardStep(dt) ==
     /\ UNCHANGED <<contNow, monoNow,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -197,7 +195,7 @@ UnlockVault ==
     /\ vaultExpMono' = monoNow + VaultTTL
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -213,7 +211,7 @@ VaultExpireCheck ==
            (expiredByContDespiteWall \/ (wallNow < vaultExpWall /\ contNow >= vaultExpCont))
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped, vaultUnlockedOnce, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, survivedRestartAfterSleep>>
@@ -237,7 +235,7 @@ OpenCredential ==
                            refusedOverdueOpen, expiredByContDespiteWall>>
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped, vaultUnlockedOnce, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    proxyRestarted, overdueConsume, overdueHoldConsume, lateHoldWake,
                    survivedRestartAfterSleep>>
 
@@ -260,7 +258,7 @@ WriteCredential ==
             /\ UNCHANGED <<vaultState, vaultExpWall, vaultExpCont, vaultExpMono, expiredByContDespiteWall>>
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped, vaultUnlockedOnce, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    proxyRestarted, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, survivedRestartAfterSleep>>
 
@@ -279,35 +277,33 @@ StartHold ==
     /\ proxyHasRecord' = TRUE
     /\ holdState' = "holding"
     /\ holdDeadlineWall' = wallNow + HoldTTL
-    /\ holdDeadlineCont' = contNow + HoldTTL
     /\ holdInitDeadlineWall' = wallNow + HoldTTL
-    /\ holdInitDeadlineCont' = contNow + HoldTTL
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    sleptWhilePending, sleptWhileHolding, credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
 
-\* Distinct from ConsumeFromHold so clocks may advance between wakeup and DB consume.
+\* Distinct from ConsumeFromHold so clocks may advance between wakeup and the
+\* decisive post-validation consume UPDATE inside SQLite.
 HoldWakeSignal ==
     /\ holdState = "holding"
     /\ \/ /\ HoldOverdue
           /\ IF Fault = "freshHoldAfterSleep" /\ sleptWhileHolding
              THEN /\ holdDeadlineWall' = wallNow + HoldTTL
-                  /\ holdDeadlineCont' = contNow + HoldTTL
                   /\ holdState' = "holding"
                   /\ UNCHANGED lateHoldWake
              ELSE /\ holdState' = "ended_timeout"
-                  /\ UNCHANGED <<holdDeadlineWall, holdDeadlineCont, lateHoldWake>>
+                  /\ UNCHANGED <<holdDeadlineWall, lateHoldWake>>
        \/ /\ (~HoldOverdue \/ Fault = "signalBeforeClockCheck")
           /\ apprState \in {"approved", "expired", "restart_expired"}
           /\ holdState' = "ended_woken"
           /\ lateHoldWake' = (lateHoldWake \/ HoldOverdue)
-          /\ UNCHANGED <<holdDeadlineWall, holdDeadlineCont>>
+          /\ UNCHANGED holdDeadlineWall
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding, credOp, proxyRestarted,
+                   holdInitDeadlineWall, sleptWhileHolding, credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
 
@@ -321,11 +317,14 @@ ApproveApproval ==
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
 
+\* Models the decisive wall-clock sample taken inside the consume SQLite
+\* transaction immediately after final policy, authority, idempotency, and
+\* intent validation, right before the atomic Consume UPDATE.
 ConsumeFromHold ==
     /\ holdState = "ended_woken"
     /\ apprState = "approved"
@@ -343,7 +342,7 @@ ConsumeFromHold ==
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -359,7 +358,7 @@ ConsumeFromRetry ==
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                    vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                    apprDeadline, sleptWhilePending, proxyHasRecord,
-                   holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    credOp, proxyRestarted,
                    overdueCredOpWall, overdueCredOpCont, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -377,7 +376,7 @@ ProxyRestart ==
     /\ holdState' = IF holdState = "holding" THEN "ended_timeout" ELSE holdState
     /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped, vaultUnlockedOnce, sleptWhileUnlocked,
                    apprState, apprDeadline, sleptWhilePending,
-                   holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                   holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                    overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                    refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
 
@@ -388,7 +387,7 @@ GateRestartCheck ==
        /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                       vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                       apprDeadline, sleptWhilePending, proxyHasRecord,
-                      holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                      holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                       credOp, proxyRestarted,
                       overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                       refusedOverdueOpen, expiredByContDespiteWall, survivedRestartAfterSleep>>
@@ -403,7 +402,7 @@ GateRestartCheck ==
        /\ UNCHANGED <<wallNow, contNow, monoNow, ntpStepped,
                       vaultState, vaultUnlockedOnce, vaultExpWall, vaultExpCont, vaultExpMono, sleptWhileUnlocked,
                       apprDeadline, sleptWhilePending, proxyHasRecord,
-                      holdState, holdDeadlineWall, holdDeadlineCont, holdInitDeadlineWall, holdInitDeadlineCont, sleptWhileHolding,
+                      holdState, holdDeadlineWall, holdInitDeadlineWall, sleptWhileHolding,
                       credOp, proxyRestarted,
                       overdueCredOpWall, overdueCredOpCont, overdueConsume, overdueHoldConsume, lateHoldWake,
                       refusedOverdueOpen, expiredByContDespiteWall>>
@@ -435,7 +434,7 @@ NoExtensionOnBackwardClockStep ==
 
 NoFreshHoldBudgetOnWake ==
     holdState = "holding" =>
-        (holdDeadlineWall <= holdInitDeadlineWall /\ holdDeadlineCont <= holdInitDeadlineCont)
+        (holdDeadlineWall <= holdInitDeadlineWall)
 
 NoOverdueApprovalConsume ==
     ~overdueConsume

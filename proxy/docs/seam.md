@@ -1024,10 +1024,14 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   leaves the table when it returns: no pending approval needs it, since the
   allow either consumed the approval or had none.
   - The table lives in memory. Each record lives 1 h plus
-    `SCRO_PROXY_GATE_TIMEOUT` from its call, so it outlives every approval the
-    call opened: the gate opens one during the call, and a pending approval
+    `SCRO_PROXY_GATE_TIMEOUT` from its call on both wall time and the
+    suspend-aware continuous clock, so it outlives every approval the call
+    opened while never surviving past its continuous-time lifetime across an
+    NTP rollback: the gate opens one during the call, and a pending approval
     lives 1 h. When a later call joins the approval, the approval names that
-    call instead (C21), whose record is younger.
+    call instead (C21), whose record is younger. Records aged out by TTL in
+    the current proxy process are remembered in a bounded in-memory set so the
+    request record read (§11) distinguishes TTL expiry from a proxy restart.
   - The table holds at most 16 384 records and 32 MiB of them, measured as
     the length of the URL, the header names and values, and the other
     strings, plus 256 bytes each. Past either bound it evicts the oldest
@@ -1359,13 +1363,17 @@ request record read:
 GET {fetch listener}/v1/request-records/{request_id}
 Authorization: Bearer {seam secret}
 → 200 {"kept": true}
+→ 200 {"kept": false, "reason": "expired"}
 → 200 {"kept": false}
 ```
 
 - `kept` is whether the proxy process holds the record of `request_id`, as
   `GET /v1/requests/{request_id}` on the vault listener would find it (§5).
-  `false` means it is gone: after a restart, its hour or an eviction. No
-  other member: the read serves nothing of the record.
+  `{"kept": false, "reason": "expired"}` means the current proxy process
+  aged that record out by its wall-clock or continuous-clock TTL without
+  restarting (for example across a backward NTP clock step). `{"kept": false}`
+  with no `reason` means the record is missing, such as after a proxy restart
+  or capacity eviction. No other member: the read serves nothing of the record.
 - An id that is not `^req_[A-Za-z0-9_-]{22}$` gets `400`.
 - **Only while unlocked**, as the token expiry read (§9): while locked, and
   before the first unlock, it answers `503` `{"error": "vault locked"}`. The
@@ -1378,10 +1386,13 @@ Authorization: Bearer {seam secret}
   pending approval each time it polls, so the proxy process logs only a
   refused bearer, method or id.
 - **Fail closed:** the gate process ends an approval only on `200`
-  `{"kept": false}`. Any other status, or a body it cannot decode, ends
-  nothing, and the next poll reads again.
-- The gate process polls every 15 s, and once at its start. It ends each
-  pending approval whose record is gone with reason `restart`
+  `{"kept": false}` (with or without `"reason": "expired"`). Any other status,
+  or a body it cannot decode, ends nothing, and the next poll reads again.
+- The gate process polls every 15 s, and once at its start. On
+  `{"kept": false, "reason": "expired"}`, it expires the pending approval as a
+  normal deadline expiry (`approval.expire` with no `restart` reason), never
+  claiming a restart occurred. On `{"kept": false}` without `reason`, it ends
+  each pending approval whose record is gone with reason `restart`
   (`approval.expire`), unless a retry joined the approval since the read and
   names another request. The person and the agent read that scro restarted
   before the person decided, and the agent sends the request again, which

@@ -804,7 +804,10 @@ interface ResolvedBundle {
   readonly gateSrc: string
   readonly gateRootDir?: string | undefined
   readonly maxStateVersion: number
+  readonly version?: string | undefined
 }
+
+const bundleVersionPattern = /^v\d+\.\d+\.\d+(-rc\.[1-9]\d*)?$/
 
 const resolveBundle = async (
   bundleDir: string,
@@ -816,6 +819,7 @@ const resolveBundle = async (
   }
 
   let maxStateVersion = defaultBundleMaxStateVersion
+  let bundleVersion: string | undefined
   const manifestPath = join(bundleDir, "release-manifest.json")
   if (await pathExists(manifestPath)) {
     const manifestSafetyErr = await verifyManifest(manifestPath)
@@ -844,11 +848,24 @@ const resolveBundle = async (
       }
       maxStateVersion = rawMax
     }
+    const rawVersion = parsed["version"]
+    if (rawVersion !== undefined) {
+      if (typeof rawVersion !== "string" || !bundleVersionPattern.test(rawVersion)) {
+        return `release-manifest.json at ${manifestPath} has invalid version`
+      }
+      bundleVersion = rawVersion
+    }
   }
 
   const gateBin = join(bundleDir, "scro-gate")
   if (await pathExists(gateBin)) {
-    return { proxySrc, gateKind: "binary", gateSrc: gateBin, maxStateVersion }
+    return {
+      proxySrc,
+      gateKind: "binary",
+      gateSrc: gateBin,
+      maxStateVersion,
+      ...(bundleVersion === undefined ? {} : { version: bundleVersion }),
+    }
   }
   const gateEntry = join(bundleDir, "gate", "dist", "server", "server.js")
   if (await pathExists(gateEntry)) {
@@ -858,6 +875,7 @@ const resolveBundle = async (
       gateSrc: gateEntry,
       gateRootDir: join(bundleDir, "gate"),
       maxStateVersion,
+      ...(bundleVersion === undefined ? {} : { version: bundleVersion }),
     }
   }
   return `bundle at ${bundleDir} is missing scro-gate (or gate/dist/server/server.js)`
@@ -1299,12 +1317,18 @@ export const setupLaptop = (input: LaptopSetupInput) =>
 
     let gateRuntimePath: string | undefined
     if (resolvedBundle.gateKind === "entry") {
-      if (input.gateRuntime === undefined || input.gateRuntime.trim() === "") {
+      const candidateRuntime =
+        input.gateRuntime !== undefined && input.gateRuntime.trim() !== ""
+          ? input.gateRuntime.trim()
+          : input.upgrade && existingConfig?.gate_runtime !== undefined && existingConfig.gate_runtime.trim() !== ""
+            ? existingConfig.gate_runtime.trim()
+            : undefined
+      if (candidateRuntime === undefined) {
         return yield* new UsageError({
           message: "--gate-runtime <node-or-bun-path> is required when --bundle provides gate/dist/server/server.js",
         })
       }
-      gateRuntimePath = input.gateRuntime.trim()
+      gateRuntimePath = candidateRuntime
       const runtimeErr = yield* sys.checkSourceBinary(gateRuntimePath, targetUser)
       if (runtimeErr !== undefined) return yield* new UsageError({ message: `refused: ${runtimeErr}` })
     }
@@ -1736,6 +1760,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
         uiOrigin: uiOriginCheck.origin,
         uiPort,
         mode,
+        ...(resolvedBundle.version === undefined ? {} : { version: resolvedBundle.version }),
         logPath: sys.paths.gateLogPath,
       }
 
@@ -1883,6 +1908,7 @@ export const setupLaptop = (input: LaptopSetupInput) =>
       vault_port: vaultPort,
       ui_port: uiPort,
       ...(tailnetIp === undefined ? {} : { tailnet_ip: tailnetIp }),
+      ...(gateRuntimePath === undefined ? {} : { gate_runtime: gateRuntimePath }),
       proxy_binary_sha256: proxySha,
       gate_entry_sha256: gateSha,
       installed_at: sys.nowIso(),

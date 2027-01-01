@@ -37,6 +37,7 @@ const AuthConflictCode = Schema.Struct({
 })
 const decodeAuthConflict = Schema.decodeUnknownOption(AuthConflictCode)
 const REVOCATION_CONFLICT_RE = /device_revoked|session_ended|enforcement_generation_mismatch|global_signout/i
+const CLIENT_PROOF_ERROR_RE = /device_proof_required|proof_expired|proof_replayed|device_proof_invalid/i
 
 interface EnvelopeAuthority {
   readonly present: boolean
@@ -51,6 +52,7 @@ interface AuthoritySnapshot {
   readonly observed: boolean
   readonly signedIn: boolean | null
   readonly binding: SessionBinding | null
+  readonly boundToken: string | null
   readonly envelopeAuthority: EnvelopeAuthority
   readonly vaultOrigin: string | null
   readonly vaultUrl: string | null
@@ -59,6 +61,7 @@ interface AuthoritySnapshot {
 interface SessionAuthorityTuple {
   readonly signedIn: boolean | null
   readonly binding: SessionBinding | null
+  readonly boundToken: string | null
   readonly envelopeAuthority: EnvelopeAuthority
   readonly vaultOrigin: string | null
   readonly vaultUrl: string | null
@@ -79,6 +82,7 @@ const ABSENT_ENVELOPE_AUTHORITY: EnvelopeAuthority = {
 const EMPTY_AUTHORITY: SessionAuthorityTuple = {
   signedIn: null,
   binding: null,
+  boundToken: null,
   envelopeAuthority: ABSENT_ENVELOPE_AUTHORITY,
   vaultOrigin: null,
   vaultUrl: null,
@@ -86,6 +90,7 @@ const EMPTY_AUTHORITY: SessionAuthorityTuple = {
 
 let activeSignedIn: boolean | null = null
 let activeBinding: SessionBinding | null = null
+let activeBoundToken: string | null = null
 let activeEnvelopeAuthority: EnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
 let activeVaultOrigin: string | null = null
 let activeVaultUrl: string | null = null
@@ -96,6 +101,7 @@ let sessionBootstrapInFlight: {
   readonly initEpoch: number
   readonly initResetEpoch: number
   readonly initObserved: boolean
+  readonly initToken: string | null
   readonly promise: Promise<number | null>
 } | null = null
 let vaultUrlRead: { readonly initEpoch: number; readonly promise: Promise<ResolvedVaultUrl> } | undefined
@@ -126,6 +132,7 @@ function sameEnvelopeAuthority(a: EnvelopeAuthority, b: EnvelopeAuthority): bool
 function sameAuthorityTuple(a: SessionAuthorityTuple, b: SessionAuthorityTuple): boolean {
   return (
     a.signedIn === b.signedIn &&
+    a.boundToken === b.boundToken &&
     a.vaultOrigin === b.vaultOrigin &&
     a.vaultUrl === b.vaultUrl &&
     sameEnvelopeAuthority(a.envelopeAuthority, b.envelopeAuthority) &&
@@ -137,6 +144,7 @@ function currentAuthorityTuple(): SessionAuthorityTuple {
   return {
     signedIn: activeSignedIn,
     binding: activeBinding,
+    boundToken: activeBoundToken,
     envelopeAuthority: activeEnvelopeAuthority,
     vaultOrigin: activeVaultOrigin,
     vaultUrl: activeVaultUrl,
@@ -150,6 +158,7 @@ function captureSnapshot(): AuthoritySnapshot {
     observed: authorityObserved,
     signedIn: activeSignedIn,
     binding: activeBinding,
+    boundToken: activeBoundToken,
     envelopeAuthority: activeEnvelopeAuthority,
     vaultOrigin: activeVaultOrigin,
     vaultUrl: activeVaultUrl,
@@ -168,13 +177,14 @@ function isSnapshotCurrent(snap: AuthoritySnapshot): boolean {
 function isProtectedSnapshotCurrent(snap: AuthoritySnapshot): boolean {
   if (isSnapshotCurrent(snap)) return true
   // Right after finishBoundSignIn(), enforced protected calls already hold
-  // (binding, envelopeAuthority, vaultOrigin) before the first /api/session
+  // (binding, boundToken, envelopeAuthority, vaultOrigin) before the first /api/session
   // read confirms it and hydrates vaultUrl for the exact same session authority.
   return (
     !snap.observed &&
     authorityObserved &&
     snap.resetEpoch === authorityResetEpoch &&
     snap.binding !== null &&
+    snap.boundToken === activeBoundToken &&
     snap.vaultOrigin !== null &&
     (snap.vaultUrl === null || snap.vaultUrl === activeVaultUrl) &&
     activeSignedIn === true &&
@@ -214,6 +224,7 @@ export function clearSessionBinding(retire?: { readonly token: string | null }):
   authorityObserved = false
   activeSignedIn = null
   activeBinding = null
+  activeBoundToken = null
   activeEnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
   activeVaultUrl = null
   sessionBootstrapInFlight = null
@@ -226,6 +237,7 @@ export function clearSessionBinding(retire?: { readonly token: string | null }):
 function resolveSessionTupleFromEnvelope(
   env: R21SessionEnvelope,
   fallback: SessionAuthorityTuple,
+  requestToken: string | null = null,
 ): SessionAuthorityTuple {
   let nextOrigin: string | null = fallback.vaultOrigin
   let nextVaultUrl: string | null = fallback.vaultUrl
@@ -246,6 +258,7 @@ function resolveSessionTupleFromEnvelope(
   } else if (env.sessionBinding !== undefined) {
     nextBinding = env.sessionBinding
   }
+  const nextBoundToken = isCookieFreeOrigin() && env.signedIn ? requestToken : null
   const hasEnvelopeAuthority =
     env.vaultId !== undefined || env.enforcementMode !== undefined || env.enforcementGeneration !== undefined
   const nextEnvelopeAuthority: EnvelopeAuthority = hasEnvelopeAuthority
@@ -259,59 +272,80 @@ function resolveSessionTupleFromEnvelope(
   return {
     signedIn: env.signedIn,
     binding: nextBinding,
+    boundToken: nextBoundToken,
     envelopeAuthority: nextEnvelopeAuthority,
     vaultOrigin: nextOrigin,
     vaultUrl: nextVaultUrl,
   }
 }
 
-function matchesColdBootstrap(body: unknown, initObserved: boolean, initResetEpoch: number): boolean {
+function matchesColdBootstrap(
+  body: unknown,
+  initObserved: boolean,
+  initResetEpoch: number,
+  requestToken: string | null = null,
+): boolean {
   if (initObserved || !authorityObserved || authorityResetEpoch !== initResetEpoch) return false
   // Pure decode + read-only downgrade check: never persist or raise an enforcement
   // floor from a late candidate before/without establishing authority equivalence.
   const env = parseGateSessionEnvelope(body)
   if (env === null) return false
   checkGateSessionEnvelopeDowngrade(env)
-  const candidate = resolveSessionTupleFromEnvelope(env, EMPTY_AUTHORITY)
+  const candidate = resolveSessionTupleFromEnvelope(env, EMPTY_AUTHORITY, requestToken)
   if (!authorityObserved || authorityResetEpoch !== initResetEpoch) return false
   return sameAuthorityTuple(candidate, currentAuthorityTuple())
 }
 
-function recordSessionFromBody(body: unknown, readEpoch: number, requestToken: string | null = null): boolean {
-  if (readEpoch !== sessionEpoch) return false
+async function recordSessionFromBody(
+  body: unknown,
+  readEpoch: number,
+  requestToken: string | null = null,
+): Promise<number | null> {
+  if (readEpoch !== sessionEpoch) return null
   const env = observeGateSessionEnvelope(body)
-  if (env === null || readEpoch !== sessionEpoch) return false
+  if (env === null || readEpoch !== sessionEpoch) return null
   const fallback = authorityObserved ? currentAuthorityTuple() : EMPTY_AUTHORITY
-  const next = resolveSessionTupleFromEnvelope(env, fallback)
-  if (next.signedIn === false && isCookieFreeOrigin()) {
-    void clearCookieFreeSessionTokenIfMatches(requestToken).catch(() => undefined)
-  }
+  const next = resolveSessionTupleFromEnvelope(env, fallback, requestToken)
+  const retireToken = next.signedIn === false && isCookieFreeOrigin() ? requestToken : null
   const prev = currentAuthorityTuple()
-  if (authorityObserved && sameAuthorityTuple(prev, next)) {
-    return false
+  if (!authorityObserved || !sameAuthorityTuple(prev, next)) {
+    const disagreesWithPrebound =
+      !authorityObserved &&
+      activeBinding !== null &&
+      (next.signedIn !== true ||
+        next.boundToken !== activeBoundToken ||
+        !sameSessionBinding(activeBinding, next.binding) ||
+        !sameEnvelopeAuthority(activeEnvelopeAuthority, next.envelopeAuthority) ||
+        (activeVaultOrigin !== null && next.vaultOrigin !== activeVaultOrigin) ||
+        (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
+    const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
+    activeSignedIn = next.signedIn
+    activeVaultOrigin = next.vaultOrigin
+    activeVaultUrl = next.vaultUrl
+    activeBinding = next.binding
+    activeBoundToken = next.boundToken
+    activeEnvelopeAuthority = next.envelopeAuthority
+    authorityObserved = true
+    sessionEpoch += 1
+    if (isAuthorityReplacement) {
+      authorityResetEpoch += 1
+    }
+    sessionBootstrapInFlight = null
+    vaultUrlRead = undefined
   }
-  const disagreesWithPrebound =
-    !authorityObserved &&
-    activeBinding !== null &&
-    (next.signedIn !== true ||
-      !sameSessionBinding(activeBinding, next.binding) ||
-      !sameEnvelopeAuthority(activeEnvelopeAuthority, next.envelopeAuthority) ||
-      (activeVaultOrigin !== null && next.vaultOrigin !== activeVaultOrigin) ||
-      (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
-  const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
-  activeSignedIn = next.signedIn
-  activeVaultOrigin = next.vaultOrigin
-  activeVaultUrl = next.vaultUrl
-  activeBinding = next.binding
-  activeEnvelopeAuthority = next.envelopeAuthority
-  authorityObserved = true
-  sessionEpoch += 1
-  if (isAuthorityReplacement) {
-    authorityResetEpoch += 1
+  const recordedEpoch = sessionEpoch
+  if (retireToken !== null) {
+    await clearCookieFreeSessionTokenIfMatches(retireToken).catch(() => undefined)
   }
-  sessionBootstrapInFlight = null
-  vaultUrlRead = undefined
-  return true
+  return sessionEpoch === recordedEpoch ? recordedEpoch : null
+}
+
+function isClientProofError(body: unknown): boolean {
+  const decoded = decodeAuthConflict(body)
+  if (decoded._tag === "None") return false
+  const code = decoded.value.code ?? ""
+  const error = decoded.value.error ?? ""
+  return CLIENT_PROOF_ERROR_RE.test(code) || CLIENT_PROOF_ERROR_RE.test(error)
 }
 
 function isAuthRevocationConflict(status: number, body: unknown): boolean {
@@ -324,21 +358,31 @@ function isAuthRevocationConflict(status: number, body: unknown): boolean {
   return REVOCATION_CONFLICT_RE.test(code) || REVOCATION_CONFLICT_RE.test(error)
 }
 
+function shouldRetireCookieFreeToken(status: number, body: unknown): boolean {
+  if (!isAuthRevocationConflict(status, body)) return false
+  return !isClientProofError(body)
+}
+
 async function ensureSessionBootstrap(
   initEpoch: number,
   initResetEpoch: number,
   initObserved: boolean,
+  explicitToken?: string | null,
 ): Promise<number> {
   if (sessionEpoch !== initEpoch) {
     throw new StaleSessionError("Session changed before bootstrap.")
   }
-  if (activeBinding !== null && activeVaultOrigin !== null) return sessionEpoch
+  const tokenMatches =
+    !isCookieFreeOrigin() || explicitToken === undefined || activeBoundToken === explicitToken
+  if (activeBinding !== null && activeVaultOrigin !== null && tokenMatches) return sessionEpoch
   if (typeof window === "undefined") return sessionEpoch
+  const targetToken = explicitToken === undefined ? null : explicitToken
   if (
     sessionBootstrapInFlight !== null &&
     sessionBootstrapInFlight.initEpoch === initEpoch &&
     sessionBootstrapInFlight.initResetEpoch === initResetEpoch &&
-    sessionBootstrapInFlight.initObserved === initObserved
+    sessionBootstrapInFlight.initObserved === initObserved &&
+    sessionBootstrapInFlight.initToken === targetToken
   ) {
     const resolvedEpoch = await sessionBootstrapInFlight.promise
     if (resolvedEpoch === null || sessionEpoch !== resolvedEpoch) {
@@ -351,7 +395,12 @@ async function ensureSessionBootstrap(
   const bootObserved = initObserved
   const run = (async (): Promise<number | null> => {
     try {
-      const sessionAuth = await readSessionAuthHeaders()
+      const sessionAuth: SessionAuthHeaders =
+        explicitToken !== undefined
+          ? explicitToken === null || explicitToken === ""
+            ? EMPTY_SESSION_AUTH
+            : { headers: { "X-Scro-Session": explicitToken }, sessionToken: explicitToken }
+          : await readSessionAuthHeaders()
       const response = await fetch("/api/session", { headers: sessionAuth.headers })
       if (!response.ok) {
         return sessionEpoch === bootEpoch ? bootEpoch : null
@@ -361,10 +410,9 @@ async function ensureSessionBootstrap(
       }
       const body: unknown = await response.json().catch(() => null)
       if (sessionEpoch === bootEpoch) {
-        recordSessionFromBody(body, bootEpoch, sessionAuth.sessionToken)
-        return sessionEpoch
+        return await recordSessionFromBody(body, bootEpoch, sessionAuth.sessionToken)
       }
-      if (matchesColdBootstrap(body, bootObserved, bootResetEpoch)) {
+      if (matchesColdBootstrap(body, bootObserved, bootResetEpoch, sessionAuth.sessionToken)) {
         return sessionEpoch
       }
       return null
@@ -379,6 +427,7 @@ async function ensureSessionBootstrap(
     initEpoch: bootEpoch,
     initResetEpoch: bootResetEpoch,
     initObserved: bootObserved,
+    initToken: targetToken,
     promise: run,
   }
   sessionBootstrapInFlight = entry
@@ -422,7 +471,10 @@ const readWithSnapshot = async <T>(
       ? isSnapshotCurrent(snap)
       : isProtectedSnapshotCurrent(snap)
   const coldSessionMatch =
-    !snapCurrent && path === "/api/session" && response.ok && matchesColdBootstrap(body, snap.observed, snap.resetEpoch)
+    !snapCurrent &&
+    path === "/api/session" &&
+    response.ok &&
+    matchesColdBootstrap(body, snap.observed, snap.resetEpoch, requestToken)
   if (!snapCurrent && !coldSessionMatch) {
     throw new StaleSessionError("Session changed while request was in flight.")
   }
@@ -433,12 +485,13 @@ const readWithSnapshot = async <T>(
       authorityObserved = false
       activeSignedIn = null
       activeBinding = null
+      activeBoundToken = null
       activeEnvelopeAuthority = ABSENT_ENVELOPE_AUTHORITY
       activeVaultUrl = null
       sessionBootstrapInFlight = null
       vaultUrlRead = undefined
-      if (isCookieFreeOrigin()) {
-        void clearCookieFreeSessionTokenIfMatches(requestToken).catch(() => undefined)
+      if (isCookieFreeOrigin() && shouldRetireCookieFreeToken(response.status, body)) {
+        await clearCookieFreeSessionTokenIfMatches(requestToken).catch(() => undefined)
       }
     }
     const error = decodeError(body)
@@ -450,7 +503,7 @@ const readWithSnapshot = async <T>(
     )
   }
   if (path === "/api/session" && !coldSessionMatch) {
-    recordSessionFromBody(body, snap.epoch, requestToken)
+    await recordSessionFromBody(body, snap.epoch, requestToken)
   }
   const postSnap = path === "/api/session" ? captureSnapshot() : snap
   const decoded = Schema.decodeUnknownOption(schema)(body)
@@ -492,7 +545,38 @@ async function prepareProtectedProof(
   if (typeof window === "undefined") {
     return { headers: {}, sessionToken: null, snap: captureSnapshot() }
   }
-  if (activeBinding === null || activeVaultOrigin === null) {
+  const cookieFree = isCookieFreeOrigin()
+  let sessionAuth: SessionAuthHeaders = EMPTY_SESSION_AUTH
+  if (cookieFree) {
+    // Pair the K_ui binding with the exact IDB session token that obtained it.
+    // If another tab writes a newer token while our bootstrap is in flight,
+    // re-bootstrap against that token instead of sending a new token without proof.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
+      const needsBootstrap =
+        activeBinding === null ||
+        activeVaultOrigin === null ||
+        activeBoundToken !== sessionAuth.sessionToken
+      if (needsBootstrap) {
+        const postBootEpoch = await ensureSessionBootstrap(
+          sessionEpoch,
+          authorityResetEpoch,
+          authorityObserved,
+          sessionAuth.sessionToken,
+        )
+        if (sessionEpoch !== postBootEpoch) {
+          throw new StaleSessionError("Session changed while bootstrapping session binding.")
+        }
+      }
+      const latestAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
+      if (latestAuth.sessionToken === sessionAuth.sessionToken) {
+        break
+      }
+      if (attempt === 1) {
+        throw new StaleSessionError("Session token changed while bootstrapping session binding.")
+      }
+    }
+  } else if (activeBinding === null || activeVaultOrigin === null) {
     const postBootEpoch = await ensureSessionBootstrap(initEpoch, initResetEpoch, initObserved)
     if (sessionEpoch !== postBootEpoch) {
       throw new StaleSessionError("Session changed while bootstrapping session binding.")
@@ -500,7 +584,12 @@ async function prepareProtectedProof(
   }
   const snap = captureSnapshot()
   if (snap.binding === null || snap.vaultOrigin === null) {
-    const sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
+    if (!cookieFree) {
+      sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
+    } else if (sessionAuth.sessionToken !== null && snap.boundToken !== sessionAuth.sessionToken) {
+      // Never send an unbootstrapped cookie-free token without its matching binding.
+      return { headers: {}, sessionToken: null, snap }
+    }
     if (!isProtectedSnapshotCurrent(snap)) {
       throw new StaleSessionError("Session changed while loading session token.")
     }
@@ -510,9 +599,13 @@ async function prepareProtectedProof(
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while loading device signing key.")
   }
-  const sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
-  if (!isProtectedSnapshotCurrent(snap)) {
-    throw new StaleSessionError("Session changed while loading session token.")
+  if (!cookieFree) {
+    sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
+    if (!isProtectedSnapshotCurrent(snap)) {
+      throw new StaleSessionError("Session changed while loading session token.")
+    }
+  } else if (snap.boundToken !== sessionAuth.sessionToken) {
+    throw new StaleSessionError("Session token no longer matches bound session.")
   }
   if (key === null) {
     return { headers: sessionAuth.headers, sessionToken: sessionAuth.sessionToken, snap }
@@ -657,6 +750,7 @@ export const startBoundSignIn = async (
     observed: authorityObserved,
     signedIn: activeSignedIn,
     binding: null,
+    boundToken: activeBoundToken,
     envelopeAuthority: activeEnvelopeAuthority,
     vaultOrigin: activeVaultOrigin,
     vaultUrl: activeVaultUrl,
@@ -773,6 +867,8 @@ export const finishBoundSignIn = async (ceremonyId: string | null, code: string)
   authorityResetEpoch += 1
   authorityObserved = false
   activeSignedIn = true
+  activeBoundToken =
+    finished.sessionToken !== undefined && finished.sessionToken !== "" ? finished.sessionToken : null
   sessionBootstrapInFlight = null
   vaultUrlRead = undefined
   if (resolvedVaultOrigin !== null) {

@@ -72,3 +72,41 @@ func TestRequestRecordRead(t *testing.T) {
 		t.Fatalf("request record reads wrote %d audit records", n)
 	}
 }
+
+// A record aged out by continuous-clock TTL across an NTP backward step (while
+// the proxy process did not restart) reports {"kept":false,"reason":"expired"},
+// distinct from {"kept":false} after a restart (docs/seam.md §5, §11).
+func TestRequestRecordReadExpiredAfterContinuousClockRollback(t *testing.T) {
+	hs := newHarness(t)
+	wall := t0
+	cont := 100 * time.Minute
+	hs.records = requests.NewWithClocks(
+		func() time.Time { return wall },
+		func() (time.Duration, bool) { return cont, true },
+		2*time.Minute,
+	)
+	hs.h.cfg.Requests = hs.records
+	hs.vaultState.set(VaultState{Vault: "unlocked", Since: t0, WindowEndsAt: t0.Add(2 * time.Hour)})
+
+	reqID := "req_" + strings.Repeat("C", 22)
+	unknownID := "req_" + strings.Repeat("D", 22)
+	hs.records.Held(requests.Record{RequestID: reqID, Gate: "github", AgentID: "buildbox", URL: "https://api.github.com/repos/o/r"})
+	if err := hs.records.Answered(reqID, requests.OutcomePending); err != nil {
+		t.Fatal(err)
+	}
+
+	// NTP rolls wall clock back 30 minutes, then 63 real minutes elapse:
+	// wall age is only 33 minutes (< 1h pending TTL), while continuous age is
+	// 63 minutes (>= 62m record TTL).
+	wall = wall.Add(-30*time.Minute + 63*time.Minute)
+	cont += 63 * time.Minute
+
+	w := hs.readRequestRecord(t, http.MethodGet, seamSecret, reqID)
+	if w.Code != http.StatusOK || w.Body.String() != `{"kept":false,"reason":"expired"}`+"\n" {
+		t.Fatalf("expired record: %d %s", w.Code, w.Body.String())
+	}
+	wMissing := hs.readRequestRecord(t, http.MethodGet, seamSecret, unknownID)
+	if wMissing.Code != http.StatusOK || wMissing.Body.String() != `{"kept":false}`+"\n" {
+		t.Fatalf("missing/restarted record: %d %s", wMissing.Code, wMissing.Body.String())
+	}
+}

@@ -165,6 +165,16 @@ func (h *entryWallHeap) Pop() any {
 	return n
 }
 
+// RecordStatus reports whether a request record is currently held, was
+// aged out by TTL in this process, or is absent (for example after a restart).
+type RecordStatus int
+
+const (
+	StatusMissing RecordStatus = iota
+	StatusKept
+	StatusExpired
+)
+
 // Table is the bounded in-memory table of request records. It is safe for
 // concurrent use.
 type Table struct {
@@ -173,11 +183,13 @@ type Table struct {
 	// ttl is how long a record lives from its call.
 	ttl time.Duration
 
-	mu       sync.Mutex
-	order    *list.List // of *entryNode, insertion order (oldest call first)
-	wallHeap entryWallHeap
-	byID     map[string]*entryNode
-	bytes    int
+	mu           sync.Mutex
+	order        *list.List // of *entryNode, insertion order (oldest call first)
+	wallHeap     entryWallHeap
+	byID         map[string]*entryNode
+	bytes        int
+	expiredOrder *list.List               // of string request IDs aged out by TTL in this process
+	expiredByID  map[string]*list.Element // bounded to MaxRecords
 }
 
 // New returns an empty table on the clock now; nil means time.Now().Round(0). Each
@@ -197,11 +209,13 @@ func NewWithClocks(now func() time.Time, contNow func() (time.Duration, bool), g
 		now = func() time.Time { return time.Now().Round(0) }
 	}
 	return &Table{
-		now:     now,
-		contNow: contNow,
-		ttl:     TTL + gateTimeout,
-		order:   list.New(),
-		byID:    map[string]*entryNode{},
+		now:          now,
+		contNow:      contNow,
+		ttl:          TTL + gateTimeout,
+		order:        list.New(),
+		byID:         map[string]*entryNode{},
+		expiredOrder: list.New(),
+		expiredByID:  map[string]*list.Element{},
 	}
 }
 
@@ -227,6 +241,10 @@ func (t *Table) Held(r Record) {
 	if existing, ok := t.byID[r.RequestID]; ok {
 		t.removeLocked(existing)
 		return
+	}
+	if el, ok := t.expiredByID[r.RequestID]; ok {
+		t.expiredOrder.Remove(el)
+		delete(t.expiredByID, r.RequestID)
 	}
 	n := &entryNode{
 		entry:       Entry{Record: r.clone(), ArrivedAt: now, State: Held},
@@ -294,7 +312,7 @@ func (t *Table) Lookup(requestID string) (Entry, bool) {
 		return Entry{}, false
 	}
 	if t.isExpiredLocked(n, now, cont, hasCont) {
-		t.removeLocked(n)
+		t.expireNodeLocked(n)
 		return Entry{}, false
 	}
 	e := n.entry
@@ -302,22 +320,31 @@ func (t *Table) Lookup(requestID string) (Entry, bool) {
 	return e, true
 }
 
-// Holds reports whether the table holds the record of requestID, as Lookup
-// finds it, without copying it.
-func (t *Table) Holds(requestID string) bool {
+// Check reports whether requestID is currently held, was aged out by TTL in
+// this process (without a restart), or is absent.
+func (t *Table) Check(requestID string) RecordStatus {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now, cont, hasCont := t.readClocks()
 	t.expireLocked(now, cont, hasCont)
 	n, ok := t.byID[requestID]
 	if !ok {
-		return false
+		if _, expired := t.expiredByID[requestID]; expired {
+			return StatusExpired
+		}
+		return StatusMissing
 	}
 	if t.isExpiredLocked(n, now, cont, hasCont) {
-		t.removeLocked(n)
-		return false
+		t.expireNodeLocked(n)
+		return StatusExpired
 	}
-	return true
+	return StatusKept
+}
+
+// Holds reports whether the table holds the record of requestID, as Lookup
+// finds it, without copying it.
+func (t *Table) Holds(requestID string) bool {
+	return t.Check(requestID) == StatusKept
 }
 
 // Len is the number of records the table holds.
@@ -337,13 +364,29 @@ func (t *Table) isExpiredLocked(n *entryNode, now time.Time, cont time.Duration,
 	return false
 }
 
+func (t *Table) expireNodeLocked(n *entryNode) {
+	id := n.entry.RequestID
+	t.removeLocked(n)
+	if el, ok := t.expiredByID[id]; ok {
+		t.expiredOrder.MoveToBack(el)
+		return
+	}
+	el := t.expiredOrder.PushBack(id)
+	t.expiredByID[id] = el
+	for t.expiredOrder.Len() > MaxRecords {
+		front := t.expiredOrder.Front()
+		t.expiredOrder.Remove(front)
+		delete(t.expiredByID, front.Value.(string))
+	}
+}
+
 // expireLocked drops records past their lifetime on either the wall clock or
 // the continuous clock. Wall-clock expiry pops from wallHeap so a backward NTP
 // step cannot stall expiry behind an entry with a later ArrivedAt; continuous
 // expiry walks insertion order because contNow is monotonically non-decreasing.
 func (t *Table) expireLocked(now time.Time, cont time.Duration, hasCont bool) {
 	for len(t.wallHeap) > 0 && now.Sub(t.wallHeap[0].entry.ArrivedAt) >= t.ttl {
-		t.removeLocked(t.wallHeap[0])
+		t.expireNodeLocked(t.wallHeap[0])
 	}
 	if hasCont {
 		for el := t.order.Front(); el != nil; {
@@ -354,7 +397,7 @@ func (t *Table) expireLocked(now time.Time, cont time.Duration, hasCont bool) {
 					break
 				}
 				if cont >= n.arrivedCont {
-					t.removeLocked(n)
+					t.expireNodeLocked(n)
 				}
 			}
 			el = next

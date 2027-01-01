@@ -212,12 +212,16 @@ const collectTree = (srcDir, destPrefix, files, options = {}) => {
  * Stages a self-contained, symlink-free `gate/` directory using a temporary
  * hoisted production install of `@scro/web` from `gate/bun.lock`.
  */
-const stageProductionGateFromRepo = (root, tempDir) => {
+const stageProductionGateFromRepo = (root, tempDir, version) => {
   const gateRoot = path.join(root, "gate")
   const webDistDir = path.join(gateRoot, "apps/web/dist")
-  if (!fs.existsSync(path.join(webDistDir, "server/server.js"))) {
-    execFileSync("bun", ["run", "--filter", "@scro/web", "build"], { cwd: gateRoot, stdio: "inherit" })
-  }
+  // Always rebuild with SCRO_BUILD_VERSION so both server and client bundles
+  // carry the exact release tag instead of falling back to "dev".
+  execFileSync("bun", ["run", "--filter", "@scro/web", "build"], {
+    cwd: gateRoot,
+    env: { ...process.env, SCRO_BUILD_VERSION: version },
+    stdio: "inherit",
+  })
   const installStage = path.join(tempDir, "gate-prod-install")
   fs.mkdirSync(installStage, { recursive: true })
   for (const rel of WORKSPACE_MANIFESTS) {
@@ -289,7 +293,7 @@ export const buildLaptopBundle = ({
         skipNodeModulesTopLevel: new Set([".bin", "@scro"]),
       }
     } else {
-      gateSources = stageProductionGateFromRepo(root, tempDir)
+      gateSources = stageProductionGateFromRepo(root, tempDir, version)
     }
 
     const pkgStat = fs.lstatSync(gateSources.packageJsonPath)
