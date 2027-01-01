@@ -362,7 +362,7 @@ test("JWT-shaped placeholders keep 3 segments, valid JSON claims, and reject inc
     return atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
   };
   const jwt = credentialPlaceholder("scro", "api.prod", "jwt");
-  assert.equal(jwt, `${JWT_PLACEHOLDER_PREFIX}scro-api-prod-A`);
+  assert.equal(jwt, `${JWT_PLACEHOLDER_PREFIX}scro-api-prod-AA`);
   assert.equal(jwt.split(".").length, 3);
   assert.equal(jwt.includes("scro"), true);
   assert.equal(isJwtPlaceholder(jwt), true);
@@ -370,15 +370,45 @@ test("JWT-shaped placeholders keep 3 segments, valid JSON claims, and reject inc
   assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}scro-a.b`), false);
   assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}no-marker`), false);
   assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}scro-deepseek`), true);
+  assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}scro-api-prod-A`), true);
   assert.throws(() => credentialPlaceholder(jwt, "other", "jwt"));
 
-  for (const [part, id] of [["scro", "deepseek"], ["scro", "custom-abcde"], ["scro", "api"], ["scro", "ab"], ["scro", "abc"], ["scro", "abcd"]]) {
+  for (const [part, id] of [
+    ["scro", "api"],
+    ["scro", "ab"],
+    ["scro", "abc"],
+    ["scro", "abcd"],
+    ["scro", "abcde"],
+    ["scro", "deepseek"],
+    ["scro", "custom-abcde"],
+    ["scro", "openai"],
+    ["scro", "anthropic"],
+    ["scro", "gemini"],
+    ["scro", "github"],
+    ["scro", "cloudflare"],
+    ["scro", "railway-project"],
+    ["scro", "planetscale"],
+    ["scro", "hetzner-cloud"],
+    ["scro", "crates-io"],
+    ["scro", "logfire-read"],
+    ["scro", "zai-coding-plan"],
+    ["hf_scro", "huggingface"],
+    ["e2b_scro", "e2b"],
+    ["sk-ant-oat01-scro", "claude-code"],
+    ["ab", "scro"],
+  ]) {
     const token = credentialPlaceholder(part, id, "jwt");
     const segs = token.split(".");
     assert.equal(segs.length, 3);
-    for (const seg of segs) {
-      assert.notEqual(seg.length % 4, 1, `${token} segment ${seg}`);
-      assert.doesNotThrow(() => decodeB64Url(seg));
+    assert.equal(segs[2].length % 4, 0, `${token} seg3 length must be multiple of 4`);
+    for (const [i, seg] of segs.entries()) {
+      assert.equal(Buffer.from(seg, "base64url").toString("base64url"), seg, `${token} seg${i} canonical base64url`);
+      const std = seg.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
+      assert.equal(btoa(atob(padded)).replace(/=+$/, ""), std, `${token} seg${i} atob/btoa round-trip`);
+      if (i === 2) {
+        assert.equal(btoa(atob(std)), std, `${token} seg2 unpadded atob/btoa round-trip`);
+      }
     }
     assert.deepEqual(JSON.parse(decodeB64Url(segs[0])), { alg: "none", typ: "JWT" });
     assert.deepEqual(JSON.parse(decodeB64Url(segs[1])), { sub: "0", iat: 0, exp: 4102444800 });

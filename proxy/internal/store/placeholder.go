@@ -57,8 +57,10 @@ func MatchesPlaceholderFormat(c Credential, wantFormat string) bool {
 
 // FormatJWTPlaceholder builds a strictly three-segment JWT-shaped placeholder
 // from base. Dots inside base are replaced with '-' so credential IDs like
-// "api.prod" never add a fourth segment. If the third segment's length modulo 4
-// is 1, "-A" is appended so all three segments are valid unpadded base64url.
+// "api.prod" never add a fourth segment. The third segment is padded to a
+// multiple of four characters using "-AA" (len%4==1), "-A" (len%4==2), or "-"
+// (len%4==3) so all three segments are canonical RFC 4648 §3.5 base64url with
+// zero unused trailing pad bits while preserving marker word boundaries.
 // The result is checked with ValidatePlaceholder so it stays printable in shell
 // lines, holds the marker word ("scro" or "cram"), and fits within
 // MaxPlaceholderLen.
@@ -70,8 +72,13 @@ func FormatJWTPlaceholder(base string) (string, error) {
 		return "", errors.New("placeholder base is already JWT-formatted")
 	}
 	tail := strings.ReplaceAll(base, ".", "-")
-	if len(tail)%4 == 1 {
+	switch len(tail) % 4 {
+	case 1:
+		tail += "-AA"
+	case 2:
 		tail += "-A"
+	case 3:
+		tail += "-"
 	}
 	candidate := JWTPlaceholderPrefix + tail
 	if err := ValidatePlaceholder(candidate); err != nil {

@@ -28,15 +28,22 @@ describe("JWT-shaped placeholders", () => {
     assert.deepStrictEqual(header, { alg: "none", typ: "JWT" })
     assert.deepStrictEqual(payload, { sub: "0", iat: 0, exp: 4102444800 })
 
-    for (const preset of ["openai", "a", "ab", "abc", "abcd", "deepseek", "custom-abcde"]) {
+    for (const preset of ["api", "openai", "a", "ab", "abc", "abcd", "deepseek", "anthropic", "custom-abcde"]) {
       const decoy = samplePlaceholderDecoy(preset, "jwt")
       assert.isTrue(decoy.startsWith(jwtPlaceholderPrefix))
       const segs = decoy.split(".")
       assert.strictEqual(segs.length, 3)
-      for (const seg of segs) {
+      assert.strictEqual((segs[2] ?? "").length % 4, 0, `${decoy} segment 3 length must be multiple of 4`)
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i] ?? ""
         assert.notStrictEqual(seg.length % 4, 1, `${decoy} segment ${seg}`)
-        const b64 = seg.replace(/-/g, "+").replace(/_/g, "/")
-        atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4))
+        assert.strictEqual(Buffer.from(seg, "base64url").toString("base64url"), seg, `${decoy} segment ${i} must be canonical base64url`)
+        const std = seg.replace(/-/g, "+").replace(/_/g, "/")
+        const padded = std + "=".repeat((4 - (std.length % 4)) % 4)
+        assert.strictEqual(btoa(atob(padded)).replace(/=+$/, ""), std, `${decoy} segment ${i} atob/btoa round-trip`)
+        if (i === 2) {
+          assert.strictEqual(btoa(atob(std)), std, `${decoy} segment 3 unpadded atob/btoa round-trip`)
+        }
       }
       assert.isTrue(placeholderPattern.test(decoy))
       assert.isTrue(isPlaceholder(decoy))

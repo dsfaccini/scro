@@ -340,26 +340,78 @@ func TestConditionalStateVersion(t *testing.T) {
 		t.Fatal(">128-byte placeholder state unexpectedly passed v5 reader")
 	}
 
-	// Legacy v5 file already holding a JWT placeholder upgrades cleanly to v6 on open.
-	var legacy State
-	if err := json.Unmarshal(raw, &legacy); err != nil {
-		t.Fatal(err)
+	// Valid v5 state opens cleanly at version 5.
+	v5Cred := baseCred("short", "scro-short")
+	v5State := State{
+		Version:     baseStateVersion,
+		Credentials: []Credential{v5Cred},
 	}
-	legacy.Version = baseStateVersion
-	legacy.Credentials = []Credential{baseCred("jwt-short", jwtShort)}
-	legacyBytes, err := json.Marshal(legacy)
+	_ = setUp(&v5State)
+	v5Bytes, err := json.Marshal(v5State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(legacyDir, FileName), legacyBytes, 0o600); err != nil {
+	v5Dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(v5Dir, FileName), v5Bytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	upgraded, err := Open(legacyDir)
-	if err != nil {
-		t.Fatalf("Open legacy v5 with JWT failed: %v", err)
+	if opened, err := Open(v5Dir); err != nil || opened.Snapshot().Version != baseStateVersion {
+		t.Fatalf("Open valid v5 = (%v, %v), want version %d", opened, err, baseStateVersion)
 	}
-	if got := upgraded.Snapshot().Version; got != stateVersion {
-		t.Fatalf("legacy v5 with JWT loaded as version %d, want %d", got, stateVersion)
+
+	// Valid v6 state with JWT placeholder and >128-byte non-JWT placeholder opens cleanly at version 6.
+	v6State := State{
+		Version:     stateVersion,
+		Credentials: []Credential{baseCred("jwt-short", jwtShort), baseCred("long-plain", longPlain)},
+	}
+	_ = setUp(&v6State)
+	v6Bytes, err := json.Marshal(v6State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6Dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(v6Dir, FileName), v6Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := Open(v6Dir); err != nil || opened.Snapshot().Version != stateVersion {
+		t.Fatalf("Open valid v6 = (%v, %v), want version %d", opened, err, stateVersion)
+	}
+
+	// Malformed v5 state carrying a JWT-shaped placeholder is rejected with ErrInvalidState.
+	var badJWT State
+	if err := json.Unmarshal(raw, &badJWT); err != nil {
+		t.Fatal(err)
+	}
+	badJWT.Version = baseStateVersion
+	badJWT.Credentials = []Credential{baseCred("jwt-short", jwtShort)}
+	badJWTBytes, err := json.Marshal(badJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badJWTDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badJWTDir, FileName), badJWTBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(badJWTDir); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("Open malformed v5 with JWT = %v, want ErrInvalidState", err)
+	}
+
+	// Malformed v5 state carrying a >128-byte non-JWT placeholder is rejected with ErrInvalidState.
+	var badLong State
+	if err := json.Unmarshal(raw, &badLong); err != nil {
+		t.Fatal(err)
+	}
+	badLong.Version = baseStateVersion
+	badLong.Credentials = []Credential{baseCred("long-plain", longPlain)}
+	badLongBytes, err := json.Marshal(badLong)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLongDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badLongDir, FileName), badLongBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(badLongDir); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("Open malformed v5 with >128-byte placeholder = %v, want ErrInvalidState", err)
 	}
 }
