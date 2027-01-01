@@ -198,6 +198,23 @@ export const verifyAuditChain = Effect.gen(function* () {
       checked: 0,
     } satisfies AuditChainVerification
   }
+  const nonPositiveRows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainPartialRow))(
+    yield* sql`
+      SELECT id, seq FROM audit
+      WHERE seq IS NOT NULL AND seq <= 0
+      ORDER BY id ASC
+      LIMIT 1
+    `,
+  )
+  if (nonPositiveRows[0] !== undefined) {
+    return {
+      ok: false,
+      reason: `invalid non-positive seq ${nonPositiveRows[0].seq} on audit row`,
+      seq: nonPositiveRows[0].seq,
+      id: nonPositiveRows[0].id,
+      checked: 0,
+    } satisfies AuditChainVerification
+  }
   const minRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ min_id: Schema.NullOr(Schema.Number) })))(
     yield* sql`SELECT MIN(id) AS min_id FROM audit WHERE seq IS NOT NULL`,
   )

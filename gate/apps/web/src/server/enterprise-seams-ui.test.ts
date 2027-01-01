@@ -236,6 +236,46 @@ describe("enterprise seams backend & UI contracts", () => {
       assert.strictEqual(tampered.brokenSeq, 14)
       assert.strictEqual(tampered.checkedCount, 13)
       assert.isString(tampered.reason)
+
+      // Concurrent calls coalesce cleanly onto a single in-flight verification.
+      yield* TestClock.adjust("11 seconds")
+      const concurrent = yield* Effect.all(
+        [
+          browser.get(getAuditChain, "/api/audit/chain"),
+          browser.get(getAuditChain, "/api/audit/chain"),
+          browser.get(getAuditChain, "/api/audit/chain"),
+        ],
+        { concurrency: "unbounded" },
+      )
+      for (const reply of concurrent) {
+        const body = yield* decode(AuditChainReply)(reply)
+        assert.isFalse(body.ok)
+        assert.strictEqual(body.brokenSeq, 14)
+        assert.strictEqual(body.checkedCount, 13)
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("verifyAuditChain rejects tampered rows with seq <= 0", () =>
+    Effect.gen(function* () {
+      const audit = yield* Audit
+      const sql = yield* SqlClient.SqlClient
+      yield* audit.record({ kind: "grant.use", gate: "github", agentId: "laptop", data: { n: 1 } })
+      yield* sql`INSERT INTO audit (at, kind, data, seq, prev_hash, entry_hash) VALUES (10, 'decision', '{}', 0, 'genesis', 'deadbeef')`
+      const zeroSeq = yield* decode(AuditChainReply)(
+        yield* (() => {
+          const browser = new TestBrowser()
+          const key = newAuthenticator()
+          return setUp(browser, key).pipe(
+            Effect.andThen(signIn(browser, key)),
+            Effect.andThen(browser.get(getAuditChain, "/api/audit/chain")),
+          )
+        })(),
+      )
+      assert.isFalse(zeroSeq.ok)
+      assert.strictEqual(zeroSeq.brokenSeq, 0)
+      assert.strictEqual(zeroSeq.checkedCount, 0)
+      assert.include(zeroSeq.reason ?? "", "non-positive seq 0")
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 })

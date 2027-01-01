@@ -917,7 +917,7 @@ export const getAuditChain = (request: Request) =>
           if (result.ok) {
             auditChainCacheBySql.set(sql, {
               checkedAt: yield* Clock.currentTimeMillis,
-              tipSeq,
+              tipSeq: result.count === 0 ? null : result.count,
               tipHash: result.tipHash,
               result,
               recent,
@@ -943,13 +943,21 @@ export const getAuditChain = (request: Request) =>
           if (existing !== undefined) {
             loaded = yield* existing
           } else {
-            const flight = computeFresh.pipe(
-              Effect.provideService(SqlClient.SqlClient, sql),
-              Effect.ensuring(Effect.sync(() => {
-                auditChainInFlightBySql.delete(sql)
-              })),
-              Effect.cached,
-              Effect.flatten,
+            let flight: Effect.Effect<{
+              readonly result: AuditChainVerification
+              readonly recent: CachedAuditChain["recent"]
+            }>
+            flight = yield* Effect.cached(
+              computeFresh.pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (auditChainInFlightBySql.get(sql) === flight) {
+                      auditChainInFlightBySql.delete(sql)
+                    }
+                  }),
+                ),
+              ),
             )
             auditChainInFlightBySql.set(sql, flight)
             loaded = yield* flight
