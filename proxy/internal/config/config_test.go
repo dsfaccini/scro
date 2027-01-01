@@ -925,6 +925,15 @@ func TestSSHSettings(t *testing.T) {
 			t.Errorf("%s=yes: %v", name, err)
 		}
 	}
+	for _, floor := range []string{"any_passkey", "ios_if_paired", "ios_required"} {
+		c, err := Parse(base("SCRO_PROXY_SSH_APPROVER_FLOOR=" + floor))
+		if err != nil || c.SSHApproverFloor != floor {
+			t.Errorf("SCRO_PROXY_SSH_APPROVER_FLOOR=%s: %q, %v", floor, c.SSHApproverFloor, err)
+		}
+	}
+	if _, err := Parse(base("SCRO_PROXY_SSH_APPROVER_FLOOR=phone")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_SSH_APPROVER_FLOOR") {
+		t.Errorf("SCRO_PROXY_SSH_APPROVER_FLOOR=phone: %v", err)
+	}
 }
 
 func TestCorporateNetworkSettings(t *testing.T) {

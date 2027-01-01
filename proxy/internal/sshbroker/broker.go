@@ -105,6 +105,9 @@ type Options struct {
 	AllowLoopback bool
 	// LocalHostKeys are the host key blobs of this machine's own SSH server.
 	LocalHostKeys func() [][]byte
+	// ApproverFloor, when non-empty, is the minimum approver requirement
+	// enforced in scro-proxy (stricter of ApproverFloor and target/unknown).
+	ApproverFloor string
 	Logger        *slog.Logger
 }
 
@@ -128,6 +131,12 @@ func (b *Broker) Clear() { b.memory.clear() }
 
 // ClearAgent ends the waiting logins and the grants of a blocked machine.
 func (b *Broker) ClearAgent(agentID string) { b.memory.clearAgent(agentID) }
+
+// ClearTarget ends the waiting logins and grants of an edited or deleted SSH target.
+func (b *Broker) ClearTarget(targetID string) { b.memory.clearTarget(targetID) }
+
+// ClearCredential ends the waiting logins and grants of a deleted or replaced SSH key.
+func (b *Broker) ClearCredential(credentialID string) { b.memory.clearCredential(credentialID) }
 
 // Refusal is a request the broker refuses, as its caller reads it.
 type Refusal struct {
@@ -214,13 +223,14 @@ type DialRequest struct {
 
 // DialCheck refuses an address that is this machine's own.
 func (b *Broker) DialCheck(ctx context.Context, c Caller, r DialRequest) error {
-	if err := store.ValidateSSHHost(strings.ToLower(r.Host)); err != nil || r.Port < 1 || r.Port > 65535 {
+	host, err := store.CanonicalSSHHost(strings.ToLower(r.Host))
+	if err != nil || r.Port < 1 || r.Port > 65535 {
 		return refuse(http.StatusBadRequest, "bad_request", "host must be a host name or an IP address, and port from 1 to 65535")
 	}
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}
-	if b.local(ctx, c, strings.ToLower(r.Host)) {
+	if b.local(ctx, c, host) {
 		return errSelf
 	}
 	return nil
@@ -395,9 +405,11 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 	}
 	dialHost := strings.ToLower(r.DialHost)
 	if dialHost != "" {
-		if err := store.ValidateSSHHost(dialHost); err != nil {
+		canonicalHost, err := store.CanonicalSSHHost(dialHost)
+		if err != nil {
 			return login{}, refuse(http.StatusBadRequest, "bad_request", "dial_host is not a host name or an IP address")
 		}
+		dialHost = canonicalHost
 		if b.local(ctx, c, dialHost) {
 			return login{}, errSelf
 		}
@@ -408,9 +420,15 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 			return login{}, refuse(http.StatusInternalServerError, "internal", "the SSH target does not encode")
 		}
 		l.action, l.requirement = ActionConnect, target.ApproverRequirement
-		l.scope.targetID, l.scope.contractSHA256 = target.ID, contract
-		if target.DialHost != "" && b.local(ctx, c, target.DialHost) {
-			return login{}, errSelf
+		l.scope.targetID, l.scope.targetCreatedAt, l.scope.contractSHA256 = target.ID, target.CreatedAt.UnixNano(), contract
+		if target.DialHost != "" {
+			targetHost, err := store.CanonicalSSHHost(strings.ToLower(target.DialHost))
+			if err != nil {
+				targetHost = strings.ToLower(target.DialHost)
+			}
+			if b.local(ctx, c, targetHost) {
+				return login{}, errSelf
+			}
 		}
 		if !slices.Contains(target.AllowedUsers, u.User) {
 			return login{}, forbidden("user_not_allowed", "the SSH target "+target.ID+" does not allow the remote user "+u.User+"; scro ssh target add proposes a change")
@@ -418,7 +436,13 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 		if !allowsCredential(*target, cred.ID) {
 			return login{}, forbidden("key_not_allowed", "the SSH target "+target.ID+" does not take the SSH key "+cred.ID)
 		}
-	} else if t := slices.IndexFunc(targets, func(t store.SSHTarget) bool { return dialHost != "" && t.DialHost == dialHost }); t >= 0 {
+	} else if t := slices.IndexFunc(targets, func(t store.SSHTarget) bool {
+		if dialHost == "" || t.DialHost == "" {
+			return false
+		}
+		targetHost, err := store.CanonicalSSHHost(strings.ToLower(t.DialHost))
+		return err == nil && targetHost == dialHost
+	}); t >= 0 {
 		return login{}, forbidden("hostkey_changed", "the server at "+dialHost+" shows a host key that the SSH target "+targets[t].ID+" does not have; it may be another server in its place. If the person replaced the server, run scro ssh target add with its new host key")
 	}
 	if bound.forwarded {
@@ -573,13 +597,17 @@ func clip(hint string) string {
 // assertion the broker verified covers it.
 func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, error) {
 	started := b.o.Now()
-	epoch := b.memory.current(c.AgentID)
+	agentEpoch := b.memory.currentAgent(c.AgentID)
 	if !b.o.Vault.Unlocked() {
 		return nil, errLocked
 	}
 	l, err := b.resolve(ctx, c, r)
 	if err != nil {
 		return nil, err
+	}
+	epoch := b.memory.current(l.scope)
+	if b.memory.currentAgent(c.AgentID) != agentEpoch {
+		return nil, b.ended()
 	}
 	var p pending
 	if _, err := rand.Read(p.nonce[:]); err != nil {
@@ -699,7 +727,7 @@ func (b *Broker) stillHolds(l login, p pending) error {
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}
-	if p.epoch != b.memory.current(l.scope.agentID) {
+	if p.epoch != b.memory.current(l.scope) {
 		return b.ended()
 	}
 	if !b.o.Now().Before(p.deadline) {
@@ -716,7 +744,7 @@ func (b *Broker) stillHolds(l login, p pending) error {
 	}
 	if l.target != nil && !slices.ContainsFunc(b.o.Store.SSHTargets(), func(t store.SSHTarget) bool {
 		contract, err := t.ContractSHA256()
-		return err == nil && t.ID == l.target.ID && contract == l.scope.contractSHA256
+		return err == nil && t.ID == l.target.ID && t.CreatedAt.UnixNano() == l.scope.targetCreatedAt && contract == l.scope.contractSHA256
 	}) {
 		return forbidden("target_changed", "the SSH target changed while the login waited; try again")
 	}

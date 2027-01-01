@@ -446,6 +446,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		attestService = awsSvc
 	}
 	var px *proxy.Proxy
+	var sshBroker *sshbroker.Broker
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
 		primaryProxyHost = cfg.ProxyHosts[0]
@@ -473,17 +474,27 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		PasskeyOffers:          cfg.PasskeyOffers,
 		DisablePGTargetOffers:  !cfg.PGBroker,
 		DisableSSHOffers:       !cfg.SSHBroker,
-		ProxyHost:              primaryProxyHost,
-		ProxyPort:              cfg.ProxyPort(),
-		NoProxy:                proxy.NoProxy(),
-		UpstreamCA:             upstreamCAInfo,
-		UpstreamProxyURL:       cfg.UpstreamProxyURL,
-		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
-		Intakes:                adminIntakes,
-		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),
-		JWTTrustChecker:        jwtVerifier,
-		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
+		OnSSHTargetChanged: func(targetID string) {
+			if sshBroker != nil {
+				sshBroker.ClearTarget(targetID)
+			}
+		},
+		OnSSHCredentialChanged: func(credentialID string) {
+			if sshBroker != nil {
+				sshBroker.ClearCredential(credentialID)
+			}
+		},
+		ProxyHost:         primaryProxyHost,
+		ProxyPort:         cfg.ProxyPort(),
+		NoProxy:           proxy.NoProxy(),
+		UpstreamCA:        upstreamCAInfo,
+		UpstreamProxyURL:  cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:    cfg.JWKSAllowCIDRs,
+		Intakes:           adminIntakes,
+		Keys:              adminKeys,
+		KeyChecker:        keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),
+		JWTTrustChecker:   jwtVerifier,
+		OnJWTTrustChanged: func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
 			if px == nil {
 				return "", errors.New("proxy not ready")
@@ -599,7 +610,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		if resolver == nil {
 			resolver = net.DefaultResolver
 		}
-		sshBroker := sshbroker.New(sshbroker.Options{
+		sshBroker = sshbroker.New(sshbroker.Options{
 			Store:         sshStore{st, adapter},
 			Vault:         sshVault{adapter},
 			Authorizer:    gate.NewActionClient(*cfg.GateProcess, sshbroker.HoldTimeout, nil, records),
@@ -611,6 +622,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			IsLocal:       localAddr(cfg.SelfAddrs),
 			AllowLoopback: o.TestMappedHost != nil,
 			LocalHostKeys: func() [][]byte { return sshbroker.ReadLocalHostKeys("/etc/ssh/ssh_host_*_key.pub") },
+			ApproverFloor: cfg.SSHApproverFloor,
 			Logger:        logger,
 		})
 		proxySSHBroker = sshBroker

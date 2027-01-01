@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -211,6 +212,13 @@ func completeSSHTarget(t store.SSHTarget, stored []store.SSHTarget) (store.SSHTa
 	}
 	if t.ApproverRequirement == "" {
 		t.ApproverRequirement = store.ApproverIOSIfPaired
+	}
+	if t.DialHost != "" {
+		canonicalHost, err := store.CanonicalSSHHost(strings.ToLower(t.DialHost))
+		if err != nil {
+			return t, fmt.Errorf("dial_host: %w", err)
+		}
+		t.DialHost = canonicalHost
 	}
 	if t.Revision == 0 {
 		t.Revision = 1
@@ -603,6 +611,9 @@ func (h *Handler) sshTargetPut(a parsedAction, body *sshTargetPutAction, req *ac
 	if err != nil {
 		return nil, err
 	}
+	if h.o.OnSSHTargetChanged != nil {
+		h.o.OnSSHTargetChanged(target.ID)
+	}
 	h.sshTargetOffers.stored(body.OfferID, target.ID)
 	summary, err := target.Summary()
 	if err != nil {
@@ -628,11 +639,15 @@ func (h *Handler) sshTargetDelete(a parsedAction, body *sshTargetDeleteAction, r
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	err := h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
 		st.SSHTargets = slices.DeleteFunc(st.SSHTargets, func(t store.SSHTarget) bool { return t.ID == body.ID })
 		return nil
 	})
+	if err == nil && h.o.OnSSHTargetChanged != nil {
+		h.o.OnSSHTargetChanged(body.ID)
+	}
+	return err
 }
 
 // CheckSSHOffer checks what a credential offer of an SSH key names: the id it

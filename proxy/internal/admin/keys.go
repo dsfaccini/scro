@@ -823,6 +823,9 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	if stored.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(cred.ID)
 	}
+	if stored.SSH != nil && h.o.OnSSHCredentialChanged != nil {
+		h.o.OnSSHCredentialChanged(cred.ID)
+	}
 	return resp, nil
 }
 

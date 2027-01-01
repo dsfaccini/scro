@@ -1302,6 +1302,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	if err == nil && deleted.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(body.ID)
 	}
+	if err == nil && deleted.SSH != nil && h.o.OnSSHCredentialChanged != nil {
+		h.o.OnSSHCredentialChanged(body.ID)
+	}
 	if err == nil && h.o.Keys != nil {
 		h.o.Keys.DecideDeleteRequests(body.ID)
 	}

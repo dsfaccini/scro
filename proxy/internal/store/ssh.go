@@ -263,19 +263,27 @@ func StricterApprover(a, b string) string {
 	return b
 }
 
+// CanonicalSSHHost checks and canonicalizes a host an SSH client may dial: a
+// lowercase name or a canonical IP address without a zone (unmapping
+// IPv4-mapped IPv6 addresses).
+func CanonicalSSHHost(host string) (string, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", errors.New("an IP address must not name a zone")
+		}
+		return addr.Unmap().String(), nil
+	}
+	if !sshHostPattern.MatchString(host) || strings.Contains(host, "..") {
+		return "", errors.New("must be a lowercase host name or an IP address")
+	}
+	return host, nil
+}
+
 // ValidateSSHHost checks a host an SSH client may dial: a lowercase name or an
 // IP address without a zone.
 func ValidateSSHHost(host string) error {
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if addr.Zone() != "" {
-			return errors.New("an IP address must not name a zone")
-		}
-		return nil
-	}
-	if !sshHostPattern.MatchString(host) || strings.Contains(host, "..") {
-		return errors.New("must be a lowercase host name or an IP address")
-	}
-	return nil
+	_, err := CanonicalSSHHost(host)
+	return err
 }
 
 // ValidateSSHUser checks a remote user name.

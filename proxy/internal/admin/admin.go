@@ -221,6 +221,12 @@ type Options struct {
 	DisablePGTargetOffers bool
 	// DisableSSHOffers refuses SSH key and SSH target offers and actions: SCRO_PROXY_SSH_BROKER=off.
 	DisableSSHOffers bool
+	// OnSSHTargetChanged is called after an SSH target is added, edited, or deleted
+	// so the SSH broker drops matching in-memory grants and pending logins.
+	OnSSHTargetChanged func(targetID string)
+	// OnSSHCredentialChanged is called after an SSH key credential is deleted or replaced
+	// so the SSH broker drops matching in-memory grants and pending logins.
+	OnSSHCredentialChanged func(credentialID string)
 	// OnMCPOAuthStored is called after credential.add commits an mcp_oauth
 	// offer so the proxy seals pending RAM tokens into oauth_sessions.json
 	// and returns the validated harness callback redirect URL.

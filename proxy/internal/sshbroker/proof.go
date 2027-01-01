@@ -210,7 +210,11 @@ func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) erro
 	if err != nil {
 		return errProof
 	}
-	if err := checkApprover(l.requirement, approver, b.o.Approvers.PhonePaired()); err != nil {
+	effectiveReq := l.requirement
+	if b.o.ApproverFloor != "" {
+		effectiveReq = store.StricterApprover(effectiveReq, b.o.ApproverFloor)
+	}
+	if err := checkApprover(effectiveReq, approver, b.o.Approvers.PhonePaired()); err != nil {
 		return err
 	}
 	if signed == nil {

@@ -876,3 +876,174 @@ func TestDialCheck(t *testing.T) {
 		t.Error("a locked vault keeps a connection open")
 	}
 }
+
+func TestTargetDeleteAndReEnrollNeverResurrectsGrant(t *testing.T) {
+	w := newWorld(t)
+	var grantID string
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		if len(a.ProxyVerifiedGrantIDs) > 0 {
+			return gate.ActionV1Decision{Decision: "allow", GrantID: a.ProxyVerifiedGrantIDs[0]}, nil
+		}
+		d := w.tap(a, w.phone, scope(a, 60, 5, nil))
+		grantID = d.GrantID
+		return d, nil
+	}
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if grantID == "" {
+		t.Fatal("expected a grant id")
+	}
+	// Login #2 uses the grant without a fresh tap.
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete target and re-enroll an identical copy at revision 1 (even with the same CreatedAt!).
+	saved := w.targets[0].Clone()
+	w.mu.Lock()
+	w.targets = nil
+	w.mu.Unlock()
+	w.b.ClearTarget(saved.ID)
+
+	w.mu.Lock()
+	w.targets = []store.SSHTarget{saved}
+	w.mu.Unlock()
+
+	// Broker must advertise no live grants and must refuse the stale grant id.
+	w.opened = 0
+	sawLive := -1
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		sawLive = len(a.ProxyVerifiedGrantIDs)
+		return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+	}
+	_, err := w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_not_proven")
+	if sawLive != 0 {
+		t.Fatalf("expected 0 live grants after target delete+re-enroll, saw %d", sawLive)
+	}
+
+	// Even without ClearTarget, a re-enrolled target with a new CreatedAt cannot reuse a prior grant.
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		d := w.tap(a, w.phone, scope(a, 60, 5, nil))
+		grantID = d.GrantID
+		return d, nil
+	}
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.targets[0].CreatedAt = w.targets[0].CreatedAt.Add(time.Second)
+	w.mu.Unlock()
+	w.opened = 0
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		sawLive = len(a.ProxyVerifiedGrantIDs)
+		return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+	}
+	_, err = w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_not_proven")
+	if sawLive != 0 {
+		t.Fatalf("expected 0 live grants when CreatedAt changed, saw %d", sawLive)
+	}
+}
+
+func TestClearTargetAndCredentialCancelPendingAndDropGrants(t *testing.T) {
+	w := newWorld(t)
+	var grantID string
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		d := w.tap(a, w.phone, scope(a, 60, 5, nil))
+		grantID = d.GrantID
+		return d, nil
+	}
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatal(err)
+	}
+	// ClearCredential drops grants and rejects reuse.
+	w.b.ClearCredential("deploy")
+	w.opened = 0
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		if len(a.ProxyVerifiedGrantIDs) != 0 {
+			t.Errorf("expected 0 live grants after ClearCredential, got %v", a.ProxyVerifiedGrantIDs)
+		}
+		return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+	}
+	_, err := w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_not_proven")
+
+	// ClearTarget cancels an in-flight waiting login immediately.
+	w.opened = 0
+	waiting := make(chan struct{})
+	canceled := make(chan struct{})
+	w.b.o.Authorizer = &blockingAuth{
+		onCall: func(ctx context.Context) {
+			close(waiting)
+			<-ctx.Done()
+			close(canceled)
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.sign(w.login("web", nil))
+		done <- err
+	}()
+	<-waiting
+	w.b.ClearTarget("web")
+	<-canceled
+	w.wantRefusal(<-done, "ended")
+}
+
+type blockingAuth struct {
+	onCall func(ctx context.Context)
+}
+
+func (b *blockingAuth) AuthorizeAction(ctx context.Context, _ gate.ActionV1) (gate.ActionV1Decision, error) {
+	b.onCall(ctx)
+	return gate.ActionV1Decision{}, ctx.Err()
+}
+
+func (b *blockingAuth) ReportOutcome(context.Context, gate.ActionOutcomeReport) error { return nil }
+
+func TestNonCanonicalIPv6TriggersHostkeyChanged(t *testing.T) {
+	w := newWorld(t)
+	w.mu.Lock()
+	w.targets[0].DialHost = "2001:db8::1"
+	w.mu.Unlock()
+	// Stranger host key dialing non-canonical 2001:0db8::1 must fail closed with hostkey_changed.
+	req := w.login("other", nil)
+	req.DialHost = "2001:0db8::1"
+	_, err := w.sign(req)
+	w.wantRefusal(err, "hostkey_changed")
+
+	// IPv4-mapped IPv6 matches canonical IPv4 target.
+	w.mu.Lock()
+	w.targets[0].DialHost = "198.51.100.7"
+	w.mu.Unlock()
+	req = w.login("other", nil)
+	req.DialHost = "::ffff:198.51.100.7"
+	_, err = w.sign(req)
+	w.wantRefusal(err, "hostkey_changed")
+}
+
+func TestApproverFloorEnforcedInProxy(t *testing.T) {
+	w := newWorld(t)
+	w.paired = false
+	w.mu.Lock()
+	w.targets[0].ApproverRequirement = store.ApproverAnyPasskey
+	w.mu.Unlock()
+	w.b.o.ApproverFloor = store.ApproverIOSRequired
+
+	// Even with target=any_passkey and no phone paired, browser passkey is refused under ApproverFloor=ios_required.
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		return w.tap(a, w.browser, nil), nil
+	}
+	_, err := w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_not_proven")
+
+	// Phone passkey succeeds.
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		return w.tap(a, w.phone, nil), nil
+	}
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatalf("phone passkey under ApproverFloor=ios_required: %v", err)
+	}
+}

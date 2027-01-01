@@ -77,6 +77,19 @@ func TestCheckSSHTargets(t *testing.T) {
 	if err := CheckSSHTargets([]SSHTarget{good, sshTarget(t, "other")}, []Credential{cred}); err != nil {
 		t.Fatal(err)
 	}
+	for raw, want := range map[string]string{
+		"2001:0db8::1":      "2001:db8::1",
+		"::ffff:192.0.2.1":  "192.0.2.1",
+		"build.example.com": "build.example.com",
+	} {
+		got, err := CanonicalSSHHost(raw)
+		if err != nil || got != want {
+			t.Errorf("CanonicalSSHHost(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	if _, err := CanonicalSSHHost("2001:db8::1%eth0"); err == nil {
+		t.Error("zoned IPv6 accepted")
+	}
 	sameKey := good.Clone()
 	sameKey.ID = "twin"
 	for name, list := range map[string][]SSHTarget{"duplicate id": {good, good}, "duplicate host key": {good, sameKey}} {

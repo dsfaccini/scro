@@ -312,3 +312,32 @@ func TestSSHBrokerOff(t *testing.T) {
 		wantError(t, name, status, resp, 503, "ssh_broker_disabled")
 	}
 }
+
+func TestSSHMutationCallbacksAndIPv6Canonicalization(t *testing.T) {
+	t.Parallel()
+	var targetEvents, credEvents []string
+	e := fixtureEnv(t, []string{"github"})
+	e.onSSHTargetChanged = func(id string) { targetEvents = append(targetEvents, id) }
+	e.onSSHCredentialChanged = func(id string) { credEvents = append(credEvents, id) }
+	e.open()
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+
+	e.mustAct(map[string]any{"kind": admin.KindSSHKeyGenerate, "id": "box-key", "type": sshkey.DefaultType}, first.cred, nil, nil)
+	proposed := sshTarget(t, "box", "box-key")
+	proposed.DialHost = "2001:0DB8::1"
+	offerID, target := e.offerTarget(proposed)
+	if target["dial_host"] != "2001:db8::1" {
+		t.Fatalf("expected canonicalized IPv6 dial_host, got %v", target["dial_host"])
+	}
+	e.mustAct(map[string]any{"kind": admin.KindSSHTargetPut, "offer_id": offerID, "target": target}, first.cred, nil, nil)
+	e.mustAct(map[string]any{"kind": admin.KindSSHTargetDelete, "id": "box"}, first.cred, nil, nil)
+	e.mustAct(map[string]any{"kind": admin.KindCredentialDelete, "id": "box-key"}, first.cred, nil, nil)
+
+	if strings.Join(targetEvents, ",") != "box,box" {
+		t.Fatalf("OnSSHTargetChanged = %v, want [box box]", targetEvents)
+	}
+	if strings.Join(credEvents, ",") != "box-key" {
+		t.Fatalf("OnSSHCredentialChanged = %v, want [box-key]", credEvents)
+	}
+}
