@@ -85,6 +85,7 @@ function ViewLink({
  * puts on the app's icon.
  */
 export function Nav() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
   const waiting = useQuery({ ...reads.waiting, refetchInterval: waitingReadEveryMillis })
   const count = waiting.data?.count
   useReads(onReturn, () => waiting.refetch())
@@ -93,7 +94,7 @@ export function Nav() {
   }, [count])
   useWaitingEvents(() => {
     void waiting.refetch()
-  })
+  }, pathname === "/approvals")
   return (
     <nav className="nav" aria-label="Main">
       <ViewLink to="/approvals" icon="inbox" name="Now" count={count ?? 0} />

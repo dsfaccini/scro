@@ -629,7 +629,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     Effect.scoped(
       Effect.gen(function* () {
         const store = yield* gate.approvals
-        const woken = preRegistered ?? (yield* (yield* ApprovalSignals).listen(id))
+        const signals = yield* ApprovalSignals
+        const woken = preRegistered ?? (yield* signals.listen(id))
+        if (preRegistered !== undefined) yield* signals.announceListen
         const before = yield* store.find(id)
         const effectiveHold = clampHoldMillis(holdMillisOverride, module.holdMillis)
         if (effectiveHold > 0 && Option.isSome(before) && before.value.state._tag === "Pending") {
@@ -793,8 +795,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
       const after = yield* Effect.scoped(
         Effect.gen(function* () {
-          // Register listener before `gate.opened` so a sibling `personAsk` during `opened` cannot miss a wakeup.
-          const preListen = yield* (yield* ApprovalSignals).listen(record.id)
+          // Register listener silently before `gate.opened` so a sibling `personAsk` during `opened`
+          // cannot miss a wakeup, while `nextListen` still fires only once `gate.opened` completes.
+          const preListen = yield* (yield* ApprovalSignals).listen(record.id, { silent: true })
           if (created) yield* gate.opened(record)
           return yield* hold(record.id, signal, call.hold_millis, preListen)
         }),

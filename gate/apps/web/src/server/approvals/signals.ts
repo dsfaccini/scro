@@ -25,7 +25,9 @@ export class ApprovalSignals extends Context.Service<
   ApprovalSignals,
   {
     /** A deferred that completes when `wake(id)` runs. Listening ends with the scope. */
-    listen(id: string): Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope>
+    listen(id: string, options?: { readonly silent?: boolean }): Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope>
+    /** Signals `nextListen` for a listener previously registered with `{ silent: true }`. */
+    readonly announceListen: Effect.Effect<void>
     /** Registers a scoped CLI waiter (used by `approval wait` / `reply --wait` and bundle long-polls). */
     cliWait(id: string, session?: SignalSession): Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope>
     /** Whether a CLI waiter is actively registered on `id`. */
@@ -129,7 +131,7 @@ export class ApprovalSignals extends Context.Service<
       })
 
     return ApprovalSignals.of({
-      listen: (id) =>
+      listen: (id, options) =>
         Effect.acquireRelease(
           Effect.suspend(() => {
             const deferred = Deferred.makeUnsafe<void>()
@@ -137,6 +139,7 @@ export class ApprovalSignals extends Context.Service<
             const set = listeners.get(id) ?? new Set()
             set.add(deferred)
             listeners.set(id, set)
+            if (options?.silent === true) return Effect.succeed(deferred)
             const listened = nextListen
             nextListen = Deferred.makeUnsafe<void>()
             return Effect.as(Deferred.succeed(listened, undefined), deferred)
@@ -148,6 +151,11 @@ export class ApprovalSignals extends Context.Service<
               if (set?.size === 0) listeners.delete(id)
             }),
         ),
+      announceListen: Effect.suspend(() => {
+        const listened = nextListen
+        nextListen = Deferred.makeUnsafe<void>()
+        return Deferred.succeed(listened, undefined).pipe(Effect.asVoid)
+      }),
       cliWait: (id, session) =>
         Effect.acquireRelease(
           Effect.suspend(() => {
