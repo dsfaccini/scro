@@ -403,6 +403,7 @@ const makeTestLaptopSystem = (options: {
     fileOwners,
     dirModes,
     dirOwners,
+    runningUnits,
     tailscaleCertHosts,
     getIssueCertCount: () => issueCertCount,
     layer,
@@ -2620,6 +2621,532 @@ describe("setupLaptop lifecycle", () => {
       assert.isAtLeast(
         readdirSync(sys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
         2,
+      )
+    }),
+  )
+
+  it.effect("stops Linux rollback socket restore on first socket failure, quiesces all units, and retains snapshots", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2.js", { withNodeModules: true })
+      const tlsV1 = makeTlsFixtures()
+      const tlsV2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      let upgradeStarted = false
+      let inRollback = false
+      const rollbackSocketStarts: Array<string> = []
+      const rollbackServiceRestarts: Array<string> = []
+      let sysUnits: Set<string> | undefined
+      let simulatedActivation = false
+
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (!inRollback) return undefined
+          if (argv[0] === "systemctl" && argv[1] === "start" && argv[2] !== undefined) {
+            rollbackSocketStarts.push(argv[2])
+            if (argv[2] === "scro-proxy-proxy.socket") {
+              sysUnits?.add("scro-proxy.service")
+              simulatedActivation = true
+              return { code: 1, stdout: "", stderr: "first socket start failed" }
+            }
+          }
+          if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] !== undefined) {
+            rollbackServiceRestarts.push(argv[2])
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (upgradeStarted) {
+            inRollback = true
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      sysUnits = sys.runningUnits
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      upgradeStarted = true
+      const res = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(sys.layer)),
+      )
+
+      assert.isTrue(Result.isFailure(res))
+      if (Result.isFailure(res)) {
+        assert.include(res.failure.message, "forward v2 readiness failed")
+        assert.include(res.failure.message, "scro-proxy-proxy.socket")
+        assert.include(res.failure.message, "first socket start failed")
+        assert.include(res.failure.message, ".upgrade-backup-")
+      }
+      assert.isTrue(simulatedActivation)
+      assert.deepStrictEqual(rollbackSocketStarts, ["scro-proxy-proxy.socket"])
+      assert.deepStrictEqual(rollbackServiceRestarts, [])
+      assert.strictEqual(sys.runningUnits.size, 0)
+      const isActiveCalls = sys.calls.filter((c) => c[0] === "systemctl" && c[1] === "is-active")
+      const lastIsActive = isActiveCalls[isActiveCalls.length - 1]
+      assert.deepStrictEqual(lastIsActive, [
+        "systemctl",
+        "is-active",
+        "scro-proxy-proxy.socket",
+        "scro-proxy-vault.socket",
+        "scro-proxy-fetch.socket",
+        "scro-proxy.service",
+        "scro-gate-ui.socket",
+        "scro-gate-seam.socket",
+        "scro-gate.service",
+      ])
+      assert.strictEqual(
+        readdirSync(sys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.strictEqual(
+        readdirSync(sys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        1,
+      )
+      assert.isAtLeast(
+        readdirSync(sys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        2,
+      )
+    }),
+  )
+
+  it.effect("quiesces earlier sockets and socket-activated service on last socket failure and reports cleanup errors", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2.js", { withNodeModules: true })
+      const tlsV1 = makeTlsFixtures()
+      const tlsV2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      // Case 1: last socket fails after earlier sockets and on-demand scro-proxy.service activation;
+      // quiesceAllServices stops and verifies all 7 units so zero remain active at return.
+      let upgradeStarted = false
+      let inRollback = false
+      let proxyActivatedDuringLoop = false
+      const rollbackSocketStarts: Array<string> = []
+      const rollbackServiceRestarts: Array<string> = []
+      let sysUnits: Set<string> | undefined
+
+      const cleanQuiesceSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (!inRollback) return undefined
+          if (argv[0] === "systemctl" && argv[1] === "start" && argv[2] !== undefined) {
+            rollbackSocketStarts.push(argv[2])
+            if (argv[2] === "scro-proxy-fetch.socket") {
+              sysUnits?.add("scro-proxy.service")
+              proxyActivatedDuringLoop = true
+              return undefined
+            }
+            if (argv[2] === "scro-gate-seam.socket") {
+              return { code: 1, stdout: "", stderr: "last socket start failed" }
+            }
+          }
+          if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] !== undefined) {
+            rollbackServiceRestarts.push(argv[2])
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (upgradeStarted) {
+            inRollback = true
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      sysUnits = cleanQuiesceSys.runningUnits
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(cleanQuiesceSys.layer))
+
+      upgradeStarted = true
+      const cleanRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(cleanQuiesceSys.layer)),
+      )
+
+      assert.isTrue(Result.isFailure(cleanRes))
+      if (Result.isFailure(cleanRes)) {
+        assert.include(cleanRes.failure.message, "forward v2 readiness failed")
+        assert.include(cleanRes.failure.message, "scro-gate-seam.socket")
+        assert.include(cleanRes.failure.message, "last socket start failed")
+        assert.include(cleanRes.failure.message, ".upgrade-backup-")
+      }
+      assert.isTrue(proxyActivatedDuringLoop)
+      assert.deepStrictEqual(rollbackSocketStarts, [
+        "scro-proxy-proxy.socket",
+        "scro-proxy-vault.socket",
+        "scro-proxy-fetch.socket",
+        "scro-gate-ui.socket",
+        "scro-gate-seam.socket",
+      ])
+      assert.deepStrictEqual(rollbackServiceRestarts, [])
+      assert.strictEqual(cleanQuiesceSys.runningUnits.size, 0)
+      const cleanIsActiveCalls = cleanQuiesceSys.calls.filter((c) => c[0] === "systemctl" && c[1] === "is-active")
+      assert.deepStrictEqual(cleanIsActiveCalls[cleanIsActiveCalls.length - 1], [
+        "systemctl",
+        "is-active",
+        "scro-proxy-proxy.socket",
+        "scro-proxy-vault.socket",
+        "scro-proxy-fetch.socket",
+        "scro-proxy.service",
+        "scro-gate-ui.socket",
+        "scro-gate-seam.socket",
+        "scro-gate.service",
+      ])
+      assert.strictEqual(
+        readdirSync(cleanQuiesceSys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.strictEqual(
+        readdirSync(cleanQuiesceSys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        1,
+      )
+      assert.isAtLeast(
+        readdirSync(cleanQuiesceSys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        2,
+      )
+
+      // Case 2: cleanup quiesce fails after last socket failure -> both diagnostics are reported
+      // and snapshots are retained.
+      let failUpgradeStarted = false
+      let failInRollback = false
+      let lastSocketFailed = false
+      const failRollbackServiceRestarts: Array<string> = []
+      let failSysUnits: Set<string> | undefined
+
+      const failQuiesceSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (!failInRollback) return undefined
+          if (argv[0] === "systemctl" && argv[1] === "start" && argv[2] !== undefined) {
+            if (argv[2] === "scro-proxy-fetch.socket") {
+              failSysUnits?.add("scro-proxy.service")
+              return undefined
+            }
+            if (argv[2] === "scro-gate-seam.socket") {
+              lastSocketFailed = true
+              return { code: 1, stdout: "", stderr: "last socket start failed" }
+            }
+          }
+          if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] !== undefined) {
+            failRollbackServiceRestarts.push(argv[2])
+          }
+          if (lastSocketFailed && argv[0] === "systemctl" && argv[1] === "stop") {
+            return { code: 1, stdout: "", stderr: "stop timed out" }
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (failUpgradeStarted) {
+            failInRollback = true
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      failSysUnits = failQuiesceSys.runningUnits
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(failQuiesceSys.layer))
+
+      failUpgradeStarted = true
+      const failQuiesceRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(failQuiesceSys.layer)),
+      )
+
+      assert.isTrue(Result.isFailure(failQuiesceRes))
+      if (Result.isFailure(failQuiesceRes)) {
+        assert.include(failQuiesceRes.failure.message, "forward v2 readiness failed")
+        assert.include(failQuiesceRes.failure.message, "last socket start failed")
+        assert.include(failQuiesceRes.failure.message, "after failed rollback socket restore")
+        assert.include(failQuiesceRes.failure.message, "scro-proxy.service=active")
+        assert.include(failQuiesceRes.failure.message, "stop timed out")
+        assert.include(failQuiesceRes.failure.message, ".upgrade-backup-")
+      }
+      assert.deepStrictEqual(failRollbackServiceRestarts, [])
+      assert.strictEqual(
+        readdirSync(failQuiesceSys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+      assert.strictEqual(
+        readdirSync(failQuiesceSys.paths.installDir).filter((n) => n.startsWith(".gate.prev.")).length,
+        1,
+      )
+      assert.isAtLeast(
+        readdirSync(failQuiesceSys.paths.tlsDir).filter((n) => n.startsWith("vault-v")).length,
+        2,
+      )
+    }),
+  )
+
+  it.effect("quiesces all units on rollback service-restart and macOS bootstrap failures", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "v1.js", { withNodeModules: true })
+      const bundleV2 = makeBundle("entry", "v2.js", { withNodeModules: true })
+      const tlsV1 = makeTlsFixtures()
+      const tlsV2 = makeTlsFixtures()
+      const users = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      // Linux Case 1: scro-gate.service restart fails during rollback -> skips scro-proxy.service
+      // restart, quiesces all 7 units (including the 5 sockets started earlier), retains snapshots.
+      let gateUpgradeStarted = false
+      let gateInRollback = false
+      const gateRollbackRestarts: Array<string> = []
+      const gateFailSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (!gateInRollback) return undefined
+          if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] !== undefined) {
+            gateRollbackRestarts.push(argv[2])
+            if (argv[2] === "scro-gate.service") {
+              return { code: 1, stdout: "", stderr: "gate rollback restart failed" }
+            }
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (gateUpgradeStarted) {
+            gateInRollback = true
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(gateFailSys.layer))
+      gateUpgradeStarted = true
+      const gateFailRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(gateFailSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(gateFailRes))
+      if (Result.isFailure(gateFailRes)) {
+        assert.include(gateFailRes.failure.message, "gate rollback restart failed")
+        assert.include(gateFailRes.failure.message, ".upgrade-backup-")
+      }
+      assert.deepStrictEqual(gateRollbackRestarts, ["scro-gate.service"])
+      assert.strictEqual(gateFailSys.runningUnits.size, 0)
+      assert.strictEqual(
+        readdirSync(gateFailSys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+
+      // Linux Case 2: scro-proxy.service restart fails after scro-gate.service started ->
+      // quiesces scro-gate.service and all 5 sockets; cleanup failure diagnostic is appended.
+      let proxyUpgradeStarted = false
+      let proxyInRollback = false
+      let proxyRestartFailed = false
+      const proxyFailSys = makeTestLaptopSystem({
+        platform: "linux",
+        users,
+        onRun: (argv) => {
+          if (!proxyInRollback) return undefined
+          if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] === "scro-proxy.service") {
+            proxyRestartFailed = true
+            return { code: 1, stdout: "", stderr: "proxy rollback restart failed" }
+          }
+          if (proxyRestartFailed && argv[0] === "systemctl" && argv[1] === "stop") {
+            return { code: 1, stdout: "", stderr: "stop bus error" }
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (proxyUpgradeStarted) {
+            proxyInRollback = true
+            return { ok: false, reason: "forward v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(proxyFailSys.layer))
+      proxyUpgradeStarted = true
+      const proxyFailRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(proxyFailSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(proxyFailRes))
+      if (Result.isFailure(proxyFailRes)) {
+        assert.include(proxyFailRes.failure.message, "proxy rollback restart failed")
+        assert.include(proxyFailRes.failure.message, "after failed rollback service restart")
+        assert.include(proxyFailRes.failure.message, "scro-gate.service=active")
+        assert.include(proxyFailRes.failure.message, "stop bus error")
+        assert.include(proxyFailRes.failure.message, ".upgrade-backup-")
+      }
+      assert.strictEqual(
+        readdirSync(proxyFailSys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
+      )
+
+      // macOS Case: proxy bootstrap fails after gate bootstrap succeeded ->
+      // quiesces system/dev.scro.gate so zero launchd jobs stay active, retains snapshots.
+      let macUpgradeStarted = false
+      let macInRollback = false
+      const macRollbackBootstraps: Array<string> = []
+      const macFailSys = makeTestLaptopSystem({
+        platform: "darwin",
+        users,
+        onRun: (argv) => {
+          if (!macInRollback) return undefined
+          if (argv[0] === "launchctl" && argv[1] === "bootstrap" && argv[3] !== undefined) {
+            macRollbackBootstraps.push(argv[3])
+            if (argv[3].includes("proxy")) {
+              return { code: 1, stdout: "", stderr: "proxy bootstrap failed" }
+            }
+          }
+          return undefined
+        },
+        readinessResult: () => {
+          if (macUpgradeStarted) {
+            macInRollback = true
+            return { ok: false, reason: "forward darwin v2 readiness failed" }
+          }
+          return { ok: true }
+        },
+      })
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tlsV1.vaultCert,
+        vaultTlsKey: tlsV1.vaultKey,
+        uiTlsCert: tlsV1.uiCert,
+        uiTlsKey: tlsV1.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(macFailSys.layer))
+      macUpgradeStarted = true
+      const macFailRes = yield* Effect.result(
+        setupLaptop({
+          bundle: bundleV2,
+          gateRuntime: "/usr/local/bin/node",
+          vaultTlsCert: tlsV2.vaultCert,
+          vaultTlsKey: tlsV2.vaultKey,
+          upgrade: true,
+          remove: false,
+          purgeData: false,
+        }).pipe(Effect.provide(macFailSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(macFailRes))
+      if (Result.isFailure(macFailRes)) {
+        assert.include(macFailRes.failure.message, "proxy bootstrap failed")
+        assert.include(macFailRes.failure.message, ".upgrade-backup-")
+      }
+      assert.strictEqual(macRollbackBootstraps.length, 2)
+      assert.strictEqual(macFailSys.runningUnits.size, 0)
+      assert.strictEqual(
+        readdirSync(macFailSys.paths.baseDir).filter((n) => n.startsWith(".upgrade-backup-")).length,
+        1,
       )
     }),
   )
