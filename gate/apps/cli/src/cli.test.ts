@@ -1251,7 +1251,7 @@ describe("scro --json", () => {
         ["setup railway", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup gateway", ["--remove"], Schema.Struct({ action: Schema.String, gatewayFile: Schema.String })],
         ["setup ssh", ["--remove"], Schema.Struct({ action: Schema.String, changed: Schema.Boolean, lifeline: Schema.Boolean })],
-        ["ssh status", [], Schema.Struct({ set_up: Schema.Boolean, agent: Schema.NullOr(Schema.Unknown) })],
+        ["ssh status", [], Schema.Struct({ installed: Schema.Boolean, set_up: Schema.Boolean, lifeline: Schema.Boolean, gaps: Schema.Array(Schema.String), agent: Schema.NullOr(Schema.Unknown) })],
         ["setup skill", [], Schema.Struct({ skills: Schema.Array(Schema.Unknown) })],
         // Hidden top-level aliases kept for one release
         ["actions", [], ActionsReply],

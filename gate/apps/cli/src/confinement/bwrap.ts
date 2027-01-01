@@ -11,7 +11,7 @@
  * 4. Protective `--ro-bind` overlays after all writable binds for
  *    `<gitHooksDir>` and high-value shell/git/ssh/systemd targets.
  * 5. Trailing `--tmpfs <realScroDir>` mask plus `--ro-bind` for public CA
- *    files (`ca.pem`, `ca-bundle.pem`, `certs/`) and scro's `ssh_config`.
+ *    files (`ca.pem`, `ca-bundle.pem`, `certs/`) and scro's SSH configs.
  */
 import { lstat, readlink, realpath } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
@@ -208,7 +208,7 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
 
   // Trailing scro secret mask + read-only re-binds of public files.
   args.push("--tmpfs", realScroDir)
-  for (const name of ["ca.pem", "ca-bundle.pem", "ssh_config"]) {
+  for (const name of ["ca.pem", "ca-bundle.pem", "ssh_config", "ssh_lifeline_config"]) {
     const caPath = join(realScroDir, name)
     const caReal = await canonicalExisting(caPath)
     if (caReal !== undefined) {

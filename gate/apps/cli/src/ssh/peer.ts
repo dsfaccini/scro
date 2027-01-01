@@ -8,43 +8,52 @@ import { readFile } from "node:fs/promises"
 import { isIP, type Socket } from "node:net"
 
 type PeerPidOf = (fd: number) => number | undefined
+type FfiCall = (...args: ReadonlyArray<unknown>) => unknown
 
 interface FfiModule {
   readonly dlopen: (
     path: string,
     symbols: Readonly<Record<string, { readonly args: ReadonlyArray<string>; readonly returns: string }>>,
-  ) => { readonly symbols: Readonly<Record<string, (...args: ReadonlyArray<unknown>) => unknown>> }
+  ) => { readonly symbols: Readonly<Record<string, FfiCall>> }
   readonly ptr: (buf: ArrayBufferView) => number
 }
 
 const isFfi = (u: unknown): u is FfiModule =>
   typeof u === "object" && u !== null && "dlopen" in u && typeof u.dlopen === "function" && "ptr" in u && typeof u.ptr === "function"
 
+/** One function of a system library, where this runtime can call it. */
+const systemCall = async (lib: string, name: string, args: ReadonlyArray<string>): Promise<{ readonly call: FfiCall; readonly ptr: FfiModule["ptr"] } | undefined> => {
+  try {
+    // Dynamic import keeps Node-based test runners from failing at module load time.
+    const ffi: unknown = await import("bun:ffi")
+    if (!isFfi(ffi)) return undefined
+    const call = ffi.dlopen(lib, { [name]: { args, returns: "i32" } }).symbols[name]
+    return call === undefined ? undefined : { call, ptr: ffi.ptr }
+  } catch {
+    return undefined
+  }
+}
+
+const darwinSystem = "/usr/lib/libSystem.B.dylib"
+
 /** `getsockopt` for the peer's process id: `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux. */
 const peerPidReader = async (): Promise<PeerPidOf> => {
   const none: PeerPidOf = () => undefined
   const option =
     process.platform === "darwin"
-      ? { lib: "/usr/lib/libSystem.B.dylib", level: 0, name: 2, bytes: 4 }
+      ? { lib: darwinSystem, level: 0, name: 2, bytes: 4 }
       : process.platform === "linux"
         ? { lib: "libc.so.6", level: 1, name: 17, bytes: 12 }
         : undefined
   if (option === undefined) return none
-  try {
-    // Dynamic import keeps Node-based test runners from failing at module load time.
-    const ffi: unknown = await import("bun:ffi")
-    if (!isFfi(ffi)) return none
-    const call = ffi.dlopen(option.lib, { getsockopt: { args: ["i32", "i32", "i32", "ptr", "ptr"], returns: "i32" } }).symbols["getsockopt"]
-    if (call === undefined) return none
-    return (fd) => {
-      const out = new Int32Array(option.bytes / 4)
-      const length = new Uint32Array([option.bytes])
-      const rc = call(fd, option.level, option.name, ffi.ptr(out), ffi.ptr(length))
-      const pid = out[0]
-      return rc === 0 && pid !== undefined && pid > 0 ? pid : undefined
-    }
-  } catch {
-    return none
+  const system = await systemCall(option.lib, "getsockopt", ["i32", "i32", "i32", "ptr", "ptr"])
+  if (system === undefined) return none
+  return (fd) => {
+    const out = new Int32Array(option.bytes / 4)
+    const length = new Uint32Array([option.bytes])
+    const rc = system.call(fd, option.level, option.name, system.ptr(out), system.ptr(length))
+    const pid = out[0]
+    return rc === 0 && pid !== undefined && pid > 0 ? pid : undefined
   }
 }
 
@@ -77,14 +86,56 @@ export const parentPid = async (pid: number): Promise<number | undefined> => {
   return Number.isInteger(parent) && parent > 0 ? parent : undefined
 }
 
-/** The command line of `pid`, its words joined by spaces. */
-export const commandLine = async (pid: number): Promise<string | undefined> => {
-  if (process.platform === "linux") {
-    const raw = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => undefined)
-    return raw === undefined || raw === "" ? undefined : raw.split("\0").filter((w) => w !== "").join(" ")
+/** The arguments in what `sysctl` answers for `KERN_PROCARGS2`: a count, the program's path and padding, then each argument and its NUL. */
+export const argumentsOf = (procargs: Buffer): ReadonlyArray<string> | undefined => {
+  if (procargs.length < 4) return undefined
+  const count = procargs.readInt32LE(0)
+  let at = procargs.indexOf(0, 4)
+  if (count < 1 || at < 0) return undefined
+  while (procargs[at] === 0) at++
+  const out: Array<string> = []
+  while (out.length < count) {
+    const end = procargs.indexOf(0, at)
+    if (end < 0) return undefined
+    out.push(procargs.toString("utf8", at, end))
+    at = end + 1
   }
+  return out
+}
+
+let sysctl: ReturnType<typeof systemCall> | undefined
+const maxArguments = 1024 * 1024
+
+const darwinArguments = async (pid: number): Promise<ReadonlyArray<string> | undefined> => {
+  const system = await (sysctl ??= systemCall(darwinSystem, "sysctl", ["ptr", "u32", "ptr", "ptr", "ptr", "u64"]))
+  if (system === undefined) return undefined
+  // CTL_KERN, KERN_PROCARGS2, the process.
+  const name = new Int32Array([1, 49, pid])
+  const out = Buffer.alloc(maxArguments)
+  const length = new BigUint64Array([BigInt(out.length)])
+  if (system.call(system.ptr(name), name.length, system.ptr(out), system.ptr(length), null, 0) !== 0) return undefined
+  return argumentsOf(out.subarray(0, Number(length[0])))
+}
+
+export interface PeerCommand {
+  /** The command's words, for display. */
+  readonly words: ReadonlyArray<string>
+  /** Its arguments as it got them; absent when only a flat line is known, whose spaces may belong to an argument. */
+  readonly argv?: ReadonlyArray<string>
+}
+
+/** The command `pid` runs. */
+export const commandOf = async (pid: number): Promise<PeerCommand | undefined> => {
+  if (process.platform === "linux") {
+    const raw = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")
+    if (raw === "") return undefined
+    const argv = raw.replace(/\0$/, "").split("\0")
+    return { words: argv, argv }
+  }
+  const argv = process.platform === "darwin" ? await darwinArguments(pid) : undefined
+  if (argv !== undefined) return { words: argv, argv }
   const line = await ps(pid, "command")
-  return line === undefined || line === "" ? undefined : line
+  return line === undefined || line === "" ? undefined : { words: line.split(/\s+/) }
 }
 
 /** The `ssh` options that take a value (`man ssh`). */

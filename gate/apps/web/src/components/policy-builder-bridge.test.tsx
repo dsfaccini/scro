@@ -14,7 +14,9 @@ import { BundleDraftModal } from "./AllowedGrantCard"
 import { PolicyRuleCard } from "./PolicyRuleCard"
 import { PolicyToolbar } from "./PolicyToolbar"
 import { RuleBuilderSheet } from "./RuleBuilderSheet"
-import { makeRuleBuilderSchema } from "../lib/rule-builder-schema"
+import { sshRuleBuilder } from "./SshPolicyPanel"
+import { SshRule } from "@scro/core/ssh"
+import { buildRuleObject, makeRuleBuilderSchema, unrepresentablePromoteBounds, valuesFromGrantTargets } from "../lib/rule-builder-schema"
 import { AllowedSection } from "./Now"
 import { BundleProposalFromGrantsReply, BundleViolationList } from "../lib/now-api"
 import { createBundleProposalFromGrants } from "../server/bundles/handlers"
@@ -191,6 +193,34 @@ describe("Policy builder & Active Grants bridge UI", () => {
       />,
     )
     assert.notInclude(wildcardHtml, "Timed grant cap")
+  })
+
+  it("turns an SSH grant into a rule the SSH gate takes, and offers no allow", () => {
+    const scope = { agentId: "Laptop", action: "ssh.connect", targetId: "build-box", remoteUser: "deploy", credentialId: "deploy-key", limit: { minutes: 60, uses: 5 } }
+    const targets = extractGrantTargets(scope, "ssh")
+    const values = valuesFromGrantTargets(sshRuleBuilder.fields, targets)
+    assert.deepStrictEqual(values, { target: "build-box", user: "deploy", "when.agent": "laptop" })
+    const promoteWarnings = unrepresentablePromoteBounds(sshRuleBuilder.fields, targets)
+    assert.deepStrictEqual(promoteWarnings, ["credentialId"])
+    const html = renderToStaticMarkup(
+      <RuleBuilderSheet
+        open={true}
+        schema={sshRuleBuilder}
+        observed={[]}
+        initial={{ index: null, initialStep: 3, action: scope.action, mode: "ask", values, cap: null, capConfigured: false, promoteWarnings }}
+        onSave={() => null}
+        onClose={noop}
+      />,
+    )
+    assert.include(html, "build-box")
+    assert.include(html, "credentialId")
+    assert.notInclude(html, "m-allow")
+    const rule = (mode: "allow" | "ask" | "deny") =>
+      Schema.decodeUnknownResult(SshRule)(buildRuleObject({ baseRule: undefined, fields: sshRuleBuilder.fields, action: scope.action, mode, values }))
+    for (const mode of sshRuleBuilder.modes) {
+      assert.deepStrictEqual(Result.getOrThrow(rule(mode)), { action: "ssh.connect", target: "build-box", user: "deploy", when: { agent: "laptop" }, mode })
+    }
+    assert.isTrue(Result.isFailure(rule("allow")))
   })
 
   it("extracts gate-aware structured grant targets preserving agent, place, ARNs, pins, and booleans", () => {

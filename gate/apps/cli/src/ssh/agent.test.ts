@@ -1,5 +1,5 @@
 /** scro's SSH agent and `scro ssh dial`, over the agent protocol and a loopback TCP server. */
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { createHash, generateKeyPairSync } from "node:crypto"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer as createTlsServer } from "node:https"
@@ -16,7 +16,7 @@ import { testProxyCA } from "../keys/test-proxy-listener"
 import { agentMessage, extensionFrame, FrameReader, maxAgentFrame, sessionBindExtension } from "./agent-protocol"
 import { readSshAgentStatus, type RunningSshAgent, startSshAgent } from "./agent-server"
 import { dialSsh } from "./dial"
-import { sshDestination } from "./peer"
+import { argumentsOf, commandOf, sshDestination } from "./peer"
 import { publicKeyOf, sshFingerprint } from "./public-key"
 import { identityRow, listenOnLoopback, startTestBroker, type TestBroker } from "./test-broker"
 
@@ -293,6 +293,7 @@ describe("sshDestination", () => {
       [["ssh", "-oPort=2222", "-p", "22", "build.example.com"], { host: "build.example.com", port: 2222 }],
       [["ssh", "-o", "port 2222", "build.example.com"], { host: "build.example.com", port: 2222 }],
       [["ssh", "-o", "ProxyCommand=nc -p 22 %h", "build.example.com"], { host: "build.example.com" }],
+      [["ssh", "-F", "/tmp/team config", "build.example.invalid"], { host: "build.example.invalid" }],
       [["ssh", "-p", "0", "build.example.com"], { host: "build.example.com" }],
       [["ssh", "--", "build.example.com", "-p", "22"], { host: "build.example.com" }],
       [["ssh", "--", "-flag-looking-alias"], undefined],
@@ -306,6 +307,29 @@ describe("sshDestination", () => {
       [["/usr/bin/git", "fetch", "origin"], undefined],
     ]
     for (const [argv, want] of cases) assert.deepStrictEqual(sshDestination(argv), want, argv.join(" "))
+  })
+
+  it("gets arguments whole, or none of them", async () => {
+    const script = "process.stdout.write('ready'); setInterval(() => {}, 1000)"
+    const argv = [process.execPath, "-e", script, "--", "-F", "/tmp/team config", "", "build.example.invalid"]
+    const child = spawn(process.execPath, argv.slice(1), { stdio: ["ignore", "pipe", "inherit"] })
+    try {
+      await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()))
+      const command = await commandOf(child.pid ?? 0)
+      assert.include(command?.words.join(" "), "team config")
+      // Only Linux tells this runtime where each argument ends; the CLI's own runtime asks macOS too.
+      assert.deepStrictEqual(command?.argv, process.platform === "linux" ? argv : undefined)
+    } finally {
+      child.kill("SIGKILL")
+    }
+  })
+
+  it("reads macOS's argument block", () => {
+    const block = (count: number, text: string) => Buffer.concat([Buffer.from(Int32Array.of(count).buffer), Buffer.from(text)])
+    const args = "/usr/bin/ssh\0\0\0\0ssh\0-F\0/tmp/team config\0build.example.invalid\0HOME=/home/a\0"
+    assert.deepStrictEqual(argumentsOf(block(4, args)), ["ssh", "-F", "/tmp/team config", "build.example.invalid"])
+    assert.isUndefined(argumentsOf(block(9, args)), "a block cut short")
+    assert.isUndefined(argumentsOf(Buffer.alloc(2)))
   })
 })
 

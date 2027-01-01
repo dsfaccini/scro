@@ -2,16 +2,23 @@
 
 After `scro setup ssh`, `ssh`, `scp`, `sftp`, `rsync` and git over SSH ask
 scro's SSH agent for keys. The private keys stay in the vault. The person
-approves each login on their phone, and the proxy signs that one login.
+approves a login with a passkey, and the proxy signs that one login. When they
+pick a time and a number of uses, later logins as the same user to the same
+server with the same key go through without asking, until either runs out. Once
+they paired an iPhone, scro takes only a phone passkey by default.
 
 Keep HTTPS remotes for GitHub. Its gate does not see git over SSH, so the
 person could not tell one push from another.
 
 ## Before the first login
 
-1. Run `scro ssh status`. When it says that SSH does not go through scro, ask
-   the person before you run `scro setup ssh`: it names scro's SSH agent for
-   every host, in place of another agent they may use.
+1. Run `scro ssh status`. It reads `~/.ssh/config` too, so it says when a setup
+   no longer holds. When it says that SSH does not go through scro, ask the
+   person before you run `scro setup ssh`: it names scro's SSH agent for every
+   host, in place of another agent they may use. When it says that something
+   changed since, show the person what, and run the command it names once they
+   agree. With `--json`, `set_up` is whether SSH goes through scro now, and
+   `installed` only whether `scro setup ssh` ran.
 2. Run `scro ssh key list`. With no key, run `scro ssh key create ID`, which
    asks the person to make one in the vault. Give the public key it prints to
    the person, or add it to the server's `~/.ssh/authorized_keys` yourself when
@@ -47,14 +54,15 @@ when the import fails.
 - Give `ssh` a timeout of at least 100 seconds. scro holds a login for up to 90
   seconds while the person decides. A killed client ends its approval, so the
   next login asks again.
-- Tell the person which server, user and command the login is for. Their phone
-  shows the server and the user, and never vouches for the command: one
+- Tell the person which server, user and command the login is for. The
+  approval page shows the server and the user, and never vouches for the command: one
   approval gives a full SSH connection.
 - Run several commands in one login, such as `ssh box 'a && b'`. Each new login
   asks again, unless the person picked a time and a number of uses on the
   approval page.
-- To hop through a server, use `ssh -J JUMP HOST`. scro refuses a login that
-  comes through a forwarded agent (`ssh -A`).
+- To hop through a server, use `ssh -J JUMP HOST`. The default policy denies a
+  login that comes through a forwarded agent (`ssh -A`). The person can change
+  that rule to ask, and then each such login asks on its own.
 - When `~/.ssh/config` sets `IdentitiesOnly yes` for a host, OpenSSH ignores
   scro's keys. Write `scro ssh key pubkey ID` to a `.pub` file and name that
   file as the host's `IdentityFile`.
@@ -71,15 +79,18 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server, or whether this is a second SSH service on that host. Only when they confirm, propose its host key with `scro ssh target add`, under an id and a `--port` of its own for a second service. |
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
-| `the server does not support host-bound logins` | The server or the client is older than OpenSSH 8.9. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
+| `the server does not support host-bound logins` | The server did not offer the host-bound login method: it is older than OpenSSH 8.9, or is not OpenSSH. Your client's version is another matter. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
 | `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |
 | `vault locked` | Do what the rest of the message says. |
 | `a lock or a block ended this login` | Tell the person. Try again once the vault is unlocked and the block is over. |
 | `SSH does not go through scro's tunnel` | A program sent SSH through `HTTPS_PROXY`. Run plain `ssh` after `scro setup ssh`. |
 
-An open connection outlives a lock or a block, unless the person ran
-`scro setup ssh --lifeline`.
+A lock or a block ends each login that waits. An open connection outlives both,
+unless the person ran `scro setup ssh --lifeline`. A host with a `ProxyJump` or
+`ProxyCommand` of its own in `~/.ssh/config`, and `ssh -J`, keep that route:
+the lifeline then carries the connection to the first jump host, and none
+behind a `ProxyCommand`.
 
 Use no SSH key you find on this machine, in `~/.ssh` or another agent: it logs
 in with no approval. Tell the person where it is. `scro ssh key import ID

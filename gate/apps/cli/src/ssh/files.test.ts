@@ -5,7 +5,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { join } from "node:path"
 import { afterEach, assert, beforeEach, describe, it } from "vitest"
 import { publicKeyLine, publicKeyOf, sshFingerprint } from "./public-key"
-import { includesFirst, removeSshSetup, renderSshConfig, setUpSsh, sshConfigGaps, sshIncludeLine, sshIsSetUp } from "./setup"
+import { machineSocketPath, sshConfigPath, sshLifelineConfigPath } from "./paths"
+import { removeSshSetup, setUpSsh, sshIncludeLine, sshIsInstalled, sshLifelineLines, sshSetupState } from "./setup"
 import { hostKeysOf, parseSshTargetFile, type SshTargetFile, sshTargetOf } from "./targets"
 
 let home: string
@@ -118,16 +119,27 @@ describe("an SSH target file", () => {
 })
 
 describe("scro setup ssh", () => {
+  const lifelineCommand = /^exec \/usr\/bin\/true '.*' ssh dial --host %h --port %p$/
   const setup = (lifeline = false) => ({ home, self: ["/usr/bin/true", "a 100% \"odd\" name"], lifeline })
   const userConfig = () => join(home, ".ssh", "config")
-  const scroConfig = () => join(home, ".config", "scro", "ssh_config")
-  /** What OpenSSH makes of scro's file alone. */
-  const read = (env: Readonly<Record<string, string>> = {}) =>
-    new Map(
-      run("ssh", ["-F", scroConfig(), "-G", "build.example.com"], env)
+  const scroConfig = () => sshConfigPath(home)
+  const user = () => readFileSync(userConfig(), "utf8")
+  const writeUser = (text: string) => {
+    mkdirSync(join(home, ".ssh"), { recursive: true, mode: 0o700 })
+    writeFileSync(userConfig(), text, { mode: 0o600 })
+  }
+  /** What OpenSSH makes of `~/.ssh/config` for a command line. */
+  const read = (env: Readonly<Record<string, string>> = {}, ...args: ReadonlyArray<string>) => {
+    // OpenSSH takes `~` from the password database, not from HOME.
+    const copy = join(home, "expanded")
+    writeFileSync(copy, user().replaceAll("Include ~/", `Include ${home}/`))
+    return new Map(
+      run("ssh", ["-F", copy, "-G", ...(args.length === 0 ? ["build.example.com"] : args)], env)
         .split("\n")
         .map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)]),
     )
+  }
+  const gaps = async () => (await sshSetupState(home)).gaps.map((g) => g.what)
 
   it("points OpenSSH at the machine's agent, and at a session's agent inside a session", async () => {
     await setUpSsh(setup())
@@ -141,7 +153,60 @@ describe("scro setup ssh", () => {
 
   it("carries connections through scro ssh dial with --lifeline", async () => {
     await setUpSsh(setup(true))
-    assert.match(read().get("proxycommand") ?? "", /^exec \/usr\/bin\/true '.*' ssh dial --host %h --port %p$/)
+    assert.match(read().get("proxycommand") ?? "", lifelineCommand)
+    assert.strictEqual(read().get("forwardagent"), "no")
+  })
+
+  it("leaves each host its own route under --lifeline, and carries every other", async () => {
+    writeUser("Host inner\n    ProxyJump jump.example.com\nHost custom\n    ProxyCommand nc %h %p\n")
+    await setUpSsh(setup(true))
+    const inner = read({}, "inner")
+    assert.strictEqual(inner.get("proxyjump"), "jump.example.com")
+    assert.isUndefined(inner.get("proxycommand"))
+    assert.strictEqual(read({}, "custom").get("proxycommand"), "nc %h %p")
+    assert.match(read().get("proxycommand") ?? "", lifelineCommand)
+    // The connection to a jump host is an ssh of its own, which reads the same config.
+    assert.match(read({}, "jump.example.com").get("proxycommand") ?? "", lifelineCommand)
+    const jumped = read({}, "-J", "jump.example.com", "build.example.com")
+    assert.strictEqual(jumped.get("proxyjump"), "jump.example.com")
+    assert.isUndefined(jumped.get("proxycommand"))
+    for (const host of ["inner", "custom", "build.example.com"]) {
+      assert.strictEqual(read({}, host).get("identityagent"), machineSocketPath(home), host)
+    }
+  })
+
+  it("keeps the lifeline last, and takes it out again", async () => {
+    const mine = "Host inner\n    ProxyJump jump.example.com\n"
+    writeUser(mine)
+    await setUpSsh(setup(true))
+    const written = [sshIncludeLine, "", mine.trimEnd(), "", ...sshLifelineLines, ""].join("\n")
+    assert.strictEqual(user(), written)
+    assert.isFalse(await setUpSsh(setup(true)))
+    writeUser(`${written}Host late\n    ProxyJump jump.example.com\n`)
+    assert.include((await gaps()).join(), "not included last")
+    await setUpSsh(setup(true))
+    assert.isEmpty(await gaps())
+    assert.strictEqual(read({}, "late").get("proxyjump"), "jump.example.com")
+    await setUpSsh(setup())
+    assert.isUndefined(read().get("proxycommand"))
+    assert.deepStrictEqual(await sshSetupState(home), { installed: true, lifeline: false, gaps: [] })
+    await setUpSsh(setup(true))
+    await removeSshSetup(home)
+    assert.notInclude(user(), "scro")
+    assert.notInclude(user(), "Match all")
+    assert.include(user(), mine)
+    assert.isFalse(existsSync(sshLifelineConfigPath(home)))
+  })
+
+  it("is no longer active once ~/.ssh/config was replaced, as OpenSSH reads it", async () => {
+    await setUpSsh(setup(true))
+    assert.deepStrictEqual(await sshSetupState(home), { installed: true, lifeline: true, gaps: [] })
+    writeUser("Host build\n    HostName build.example.com\n")
+    const state = await sshSetupState(home)
+    assert.isTrue(state.installed)
+    assert.lengthOf(state.gaps, 2)
+    assert.isUndefined(read().get("identityagent"))
+    assert.isUndefined(read().get("proxycommand"))
   })
 
   it("includes its file first, once, and keeps the rest of a config, its mode and its symlink", async () => {
@@ -155,7 +220,7 @@ describe("scro setup ssh", () => {
     assert.strictEqual(readFileSync(userConfig(), "utf8"), `${sshIncludeLine}\n\n${mine}`)
     assert.isTrue(lstatSync(userConfig()).isSymbolicLink())
     assert.strictEqual(statSync(userConfig()).mode & 0o777, 0o644)
-    assert.isTrue(await sshIsSetUp(home))
+    assert.isTrue(await sshIsInstalled(home))
     assert.isTrue(await removeSshSetup(home))
     assert.strictEqual(readFileSync(userConfig(), "utf8"), mine)
     assert.isFalse(existsSync(scroConfig()))
@@ -163,17 +228,19 @@ describe("scro setup ssh", () => {
   })
 
   it("moves its include back to the top", async () => {
-    mkdirSync(join(home, ".ssh"), { mode: 0o700 })
-    writeFileSync(userConfig(), `Host *\n    IdentityAgent none\n${sshIncludeLine}\n`)
-    assert.isFalse(includesFirst(readFileSync(userConfig(), "utf8")))
+    await setUpSsh(setup())
+    writeUser(`Host *\n    IdentityAgent none\n${sshIncludeLine}\n`)
+    assert.include((await gaps()).join(), "not included first")
     await setUpSsh(setup())
     assert.strictEqual(readFileSync(userConfig(), "utf8"), `${sshIncludeLine}\n\nHost *\n    IdentityAgent none\n`)
   })
 
-  it("names what an edit of its file undid", () => {
-    const text = renderSshConfig(setup())
-    assert.isEmpty(sshConfigGaps(text))
-    assert.deepStrictEqual(sshConfigGaps(text.replace("ForwardAgent no", "ForwardAgent yes")), ["ForwardAgent no"])
-    assert.deepStrictEqual(sshConfigGaps(text.replace("    ControlPath none\n", "")), ["ControlPath none"])
+  it("names what an edit of its file undid", async () => {
+    await setUpSsh(setup())
+    const text = readFileSync(scroConfig(), "utf8")
+    writeFileSync(scroConfig(), text.replace("ForwardAgent no", "ForwardAgent yes"))
+    assert.deepStrictEqual(await gaps(), ["it no longer sets ForwardAgent no"])
+    writeFileSync(scroConfig(), text.replace("    ControlPath none\n", ""))
+    assert.deepStrictEqual(await gaps(), ["it no longer sets ControlPath none"])
   })
 })

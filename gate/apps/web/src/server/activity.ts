@@ -6,6 +6,7 @@
  */
 import { type GateTypes, quoteSuppliedText, revealInvisible } from "@scro/core"
 import { GrantScope } from "@scro/core/github"
+import { sshGrantReach, SshGrantScope } from "@scro/core/ssh"
 import { Clock, Effect, Option, Schema } from "effect"
 import { grantScopeText } from "../lib/grant-words"
 import { SqlClient } from "effect/sql"
@@ -21,6 +22,7 @@ import {
   HistoryOutcomeFilter as HistoryOutcomeFilterSchema,
 } from "../lib/activity-api"
 import { EndReason } from "../lib/now-api"
+import { endsWhenCovered } from "../lib/approval-status"
 import { expireOverdue } from "./approvals/approvals"
 import { forgetGrantRememberedPicksInTx } from "./approvals/remembered-picks"
 import { ApprovalSignals } from "./approvals/signals"
@@ -599,11 +601,19 @@ const reasons: Readonly<Record<string, string>> = {
   "instance-blocked": "you blocked this agent instance",
 }
 
-const scopeText = (data: unknown): string => {
+const scopeText = (data: unknown, gate: string | null | undefined): string => {
+  const limited = (reach: string, limit: { readonly minutes: number; readonly uses: number }) =>
+    `${quoteSuppliedText(reach)}, for ${limit.minutes} min or ${limit.uses} uses`
+  if (gate === "ssh") {
+    return Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(SshGrantScope))(text(data, "scope") ?? ""), {
+      onNone: () => "a grant",
+      onSome: (s) => limited(sshGrantReach(s), s.limit),
+    })
+  }
   const scope = Schema.decodeUnknownOption(Schema.fromJsonString(GrantScope))(text(data, "scope") ?? "")
   return Option.match(scope, {
     onNone: () => "a grant",
-    onSome: (s) => `${quoteSuppliedText(grantScopeText(s))}, for ${s.limit.minutes} min or ${s.limit.uses} uses`,
+    onSome: (s) => limited(grantScopeText(s), s.limit),
   })
 }
 
@@ -623,8 +633,15 @@ const auditData = (data: string): unknown => Option.getOrUndefined(Schema.decode
  */
 export const auditHint = (record: Pick<AuditRecord, "data">): string | undefined => text(auditData(record.data), "displayHint")
 
+/** What became of a login scro let through. scro sees no more of it than its signature. */
+const sshOutcomes: Readonly<Record<string, string>> = {
+  succeeded: "signed the login",
+  refused_pre_exec: "did not sign the login",
+  outcome_unknown: "cannot tell whether it signed the login",
+}
+
 /** One record in one line, from the fields scro stored for its kind. */
-export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id" | "approval_id">): string => {
+export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id" | "approval_id"> & Partial<Pick<AuditRecord, "gate">>): string => {
   const data = auditData(record.data)
   const grant = record.grant_id ?? "a grant"
   switch (record.kind) {
@@ -665,7 +682,10 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
     case "approval.extend":
       return "retry window started again for 15 min after a restart unlock"
     case "approval.consume":
-      return "the approved request went through"
+      // An action.v1 call hands its approval over before the proxy process acts; `action.outcome` says what came of it.
+      return text(data, "actionId") === undefined
+        ? "the approved request went through"
+        : `scro passed the approved ${record.gate === "ssh" ? "login" : "operation"} to the proxy process`
     case "approval.end":
       switch (text(data, "reason")) {
         case "block":
@@ -693,6 +713,9 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
         : "you ended the deny that stood for an hour: the agent's next try asks you"
     case "approval.settle": {
       const version = number(data, "version")
+      if (endsWhenCovered(record.gate)) {
+        return `${version === undefined ? grant : `policy version ${version}`} now covers it, so this login ended: the agent has to run it again`
+      }
       return version === undefined ? `${grant} lets it through, so it no longer waits` : `policy version ${version} allows it, so it no longer waits`
     }
     case "approval.withdraw":
@@ -702,7 +725,7 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
     case "proposal.withdraw":
       return "the agent withdrew its policy proposal"
     case "grant.create":
-      return `you granted ${scopeText(data)}`
+      return `you granted ${scopeText(data, record.gate)}`
     case "grant.use":
       return `${grant} let a request through (${number(data, "count") ?? 1} ${number(data, "count") === 1 ? "use" : "uses"})`
     case "grant.revoke":
@@ -785,7 +808,7 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       const dur = number(data, "durationMs")
       const refusal = text(data, "refusalReason")
       const parts = [
-        `execution ${state}: ${target}/${op}`,
+        `${record.gate === "ssh" ? (sshOutcomes[state] ?? `login ${state}`) : `execution ${state}`}: ${target}/${op}`,
         role ? `role ${role}` : "",
         ref ? `ref ${ref}` : "",
         pv !== undefined ? `policy v${pv}` : "",

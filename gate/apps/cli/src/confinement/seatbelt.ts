@@ -7,7 +7,7 @@
  *   other forwarder port configured in `~/.config/scro/env*`,
  * - canonicalized `realpath` file denials on `~/.config/scro` (and the
  *   forwarder token store), keeping only public CA files and scro's
- *   `ssh_config` readable, and no connection to the machine's SSH agent,
+ *   SSH configs readable, and no connection to the machine's SSH agent,
  * - write denials on high-value persistence targets and `<gitHooksDir>`.
  */
 import { lstat, readdir, readFile, realpath } from "node:fs/promises"
@@ -123,9 +123,11 @@ export const buildSeatbeltProfile = async (input: SeatbeltProfileInput): Promise
   if (caBundle !== undefined) {
     lines.push(`(allow file-read* (literal "${escapeSbplString(caBundle.path)}"))`)
   }
-  const sshConfig = await canonicalIfExists(join(scroDirPath, "ssh_config"))
-  if (sshConfig !== undefined) {
-    lines.push(`(allow file-read* (literal "${escapeSbplString(sshConfig.path)}"))`)
+  for (const name of ["ssh_config", "ssh_lifeline_config"]) {
+    const sshConfig = await canonicalIfExists(join(scroDirPath, name))
+    if (sshConfig !== undefined) {
+      lines.push(`(allow file-read* (literal "${escapeSbplString(sshConfig.path)}"))`)
+    }
   }
   // The machine's SSH agent uses the machine's credentials, which may be more than the session's.
   lines.push(`(deny network-outbound (remote unix-socket (subpath "${escapeSbplString(join(realScroDir, "ssh"))}")))`)

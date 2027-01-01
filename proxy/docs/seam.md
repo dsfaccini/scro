@@ -1598,7 +1598,10 @@ from a named PostgreSQL operation:
 - A login ends at a lock, when its SSH client leaves, and at a block of its
   machine, its session group or its session, even when the lock or the block
   ends first. A block of a session group (`fw:<token_id>:g_<group>/*`) ends that
-  group's logins and grants alone; a block of one session ends its logins.
+  group's logins and grants alone; a block of one session ends its logins. This
+  ends logins that wait for a signature. A connection that is already open stays,
+  unless `scro ssh dial` carries it (`scro setup ssh --lifeline`), which
+  `/v1/dial-check` tells to end it.
 - `docs/testdata/action_v1_ssh.json` is a shared vector of this call.
 
 The agent side, `https://ssh.scro.agent` on the proxy listener under the machine

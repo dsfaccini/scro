@@ -43,6 +43,7 @@ term to its scro term.
 | `pg.target.v1` | The signed contract for a PostgreSQL target's TLS pin, `read`/`exec` roles, tenants, and operations. |
 | `action.v1` | The non-HTTP authorization and outcome seam contract binding approvals to target and revision digests. |
 | SSH key | A credential whose secret is an SSH private key that the vault made or that the person imported. The proxy process signs SSH logins with it and never sends it to a machine (`docs/design/ssh-keys.md`). A key file on a machine is not one: it is a doctor note. |
+| phone passkey | The scro app's passkey, or the passkey that paired or set up a known iPhone. The SSH policy or an SSH target can require one for SSH logins (`docs/design/ssh-keys.md`, "Who may approve"). |
 | SSH target | A server the person enrolled by its host keys, with the remote users and SSH keys that may log in to it. Its stored form is `ssh.target.v1`. |
 | SSH broker | The part of the proxy process that signs SSH logins, on `ssh.scro.agent`. It signs only for a passkey assertion it verified, or under a grant one made. |
 | SSH agent | The process on a machine that `ssh` asks for keys, and that passes each login to the SSH broker. scro's holds no key and no approval. `scro setup ssh` sets it up; a session of `scro run` has its own. |

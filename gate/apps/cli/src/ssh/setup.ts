@@ -3,12 +3,16 @@
  * includes first. It points OpenSSH at scro's SSH agent, starts that agent on
  * demand, and turns off agent forwarding and shared connections, which would
  * carry logins nobody approved.
+ *
+ * With `--lifeline` a second file, which `~/.ssh/config` includes last, sets
+ * the `ProxyCommand` of every host that has no route of its own: OpenSSH takes
+ * the first value it reads, so a host's `ProxyJump` or `ProxyCommand` stays.
  */
 import { chmod, mkdir, readFile, realpath, rm, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { writeAtomically } from "../intake/rewrite"
 import { shellArg } from "../terminal"
-import { machineSocketPath, sessionSocketVariable, sshConfigPath } from "./paths"
+import { machineSocketPath, sessionSocketVariable, sshConfigPath, sshLifelineConfigPath } from "./paths"
 
 export interface SshSetup {
   readonly home: string
@@ -18,8 +22,12 @@ export interface SshSetup {
 
 /** The line `~/.ssh/config` starts with. */
 export const sshIncludeLine = "Include ~/.config/scro/ssh_config"
+/** The lines it ends with under `--lifeline`. `Match all` ends the host block before them, which would limit the include to that host. */
+export const sshLifelineLines = ["# Keep last: scro's connection for each host above that sets no route of its own", "Match all", "Include ~/.config/scro/ssh_lifeline_config"]
 
 const includePattern = /^\s*Include\s*=?\s*"?~\/\.config\/scro\/ssh_config"?\s*$/i
+const lifelinePattern = /^\s*Include\s*=?\s*"?~\/\.config\/scro\/ssh_lifeline_config"?\s*$/i
+const matchAllPattern = /^\s*Match\s+all\s*$/i
 
 /** Escapes `%`, which OpenSSH expands, in a command it runs. */
 const commandWords = (words: ReadonlyArray<string>): string => words.map(shellArg).join(" ").replaceAll("%", "%%")
@@ -27,7 +35,7 @@ const commandWords = (words: ReadonlyArray<string>): string => words.map(shellAr
 const configString = (text: string): string => text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')
 
 /** scro's `ssh_config`. `self` is the command that runs this CLI. */
-export const renderSshConfig = ({ home, self, lifeline }: SshSetup): string => {
+export const renderSshConfig = ({ home, self }: Pick<SshSetup, "home" | "self">): string => {
   const scro = commandWords(self)
   const inSession = `test -n "$${sessionSocketVariable}"`
   return [
@@ -40,30 +48,54 @@ export const renderSshConfig = ({ home, self, lifeline }: SshSetup): string => {
     "    ForwardAgent no",
     "    ControlMaster no",
     "    ControlPath none",
-    ...(lifeline ? [`    ProxyCommand exec ${scro} ssh dial --host %h --port %p`] : []),
     "",
   ].join("\n")
 }
 
+const renderLifelineConfig = (self: ReadonlyArray<string>): string =>
+  [
+    "# Written by scro setup ssh --lifeline. Change it with that command; scro setup ssh without --lifeline takes it out.",
+    "Match all",
+    `    ProxyCommand exec ${commandWords(self)} ssh dial --host %h --port %p`,
+    "",
+  ].join("\n")
+
 /** What of `text`, scro's `ssh_config`, no longer does its job. */
-export const sshConfigGaps = (text: string): ReadonlyArray<string> => {
+const sshConfigGaps = (text: string): ReadonlyArray<string> => {
   const last = text.slice(text.lastIndexOf("Match all"))
   return ["IdentityAgent", "ForwardAgent no", "ControlMaster no", "ControlPath none"].filter((line) =>
     line === "IdentityAgent" ? !/^ *IdentityAgent ".*\/ssh\/agent\.sock"$/m.test(text) : !last.split("\n").some((l) => l.trim() === line),
   )
 }
 
+const directives = (text: string): ReadonlyArray<string> => text.split("\n").filter((line) => line.trim() !== "" && !line.trim().startsWith("#"))
+
 /** Whether the first directive of `~/.ssh/config` includes scro's file, so nothing before it wins over it. */
-export const includesFirst = (text: string): boolean => {
-  const first = text.split("\n").find((line) => line.trim() !== "" && !line.trim().startsWith("#"))
+const includesFirst = (text: string): boolean => {
+  const [first] = directives(text)
   return first !== undefined && includePattern.test(first)
 }
 
-const withoutInclude = (text: string): string =>
-  text
-    .split("\n")
-    .filter((line) => !includePattern.test(line))
-    .join("\n")
+/** Whether `~/.ssh/config` ends with the lifeline's include, for every host. */
+const includesLifelineLast = (text: string): boolean => {
+  const [match, include] = directives(text).slice(-2)
+  return match !== undefined && include !== undefined && matchAllPattern.test(match) && lifelinePattern.test(include)
+}
+
+/** `text` without scro's lines. */
+const withoutScro = (text: string): string => {
+  const out: Array<string> = []
+  for (const line of text.split("\n")) {
+    if (includePattern.test(line)) continue
+    if (lifelinePattern.test(line)) {
+      if (matchAllPattern.test(out.at(-1) ?? "")) out.pop()
+      if (out.at(-1) === sshLifelineLines[0]) out.pop()
+      continue
+    }
+    out.push(line)
+  }
+  return out.join("\n").replace(/^\n+/, "")
+}
 
 const readText = (path: string): Promise<string | undefined> =>
   readFile(path, "utf8").catch((error: unknown) => {
@@ -85,34 +117,78 @@ const rewriteUserConfig = async (home: string, edit: (text: string | undefined) 
   return true
 }
 
-/** Writes both files. True when either changed. */
-export const setUpSsh = async (setup: SshSetup): Promise<boolean> => {
-  const { home } = setup
-  const config = sshConfigPath(home)
-  const text = renderSshConfig(setup)
-  const changed = (await readText(config)) !== text
-  if (changed) {
-    await mkdir(dirname(config), { recursive: true, mode: 0o700 })
-    await writeAtomically(config, new TextEncoder().encode(text), 0o600, "ssh")
+/** Writes `text` to a file of scro's own, or deletes it. True when it changed. */
+const writeOwn = async (path: string, text: string | undefined): Promise<boolean> => {
+  if ((await readText(path)) === text) return false
+  if (text === undefined) {
+    await rm(path, { force: true })
+    return true
   }
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  await writeAtomically(path, new TextEncoder().encode(text), 0o600, "ssh")
+  return true
+}
+
+/** Writes scro's files and their includes. True when any of them changed. */
+export const setUpSsh = async (setup: SshSetup): Promise<boolean> => {
+  const { home, lifeline } = setup
+  const config = await writeOwn(sshConfigPath(home), renderSshConfig(setup))
   await mkdir(dirname(machineSocketPath(home)), { recursive: true, mode: 0o700 })
   await chmod(dirname(machineSocketPath(home)), 0o700)
+  const lifelineConfig = lifeline ? await writeOwn(sshLifelineConfigPath(home), renderLifelineConfig(setup.self)) : false
   const included = await rewriteUserConfig(home, (current) => {
-    if (current !== undefined && includesFirst(current)) return undefined
-    const rest = withoutInclude(current ?? "")
-    return rest === "" ? `${sshIncludeLine}\n` : `${sshIncludeLine}\n\n${rest}`
+    const text = current ?? ""
+    if (includesFirst(text) && (lifeline ? includesLifelineLast(text) : !directives(text).some((line) => lifelinePattern.test(line)))) return undefined
+    const rest = withoutScro(text).replace(/\n+$/, "")
+    return [sshIncludeLine, ...(rest === "" ? [] : ["", rest]), ...(lifeline ? ["", ...sshLifelineLines] : []), ""].join("\n")
   })
-  return changed || included
+  // The include goes first, so no connection meets one that names a missing file.
+  const dropped = lifeline ? false : await writeOwn(sshLifelineConfigPath(home), undefined)
+  return config || lifelineConfig || included || dropped
 }
 
 /** Takes out what `setUpSsh` wrote. The SSH agent ends once its socket is gone. */
 export const removeSshSetup = async (home: string): Promise<boolean> => {
-  const had = (await readText(sshConfigPath(home))) !== undefined
-  const included = await rewriteUserConfig(home, (current) => (current === undefined ? undefined : withoutInclude(current).replace(/^\n/, "")))
-  await rm(sshConfigPath(home), { force: true })
+  const included = await rewriteUserConfig(home, (current) => (current === undefined ? undefined : withoutScro(current)))
+  const config = await writeOwn(sshConfigPath(home), undefined)
+  const lifeline = await writeOwn(sshLifelineConfigPath(home), undefined)
   await rm(dirname(machineSocketPath(home)), { recursive: true, force: true })
-  return had || included
+  return included || config || lifeline
 }
 
-/** Whether this machine's SSH goes through scro's agent. */
-export const sshIsSetUp = async (home: string): Promise<boolean> => (await stat(sshConfigPath(home)).catch(() => undefined))?.isFile() === true
+const isFile = async (path: string): Promise<boolean> => (await stat(path).catch(() => undefined))?.isFile() === true
+
+/** Whether `scro setup ssh` ran here. Only `sshSetupState` tells whether SSH still uses what it wrote. */
+export const sshIsInstalled = (home: string): Promise<boolean> => isFile(sshConfigPath(home))
+
+export interface SshSetupState {
+  /** scro's `ssh_config` exists. */
+  readonly installed: boolean
+  /** So does the config of `--lifeline`. */
+  readonly lifeline: boolean
+  /** What keeps SSH from going through scro as set up. */
+  readonly gaps: ReadonlyArray<{ readonly source: string; readonly what: string }>
+}
+
+/** What `scro ssh status` and `scro doctor` say of this machine's SSH setup. */
+export const sshSetupState = async (home: string): Promise<SshSetupState> => {
+  const config = await readFile(sshConfigPath(home), "utf8").catch(() => undefined)
+  const lifeline = await isFile(sshLifelineConfigPath(home))
+  if (config === undefined) return { installed: false, lifeline, gaps: [] }
+  const user = await readFile(join(home, ".ssh", "config"), "utf8").catch(() => "")
+  const missing = sshConfigGaps(config)
+  return {
+    installed: true,
+    lifeline,
+    gaps: [
+      ...(includesFirst(user) ? [] : [{ source: "~/.ssh/config", what: "scro's SSH config is not included first, so SSH can go around scro's SSH agent" }]),
+      ...(missing.length === 0 ? [] : [{ source: "~/.config/scro/ssh_config", what: `it no longer sets ${missing.join(", ")}` }]),
+      ...(lifeline && !includesLifelineLast(user)
+        ? [{ source: "~/.ssh/config", what: "scro's lifeline config is not included last, so a lock or a block may leave connections open" }]
+        : []),
+    ],
+  }
+}
+
+/** How to close `state`'s gaps. */
+export const sshSetupFix = (state: SshSetupState): string => `Run scro setup ssh${state.lifeline ? " --lifeline" : ""} again.`

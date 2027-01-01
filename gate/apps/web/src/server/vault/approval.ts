@@ -173,7 +173,10 @@ const chosenGrantLines = <T extends GateTypes>(
       used: gate.pages.callerNonce !== undefined ? 1 : 0,
     }
     const waiting = yield* waitingLetThrough(gate, { agentId: record.agentId, policy, grants: [grant], exceptId: record.id })
-    const also = alsoLetsThrough(gate, waiting, room, "The grant you chose also lets through, waiting now")
+    const also = alsoLetsThrough(gate, waiting, room, [
+      "The grant you chose also lets through, waiting now",
+      "The grant you chose also covers, once the agent runs it again",
+    ])
     const contained = yield* containedYeses(gate, { grant, policy, approvalId: record.id, now })
     const replaces = replacesLines(gate, contained, room - also.length)
     const denied = yield* staysDenied(gate, { grant, policy, now })

@@ -222,9 +222,10 @@ vulnerabilities:
     on `pg.scro.agent`.
 18. **What one SSH approval gives.** An approved login is a full SSH connection:
     scro sees no command in it, and the command on the approval page is what the
-    machine reports. An open connection outlives a lock or a block, unless the
-    machine uses `scro setup ssh --lifeline`, which a process of the agents' OS
-    user can turn off. A login signed with a key imported with
+    machine reports. A lock or a block ends the logins that wait for a signature.
+    An open connection outlives both, unless the lifeline carries it: an opt-in
+    (`scro setup ssh --lifeline`) that leaves out a host with a `ProxyCommand` of
+    its own, and that a process of the agents' OS user can turn off. A login signed with a key imported with
     `--legacy-target` may name no host key, so its signature works on any server
     that takes that key.
 19. **Planned controls not yet shipped.** Missing protections that are

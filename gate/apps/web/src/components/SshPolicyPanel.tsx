@@ -14,14 +14,16 @@ import { makeRuleBuilderSchema } from "../lib/rule-builder-schema"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 import { Card, Field } from "./ui"
 
-const builder = makeRuleBuilderSchema({
+export const sshRuleBuilder = makeRuleBuilderSchema({
   gate: "ssh",
   name: "SSH",
   actionNames: sshActionNames,
   meta: (action) => sshActions[action],
+  // A rule cannot allow a login: each signature rests on an approval or a grant.
+  modes: ["ask", "deny"],
   fields: [
-    { key: "target", label: "SSH target", placeholder: "any server" },
-    { key: "user", label: "Remote user", placeholder: "any user" },
+    { key: "target", label: "SSH target", placeholder: "any server", grantKey: "targetId" },
+    { key: "user", label: "Remote user", placeholder: "any user", grantKey: "remoteUser" },
     { key: "when.agent", label: "Machine", placeholder: "any machine" },
   ],
 })
@@ -32,13 +34,13 @@ const ssh: JsonPolicyGate<SshRule, SshPolicy> = {
   policy: SshPolicy,
   ruleText: sshRuleText,
   ruleLoopholes: () => [],
-  builder,
+  builder: sshRuleBuilder,
 }
 
 const approvers: ReadonlyArray<readonly [SshApproverRequirement, string]> = [
   ["any_passkey", "Any passkey"],
-  ["ios_if_paired", "The scro app, once an iPhone is paired"],
-  ["ios_required", "Only the scro app"],
+  ["ios_if_paired", "A phone passkey, once an iPhone is paired"],
+  ["ios_required", "Only a phone passkey"],
 ]
 
 const hints: ReadonlyArray<readonly [SshPeerHintVisibility, string]> = [
@@ -65,7 +67,7 @@ export function SshLoginsCard({
   return (
     <Card
       title="Logins"
-      about="The gate process enforces this setting; set a requirement you rely on in the SSH target (or SCRO_PROXY_SSH_APPROVER_FLOOR) so the proxy process enforces it too. The command is what the machine reports about itself: scro cannot verify it, so read it as a hint."
+      about="A phone passkey is the scro app's, or the one that paired or set up your iPhone. The gate process enforces this setting; set a requirement you rely on in the SSH target (or SCRO_PROXY_SSH_APPROVER_FLOOR) so the proxy process enforces it too. The command is what the machine reports about itself: scro cannot verify it, so read it as a hint."
     >
       <div className="stack stack-sm">
         <Field label="Who may approve">

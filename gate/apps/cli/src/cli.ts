@@ -174,7 +174,7 @@ import { dialSsh } from "./ssh/dial"
 import { ensureMachineAgent, serveMachineAgent } from "./ssh/host"
 import { createSshKey, importSshKey, offerSshTarget, sshKeyTypes } from "./ssh/offers"
 import { agentSocketOf, commandEndpoint } from "./ssh/paths"
-import { removeSshSetup, setUpSsh, sshIsSetUp } from "./ssh/setup"
+import { removeSshSetup, setUpSsh, sshSetupFix, sshSetupState } from "./ssh/setup"
 import { hostKeysOf, parseSshTargetFile, sshApprovers, sshEnvironments, sshTargetOf } from "./ssh/targets"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
@@ -4168,10 +4168,15 @@ const sshStatusCommand = Command.make("status", {}, () =>
     Effect.gen(function* () {
       const machine = yield* AgentMachine
       const socket = agentSocketOf(machine)
-      const setUp = yield* Effect.promise(() => sshIsSetUp(machine.home))
+      const setup = yield* Effect.promise(() => sshSetupState(machine.home))
+      const setUp = setup.installed && setup.gaps.length === 0
       const agent = yield* Effect.promise(() => readSshAgentStatus(socket))
-      yield* output({ set_up: setUp, agent: agent ?? null }, () => [
-        setUp ? "SSH on this machine goes through scro." : "SSH on this machine does not go through scro. Run scro setup ssh.",
+      yield* output({ installed: setup.installed, set_up: setUp, lifeline: setup.lifeline, gaps: setup.gaps.map((g) => `${g.source}: ${g.what}`), agent: agent ?? null }, () => [
+        ...(setUp
+          ? ["SSH on this machine goes through scro."]
+          : setup.installed
+            ? ["SSH on this machine is set up for scro, but something changed since:", ...setup.gaps.map((g) => `${g.source}: ${g.what}.`), sshSetupFix(setup)]
+            : ["SSH on this machine does not go through scro. Run scro setup ssh."]),
         ...(agent === undefined
           ? [setUp ? "scro's SSH agent is not running; the next ssh starts it." : "scro's SSH agent is not running."]
           : agent.refusals.length === 0

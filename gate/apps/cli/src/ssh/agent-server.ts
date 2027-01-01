@@ -29,7 +29,7 @@ import {
   successFrame,
 } from "./agent-protocol"
 import { type BrokerEndpoint, type BrokerRefusal, callSshBroker, IdentitiesReply, SignReply, signTimeoutMillis, type SshIdentity } from "./broker-client"
-import { commandLine, parentPid, peerPid, sshDestination } from "./peer"
+import { commandOf, parentPid, peerPid, sshDestination } from "./peer"
 
 /** A login through one forwarded agent is bound twice; more hops than this, scro does not follow. */
 const maxBinds = 4
@@ -147,10 +147,10 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
         refused(client, { code: "no_machine_token", message: endpoint })
         return failureFrame
       }
-      const command = client === undefined ? undefined : await commandLine(client)
-      const hint = shownPeerHint("redacted_argv", command)?.slice(0, maxHintLength)
+      const command = client === undefined ? undefined : await commandOf(client)
+      const hint = shownPeerHint("redacted_argv", command?.words.join(" "))?.slice(0, maxHintLength)
       const dialed = client === undefined ? undefined : [...dials].find((d) => d.client === client)
-      const destination = dialed ?? sshDestination((command ?? "").split(/\s+/))
+      const destination = dialed ?? sshDestination(command?.argv ?? [])
       const notice = setTimeout(
         () => tell(client, { kind: "waiting", at: new Date().toISOString(), code: "approval_pending", message: "scro: waiting for the person to approve this SSH login" }),
         waitingNoticeMillis,

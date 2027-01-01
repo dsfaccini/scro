@@ -9,6 +9,7 @@ import { type BrokerEndpoint, brokerEndpoint } from "./broker-client"
 export const sessionSocketVariable = "SCRO_SSH_AUTH_SOCK"
 
 export const sshConfigPath = (home: string): string => join(home, ".config", "scro", "ssh_config")
+export const sshLifelineConfigPath = (home: string): string => join(home, ".config", "scro", "ssh_lifeline_config")
 export const machineSocketPath = (home: string): string => join(home, ".config", "scro", "ssh", "agent.sock")
 
 interface MachineEnv {

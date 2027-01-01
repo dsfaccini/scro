@@ -13,8 +13,8 @@ export const stricterApprover = (a: SshApproverRequirement, b: SshApproverRequir
 
 export const sshApproverText: Readonly<Record<SshApproverRequirement, string>> = {
   any_passkey: "any passkey",
-  ios_if_paired: "the scro app once an iPhone is paired",
-  ios_required: "only the scro app",
+  ios_if_paired: "a phone passkey once an iPhone is paired",
+  ios_required: "only a phone passkey",
 }
 
 /** Why the passkey that signed may not approve, or `undefined` when it may. */
@@ -24,7 +24,7 @@ export const sshApproverIssue = (
 ): string | undefined => {
   if (signer.phone || requirement === "any_passkey") return undefined
   if (requirement === "ios_if_paired" && !signer.phonePaired) return undefined
-  return "This login needs an approval in the scro app on your iPhone."
+  return "This login needs a phone passkey: approve it in the scro app, or with the passkey that paired your iPhone."
 }
 
 /** From the least shown to the most. */

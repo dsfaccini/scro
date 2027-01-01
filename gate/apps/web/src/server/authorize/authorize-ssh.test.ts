@@ -38,7 +38,7 @@ import {
   vaultCall,
 } from "../../../test/harness"
 import { ask, facts, held, login, pendingId, post, sha, target, world } from "../../../test/ssh-login"
-import { denyApprovalRoute } from "../approvals/handlers"
+import { chooseRoute, denyApprovalRoute } from "../approvals/handlers"
 import { bodyKey } from "../crypto"
 import { createPolicyDraft } from "../policy/handlers"
 import { sshGate } from "../ssh/gate"
@@ -217,7 +217,14 @@ describe("an SSH login the person approves", () => {
       const first = yield* held()
       const second = yield* Effect.forkChild(ask(yield* login()))
       yield* holding(2)
-      assert.strictEqual((yield* approve(browser, passkey, first.approvalId, { minutes: 60, uses: 5, width: "login" })).status, 200)
+      const chosen = { minutes: 60, uses: 5, width: "login" }
+      assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: first.approvalId, chosen })).status, 200)
+      const begun = yield* begin("approval.begin", { approval_id: first.approvalId })
+      if (Result.isFailure(begun)) return assert.fail(JSON.stringify(begun.failure.body))
+      const labels = begun.success.model.context.map((line) => line.label).join()
+      assert.include(labels, "once the agent runs it again")
+      assert.notInclude(labels, "lets through")
+      assert.strictEqual((yield* approve(browser, passkey, first.approvalId, chosen)).status, 200)
       assert.strictEqual((yield* Fiber.join(first.call)).decision, "allow")
       const settled = yield* Fiber.join(second)
       assert.deepInclude(settled, { decision: "deny", reason: "settled", status: 409 })

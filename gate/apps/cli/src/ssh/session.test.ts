@@ -8,7 +8,7 @@ import { buildBwrapArgs } from "../confinement/bwrap"
 import { buildSeatbeltProfile } from "../confinement/seatbelt"
 import { readSshAgentStatus } from "./agent-server"
 import { knownSshKeys, startSessionAgent } from "./host"
-import { agentSocketOf, machineSocketPath } from "./paths"
+import { agentSocketOf, machineSocketPath, sshLifelineConfigPath } from "./paths"
 import { setUpSsh } from "./setup"
 
 let home: string
@@ -18,7 +18,7 @@ beforeEach(() => {
   mkdirSync(join(home, "project"))
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
-const setup = () => setUpSsh({ home, self: ["/usr/bin/true"], lifeline: false })
+const setup = () => setUpSsh({ home, self: ["/usr/bin/true"], lifeline: true })
 
 describe("a session's SSH agent", () => {
   it("exists only after scro setup ssh, and goes with its session", async () => {
@@ -40,7 +40,7 @@ describe("a session's SSH agent", () => {
     const at = (...words: ReadonlyArray<string>) => args.findIndex((_, i) => words.every((word, n) => args[i + n] === word))
     const scro = join(home, ".config", "scro")
     assert.isAbove(at("--ro-bind", "/tmp/scro-ssh-x", "/tmp/scro-ssh-x"), at("--tmpfs", "/tmp"))
-    assert.isAbove(at("--ro-bind", join(scro, "ssh_config"), join(scro, "ssh_config")), at("--tmpfs", scro))
+    for (const name of ["ssh_config", "ssh_lifeline_config"]) assert.isAbove(at("--ro-bind", join(scro, name), join(scro, name)), at("--tmpfs", scro))
     assert.notInclude(args.join(" "), machineSocketPath(home))
   })
 })
@@ -54,7 +54,7 @@ describe.runIf(process.platform === "darwin")("Seatbelt", () => {
   })
   afterEach(() => new Promise<void>((resolve) => server.close(() => resolve())))
 
-  it("lets a confined command read scro's ssh_config, and not reach the machine's SSH agent", async () => {
+  it("lets a confined command read scro's SSH configs, and not reach the machine's SSH agent", async () => {
     const profile = await buildSeatbeltProfile({
       home,
       cwd: join(home, "project"),
@@ -64,6 +64,7 @@ describe.runIf(process.platform === "darwin")("Seatbelt", () => {
     const confined = (...command: ReadonlyArray<string>) => spawnSync("/usr/bin/sandbox-exec", ["-p", profile, ...command], { encoding: "utf8" })
     const config = confined("/bin/cat", join(home, ".config", "scro", "ssh_config"))
     assert.include(config.stdout, "ForwardAgent no")
+    assert.include(confined("/bin/cat", sshLifelineConfigPath(home)).stdout, "ssh dial")
     const reach = confined("/usr/bin/nc", "-z", "-U", machineSocketPath(home))
     assert.notStrictEqual(reach.status, 0)
   })

@@ -9433,8 +9433,8 @@ async function openPGTargetOffer(offerId) {
 // ---- SSH keys and targets (docs/design/ssh-keys.md) ----
 
 const SSH_APPROVERS = {
-  ios_if_paired: "The scro app, once one is paired",
-  ios_required: "The scro app only",
+  ios_if_paired: "A phone passkey, once an iPhone is paired",
+  ios_required: "Only a phone passkey",
   any_passkey: "Any passkey",
 };
 

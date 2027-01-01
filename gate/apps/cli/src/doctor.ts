@@ -35,9 +35,9 @@ import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudfla
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
 import { type ByteSource, tableHasRows, tableTexts } from "./sqlite-rows"
 import { knownSshKeys } from "./ssh/host"
-import { agentSocketOf, sshConfigPath } from "./ssh/paths"
+import { agentSocketOf } from "./ssh/paths"
 import { sshFingerprint } from "./ssh/public-key"
-import { includesFirst, sshConfigGaps } from "./ssh/setup"
+import { sshSetupFix, sshSetupState } from "./ssh/setup"
 import { escapeTerminal } from "./terminal"
 
 /** One bypass found. Never holds a secret value. */
@@ -1947,8 +1947,6 @@ const publicFingerprint = async (path: string): Promise<string | undefined> => {
   return blob === undefined ? undefined : sshFingerprint(Buffer.from(blob, "base64"))
 }
 
-const sshSetupFix = "Run scro setup ssh again, with --lifeline if this machine used it."
-
 /**
  * Notes on SSH: keys that log in with no approval, what undoes `scro setup
  * ssh`, and vault keys to replace. It reads no private key.
@@ -1983,17 +1981,8 @@ const fromSshKeys = Effect.gen(function* () {
         note: true,
       })
     }
-    const config = await readFile(sshConfigPath(machine.home), "utf8").catch(() => undefined)
-    if (config !== undefined) {
-      const user = await readFile(join(sshDir, "config"), "utf8").catch(() => "")
-      if (!includesFirst(user)) {
-        out.push({ source: "~/.ssh/config", what: "scro's SSH config is not included first, so SSH can go around scro's SSH agent", fix: sshSetupFix, note: true })
-      }
-      const gaps = sshConfigGaps(config)
-      if (gaps.length > 0) {
-        out.push({ source: "~/.config/scro/ssh_config", what: `it no longer sets ${gaps.join(", ")}`, fix: sshSetupFix, note: true })
-      }
-    }
+    const setup = await sshSetupState(machine.home)
+    for (const gap of setup.gaps) out.push({ ...gap, fix: sshSetupFix(setup), note: true })
     for (const key of vaulted.values()) {
       if (key.deprecated_after === undefined) continue
       out.push({

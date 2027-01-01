@@ -1043,6 +1043,42 @@ describe("another gate's approval (C74)", () => {
     assert.include(html, "Review and approve")
   })
 
+  it("shows what an SSH login warns of, as the vault page does", () => {
+    const lines = [
+      { label: "Unenrolled SSH host key", text: "Single login only. Verify the SHA256 fingerprint before you approve.", tone: "danger" as const },
+      { label: "Approve on your iPhone", text: "Only a phone passkey.", tone: "info" as const },
+      { label: "Unverified client command hint", text: "ssh\u202e", tone: "warning" as const },
+    ]
+    const page = (gate: string) => renderWithPayload(
+      <GateApprovalDeciding
+        detail={detail({ gate, intent: "{}", summary: "ssh.connect_unknown_host unknown", context: lines })}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    const html = page("ssh")
+    assert.match(html, /<div class="ask-note ask-note-danger" role="alert">(?:(?!<\/div>)[^])*Verify the SHA256 fingerprint before you approve\./)
+    assert.match(html, /<div class="ask-note ask-note-info is-calm">(?:(?!<\/div>)[^])*Only a phone passkey\./)
+    assert.include(said(html), "Unverified client command hint: ssh⟨U+202E⟩")
+  })
+
+  it("says an SSH login another approval covers has to run again", () => {
+    const page = (gate: string) =>
+      said(renderToStaticMarkup(
+        <RouterContextProvider router={testRouter}>
+          <ApprovalDecided detail={detail({ gate, status: "settled", settledBy: "you allowed it for now, with another request" })} next={null} onLiftBlock={noop} />
+        </RouterContextProvider>,
+      ))
+    assert.include(page("ssh"), "The agent has to run it again.")
+    assert.notInclude(page("ssh").toLowerCase(), "went through")
+    assert.include(page("github"), "Went through")
+  })
+
   it("says supplied text once above two or more rows of it, and on the row when it is alone", () => {
     const signed = JSON.stringify({ a: "one", b: "two", c: "three" })
     const row = (key: string, supplied: boolean) => ({ ref: `/${key}`, label: supplied ? `Field ${key} (supplied text)` : `Field ${key}`, style: "plain" as const })

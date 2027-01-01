@@ -49,8 +49,10 @@ A login waits up to 90 seconds.
   The gate process may still list such a grant; the next login asks again.
 - **A server nobody enrolled** asks each time, without a grant, and the page
   says so.
-- **A login through a forwarded agent** (`ssh -A`) is denied by the default
-  policy. `ssh -J` needs no forwarding.
+- **A login through a forwarded agent** (`ssh -A`, the action
+  `ssh.forward_auth`) is denied by the default policy. A rule can make it ask,
+  and then each login asks on its own: it gets no grant. `ssh -J` needs no
+  forwarding.
 - **The scro VM itself** is refused, since an agent there could reach scro. The
   SSH broker knows it by the host keys it can read in `/etc/ssh` and by the
   address the client or the SSH target names. In a container it reads no host
@@ -67,7 +69,7 @@ existing one for the vault. Each waits for a tap on the vault page.
 | Type | Use |
 |---|---|
 | `p384` | The default: ECDSA P-384, which every current server takes |
-| `mldsa44-ed25519` | A post-quantum composite key, for servers on OpenSSH 10.6 or later |
+| `mldsa44-ed25519` | A post-quantum composite key. Both the client and the server need OpenSSH 10.6 or later |
 | `p521`, `rsa3072` | For a server that needs them |
 
 Imported Ed25519 and P-256 keys work and carry the date 2027-12-31, by which to
@@ -77,7 +79,9 @@ An SSH target (`ssh.target.v1`) names a server by its host keys: its
 environment, address, allowed remote users, allowed keys and approver. Host
 keys come from the person's file, never from a scan scro makes.
 
-**Older servers.** A login that names no host key can be replayed to another
+**Older servers.** A server that does not offer `publickey-hostbound-v00` (OpenSSH
+before 8.9, and other SSH servers) gets a login that names no host key, whatever
+the client's version. A login that names no host key can be replayed to another
 server. scro signs one only with a key imported with `--legacy-target`, which ties
 the key to one SSH target. When the client proves the server's host key, it must be
 that target's. When it proves none, the approval page says so, and the signature
@@ -116,7 +120,8 @@ before the person taps.
 `~/.ssh/config`. It names scro's SSH agent for every host, and turns off agent
 forwarding and shared connections, since either would carry a login nobody
 approved. `ssh` starts the SSH agent on demand. Key files that `~/.ssh/config`
-names still work. `scro doctor` notes the `~/.ssh/id_*` files and the keys in
+names still work. `scro ssh status` and `scro doctor` say when an edit of
+`~/.ssh/config` or of scro's file undid this. `scro doctor` also notes the `~/.ssh/id_*` files and the keys in
 another SSH agent, and reads no `IdentityFile`.
 
 - The SSH agent holds no key and no approval. What it says about the client is
@@ -131,6 +136,16 @@ another SSH agent, and reads no `IdentityFile`.
   destroys the socket after a lock, a block or the end of its session, or within
   15 seconds without an answer. Without a forwarder, `scro ssh dial` polls
   `/v1/dial-check` every 5 seconds directly.
+- The lifeline's `ProxyCommand` is in `~/.config/scro/ssh_lifeline_config`, which
+  `~/.ssh/config` includes last, for every host. OpenSSH takes the first value it
+  reads, so a host's own `ProxyJump` or `ProxyCommand` stays, and the lifeline
+  does not carry that connection:
+
+  | Route | What the lifeline carries |
+  |---|---|
+  | None of its own | The connection |
+  | `ProxyJump` or `ssh -J` | The connection to the first jump host, which every later hop runs inside. Ending it ends them |
+  | `ProxyCommand` | Nothing, unless the command runs an `ssh` that reads this config |
 - **SSH around the SSH agent.** The proxy listener refuses SSH through a blind
   tunnel for a machine that may use an SSH key, on any port.
   `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it for every machine. Neither stops a

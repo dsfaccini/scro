@@ -12,7 +12,7 @@ import { writeAtomically } from "../intake/rewrite"
 import { readSshAgentStatus, startSshAgent } from "./agent-server"
 import { brokerEndpoint, type SshIdentity } from "./broker-client"
 import { machineEndpoint, machineSocketPath, sessionSocketVariable } from "./paths"
-import { sshIsSetUp } from "./setup"
+import { sshIsInstalled } from "./setup"
 
 const startMillis = 5_000
 const startPollMillis = 50
@@ -99,7 +99,7 @@ export interface SessionSshAgent {
  * ssh`, whose SSH stays as it was.
  */
 export const startSessionAgent = async (home: string, proxyUrl: string): Promise<SessionSshAgent | undefined> => {
-  if (!(await sshIsSetUp(home))) return undefined
+  if (!(await sshIsInstalled(home))) return undefined
   // A socket path holds about 100 bytes, which the folder macOS names in TMPDIR can use up.
   const directory = await mkdtemp(join(await realpath("/tmp"), "scro-ssh-"))
   const removeDirectory = () => rm(directory, { recursive: true, force: true })

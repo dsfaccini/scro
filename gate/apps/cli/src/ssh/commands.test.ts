@@ -177,3 +177,23 @@ describe("the SSH lists", () => {
     }),
   )
 })
+
+describe("scro ssh status", () => {
+  const Status = Schema.fromJsonString(Schema.Struct({ installed: Schema.Boolean, set_up: Schema.Boolean, lifeline: Schema.Boolean, gaps: Schema.Array(Schema.String) }))
+
+  it.effect("says SSH is not set up once ~/.ssh/config was replaced", () =>
+    Effect.gen(function* () {
+      const machine = keyMachine()
+      const cli = (...args: ReadonlyArray<string>) => runCli({ url: "https://gate.example.com", machine: machine.layer }, ...args)
+      const status = Effect.map(cli("ssh", "status", "--json"), (r) => Schema.decodeUnknownSync(Status)(r.out.join("\n")))
+      assert.deepInclude(yield* status, { installed: false, set_up: false })
+      assert.strictEqual((yield* cli("setup", "ssh", "--lifeline")).code, 0)
+      assert.deepInclude(yield* status, { installed: true, set_up: true, lifeline: true, gaps: [] })
+      writeFileSync(join(machine.home, ".ssh", "config"), "Host build\n    HostName build.example.com\n")
+      const replaced = yield* status
+      assert.deepInclude(replaced, { installed: true, set_up: false, lifeline: true })
+      assert.lengthOf(replaced.gaps, 2)
+      assert.include(printed(yield* cli("ssh", "status")), "Run scro setup ssh --lifeline again.")
+    }),
+  )
+})
