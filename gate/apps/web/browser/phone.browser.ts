@@ -2367,9 +2367,9 @@ describe("phone layout", () => {
         await runAxe("Cloudflare browser-rendering light")
         await saveShot("14-cloudflare-browser-no-model-light-390x844.png")
 
-        // Direct LLM gate (#86 Slice 1) Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
+        // Direct LLM gate Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
         await page.goto(`${origin}/policy?gate=llm`)
-        await page.getByText("Default on Direct LLM").waitFor()
+        await page.getByText("Passkey-signed policy", { exact: true }).waitFor()
         assert.include(await page.locator("main").innerText(), "llm.invoke")
         await fitsWidth("Direct LLM policy panel at 390px")
         await checkTargets("Direct LLM policy panel at 390px")

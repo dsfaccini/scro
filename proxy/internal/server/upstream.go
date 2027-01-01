@@ -3,9 +3,11 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -15,11 +17,13 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 )
 
@@ -29,40 +33,46 @@ const (
 )
 
 // loadUpstreamRoots loads custom PEM root CAs from caFile and appends them to
-// a clone of base (or the system cert pool when base is nil). It opens caFile
-// with O_NOFOLLOW and validates via f.Stat() to avoid symlink races, failing
-// closed if caFile is empty, unreadable, non-regular, or contains invalid PEM.
+// a clone of base (or the system cert pool when base is nil).
 func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, error) {
+	pool, _, err := loadUpstreamRootsWithInfo(caFile, base)
+	return pool, err
+}
+
+// loadUpstreamRootsWithInfo loads custom PEM root CAs from caFile and returns
+// both the merged cert pool and safe summary metadata (basename, cert count,
+// SHA-256 hex of the PEM bundle) without exposing certificate contents or full paths.
+func loadUpstreamRootsWithInfo(caFile string, base *x509.CertPool) (*x509.CertPool, *admin.UpstreamCAInfo, error) {
 	if caFile == "" {
-		return base, nil
+		return base, nil, nil
 	}
 	f, err := os.OpenFile(caFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, errors.New("cannot open upstream CA file")
+		return nil, nil, errors.New("cannot open upstream CA file")
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, errors.New("cannot stat upstream CA file")
+		return nil, nil, errors.New("cannot stat upstream CA file")
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("upstream CA file must be a regular file")
+		return nil, nil, errors.New("upstream CA file must be a regular file")
 	}
 	if info.Size() == 0 {
-		return nil, errors.New("upstream CA file is empty")
+		return nil, nil, errors.New("upstream CA file is empty")
 	}
 	if info.Size() > maxUpstreamCAFileBytes {
-		return nil, errors.New("upstream CA file exceeds maximum size")
+		return nil, nil, errors.New("upstream CA file exceeds maximum size")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxUpstreamCAFileBytes+1))
 	if err != nil {
-		return nil, errors.New("cannot read upstream CA file")
+		return nil, nil, errors.New("cannot read upstream CA file")
 	}
 	if len(data) == 0 {
-		return nil, errors.New("upstream CA file is empty")
+		return nil, nil, errors.New("upstream CA file is empty")
 	}
 	if len(data) > maxUpstreamCAFileBytes {
-		return nil, errors.New("upstream CA file exceeds maximum size")
+		return nil, nil, errors.New("upstream CA file exceeds maximum size")
 	}
 	var certs []*x509.Certificate
 	rest := data
@@ -73,19 +83,19 @@ func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, erro
 			break
 		}
 		if block.Type != "CERTIFICATE" {
-			return nil, errors.New("upstream CA file contains a non-certificate PEM block")
+			return nil, nil, errors.New("upstream CA file contains a non-certificate PEM block")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, errors.New("upstream CA file contains an invalid X.509 certificate")
+			return nil, nil, errors.New("upstream CA file contains an invalid X.509 certificate")
 		}
 		certs = append(certs, cert)
 	}
 	if len(certs) == 0 {
-		return nil, errors.New("upstream CA file contains no PEM certificate")
+		return nil, nil, errors.New("upstream CA file contains no PEM certificate")
 	}
 	if len(strings.TrimSpace(string(rest))) > 0 {
-		return nil, errors.New("upstream CA file contains trailing non-PEM data")
+		return nil, nil, errors.New("upstream CA file contains trailing non-PEM data")
 	}
 	var pool *x509.CertPool
 	if base != nil {
@@ -93,7 +103,7 @@ func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, erro
 	} else {
 		pool, err = x509.SystemCertPool()
 		if err != nil {
-			return nil, fmt.Errorf("load system root CAs: %w", err)
+			return nil, nil, fmt.Errorf("load system root CAs: %w", err)
 		}
 		if pool == nil {
 			pool = x509.NewCertPool()
@@ -102,7 +112,13 @@ func loadUpstreamRoots(caFile string, base *x509.CertPool) (*x509.CertPool, erro
 	for _, cert := range certs {
 		pool.AddCert(cert)
 	}
-	return pool, nil
+	sum := sha256.Sum256(data)
+	meta := &admin.UpstreamCAInfo{
+		Label:     filepath.Base(caFile),
+		CertCount: len(certs),
+		SHA256:    hex.EncodeToString(sum[:]),
+	}
+	return pool, meta, nil
 }
 
 // upstreamBypassFn reports whether host/address must never be routed through

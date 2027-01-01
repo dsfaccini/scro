@@ -3643,3 +3643,93 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
   color: var(--muted-foreground);
   font-size: var(--text-sm);
 }
+
+/* Read-only corporate network substrate card (hidden when no overrides are set). */
+.substrate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.substrate-head h2 {
+  margin: 0;
+}
+.substrate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.substrate-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--notice-bg);
+}
+.substrate-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.substrate-k {
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+.substrate-v {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.substrate-cmds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+}
+.substrate-cmd-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  min-width: 0;
+}
+.substrate-cmd-caption {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.substrate-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--notice-bg);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.substrate-cmd-box code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.substrate-copy {
+  min-height: var(--control);
+  min-width: var(--control);
+  flex: none;
+}

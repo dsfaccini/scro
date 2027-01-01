@@ -357,11 +357,23 @@ const detailOf = <T extends GateTypes>(
             },
           }
     // Attach remembered pick hint to option 2 without ever preselecting option 2 (approval-scopes Q3, Q4 = No).
+    const customShortcuts = yield* (yield* PersonSettings).forPrincipal(principalId).customGrantDurations
     const options = yield* Effect.gen(function* () {
-      if (rawOptions === null || rawOptions.forAWhile === null || gate.pages.rememberedKind === undefined) return rawOptions
+      if (rawOptions === null || rawOptions.forAWhile === null) return rawOptions
+      const withShortcuts =
+        customShortcuts === null
+          ? rawOptions
+          : {
+              ...rawOptions,
+              forAWhile: {
+                ...rawOptions.forAWhile,
+                principalGrantDurations: [...customShortcuts],
+              },
+            }
+      if (gate.pages.rememberedKind === undefined || withShortcuts.forAWhile === null) return withShortcuts
       const rp = yield* RememberedPicks
       const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now, principalId)
-      if (active.length === 0) return rawOptions
+      if (active.length === 0) return withShortcuts
       const byKind = new Map(active.map((row) => [row.kind, row]))
       const candidates: Array<{ readonly key: string; readonly minutes: number; readonly uses: number; readonly kind: string; readonly signedAt: number }> = []
       for (const choice of offer?.choices ?? []) {
@@ -376,10 +388,10 @@ const detailOf = <T extends GateTypes>(
         if (hit === undefined) continue
         const rememberedScope = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(hit.scope).pipe(Effect.option)
         if (Option.isNone(rememberedScope)) continue
-        const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === choice.width)
+        const offeredWidth = withShortcuts.forAWhile.widths.find((w) => w.key === choice.width)
         if (offeredWidth === undefined) continue
         const maxMinutes = offeredWidth.cap?.minutes ?? choice.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
-        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
+        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? withShortcuts.forAWhile.uses
         candidates.push({
           key: choice.width,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
@@ -388,11 +400,11 @@ const detailOf = <T extends GateTypes>(
           signedAt: hit.signed_at,
         })
       }
-      if (candidates.length === 0) return rawOptions
+      if (candidates.length === 0) return withShortcuts
       candidates.sort((a, b) => b.signedAt - a.signedAt)
       const [newest] = candidates
-      if (newest === undefined) return rawOptions
-      return { ...rawOptions, forAWhile: { ...rawOptions.forAWhile, rememberedPick: newest } }
+      if (newest === undefined) return withShortcuts
+      return { ...withShortcuts, forAWhile: { ...withShortcuts.forAWhile, rememberedPick: newest } }
     })
     yield* expireTimedOutTurns(now)
     yield* purgeExpiredComms(now)

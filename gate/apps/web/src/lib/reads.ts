@@ -2,6 +2,7 @@ import { infiniteQueryOptions, isServer, QueryClient, queryOptions } from "@tans
 import { Schema } from "effect"
 import {
   ActivityReply,
+  AuditChainReply,
   AuditReply,
   type AuditFilter,
   type EndedReasonFilter,
@@ -180,6 +181,10 @@ export const reads = {
         })(),
       getNextPageParam: (last) => last.next,
     }),
+  auditChain: queryOptions({
+    queryKey: ["audit-chain"],
+    queryFn: signedIn(() => getJson("/api/audit/chain", AuditChainReply)),
+  }),
   proposals: queryOptions({ queryKey: ["proposals"], queryFn: signedIn(() => getJson("/api/proposals", ProposalList)) }),
   proposal: (id: string) =>
     queryOptions({

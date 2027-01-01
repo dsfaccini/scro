@@ -360,13 +360,16 @@ func (c Config) RedactedUpstreamProxyURL() string {
 	return RedactProxyURL(c.UpstreamProxyURL)
 }
 
-// RedactProxyURL formats u with its User field cleared. It returns "" for nil.
+// RedactProxyURL formats u with its User, query, and fragment cleared. It returns "" for nil.
 func RedactProxyURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
 	cp := *u
 	cp.User = nil
+	cp.RawQuery = ""
+	cp.ForceQuery = false
+	cp.Fragment = ""
 	return cp.String()
 }
 

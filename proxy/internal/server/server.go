@@ -130,7 +130,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 
-	upstreamRoots, err := loadUpstreamRoots(cfg.UpstreamCAFile, o.UpstreamRoots)
+	upstreamRoots, upstreamCAInfo, err := loadUpstreamRootsWithInfo(cfg.UpstreamCAFile, o.UpstreamRoots)
 	if err != nil {
 		return fmt.Errorf("SCRO_PROXY_UPSTREAM_CA_FILE: %w", err)
 	}
@@ -474,6 +474,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		ProxyHost:              primaryProxyHost,
 		ProxyPort:              cfg.ProxyPort(),
 		NoProxy:                proxy.NoProxy(),
+		UpstreamCA:             upstreamCAInfo,
+		UpstreamProxyURL:       cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
 		Intakes:                adminIntakes,
 		Keys:                   adminKeys,
 		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),

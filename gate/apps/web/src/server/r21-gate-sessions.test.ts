@@ -5349,6 +5349,160 @@ describe("R21 Gate sessions & proof enforcement", () => {
     }),
   )
 
+  it.live("enforced logoutEverywhere never calls signoutEverywhere for approves-only owner or multi-principal vault", () =>
+    Effect.gen(function* () {
+      const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))
+      const ownerDev = makeEcDeviceKey("ES384")
+      const ownerUi = makeEcDeviceKey("ES384")
+      const aliceDev = makeEcDeviceKey("ES384")
+      const aliceUi = makeEcDeviceKey("ES384")
+      let globalSignoutCalls = 0
+      const endedSessions: Array<{ readonly session_hash: string; readonly device_id: string }> = []
+      const nowS = () => String(Math.floor(Date.now() / 1000))
+
+      const layer = makeHarness(passkey, {
+        sessionEnd: (req) => {
+          endedSessions.push({ session_hash: req.session_hash, device_id: req.device_id })
+          return Effect.succeed({ ok: true as const })
+        },
+        signoutEverywhere: () => {
+          globalSignoutCalls++
+          return Effect.succeed({ ok: true as const, global_signout_epoch: "2" })
+        },
+      })
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const fence = yield* GateFence
+        yield* fence.setMeta({ vaultId, enforcementMode: "enforced", enforcementGeneration: 1, globalSignoutEpoch: 1 })
+        const now = yield* Clock.currentTimeMillis
+        const ts = nowS()
+
+        const ownerTok = yield* randomBase64Url(32)
+        const ownerHash = sha256Base64Url(ownerTok)
+        const ownerBind = yield* randomBase64Url(16)
+        const ownerCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: ownerTok,
+          deviceId: ownerDev.id,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "1",
+          globalSignoutEpoch: "1",
+          gateBindingId: ownerBind,
+        })
+        assert.isDefined(ownerCookie)
+
+        const aliceTok = yield* randomBase64Url(32)
+        const aliceHash = sha256Base64Url(aliceTok)
+        const aliceBind = yield* randomBase64Url(16)
+
+        // Scenario A: Multi-principal vault (alice has an active session); owner calling logoutEverywhere
+        // must revoke only owner's session without calling signoutEverywhere or bumping epoch.
+        yield* sql`
+          INSERT INTO sessions (token_hash, passkey_id, principal_id, principal_signout_epoch, created_at, expires_at, device_id, ui_device_id, binding_id, enforcement_generation, device_revocation_version, global_signout_epoch, published)
+          VALUES (${ownerHash}, ${passkey.credentialId}, 'owner', 0, ${now}, ${now + 600_000}, ${ownerDev.id}, ${ownerUi.id}, ${ownerBind}, 1, 1, 1, 1),
+                 (${aliceHash}, ${passkey.credentialId}, 'alice', 0, ${now}, ${now + 600_000}, ${aliceDev.id}, ${aliceUi.id}, ${aliceBind}, 1, 1, 1, 1)
+        `
+        const mpRes = yield* logoutEverywhere(
+          new Request(`${uiOrigin}/api/logout-everywhere`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${ownerCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: ownerUi,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/logout-everywhere`,
+                rawBody: "{}",
+                deviceId: ownerDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: ownerBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: "{}",
+          }),
+        )
+        assert.strictEqual(mpRes.status, 200)
+        assert.strictEqual(globalSignoutCalls, 0)
+        assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 1)
+        assert.deepStrictEqual(endedSessions, [{ session_hash: ownerHash, device_id: ownerDev.id }])
+        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'owner'`, 0)
+        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'alice'`, 1)
+
+        // Scenario B: approves-only owner passkey calling logoutEverywhere must never escalate to global sign-out.
+        yield* sql`DELETE FROM sessions`
+        const limitedLayer = Layer.succeed(
+          ProxyPasskeys,
+          ProxyPasskeys.of({
+            list: Effect.succeed([
+              {
+                credential_id: passkey.credentialId,
+                name: "limited owner",
+                public_key: passkey.publicKeyB64u,
+                alg: -7,
+                kind: "approves only",
+                created_at: new Date(now).toISOString(),
+              },
+            ]),
+          }),
+        )
+        const limTok = yield* randomBase64Url(32)
+        const limHash = sha256Base64Url(limTok)
+        const limBind = yield* randomBase64Url(16)
+        const limCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: limTok,
+          deviceId: ownerDev.id,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "1",
+          globalSignoutEpoch: "1",
+          gateBindingId: limBind,
+        })
+        assert.isDefined(limCookie)
+        yield* sql`
+          INSERT INTO sessions (token_hash, passkey_id, principal_id, principal_signout_epoch, created_at, expires_at, device_id, ui_device_id, binding_id, enforcement_generation, device_revocation_version, global_signout_epoch, published)
+          VALUES (${limHash}, ${passkey.credentialId}, 'owner', 1, ${now}, ${now + 600_000}, ${ownerDev.id}, ${ownerUi.id}, ${limBind}, 1, 1, 1, 1)
+        `
+        const limRes = yield* logoutEverywhere(
+          new Request(`${uiOrigin}/api/logout-everywhere`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${limCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: ownerUi,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/logout-everywhere`,
+                rawBody: "{}",
+                deviceId: ownerDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: limBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: "{}",
+          }),
+        ).pipe(Effect.provide(limitedLayer))
+        assert.strictEqual(limRes.status, 200)
+        assert.strictEqual(globalSignoutCalls, 0)
+        assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 1)
+        assert.deepStrictEqual(endedSessions, [
+          { session_hash: ownerHash, device_id: ownerDev.id },
+          { session_hash: limHash, device_id: ownerDev.id },
+        ])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("persists approval_signatures on recovered approval.deny_scoped and uses changeChallenge(group) on recovered approvals.finish", () =>
     Effect.gen(function* () {
       const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))

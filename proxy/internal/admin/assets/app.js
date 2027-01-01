@@ -2333,6 +2333,77 @@ function caSummaryText(s) {
 const legacyCA = (s) => Boolean(s) && s.ca_curve === "P-256";
 const LEGACY_CA = "Older P-256 CA. Replace to move to P-384.";
 
+function renderNetworkSubstrate(s) {
+  const card = $("network-substrate-card");
+  if (!card) return;
+  const sub = s && s.network_substrate;
+  const hasCA = Boolean(sub && sub.upstream_ca && sub.upstream_ca.cert_count > 0);
+  const hasProxy = Boolean(sub && typeof sub.upstream_proxy_url === "string" && sub.upstream_proxy_url.length > 0);
+  const cidrs = sub && Array.isArray(sub.jwks_allow_cidrs) ? sub.jwks_allow_cidrs.filter((c) => typeof c === "string" && c.length > 0) : [];
+  const hasCIDRs = cidrs.length > 0;
+  if (!hasCA && !hasProxy && !hasCIDRs) {
+    card.hidden = true;
+    fill(card);
+    return;
+  }
+  const rows = [];
+  if (hasCA) {
+    const ca = sub.upstream_ca;
+    const sha = typeof ca.sha256 === "string" ? ca.sha256 : "";
+    const fp = sha.length >= 12 ? `sha256:${sha.slice(0, 8)}…${sha.slice(-4)}` : sha ? `sha256:${sha}` : "";
+    const parts = [
+      ca.label || "custom CA bundle",
+      count(ca.cert_count, "cert"),
+      fp,
+    ].filter(Boolean);
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Custom upstream CA"),
+          h("span", { class: "substrate-v mono", translate: "no" }, parts.join(" · "))),
+        h("span", { class: "badge ok" }, "Loaded")),
+    );
+  }
+  if (hasProxy) {
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Upstream egress proxy"),
+          h("span", { class: "substrate-v mono", translate: "no" }, sub.upstream_proxy_url)),
+        h("span", { class: "badge" }, "Chained")),
+    );
+  }
+  if (hasCIDRs) {
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Internal OIDC / JWKS allowlist"),
+          h("span", { class: "substrate-v mono", translate: "no" }, cidrs.join(", ")),
+          h("span", { class: "meta" }, "OIDC/JWKS fetchers only — general SSRF guard intact")),
+        h("span", { class: "badge outline" }, "Scoped")),
+    );
+  }
+  const cmdRow = (caption, command) => {
+    const [copyBtn] = copyButton(`Copy ${caption}`, () => command, { tip: "Copy command" });
+    copyBtn.className = "secondary substrate-copy";
+    return h("div", { class: "substrate-cmd-item" },
+      h("span", { class: "substrate-cmd-caption" }, caption),
+      h("div", { class: "substrate-cmd-box" },
+        h("code", { translate: "no" }, command),
+        copyBtn));
+  };
+  card.hidden = false;
+  fill(card,
+    h("div", { class: "substrate-head" },
+      h("h2", null, "Upstream egress & trust"),
+      h("span", { class: "badge outline" }, "Read-only")),
+    h("ul", { class: "substrate-list", "aria-label": "Corporate network overrides" }, ...rows),
+    h("div", { class: "substrate-cmds" },
+      cmdRow("Agent machine", "scro doctor"),
+      cmdRow("Vault host", "SCRO_PROXY_DATA_DIR=/var/lib/scro scro-proxy audit verify")),
+  );
+}
+
 function renderCA(s) {
   const card = $("ca-card");
   if (!card) return;
@@ -15367,6 +15438,7 @@ function renderStatus() {
   }
   renderWindowNotice();
   renderCA(s);
+  renderNetworkSubstrate(s);
   document.body.classList.toggle("unlocked", unlocked);
   for (const b of document.querySelectorAll(".needs-unlock-button")) b.disabled = !unlocked;
   syncFolderDestination();

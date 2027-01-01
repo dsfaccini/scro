@@ -151,6 +151,32 @@ export const AuditReply = Schema.Struct({
 })
 export type AuditReply = typeof AuditReply.Type
 
+export const AuditChainEntry = Schema.Struct({
+  id: Schema.Number,
+  seq: Schema.Number,
+  at: Schema.Number,
+  kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
+  agentId: Schema.NullOr(Schema.String),
+  prevHash: Schema.String,
+  entryHash: Schema.String,
+  principalId: Schema.optionalKey(Schema.String),
+  workspaceId: Schema.optionalKey(Schema.String),
+})
+export type AuditChainEntry = typeof AuditChainEntry.Type
+
+export const AuditChainReply = Schema.Struct({
+  ok: Schema.Boolean,
+  checkedCount: Schema.Number,
+  latestSeq: Schema.NullOr(Schema.Number),
+  tipHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  brokenSeq: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  brokenId: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  reason: Schema.optionalKey(Schema.String),
+  recent: Schema.Array(AuditChainEntry),
+})
+export type AuditChainReply = typeof AuditChainReply.Type
+
 export const ActionExecutionItem = Schema.Struct({
   actionId: Schema.String,
   requestId: Schema.String,
