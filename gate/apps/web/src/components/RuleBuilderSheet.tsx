@@ -1,9 +1,10 @@
-import type { Mode } from "@scro/core"
+import { type Mode, revealInvisible } from "@scro/core"
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ceilingForAction,
   clampCustomCap,
   fieldsForRuleAction,
+  findActionSpec,
   formatGrantCapShort,
   loopholeForAction,
   matchingPresetId,
@@ -43,13 +44,13 @@ export function RuleBuilderSheet({
   readonly onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [action, setAction] = useState("")
+  const [step, setStep] = useState<1 | 2 | 3>(open && initial !== null ? initial.initialStep : 1)
+  const [action, setAction] = useState(open && initial !== null ? initial.action : "")
   const [actionQuery, setActionQuery] = useState("")
-  const [mode, setMode] = useState<Mode>("ask")
-  const [values, setValues] = useState<Readonly<Record<string, string>>>({})
-  const [cap, setCap] = useState<{ readonly minutes: number; readonly uses: number } | null>(null)
-  const [capExplicit, setCapExplicit] = useState(false)
+  const [mode, setMode] = useState<Mode>(open && initial !== null ? initial.mode : "ask")
+  const [values, setValues] = useState<Readonly<Record<string, string>>>(open && initial !== null ? initial.values : {})
+  const [cap, setCap] = useState<{ readonly minutes: number; readonly uses: number } | null>(open && initial !== null ? initial.cap : null)
+  const [capExplicit, setCapExplicit] = useState(open && initial !== null ? initial.capConfigured : false)
   const [customOpen, setCustomOpen] = useState(false)
   const [durText, setDurText] = useState("60")
   const [durUnit, setDurUnit] = useState<"m" | "h">("m")
@@ -112,17 +113,19 @@ export function RuleBuilderSheet({
   }
 
   const fields = fieldsForRuleAction(schema, action)
+  const actionSpec = findActionSpec(schema, action)
   const ceiling = ceilingForAction(schema, action)
   const loophole = loopholeForAction(schema, action)
   const presets = presetsForCeiling(ceiling)
-  const activePreset = customOpen ? null : matchingPresetId(cap, presets)
+  const activePreset = customOpen ? null : capExplicit ? matchingPresetId(cap, presets) : "default"
+  const promoteWarnings = initial.promoteWarnings ?? []
 
   const scopeValues = fields
     .map((f) => (values[f.key] ?? "").trim())
     .filter((v) => v !== "" && v !== "*")
-  const scopeSummary = scopeValues.length > 0 ? scopeValues.join(" · ") : "any target"
+  const scopeSummary = scopeValues.length > 0 ? scopeValues.map(revealInvisible).join(" · ") : "any target"
   const modeWord = mode === "allow" ? "Allow" : mode === "deny" ? "Deny" : "Ask"
-  const sentenceCap = mode === "ask" && cap !== null ? formatGrantCapShort(cap) : null
+  const sentenceCap = mode === "ask" && capExplicit && cap !== null ? formatGrantCapShort(cap) : null
 
   const customHint =
     ceiling === "none"
@@ -188,7 +191,7 @@ export function RuleBuilderSheet({
     >
       <div className="step-sheet">
         <div className="step-head">
-          <div className="step-pills" role="tablist" aria-label="Rule builder steps">
+          <nav className="step-pills" aria-label="Rule builder steps">
             <button
               type="button"
               className={step > 1 ? "step-pill done" : "step-pill"}
@@ -213,7 +216,7 @@ export function RuleBuilderSheet({
             >
               3 Decision
             </button>
-          </div>
+          </nav>
           <button type="button" className="rule-ico-act" aria-label="Close" onClick={onClose}>
             <Icon name="x" />
           </button>
@@ -301,6 +304,14 @@ export function RuleBuilderSheet({
               <p className="step-prompt">
                 <span>2. Narrow the scope (optional)</span>
               </p>
+              {promoteWarnings.length > 0 && (
+                <div className="rule-loophole-box" role="note">
+                  <Icon name="alert" />
+                  <span>
+                    This grant has bounds this rule form cannot encode ({promoteWarnings.join(", ")}). Review carefully or stay on Ask.
+                  </span>
+                </div>
+              )}
               {fields.map((f) => {
                 const cur = (values[f.key] ?? "").trim()
                 const suggestions = observedValuesForField(observed, f)
@@ -327,7 +338,7 @@ export function RuleBuilderSheet({
                             aria-pressed={cur === ov}
                             onClick={() => setValues((prev) => ({ ...prev, [f.key]: ov }))}
                           >
-                            {ov}
+                            {revealInvisible(ov)}
                           </button>
                         ))}
                       </div>
@@ -397,16 +408,38 @@ export function RuleBuilderSheet({
                 </button>
               </div>
 
-              {mode === "ask" && ceiling !== "none" && (
+              {promoteWarnings.length > 0 && (
+                <div className="rule-loophole-box" role="note">
+                  <Icon name="alert" />
+                  <span>
+                    Unrepresentable grant bounds ({promoteWarnings.join(", ")}) are not copied into this rule.
+                    {mode === "allow" ? " Allowing here is broader than the grant." : ""}
+                  </span>
+                </div>
+              )}
+
+              {mode === "ask" && actionSpec !== undefined && ceiling !== "none" && (
                 <div className="scope-group">
                   <span className="scope-label">Timed grant cap</span>
                   <div className="cap-strip">
+                    <button
+                      type="button"
+                      className="cap-opt"
+                      aria-pressed={!customOpen && activePreset === "default"}
+                      onClick={() => {
+                        setCustomOpen(false)
+                        setCap(null)
+                        setCapExplicit(false)
+                      }}
+                    >
+                      Default
+                    </button>
                     {presets.map((p) => (
                       <button
                         key={p.id}
                         type="button"
                         className="cap-opt"
-                        aria-pressed={!customOpen && activePreset === p.id}
+                        aria-pressed={!customOpen && capExplicit && activePreset === p.id}
                         onClick={() => {
                           setCustomOpen(false)
                           setCap(p.cap)
@@ -441,6 +474,9 @@ export function RuleBuilderSheet({
                       Custom…
                     </button>
                   </div>
+                  {!customOpen && !capExplicit && (
+                    <p className="cap-hint">Built-in cap for {action}: max {formatGrantCapShort(ceiling)}</p>
+                  )}
                   {customOpen && (
                     <>
                       <div className="custom-cap-row">
@@ -512,7 +548,7 @@ export function RuleBuilderSheet({
                 </div>
               )}
 
-              {mode === "ask" && ceiling === "none" && (
+              {mode === "ask" && actionSpec !== undefined && ceiling === "none" && (
                 <p className="muted small">Grants are disabled for {action}: every request asks once.</p>
               )}
 

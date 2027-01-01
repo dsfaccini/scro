@@ -17,6 +17,7 @@ import {
   type RuleBuilderSchema,
   type RuleDraftInput,
   ruleTargetEntries,
+  unrepresentablePromoteBounds,
   upsertGrantCapOverride,
   valuesFromGrantTargets,
 } from "../lib/rule-builder-schema"
@@ -141,7 +142,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     samePathBlocks: (cur, next) => (cur["gate"] ?? "github") !== (next["gate"] ?? "github"),
   })
 
-  // Open the Rule Builder sheet directly on Step 3 when promoted from Active Grants.
+  // Open the Rule Builder sheet on Step 2 (Scope review) with mode "ask" when promoted from Active Grants.
   useEffect(() => {
     if (inForce === null || builder === undefined || promotePrefill === undefined || promotePrefill === null) return
     if (promotePrefill.gate !== gate) return
@@ -150,16 +151,18 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     consumedPromote.current = key
     const fields = fieldsForRuleAction(builder, promotePrefill.action)
     const values = valuesFromGrantTargets(fields, promotePrefill.targets)
+    const promoteWarnings = unrepresentablePromoteBounds(fields, promotePrefill.targets)
     const existingCap = inForce.policy.grantCaps.find((c) => c.action === promotePrefill.action)?.cap
     setViewMode("builder")
     setSheetDraft({
       index: null,
-      initialStep: 3,
+      initialStep: 2,
       action: promotePrefill.action,
-      mode: "allow",
+      mode: "ask",
       values,
       cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
       capConfigured: existingCap !== undefined,
+      ...(promoteWarnings.length === 0 ? {} : { promoteWarnings }),
     })
     onPromoteConsumed?.()
   }, [inForce, builder, gate, promotePrefill, onPromoteConsumed])

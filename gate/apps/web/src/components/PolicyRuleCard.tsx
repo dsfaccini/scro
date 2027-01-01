@@ -30,7 +30,7 @@ export function PolicyRuleCard({
   readonly editLabel?: string | undefined
   readonly removeLabel?: string | undefined
 }) {
-  const firstLoophole = loopholes?.[0]?.loophole
+  const allLoopholes = loopholes ?? []
   return (
     <li className="rule-card">
       <div className="rule-card-row1">
@@ -84,16 +84,19 @@ export function PolicyRuleCard({
           </span>
         )}
       </div>
-      {mode === "allow" && firstLoophole !== undefined && (
+      {mode === "allow" && allLoopholes.length > 0 && (
         <details className="loophole-fold">
           <summary>
             <Icon name="alert" />
-            <span>Scope note</span>
+            <span>Scope note{allLoopholes.length > 1 ? ` (${allLoopholes.length})` : ""}</span>
           </summary>
-          <p>
-            {firstLoophole.risk}
-            {firstLoophole.narrower !== undefined ? ` ${firstLoophole.narrower}` : ""}
-          </p>
+          {allLoopholes.map((entry, idx) => (
+            <p key={`${entry.action}:${idx}`}>
+              {allLoopholes.length > 1 && <code translate="no">{revealInvisible(entry.action)}: </code>}
+              {entry.loophole.risk}
+              {entry.loophole.narrower !== undefined ? ` ${entry.loophole.narrower}` : ""}
+            </p>
+          ))}
         </details>
       )}
     </li>

@@ -1,9 +1,14 @@
 import { assert, describe, it } from "@effect/vitest"
+import { InstanceId, maxBundleMembers, maxPendingBundleProposalsPerAgent } from "@scro/core"
 import { cloudflareActionNames, cloudflareActions } from "@scro/core/cloudflare"
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
-import { Effect } from "effect"
+import { Clock, Effect, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
 import { renderToStaticMarkup } from "react-dom/server"
-import { decode, setUpPhone, TestWorld, worldLayer } from "../../test/harness"
+import { TestAgent } from "../../test/agent"
+import { decode, newAuthenticator, setUp, signPolicy, tap, TestBrowser, TestWorld, vaultCall, worldLayer } from "../../test/harness"
+import { defaultPolicy, type Policy } from "@scro/core/github"
+import { sha256Base64Url } from "../server/crypto"
 import { extractGrantTargets } from "../server/now"
 import { BundleDraftModal } from "./AllowedGrantCard"
 import { PolicyRuleCard } from "./PolicyRuleCard"
@@ -11,8 +16,10 @@ import { PolicyToolbar } from "./PolicyToolbar"
 import { RuleBuilderSheet } from "./RuleBuilderSheet"
 import { makeRuleBuilderSchema } from "../lib/rule-builder-schema"
 import { AllowedSection } from "./Now"
-import { BundleViolationList } from "../lib/now-api"
+import { BundleProposalFromGrantsReply, BundleViolationList } from "../lib/now-api"
 import { createBundleProposalFromGrants } from "../server/bundles/handlers"
+import { GrantBundles, uiProposalInstanceId } from "../server/bundles/store"
+import { gatesLayer } from "../server/gates"
 
 const cfSchema = makeRuleBuilderSchema({
   gate: "cloudflare",
@@ -26,6 +33,66 @@ const cfSchema = makeRuleBuilderSchema({
 })
 
 const noop = () => undefined
+
+const insertLiveGrant = (input: {
+  readonly id: string
+  readonly gate: string
+  readonly agentId: string
+  readonly scope: Record<string, unknown>
+  readonly minutes?: number
+  readonly uses?: number
+  readonly bundleActivationId?: string | null
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const now = yield* Clock.currentTimeMillis
+    const approvalId = `apr_${input.id}`
+    const expiresAt = now + (input.minutes ?? 30) * 60_000
+    const uses = input.uses ?? 5
+    if (input.bundleActivationId === undefined || input.bundleActivationId === null) {
+      yield* sql`INSERT INTO approvals (id, agent_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at, gate)
+        VALUES (${approvalId}, ${input.agentId}, ${`fp_${input.id}`}, 'test', '{}', ${`req_${input.id}`}, 'approved', '{"_tag":"Approved"}', ${expiresAt}, ${now}, ${input.gate})`.pipe(
+        Effect.orDie,
+      )
+    }
+    yield* sql`INSERT INTO grants (id, approval_id, bundle_activation_id, agent_id, scope, created_at, expires_at, uses, used, revoked_at, gate, revoke_reason, group_id)
+      VALUES (${input.id}, ${input.bundleActivationId ? null : approvalId}, ${input.bundleActivationId ?? null}, ${input.agentId}, ${JSON.stringify(input.scope)}, ${now}, ${expiresAt}, ${uses}, 0, NULL, ${input.gate}, NULL, NULL)`.pipe(
+      Effect.orDie,
+    )
+  })
+
+const labelGrantScope = (agentId: string, label = "bug", minutes = 30, uses = 5) => ({
+  agentId,
+  action: "label.add",
+  repo: "octo/hello",
+  wholeRepo: false,
+  targets: { label },
+  limit: { minutes, uses },
+})
+
+const baseGithubPolicy: Policy = {
+  ...defaultPolicy(["octo"]),
+  rules: [
+    ...defaultPolicy(["octo"]).rules,
+    { action: "label.add", repo: "octo/hello", when: { label: "bug" }, mode: "ask" },
+    { action: "label.add", repo: "octo/hello", when: { label: "blocked" }, mode: "deny" },
+  ],
+}
+
+const setupBundleWorld = Effect.gen(function* () {
+  const browser = new TestBrowser()
+  const phone = newAuthenticator()
+  assert.strictEqual((yield* setUp(browser, phone)).status, 200)
+  assert.strictEqual((yield* signPolicy(browser, phone, { base: null, policy: baseGithubPolicy, confirmLoosening: true })).status, 200)
+  return { browser, phone, agent: new TestAgent("laptop") }
+})
+
+const BundleBegun = Schema.Struct({
+  ceremony_id: Schema.String,
+  model: Schema.Struct({
+    signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+  }),
+})
 
 describe("Policy builder & Active Grants bridge UI", () => {
   it("renders compact single-row PolicyToolbar with provider icon, view toggle, and + Add rule", () => {
@@ -48,7 +115,7 @@ describe("Policy builder & Active Grants bridge UI", () => {
     assert.include(html, "Cloudflare · v13 (3)")
   })
 
-  it("renders rigid 2-row PolicyRuleCard with target chips, cap chip, and collapsible Scope note", () => {
+  it("renders rigid 2-row PolicyRuleCard with all loophole warnings in collapsible Scope note", () => {
     const html = renderToStaticMarkup(
       <ul>
         <PolicyRuleCard
@@ -59,7 +126,10 @@ describe("Policy builder & Active Grants bridge UI", () => {
             { key: "resource", label: "Resource", value: "worker/sift" },
           ]}
           capText="1h · 20 uses"
-          loopholes={[{ action: "worker.deploy", loophole: { risk: "Code can read bound secrets." } }]}
+          loopholes={[
+            { action: "worker.deploy", loophole: { risk: "Code can read bound secrets." } },
+            { action: "worker.settings_write", loophole: { risk: "Bindings can expose another store." } },
+          ]}
           onEdit={noop}
           onRemove={noop}
         />
@@ -70,12 +140,14 @@ describe("Policy builder & Active Grants bridge UI", () => {
     assert.include(html, "cf-staging")
     assert.include(html, "worker/sift")
     assert.include(html, "1h · 20 uses")
-    assert.include(html, "Scope note")
+    assert.include(html, "Scope note (2)")
+    assert.include(html, "Code can read bound secrets.")
+    assert.include(html, "Bindings can expose another store.")
     assert.include(html, 'aria-label="Edit worker.deploy"')
     assert.include(html, 'aria-label="Remove worker.deploy"')
   })
 
-  it("renders 3-step RuleBuilderSheet with zero <input type=\"number\"> elements", () => {
+  it("renders 3-step RuleBuilderSheet with <nav>, Default cap state, and zero <input type=\"number\">", () => {
     const html = renderToStaticMarkup(
       <RuleBuilderSheet
         open={true}
@@ -83,37 +155,240 @@ describe("Policy builder & Active Grants bridge UI", () => {
         observed={[{ dimension: "account", partition: "cf", value: "cf-staging" }]}
         initial={{
           index: null,
-          initialStep: 1,
+          initialStep: 3,
           action: "worker.deploy",
           mode: "ask",
           values: { account: "cf-staging" },
-          cap: { minutes: 45, uses: 10 },
-          capConfigured: true,
+          cap: null,
+          capConfigured: false,
         }}
         onSave={() => null}
         onClose={noop}
       />,
     )
-    assert.include(html, "1 Action")
-    assert.include(html, "2 Scope")
-    assert.include(html, "3 Decision")
-    assert.include(html, 'class="rule-sentence"')
+    assert.include(html, "<nav")
+    assert.notInclude(html, 'role="tablist"')
+    assert.include(html, 'aria-pressed="true">Default</button>')
+    assert.include(html, 'aria-pressed="false">Once</button>')
     assert.notMatch(html, /type="number"/i)
-  })
 
-  it("extracts structured grant targets cleanly without parsing prose", () => {
-    assert.deepStrictEqual(
-      extractGrantTargets({
-        action: "worker.deploy",
-        account: "cf-staging",
-        targets: { resource: "worker/sift", flag: true },
-      }),
-      { account: "cf-staging", resource: "worker/sift" },
+    const wildcardHtml = renderToStaticMarkup(
+      <RuleBuilderSheet
+        open={true}
+        schema={cfSchema}
+        observed={[]}
+        initial={{
+          index: null,
+          initialStep: 3,
+          action: "worker.*",
+          mode: "ask",
+          values: {},
+          cap: null,
+          capConfigured: false,
+        }}
+        onSave={() => null}
+        onClose={noop}
+      />,
     )
-    assert.deepStrictEqual(extractGrantTargets(null), {})
+    assert.notInclude(wildcardHtml, "Timed grant cap")
   })
 
-  it("renders AllowedGrantCard with multi-select checkbox, Promote link, and BundleDraftModal", async () => {
+  it("extracts gate-aware structured grant targets preserving agent, place, ARNs, pins, and booleans", () => {
+    assert.deepStrictEqual(extractGrantTargets(null), {})
+
+    // GitHub: preserves agent, repo, string targets, and boolean safety exclusions.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "Laptop",
+          action: "pr.merge",
+          repo: "octo/web",
+          wholeRepo: false,
+          targets: { base: "main", forced: false, sensitive: false, fork: false, tagRun: false },
+          limit: { minutes: 30, uses: 3 },
+        },
+        "github",
+      ),
+      {
+        agent: "laptop",
+        repo: "octo/web",
+        base: "main",
+        forced: "false",
+        sensitive: "false",
+        fork: "false",
+        tagRun: "false",
+      },
+    )
+
+    // Azure: preserves place.{subscription,resourceGroup,vault}.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          action: "secret.read",
+          width: "exact",
+          rbacOperation: "microsoft.keyvault/vaults/secrets/readmetadata/action",
+          place: { subscription: "sub-1", resourceGroup: "rg-prod", vault: "kv-main" },
+          resource: "secrets/db",
+          limit: { minutes: 30, uses: 5 },
+        },
+        "azure",
+      ),
+      {
+        agent: "devbox",
+        subscription: "sub-1",
+        resourceGroup: "rg-prod",
+        vault: "kv-main",
+        resource: "secrets/db",
+        rbacOperation: "microsoft.keyvault/vaults/secrets/readmetadata/action",
+      },
+    )
+
+    // AWS: preserves account, object targets.*.arn, and targets.*.region.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "ci",
+          action: "object.put",
+          operation: "PutObject",
+          account: "123456789012",
+          width: "exact",
+          targets: { bucket: { name: "my-bucket", arn: "arn:aws:s3:::my-bucket", region: "us-east-1" } },
+          facts: { decrypts: true },
+          limit: { minutes: 15, uses: 5 },
+        },
+        "aws",
+      ),
+      {
+        agent: "ci",
+        account: "123456789012",
+        region: "us-east-1",
+        resource: "arn:aws:s3:::my-bucket",
+        decrypts: "true",
+      },
+    )
+
+    // MCP: maps target -> tool/uri/prompt and preserves schemaSha256 rug-pull pin.
+    const sha = "a".repeat(64)
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          action: "mcp.tool_call",
+          width: "tool",
+          credential: "mcp-docs",
+          target: "search_docs",
+          schemaSha256: sha,
+          limit: { minutes: 30, uses: 5 },
+        },
+        "mcp",
+      ),
+      {
+        agent: "devbox",
+        credential: "mcp-docs",
+        tool: "search_docs",
+        schemaSha256: sha,
+      },
+    )
+
+    // Cloudflare: preserves secretBindings and multi-resources.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          action: "worker.deploy",
+          width: "anyOperation",
+          targets: { account: "cf-staging", secretBindings: "false" },
+          resources: ["worker/a", "worker/b"],
+          limit: { minutes: 15, uses: 5 },
+        },
+        "cloudflare",
+      ),
+      {
+        agent: "devbox",
+        account: "cf-staging",
+        secretBindings: "false",
+        resources: "worker/a, worker/b",
+      },
+    )
+
+    // Slack: preserves audience and broadcast.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          action: "message.post",
+          width: "conversationBroadcast",
+          workspace: "T12345",
+          conversation: "C12345678",
+          audience: "public",
+          broadcast: true,
+          limit: { minutes: 15, uses: 5 },
+        },
+        "slack",
+      ),
+      {
+        agent: "devbox",
+        workspace: "T12345",
+        conversation: "C12345678",
+        audience: "public",
+        broadcast: "true",
+      },
+    )
+
+    // Google Workspace: preserves recipientDomain, recipient, file.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          action: "file.share",
+          width: "exact",
+          targets: { file: "file-123", recipient: "ada@example.com", role: "reader" },
+          limit: { minutes: 15, uses: 5 },
+        },
+        "googleworkspace",
+      ),
+      {
+        agent: "devbox",
+        file: "file-123",
+        recipient: "ada@example.com",
+        role: "reader",
+      },
+    )
+
+    // Polar: preserves maxAmount, currency, paymentMethodId, revokeBenefits.
+    assert.deepStrictEqual(
+      extractGrantTargets(
+        {
+          agentId: "devbox",
+          credential: "polar-main",
+          action: "refund.create",
+          width: "customer",
+          customer: "cust-1",
+          currency: "USD",
+          maxAmount: 5000,
+          revokeBenefits: false,
+          paymentMethodId: "pm_123",
+          limit: { minutes: 15, uses: 1 },
+        },
+        "polar",
+      ),
+      {
+        agent: "devbox",
+        credential: "polar-main",
+        customer: "cust-1",
+        currency: "USD",
+        maxAmount: "5000",
+        revokeBenefits: "false",
+        paymentMethodId: "pm_123",
+      },
+    )
+
+    // UI proposal owner sentinel is mathematically disjoint from proxy-verified InstanceId.
+    assert.isFalse(Schema.is(InstanceId)(uiProposalInstanceId))
+  })
+
+  it("renders AllowedGrantCard with 44px checkbox wrap, Promote link, and BundleDraftModal", async () => {
     const rootRoute = createRootRoute({
       component: () => (
         <>
@@ -169,6 +444,7 @@ describe("Policy builder & Active Grants bridge UI", () => {
     await router.load()
     const html = renderToStaticMarkup(<RouterProvider router={router} />)
     assert.include(html, 'class="allowed-grant-card"')
+    assert.include(html, 'class="allowed-grant-check-wrap"')
     assert.include(html, 'aria-label="Select worker.deploy grant"')
     assert.include(html, 'aria-label="Promote worker.deploy to policy rule"')
     assert.include(html, "cf-staging")
@@ -178,17 +454,250 @@ describe("Policy builder & Active Grants bridge UI", () => {
     assert.notMatch(html, /(?<![\w-])grant-card(?![\w-])/)
   })
 
-  it.effect("POST /api/bundles/proposals refuses missing/inactive grants with explicit violations", () =>
+  it.effect("POST /api/bundles/proposals: 201 happy path, bundleTemplateBegin, agent sameOwner isolation, and duplicate 409", () =>
     Effect.gen(function* () {
-      const { browser } = yield* setUpPhone
-      const res = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+      const { browser, phone, agent } = yield* setupBundleWorld
+      yield* insertLiveGrant({ id: "gr_ok_1", gate: "github", agentId: "laptop", scope: labelGrantScope("laptop") })
+
+      const createdRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "octo-labels",
+        grantIds: ["gr_ok_1"],
+        description: "Label bug PRs on octo/hello",
+      })
+      assert.strictEqual(createdRes.status, 201)
+      const created = yield* decode(BundleProposalFromGrantsReply)(createdRes)
+      assert.match(created.proposalId, /^bdp_[A-Za-z0-9_-]{22}$/)
+
+      // Vault bundle_template.begin accepts the UI-created proposal cleanly.
+      const begunRes = yield* vaultCall("bundle_template.begin", { proposal_id: created.proposalId })
+      assert.strictEqual(begunRes.status, 200)
+      const begun = yield* decode(BundleBegun)(begunRes)
+      const assertion = yield* tap(phone, sha256Base64Url(begun.model.signed.change))
+      const finished = yield* vaultCall("bundle_template.finish", {
+        ceremony_id: begun.ceremony_id,
+        confirm_loosening: true,
+        confirm_high_impact: true,
+        assertion,
+      })
+      assert.strictEqual(finished.status, 200)
+
+      // Duplicate active template name fails with 409.
+      const dupRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "octo-labels",
+        grantIds: ["gr_ok_1"],
+      })
+      assert.strictEqual(dupRes.status, 409)
+
+      // Create another UI proposal and verify agent sameOwner isolation (cannot GET, list, or withdraw it).
+      const isolatedRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "octo-labels-2",
+        grantIds: ["gr_ok_1"],
+      })
+      assert.strictEqual(isolatedRes.status, 201)
+      const isolated = yield* decode(BundleProposalFromGrantsReply)(isolatedRes)
+
+      const agentGet = yield* agent.call({ method: "GET", path: `/v1/agent/bundles/proposals/${isolated.proposalId}` })
+      assert.strictEqual(agentGet.status, 404)
+      const agentWithdraw = yield* agent.call({
+        method: "POST",
+        path: `/v1/agent/bundles/proposals/${isolated.proposalId}/withdraw`,
+      })
+      assert.strictEqual(agentWithdraw.status, 404)
+      const bundles = yield* Effect.service(GrantBundles)
+      const listed = yield* bundles.listProposalsByAgent("laptop", null)
+      assert.isFalse(listed.some((p) => p.id === isolated.proposalId))
+      const listedSpoof = yield* bundles.listProposalsByAgent("laptop", uiProposalInstanceId)
+      assert.strictEqual(listedSpoof.length, 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, gatesLayer))),
+  )
+
+  it.effect("POST /api/bundles/proposals: enforces validation, mixed-machine 409, quota 429, and floor violations", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* setupBundleWorld
+
+      // Missing grant -> 409 grant_not_live.
+      const missingRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
         name: "bad-bundle",
         grantIds: ["gr_missing_1"],
       })
-      assert.strictEqual(res.status, 409)
-      const body = yield* decode(BundleViolationList)(res)
-      assert.isDefined(body.violations)
-      assert.strictEqual(body.violations?.[0]?.code, "grant_not_live")
-    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+      assert.strictEqual(missingRes.status, 409)
+      assert.strictEqual((yield* decode(BundleViolationList)(missingRes)).violations?.[0]?.code, "grant_not_live")
+
+      // > maxBundleMembers -> 400.
+      const tooManyRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "too-many",
+        grantIds: Array.from({ length: maxBundleMembers + 1 }, (_, i) => `gr_${i}`),
+      })
+      assert.strictEqual(tooManyRes.status, 400)
+
+      // BundleDescription bounds: empty, >200 chars, control char -> 400.
+      yield* insertLiveGrant({ id: "gr_desc_1", gate: "github", agentId: "laptop", scope: labelGrantScope("laptop") })
+      for (const description of ["", "x".repeat(201), "bad\u0007desc", "  leading"]) {
+        const badDesc = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+          name: "bad-desc",
+          grantIds: ["gr_desc_1"],
+          description,
+        })
+        assert.strictEqual(badDesc.status, 400)
+      }
+
+      // Already bundled -> 409 already_bundled.
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO grant_bundle_templates (name, version, base_version, template_digest, description, allowed_agents, members, high_impact, status, change, signed_by, signer_key, nonce, signature, created_at)
+        VALUES ('existing-act-tpl', 1, NULL, ${"a".repeat(64)}, NULL, '["laptop"]', '[]', 0, 'active', '{}', 'pk_1', 'k', 'n', '{}', ${now})`.pipe(Effect.orDie)
+      yield* sql`INSERT INTO grant_bundle_activations (id, template_name, template_version, template_digest, agent_id, instance_id, group_id, display_hint, members, high_impact, status, created_at, deadline)
+        VALUES ('bda_existing_act_00001', 'existing-act-tpl', 1, ${"a".repeat(64)}, 'laptop', NULL, NULL, NULL, '[]', 0, 'active', ${now}, ${now + 3_600_000})`.pipe(Effect.orDie)
+      yield* insertLiveGrant({
+        id: "gr_bundled_1",
+        gate: "github",
+        agentId: "laptop",
+        scope: labelGrantScope("laptop"),
+        bundleActivationId: "bda_existing_act_00001",
+      })
+      const bundledRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "rebundle",
+        grantIds: ["gr_bundled_1"],
+      })
+      assert.strictEqual(bundledRes.status, 409)
+      assert.strictEqual((yield* decode(BundleViolationList)(bundledRes)).violations?.[0]?.code, "already_bundled")
+
+      // Mixed-machine selection -> 409 mixed_machines.
+      yield* insertLiveGrant({ id: "gr_mach_a", gate: "github", agentId: "laptop", scope: labelGrantScope("laptop") })
+      yield* insertLiveGrant({ id: "gr_mach_b", gate: "github", agentId: "desktop", scope: labelGrantScope("desktop") })
+      const mixedRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "mixed-bundle",
+        grantIds: ["gr_mach_a", "gr_mach_b"],
+      })
+      assert.strictEqual(mixedRes.status, 409)
+      const mixedBody = yield* decode(BundleViolationList)(mixedRes)
+      assert.isTrue(mixedBody.violations?.some((v) => v.code === "mixed_machines"))
+
+      // Policy denied -> 409 policy_denied.
+      yield* insertLiveGrant({
+        id: "gr_denied_1",
+        gate: "github",
+        agentId: "laptop",
+        scope: labelGrantScope("laptop", "blocked"),
+      })
+      const deniedRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "denied-bundle",
+        grantIds: ["gr_denied_1"],
+      })
+      assert.strictEqual(deniedRes.status, 409)
+      assert.isTrue((yield* decode(BundleViolationList)(deniedRes)).violations?.some((v) => v.code === "policy_denied"))
+
+      // Excluded gates (llm, pg), teardown width, and Hetzner namePrefix -> 409.
+      yield* insertLiveGrant({
+        id: "gr_llm_1",
+        gate: "llm",
+        agentId: "laptop",
+        scope: {
+          agentId: "laptop",
+          action: "llm.invoke",
+          width: "exact",
+          operationId: "chat.completions",
+          targets: { provider: "openai", model: "gpt-4o" },
+          limit: { minutes: 15, uses: 5 },
+        },
+      })
+      const llmRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "llm-bundle",
+        grantIds: ["gr_llm_1"],
+      })
+      assert.strictEqual(llmRes.status, 409)
+
+      yield* insertLiveGrant({
+        id: "gr_pg_1",
+        gate: "pg",
+        agentId: "laptop",
+        scope: {
+          agentId: "laptop",
+          action: "pg.read",
+          targetId: "prod-db",
+          operationId: "users.list",
+          limit: { minutes: 15, uses: 5 },
+        },
+      })
+      const pgRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "pg-bundle",
+        grantIds: ["gr_pg_1"],
+      })
+      assert.strictEqual(pgRes.status, 409)
+
+      yield* insertLiveGrant({
+        id: "gr_teardown_1",
+        gate: "hetzner",
+        agentId: "laptop",
+        scope: {
+          agentId: "laptop",
+          action: "server.create",
+          width: "teardown",
+          server: "tmp-box",
+          bodyHmac: "c".repeat(64),
+          deletes: "server.delete",
+          limit: { minutes: 15, uses: 1 },
+        },
+      })
+      const tdRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "td-bundle",
+        grantIds: ["gr_teardown_1"],
+      })
+      assert.strictEqual(tdRes.status, 409)
+      const tdBody = yield* decode(BundleViolationList)(tdRes)
+      assert.strictEqual(tdBody.violations?.[0]?.code, "teardown_excluded", tdBody.error)
+
+      yield* insertLiveGrant({
+        id: "gr_hz_prefix_1",
+        gate: "hetzner",
+        agentId: "laptop",
+        scope: {
+          agentId: "laptop",
+          action: "server.create",
+          width: "namePrefix",
+          server: "ci-1",
+          prefix: "ci-",
+          pairedDelete: true,
+          serverType: "cx22",
+          location: "hel1",
+          locationKind: "location",
+          bodyNoNameHmac: "b".repeat(64),
+          limit: { minutes: 15, uses: 3 },
+        },
+      })
+      const hzRes = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "hz-prefix-bundle",
+        grantIds: ["gr_hz_prefix_1"],
+      })
+      assert.strictEqual(hzRes.status, 409)
+      assert.isTrue((yield* decode(BundleViolationList)(hzRes)).violations?.some((v) => v.code === "hetzner_prefix_excluded"))
+
+      // Pending UI proposal quota -> 429 after maxPendingBundleProposalsPerAgent pending proposals.
+      for (let i = 0; i < maxPendingBundleProposalsPerAgent; i++) {
+        const res = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+          name: `quota-bundle-${i}`,
+          grantIds: ["gr_desc_1"],
+        })
+        assert.strictEqual(res.status, 201)
+      }
+      const overQuota = yield* browser.post(createBundleProposalFromGrants, "/api/bundles/proposals", {
+        name: "quota-bundle-overflow",
+        grantIds: ["gr_desc_1"],
+      })
+      assert.strictEqual(overQuota.status, 429)
+
+      // Agent's own pending proposal quota is NOT consumed by UI-created proposals.
+      const bundles = yield* Effect.service(GrantBundles)
+      assert.strictEqual(yield* bundles.countPendingProposals("laptop"), 0)
+      assert.strictEqual(yield* bundles.countPendingUiProposals, maxPendingBundleProposalsPerAgent)
+      assert.isTrue(Result.isSuccess(Schema.decodeUnknownResult(BundleProposalFromGrantsReply)({
+        proposalId: `bdp_${"A".repeat(22)}`,
+        vaultUrl: null,
+        name: "ok",
+        memberCount: 1,
+        gates: ["github"],
+        highImpact: false,
+      })))
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, gatesLayer))),
   )
 })

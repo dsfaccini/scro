@@ -11,7 +11,21 @@
  *   and a lock the person made.
  */
 import { approvalDeadline, canonicalJson, grantExpiresAt, loopholesOf } from "@scro/core"
+import { AwsGrantScope } from "@scro/core/aws"
+import { AzureGrantScope } from "@scro/core/azure"
+import { CloudflareGrantScope } from "@scro/core/cloudflare"
+import { FlyGrantScope } from "@scro/core/fly"
+import { GcpGrantScope } from "@scro/core/gcp"
 import { GrantScope, grantLoophole, revealInvisible } from "@scro/core/github"
+import { WorkspaceGrantScope } from "@scro/core/googleworkspace"
+import { HetznerGrantScope } from "@scro/core/hetzner"
+import { LlmGrantScope } from "@scro/core/llm"
+import { McpGrantScope } from "@scro/core/mcp"
+import { PgGrantScope } from "@scro/core/pg"
+import { PolarGrantScope } from "@scro/core/polar"
+import { RailwayGrantScope } from "@scro/core/railway"
+import { SlackGrantScope } from "@scro/core/slack"
+import { SsbrokerGrantScope } from "@scro/core/ssbroker"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { grantStillAsks } from "../lib/grant-words"
@@ -32,8 +46,106 @@ import type { VaultState } from "./proxy-vault-state"
 import { protectedRead } from "./sessions"
 
 const githubScope = Schema.decodeUnknownOption(GrantScope)
+const awsScope = Schema.decodeUnknownOption(AwsGrantScope)
+const azureScope = Schema.decodeUnknownOption(AzureGrantScope)
+const cloudflareScope = Schema.decodeUnknownOption(CloudflareGrantScope)
+const flyScope = Schema.decodeUnknownOption(FlyGrantScope)
+const gcpScope = Schema.decodeUnknownOption(GcpGrantScope)
+const workspaceScope = Schema.decodeUnknownOption(WorkspaceGrantScope)
+const hetznerScope = Schema.decodeUnknownOption(HetznerGrantScope)
+const llmScope = Schema.decodeUnknownOption(LlmGrantScope)
+const mcpScope = Schema.decodeUnknownOption(McpGrantScope)
+const pgScope = Schema.decodeUnknownOption(PgGrantScope)
+const polarScope = Schema.decodeUnknownOption(PolarGrantScope)
+const railwayScope = Schema.decodeUnknownOption(RailwayGrantScope)
+const slackScope = Schema.decodeUnknownOption(SlackGrantScope)
+const ssbrokerScope = Schema.decodeUnknownOption(SsbrokerGrantScope)
 
-const scopeTargetKeys: ReadonlyArray<string> = [
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+
+const putStr = (out: Record<string, string>, key: string, val: unknown) => {
+  if (typeof val === "string") {
+    const trimmed = val.trim()
+    if (trimmed !== "") out[key] = trimmed
+  }
+}
+
+const putVal = (out: Record<string, string>, key: string, val: unknown) => {
+  if (typeof val === "string") putStr(out, key, val)
+  else if (typeof val === "boolean" || typeof val === "number") out[key] = String(val)
+}
+
+const putCommonBounds = (out: Record<string, string>, scope: { readonly agentId?: unknown; readonly groupId?: unknown }) => {
+  if (typeof scope.agentId === "string" && scope.agentId.trim() !== "") {
+    out["agent"] = scope.agentId.trim().toLowerCase()
+  }
+  putStr(out, "groupId", scope.groupId)
+}
+
+const awsArnTargetKeys: ReadonlyArray<string> = [
+  "bucket",
+  "secret",
+  "parameter",
+  "key",
+  "role",
+  "instance",
+  "resource",
+  "guardrail",
+  "model",
+  "logGroup",
+  "vpc",
+  "subnet",
+  "securityGroup",
+  "user",
+  "group",
+  "policy",
+  "provider",
+  "document",
+  "command",
+  "destination",
+  "image",
+  "job",
+  "keyPair",
+  "setting",
+  "snapshot",
+  "volume",
+  "window",
+]
+
+const extractAwsTargets = (targets: Record<string, unknown>): { readonly resource?: string; readonly region?: string } => {
+  let resource: string | undefined
+  let region: string | undefined
+  for (const key of awsArnTargetKeys) {
+    const val = targets[key]
+    if (!isRecord(val)) continue
+    if (resource === undefined && typeof val["arn"] === "string" && val["arn"].trim() !== "") {
+      resource = val["arn"].trim()
+    }
+    if (region === undefined && typeof val["region"] === "string" && val["region"].trim() !== "") {
+      region = val["region"].trim()
+    }
+  }
+  if (resource === undefined) {
+    for (const key of awsArnTargetKeys) {
+      const val = targets[key]
+      if (!isRecord(val)) continue
+      if (typeof val["name"] === "string" && val["name"].trim() !== "") {
+        resource = val["name"].trim()
+        break
+      }
+      if (typeof val["id"] === "string" && val["id"].trim() !== "") {
+        resource = val["id"].trim()
+        break
+      }
+    }
+  }
+  return {
+    ...(resource === undefined ? {} : { resource }),
+    ...(region === undefined ? {} : { region }),
+  }
+}
+
+const fallbackTargetKeys: ReadonlyArray<string> = [
   "repo",
   "account",
   "zone",
@@ -65,28 +177,257 @@ const scopeTargetKeys: ReadonlyArray<string> = [
   "prompt",
 ]
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
-
 /**
- * Extracts string target fields from a grant's decoded scope so the Active
- * Grants bridge can display structured chips and prefill the Policy Rule
- * Builder without parsing freeform prose.
+ * Gate-aware extractor over decoded `GrantScope` objects so the Active Grants
+ * bridge displays structured chips and prefills the Policy Rule Builder without
+ * silently dropping machine, resource, place, pin, or boolean safety bounds.
  */
-export const extractGrantTargets = (scope: unknown): Readonly<Record<string, string>> => {
+export const extractGrantTargets = (scope: unknown, gateId?: string): Readonly<Record<string, string>> => {
   if (!isRecord(scope)) return {}
   const out: Record<string, string> = {}
-  for (const key of scopeTargetKeys) {
-    const val = scope[key]
-    if (typeof val === "string" && val.trim() !== "") {
-      out[key] = val.trim()
+  putCommonBounds(out, scope)
+
+  if (gateId === "github") {
+    const decoded = githubScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "repo", s.repo)
+      if (s.wholeRepo) out["wholeRepo"] = "true"
+      if (s.anyCommit === true) out["anyCommit"] = "true"
+      if (s.anyWorkflow === true) out["anyWorkflow"] = "true"
+      if (s.anyRef === true) out["anyRef"] = "true"
+      for (const [k, v] of Object.entries(s.targets)) {
+        putVal(out, k, v)
+      }
+      return out
     }
+  }
+
+  if (gateId === "aws") {
+    const decoded = awsScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "account", s.account)
+      const awsTargets = extractAwsTargets(s.targets)
+      if (awsTargets.region !== undefined) out["region"] = awsTargets.region
+      if (awsTargets.resource !== undefined) out["resource"] = awsTargets.resource
+      putStr(out, "keyPrefix", s.keyPrefix)
+      putStr(out, "baseModel", s.baseModel)
+      if (s.modelMatch !== undefined && s.modelMatch !== "exact") out["modelMatch"] = s.modelMatch
+      if (s.regionMatch !== undefined && s.regionMatch !== "exact") out["regionMatch"] = s.regionMatch
+      if (s.operationMatch !== undefined && s.operationMatch !== "exact") out["operationMatch"] = s.operationMatch
+      putVal(out, "createsOnly", s.facts.createsOnly)
+      putStr(out, "unplacedRole", s.facts.unplacedRole)
+      putVal(out, "bypassesGovernance", s.facts.bypassesGovernance)
+      putVal(out, "decrypts", s.facts.decrypts)
+      putStr(out, "versionId", s.facts.versionId)
+      putStr(out, "versionStage", s.facts.versionStage)
+      putVal(out, "recursive", s.facts.recursive)
+      putVal(out, "dryRun", s.facts.dryRun)
+      if (s.facts.settings !== undefined && s.facts.settings.length > 0) out["settings"] = s.facts.settings.join(", ")
+      if (s.facts.parameterFilters !== undefined && s.facts.parameterFilters.length > 0) {
+        out["parameterFilters"] = s.facts.parameterFilters.join(", ")
+      }
+      putStr(out, "parameterVersion", s.facts.parameterVersion)
+      if (s.facts.selectorKinds !== undefined && s.facts.selectorKinds.length > 0) {
+        out["selectorKinds"] = s.facts.selectorKinds.join(", ")
+      }
+      return out
+    }
+  }
+
+  if (gateId === "azure") {
+    const decoded = azureScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "subscription", s.place.subscription)
+      putStr(out, "resourceGroup", s.place.resourceGroup)
+      putStr(out, "vault", s.place.vault)
+      putStr(out, "resource", s.resource)
+      putStr(out, "rbacOperation", s.rbacOperation)
+      return out
+    }
+  }
+
+  if (gateId === "cloudflare") {
+    const decoded = cloudflareScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      for (const [k, v] of Object.entries(s.targets)) {
+        putVal(out, k, v)
+      }
+      if (s.resources !== undefined && s.resources.length > 0) {
+        out["resources"] = s.resources.join(", ")
+      }
+      putStr(out, "deletes", s.deletes)
+      return out
+    }
+  }
+
+  if (gateId === "mcp") {
+    const decoded = mcpScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "credential", s.credential)
+      if (s.width === "tool") putStr(out, "tool", s.target)
+      else if (s.width === "uri" || s.width === "uriPrefix") putStr(out, "uri", s.target)
+      else if (s.width === "prompt") putStr(out, "prompt", s.target)
+      putStr(out, "schemaSha256", s.schemaSha256)
+      return out
+    }
+  }
+
+  if (gateId === "slack") {
+    const decoded = slackScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "workspace", s.workspace)
+      putStr(out, "conversation", s.conversation)
+      putStr(out, "audience", s.audience)
+      putStr(out, "thread", s.thread)
+      if (s.broadcast === true) out["broadcast"] = "true"
+      if (s.postAndEdit === true) out["postAndEdit"] = "true"
+      putStr(out, "method", s.method)
+      putStr(out, "file", s.file)
+      putStr(out, "resource", s.resource)
+      return out
+    }
+  }
+
+  if (gateId === "googleworkspace") {
+    const decoded = workspaceScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      for (const [k, v] of Object.entries(s.targets)) {
+        putVal(out, k, v)
+      }
+      putStr(out, "method", s.method)
+      putStr(out, "resource", s.resource)
+      return out
+    }
+  }
+
+  if (gateId === "polar") {
+    const decoded = polarScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "credential", s.credential)
+      putStr(out, "customer", s.customer)
+      putStr(out, "product", s.product)
+      putStr(out, "benefit", s.benefit)
+      putStr(out, "item", s.item)
+      putStr(out, "currency", s.currency)
+      putVal(out, "maxAmount", s.maxAmount)
+      putStr(out, "change", s.change)
+      putVal(out, "revokeBenefits", s.revokeBenefits)
+      putStr(out, "paymentMethodId", s.paymentMethodId)
+      return out
+    }
+  }
+
+  if (gateId === "fly") {
+    const decoded = flyScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "org", s.targets.org)
+      putStr(out, "app", s.targets.app)
+      putStr(out, "resource", s.targets.resource)
+      putStr(out, "deletes", s.deletes)
+      return out
+    }
+  }
+
+  if (gateId === "gcp") {
+    const decoded = gcpScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      for (const [k, v] of Object.entries(s.targets)) {
+        putVal(out, k, v)
+      }
+      putStr(out, "resource", s.resource)
+      if (s.modelMatch !== undefined && s.modelMatch !== "exact") out["modelMatch"] = s.modelMatch
+      if (s.locationMatch !== undefined && s.locationMatch !== "exact") out["locationMatch"] = s.locationMatch
+      return out
+    }
+  }
+
+  if (gateId === "hetzner") {
+    const decoded = hetznerScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "server", s.server)
+      putStr(out, "prefix", s.prefix)
+      putStr(out, "serverType", s.serverType)
+      putStr(out, "location", s.location)
+      if (s.pairedDelete === true) out["pairedDelete"] = "true"
+      putStr(out, "bodyHmac", s.bodyHmac)
+      putStr(out, "bodyNoNameHmac", s.bodyNoNameHmac)
+      putStr(out, "deletes", s.deletes)
+      return out
+    }
+  }
+
+  if (gateId === "llm") {
+    const decoded = llmScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "provider", s.targets.provider)
+      putStr(out, "model", s.targets.model)
+      return out
+    }
+  }
+
+  if (gateId === "pg") {
+    const decoded = pgScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "targetId", s.targetId)
+      putStr(out, "operationId", s.operationId)
+      return out
+    }
+  }
+
+  if (gateId === "railway") {
+    const decoded = railwayScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      for (const [k, v] of Object.entries(s.targets)) {
+        putVal(out, k, v)
+      }
+      putStr(out, "deletes", s.deletes)
+      return out
+    }
+  }
+
+  if (gateId === "ssbroker") {
+    const decoded = ssbrokerScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "broker", s.broker)
+      putStr(out, "host", s.host)
+      if (s.action === "broker.machine.enroll") {
+        putStr(out, "tier", s.tier)
+        out["projects"] = typeof s.projects === "string" ? s.projects : s.projects.join(", ")
+        out["expiresAtMs"] = String(s.expiresAtMs)
+      }
+      return out
+    }
+  }
+
+  // Fallback for tests or gates without a custom decoder above.
+  for (const key of fallbackTargetKeys) {
+    putStr(out, key, scope[key])
   }
   const nested = scope["targets"]
   if (isRecord(nested)) {
     for (const [key, val] of Object.entries(nested)) {
-      if (typeof val === "string" && val.trim() !== "" && !Object.hasOwn(out, key)) {
-        out[key] = val.trim()
-      }
+      if (!Object.hasOwn(out, key)) putVal(out, key, val)
+    }
+  }
+  const place = scope["place"]
+  if (isRecord(place)) {
+    for (const [key, val] of Object.entries(place)) {
+      if (!Object.hasOwn(out, key)) putStr(out, key, val)
     }
   }
   return out
@@ -133,7 +474,7 @@ export const getNow = (request: Request) =>
             .filter(({ bundleActivationId }) => bundleActivationId === null || bundleActivationId === undefined)
             .map(({ grant, approvalId }): NowYes => {
             const github = gate.module.id === "github" ? githubScope(grant.scope) : Option.none()
-            const extractedTargets = extractGrantTargets(grant.scope)
+            const extractedTargets = extractGrantTargets(grant.scope, gate.module.id)
             return {
               kind: "until",
               id: grant.id,

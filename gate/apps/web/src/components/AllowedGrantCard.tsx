@@ -56,6 +56,9 @@ export function AllowedGrantCard({
   }
 
   const targetEntries = Object.entries(yes.targets ?? {})
+  const displayedTargets = targetEntries.filter(([k]) => k !== "agent")
+  const formatTargetChip = (k: string, v: string): string =>
+    v === "true" || v === "false" ? `${revealInvisible(k)}=${v}` : revealInvisible(v)
   const promoteSearch = {
     ...(yes.gate === "github" ? {} : { gate: yes.gate }),
     promote: "1",
@@ -67,13 +70,15 @@ export function AllowedGrantCard({
     <li {...root} className="allowed-grant-card">
       <div className="allowed-grant-row1">
         {!ended ? (
-          <input
-            type="checkbox"
-            className="allowed-grant-check"
-            checked={selected}
-            aria-label={`Select ${revealInvisible(yes.action)} grant`}
-            onChange={onToggle}
-          />
+          <label className="allowed-grant-check-wrap">
+            <input
+              type="checkbox"
+              className="allowed-grant-check"
+              checked={selected}
+              aria-label={`Select ${revealInvisible(yes.action)} grant`}
+              onChange={onToggle}
+            />
+          </label>
         ) : (
           <span className="allowed-grant-check-spacer" aria-hidden="true" />
         )}
@@ -112,12 +117,12 @@ export function AllowedGrantCard({
         <code className="machine-chip" translate="no">
           {revealInvisible(yes.agentId)}
         </code>
-        {targetEntries.map(([k, v], idx) => (
+        {displayedTargets.map(([k, v], idx) => (
           <span key={`${k}:${v}`} className={idx % 2 === 0 ? "rule-chip ent-a" : "rule-chip ent-b"}>
-            {revealInvisible(v)}
+            {formatTargetChip(k, v)}
           </span>
         ))}
-        {targetEntries.length === 0 && (
+        {displayedTargets.length === 0 && (
           <span className="muted small">{yes.reach}</span>
         )}
       </div>
@@ -172,6 +177,8 @@ export function BundleDraftModal({
   readonly onCreated: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const wasOpenRef = useRef(false)
+  const [pickedGrants, setPickedGrants] = useState<ReadonlyArray<NowYes>>([])
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -180,22 +187,32 @@ export function BundleDraftModal({
   useEffect(() => {
     const dialog = dialogRef.current
     if (dialog === null) return
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true
+      setPickedGrants(grants)
       setName(suggestBundleName(grants))
       setError(null)
       setCreated(null)
       if (!dialog.open) dialog.showModal()
-    } else if (dialog.open) {
-      dialog.close()
+    } else if (!open) {
+      wasOpenRef.current = false
+      if (dialog.open) dialog.close()
     }
   }, [open, grants])
 
   if (!open) return <dialog ref={dialogRef} className="rule-sheet-dialog" onClose={onClose} />
 
+  const shownGrants = pickedGrants.length > 0 ? pickedGrants : grants
+  const distinctAgents = [...new Set(shownGrants.map((g) => g.agentId.toLowerCase()))].toSorted()
+  const mixedMachines = distinctAgents.length > 1
   const trimmedName = name.trim().toLowerCase()
   const nameValid = bundleNamePattern.test(trimmedName)
 
   const submit = async () => {
+    if (mixedMachines) {
+      setError(`Select grants from one machine at a time (got ${distinctAgents.join(", ")}).`)
+      return
+    }
     if (!nameValid) {
       setError("Use 1–48 lowercase letters, digits, hyphens, or underscores (starting with a letter or digit).")
       return
@@ -205,15 +222,11 @@ export function BundleDraftModal({
     try {
       const reply = await postJson(
         "/api/bundles/proposals",
-        { name: trimmedName, grantIds: grants.map((g) => g.id) },
+        { name: trimmedName, grantIds: shownGrants.map((g) => g.id) },
         BundleProposalFromGrantsReply,
       )
       setCreated({ proposalId: reply.proposalId, vaultUrl: reply.vaultUrl, name: reply.name })
       onCreated()
-      if (reply.vaultUrl !== null) {
-        const href = vaultHref(reply.vaultUrl, `bundle-template=${reply.proposalId}&return=/approvals`)
-        window.location.assign(href)
-      }
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -236,7 +249,7 @@ export function BundleDraftModal({
     >
       <div className="step-sheet">
         <div className="step-head">
-          <h2 className="bundle-modal-title">Save {grants.length} {grants.length === 1 ? "grant" : "grants"} as bundle</h2>
+          <h2 className="bundle-modal-title">Save {shownGrants.length} {shownGrants.length === 1 ? "grant" : "grants"} as bundle</h2>
           <button type="button" className="rule-ico-act" aria-label="Close" onClick={onClose}>
             <Icon name="x" />
           </button>
@@ -247,17 +260,20 @@ export function BundleDraftModal({
             <div className="bundle-ok-box" role="status">
               Bundle template proposal <code>{revealInvisible(created.name)}</code> created (<code>{created.proposalId}</code>).
             </div>
-            {created.vaultUrl !== null ? (
-              <a
-                className="btn btn-primary btn-block"
-                href={vaultHref(created.vaultUrl, `bundle-template=${created.proposalId}&return=/approvals`)}
-              >
-                Open on Vault page →
-              </a>
-            ) : (
+            {created.vaultUrl === null && (
               <p className="muted small">Set SCRO_GATE_VAULT_URL to sign this bundle template on the Vault page.</p>
             )}
-            <Button onClick={onClose}>Done</Button>
+            <div className="step-foot">
+              <Button onClick={onClose}>Done</Button>
+              {created.vaultUrl !== null && (
+                <a
+                  className="btn btn-primary"
+                  href={vaultHref(created.vaultUrl, `bundle-template=${created.proposalId}&return=/approvals`)}
+                >
+                  Open on Vault page →
+                </a>
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -282,8 +298,14 @@ export function BundleDraftModal({
               />
             </div>
 
+            {mixedMachines && (
+              <ErrorBanner>
+                Selected grants span multiple machines ({distinctAgents.map(revealInvisible).join(", ")}). Pick grants from one machine to save a bundle.
+              </ErrorBanner>
+            )}
+
             <ul className="bundle-preview-list">
-              {grants.map((g) => (
+              {shownGrants.map((g) => (
                 <li key={g.id} className="bundle-preview-item">
                   <span className="gate-picker-ico" aria-hidden="true">
                     <ProviderIcon gate={g.gate} />
@@ -291,8 +313,14 @@ export function BundleDraftModal({
                   <code className="rule-action-code" translate="no">
                     {revealInvisible(g.action)}
                   </code>
-                  <span className="muted small">
-                    {Object.values(g.targets ?? {}).join(" · ") || g.reach}
+                  <code className="machine-chip" translate="no">
+                    {revealInvisible(g.agentId)}
+                  </code>
+                  <span className="muted small bundle-preview-target">
+                    {Object.entries(g.targets ?? {})
+                      .filter(([k]) => k !== "agent")
+                      .map(([k, v]) => (v === "true" || v === "false" ? `${revealInvisible(k)}=${v}` : revealInvisible(v)))
+                      .join(" · ") || revealInvisible(g.reach)}
                   </span>
                 </li>
               ))}
@@ -304,7 +332,7 @@ export function BundleDraftModal({
               <Button disabled={busy} onClick={onClose}>
                 Cancel
               </Button>
-              <Button variant="primary" disabled={busy || grants.length === 0} onClick={() => void submit()}>
+              <Button variant="primary" disabled={busy || shownGrants.length === 0 || mixedMachines} onClick={() => void submit()}>
                 {busy ? "Checking…" : "Review & save on Vault →"}
               </Button>
             </div>

@@ -41,6 +41,7 @@ import {
   type RuleBuilderSaveResult,
   type RuleDraftInput,
   type RuleFieldSpec,
+  unrepresentablePromoteBounds,
   upsertGrantCapOverride,
   valuesFromGrantTargets,
 } from "../lib/rule-builder-schema"
@@ -201,7 +202,7 @@ function PolicyPage() {
   const consumedPromote = useRef<string | null>(null)
   const flushPendingRef = useRef<(() => Policy | null) | null>(null)
 
-  // Open the 3-step RuleBuilderSheet directly on Step 3 when promoted from Active Grants.
+  // Open the 3-step RuleBuilderSheet on Step 2 (Scope review) with mode "ask" when promoted from Active Grants.
   useEffect(() => {
     if (inForce === null || gate !== "github" || promotePrefill === null || promotePrefill.gate !== "github") return
     const key = `github:${promotePrefill.action}:${JSON.stringify(promotePrefill.targets)}`
@@ -209,16 +210,18 @@ function PolicyPage() {
     consumedPromote.current = key
     const fields = fieldsForRuleAction(githubBuilderSchema, promotePrefill.action)
     const values = valuesFromGrantTargets(fields, promotePrefill.targets)
+    const promoteWarnings = unrepresentablePromoteBounds(fields, promotePrefill.targets)
     const existingCap = inForce.policy.grantCaps.find((c) => c.action === promotePrefill.action)?.cap
     setViewMode("builder")
     setSheetDraft({
       index: null,
-      initialStep: 3,
+      initialStep: 2,
       action: promotePrefill.action,
-      mode: "allow",
-      values: { repo: "*", ...values },
+      mode: "ask",
+      values,
       cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
       capConfigured: existingCap !== undefined,
+      ...(promoteWarnings.length === 0 ? {} : { promoteWarnings }),
     })
     clearPromote()
   }, [inForce, gate, promotePrefill, clearPromote])
@@ -700,21 +703,23 @@ function PolicyPage() {
                   onChange={(event) => {
                     const nextText = event.currentTarget.value
                     setJsonText(nextText)
-                    setJsonError(null)
                     try {
                       const parsed: unknown = JSON.parse(nextText)
                       const decoded = Schema.decodeUnknownResult(Policy)(parsed)
                       if (Result.isSuccess(decoded)) {
+                        setJsonError(null)
                         send({ _tag: "Edit", draft: decoded.success })
+                      } else {
+                        setJsonError(`Invalid policy: ${decoded.failure.message}`)
                       }
                     } catch {
-                      // Wait for review or switch back to report parse errors.
+                      setJsonError("The draft is not JSON.")
                     }
                   }}
                 />
               )}
             </Field>
-            {dirty && step._tag === "Editing" && (
+            {(dirty || jsonText !== JSON.stringify(inForce.policy, null, 2)) && (
               <div className="draft-bar stack stack-sm">
                 {error && <ErrorBanner>{error}</ErrorBanner>}
                 <div className="row row-between">
@@ -785,7 +790,9 @@ function PolicyPage() {
             <div className="draft-bar stack stack-sm">
               {error && <ErrorBanner>{error}</ErrorBanner>}
               <div className="row row-between">
-                <span className="muted small">Draft, not signed</span>
+                <span className="muted small">
+                  <strong>Unsaved draft</strong> · GitHub
+                </span>
                 <div className="actions">
                   <Button
                     disabled={busy}
@@ -794,10 +801,10 @@ function PolicyPage() {
                       send({ _tag: "Discard" })
                     }}
                   >
-                    Discard draft
+                    Discard
                   </Button>
                   <Button variant="primary" disabled={busy} onClick={() => review(step.draft)}>
-                    Review changes
+                    Review &amp; sign
                   </Button>
                 </div>
               </div>

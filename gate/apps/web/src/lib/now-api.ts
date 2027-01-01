@@ -1,3 +1,4 @@
+import { BundleProposalId } from "@scro/core"
 import { Schema } from "effect"
 import { FrozenBranchSummary } from "./approval-api"
 
@@ -131,7 +132,7 @@ export type BundleProposalFromGrantsRequest = typeof BundleProposalFromGrantsReq
 
 /** `POST /api/bundles/proposals` success reply. */
 export const BundleProposalFromGrantsReply = Schema.Struct({
-  proposalId: Schema.String,
+  proposalId: BundleProposalId,
   vaultUrl: Schema.NullOr(Schema.String),
   name: Schema.String,
   memberCount: Schema.Int,

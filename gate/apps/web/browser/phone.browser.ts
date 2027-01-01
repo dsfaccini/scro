@@ -1811,7 +1811,7 @@ describe("phone layout", () => {
     await page.getByRole("button", { name: "Edit the policy" }).click()
     await page.locator(".policy-filter input").focus()
     assert.isTrue((await checkActiveFocusNotObscured(page, [".top-edge", ".draft-bar", ".policy-fab"])).ok)
-    await page.getByRole("button", { name: "Discard draft" }).click()
+    await page.getByRole("button", { name: "Discard" }).click()
 
     // G20: view-switch cache check — revisiting Now and Policy via SPA tabs never flashes Loading.
     await page.goto(`${origin}/approvals`)
@@ -2563,6 +2563,171 @@ describe("phone layout", () => {
         await clearRoute(page, pgApprovalRoute)
         await clearRoute(page, pgExecRoute)
       }
+    }
+
+    // Policy rule builder & Active Grants bridge: 44px targets, Custom cap clamping, Promote hand-off, BundleDraftModal (201 & 409).
+    await page.goto(`${origin}/policy?gate=cloudflare`)
+    await page.getByRole("button", { name: "Add Cloudflare rule" }).waitFor()
+    await page.getByRole("button", { name: "Add Cloudflare rule" }).click()
+    const rbSheet = page.getByRole("dialog", { name: "New rule" })
+    await rbSheet.waitFor()
+    await fitsWidth("RuleBuilderSheet step 1")
+    await checkTargets("RuleBuilderSheet step 1")
+    await rbSheet.getByRole("button", { name: /worker\.deploy/ }).first().click()
+    await rbSheet.getByText("2. Narrow the scope").waitFor()
+    await fitsWidth("RuleBuilderSheet step 2")
+    await checkTargets("RuleBuilderSheet step 2")
+    await rbSheet.getByRole("button", { name: "Next →" }).click()
+    await rbSheet.getByText("3. What should scro do?").waitFor()
+    assert.strictEqual(await rbSheet.getByRole("button", { name: "Default", exact: true }).getAttribute("aria-pressed"), "true")
+    assert.strictEqual(await rbSheet.getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "false")
+    await fitsWidth("RuleBuilderSheet step 3")
+    await checkTargets("RuleBuilderSheet step 3")
+    await rbSheet.getByRole("button", { name: "Custom…" }).click()
+    await rbSheet.getByLabel("Custom duration").fill("999")
+    await rbSheet.getByRole("button", { name: "h", exact: true }).click()
+    await rbSheet.getByText(/Clamped to worker\.deploy safety cap/).waitFor()
+    await rbSheet.getByRole("button", { name: "m", exact: true }).click()
+    assert.strictEqual(await rbSheet.locator('input[type="number"]').count(), 0)
+    await fitsWidth("RuleBuilderSheet step 3 custom cap")
+    await checkTargets("RuleBuilderSheet step 3 custom cap")
+    await rbSheet.getByRole("button", { name: "Close" }).click()
+    await rbSheet.waitFor({ state: "hidden" })
+
+    const bridgeNowRoute = "**/api/now"
+    const bridgeBundleRoute = "**/api/bundles/proposals"
+    await setRoute(page, bridgeNowRoute, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          allowed: [
+            {
+              kind: "until",
+              id: "gr_bridge_1",
+              gate: "cloudflare",
+              agentId: "devbox",
+              reach: "deploy worker/sift",
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_bridge_1",
+              action: "worker.deploy",
+              stillAsks: [],
+              used: 1,
+              uses: 10,
+              loopholes: [],
+              onHold: null,
+              targets: {
+                agent: "devbox",
+                account: "cf-staging",
+                resource: "worker/sift",
+                secretBindings: "false",
+              },
+            },
+            {
+              kind: "until",
+              id: "gr_bridge_2",
+              gate: "cloudflare",
+              agentId: "ci-runner",
+              reach: "write kv/cache",
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_bridge_2",
+              action: "kv.write",
+              stillAsks: [],
+              used: 0,
+              uses: 5,
+              loopholes: [],
+              onHold: null,
+              targets: { agent: "ci-runner", account: "cf-staging", resource: "kv/cache" },
+            },
+          ],
+          blocked: [],
+          vaultUrl: vaultOrigin,
+          approvedOnce: true,
+        }),
+      }),
+    )
+    try {
+      await page.goto(`${origin}/approvals?section=allowed`)
+      await page.locator(".allowed-grant-card").first().waitFor()
+      await fitsWidth("AllowedGrantCard list")
+      await checkTargets("AllowedGrantCard list")
+
+      // Mixed-machine selection disables submit and surfaces clear warning.
+      await page.locator(".allowed-grant-card").nth(0).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".allowed-grant-card").nth(1).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".selection-bar").getByText("2 selected").waitFor()
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const mixedModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await mixedModal.getByText(/Selected grants span multiple machines/).waitFor()
+      assert.isTrue(await mixedModal.getByRole("button", { name: "Review & save on Vault →" }).isDisabled())
+      await fitsWidth("BundleDraftModal mixed machines")
+      await checkTargets("BundleDraftModal mixed machines")
+      await mixedModal.getByRole("button", { name: "Close" }).click()
+      await mixedModal.waitFor({ state: "hidden" })
+
+      // Single-machine 409 refusal keeps error banner visible.
+      await page.locator(".allowed-grant-card").nth(1).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".selection-bar").getByText("1 selected").waitFor()
+      await setRoute(page, bridgeBundleRoute, (route) =>
+        route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "cloudflare worker.deploy: denied by policy", violations: [] }),
+        }),
+      )
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const refuseModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await refuseModal.getByRole("button", { name: "Review & save on Vault →" }).click()
+      await refuseModal.getByRole("alert").getByText(/denied by policy/).waitFor()
+      await refuseModal.getByRole("button", { name: "Close" }).click()
+      await refuseModal.waitFor({ state: "hidden" })
+      await clearRoute(page, bridgeBundleRoute)
+
+      // Single-machine 201 happy path persists created state after onCreated() clears selectedIds.
+      await setRoute(page, bridgeBundleRoute, (route) =>
+        route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            proposalId: `bdp_${"A".repeat(22)}`,
+            vaultUrl: vaultOrigin,
+            name: "cf-worker-deploy",
+            memberCount: 1,
+            gates: ["cloudflare"],
+            highImpact: false,
+          }),
+        }),
+      )
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const okModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await okModal.getByRole("button", { name: "Review & save on Vault →" }).click()
+      await okModal.getByRole("status").getByText(/Bundle template proposal/).waitFor()
+      await okModal.getByRole("link", { name: "Open on Vault page →" }).waitFor()
+      const doneBtn = okModal.getByRole("button", { name: "Done", exact: true })
+      const vaultLink = okModal.getByRole("link", { name: "Open on Vault page →" })
+      const [doneBox, linkBox] = await Promise.all([doneBtn.boundingBox(), vaultLink.boundingBox()])
+      assert.isAtMost(doneBox?.y ?? Infinity, (linkBox?.y ?? 0) + (linkBox?.height ?? 0))
+      await fitsWidth("BundleDraftModal created")
+      await checkTargets("BundleDraftModal created")
+      await okModal.getByRole("button", { name: "Done", exact: true }).click()
+      await okModal.waitFor({ state: "hidden" })
+
+      // Promote-to-Policy hand-off opens Step 2 (Scope review) with mode "ask" and preserved agent/bounds + warning.
+      await page.locator(".allowed-grant-card", { hasText: "worker.deploy" }).getByRole("link", { name: /Promote worker\.deploy to policy rule/ }).click()
+      const promotedSheet = page.getByRole("dialog", { name: "New rule" })
+      await promotedSheet.waitFor()
+      assert.strictEqual(await promotedSheet.getByRole("button", { name: "2 Scope" }).getAttribute("aria-current"), "step")
+      await promotedSheet.getByText(/secretBindings/).waitFor()
+      assert.strictEqual(await promotedSheet.getByLabel("Machine").inputValue(), "devbox")
+      assert.strictEqual(await promotedSheet.getByLabel("Account").inputValue(), "cf-staging")
+      assert.strictEqual(await promotedSheet.getByLabel("Worker / Resource").inputValue(), "worker/sift")
+      await promotedSheet.getByRole("button", { name: "Next →" }).click()
+      assert.strictEqual(await promotedSheet.locator(".decision-cards").getByRole("button", { name: /^Ask/ }).getAttribute("aria-pressed"), "true")
+      await promotedSheet.getByRole("button", { name: "Close" }).click()
+      await promotedSheet.waitFor({ state: "hidden" })
+    } finally {
+      await clearRoute(page, bridgeNowRoute)
+      await clearRoute(page, bridgeBundleRoute)
     }
 
     // G20: 320px narrow-viewport reflow smoke on core routes.

@@ -15,6 +15,7 @@ import {
   readRuleValues,
   ruleTargetEntries,
   suggestBundleName,
+  unrepresentablePromoteBounds,
   upsertGrantCapOverride,
   valuesFromGrantTargets,
 } from "./rule-builder-schema"
@@ -161,5 +162,21 @@ describe("rule-builder-schema", () => {
     assert.match(nameSingle, /^[a-z0-9][a-z0-9_-]{0,47}$/)
     assert.match(nameMulti, /^[a-z0-9][a-z0-9_-]{0,47}$/)
     assert.strictEqual(nameMulti, "cloudflare-bundle-2")
+
+    // valuesFromGrantTargets ignores inherited prototype properties (Object.hasOwn).
+    const protoTargets: Record<string, string> = {}
+    Object.setPrototypeOf(protoTargets, { account: "evil-inherited" })
+    assert.deepStrictEqual(valuesFromGrantTargets(cfSchema.fields, protoTargets), {})
+
+    // unrepresentablePromoteBounds flags bounds missing from the rule builder schema.
+    assert.deepStrictEqual(
+      unrepresentablePromoteBounds(cfSchema.fields, {
+        account: "cf-staging",
+        secretBindings: "false",
+        resources: "worker/a, worker/b",
+        groupId: "sess-1",
+      }),
+      ["groupId", "resources", "secretBindings"],
+    )
   })
 })

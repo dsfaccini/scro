@@ -13,15 +13,18 @@ import {
   type BundleFloorViolation,
   type BundleTemplateMember,
   BundleActivationId,
+  BundleDescription,
   BundleName,
   BundleProposalId,
   BundleRemovalId,
   canonicalizeBundleMembers,
+  maxBundleMembers,
+  maxPendingBundleProposalsPerAgent,
   normalizeAllowedAgents,
 } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { checkTemplateChangeSize, validateTemplateMember } from "./floor"
-import { GrantBundles } from "./store"
+import { GrantBundles, uiProposalInstanceId } from "./store"
 import { WebConfig } from "../config"
 import { everyGate, Gates, type AnyGate } from "../gate-registry"
 import { ApiError, respond } from "../http"
@@ -44,10 +47,16 @@ const RejectRemovalRequest = Schema.Struct({
   removalId: BundleRemovalId,
 })
 
+const UiBundleDescription = BundleDescription.check(
+  Schema.isPattern(/^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u, {
+    message: "description must be 1 to 200 characters with no control characters or outer whitespace",
+  }),
+)
+
 const CreateProposalFromGrantsRequest = Schema.Struct({
   name: BundleName,
-  grantIds: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
-  description: Schema.optionalKey(Schema.String),
+  grantIds: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(maxBundleMembers)),
+  description: Schema.optionalKey(UiBundleDescription),
 })
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -73,6 +82,13 @@ export const createBundleProposalFromGrants = (request: Request) =>
       const { body } = yield* readAuthenticatedJson(CreateProposalFromGrantsRequest, request)
       const bundles = yield* GrantBundles
       yield* bundles.expireOverdue
+      const pendingUi = yield* bundles.countPendingUiProposals
+      if (pendingUi >= maxPendingBundleProposalsPerAgent) {
+        return yield* new ApiError({
+          status: 429,
+          message: `You already have ${maxPendingBundleProposalsPerAgent} pending bundle proposals. Sign or reject one before creating another.`,
+        })
+      }
       const existing = yield* bundles.findActiveTemplate(body.name)
       if (Option.isSome(existing)) {
         return yield* new ApiError({
@@ -85,6 +101,7 @@ export const createBundleProposalFromGrants = (request: Request) =>
       if (uniqueIds.length === 0) {
         return yield* new ApiError({ status: 400, message: "Select at least one active grant." })
       }
+      const wantedIds = new Set(uniqueIds)
       const foundById = new Map<
         string,
         {
@@ -100,7 +117,7 @@ export const createBundleProposalFromGrants = (request: Request) =>
         Effect.gen(function* () {
           const rows = yield* (yield* gate.grants).live(now)
           for (const row of rows) {
-            if (!uniqueIds.includes(row.grant.id)) continue
+            if (!wantedIds.has(row.grant.id)) continue
             foundById.set(row.grant.id, {
               gateId: gate.module.id,
               agentId: row.grant.scope.agentId.toLowerCase(),
@@ -164,6 +181,15 @@ export const createBundleProposalFromGrants = (request: Request) =>
         }
         validated.push(checked.success)
       }
+      const distinctAgents = [...new Set(agents)].toSorted()
+      if (distinctAgents.length > 1) {
+        violations.push({
+          gate: "bundle",
+          action: "selection",
+          code: "mixed_machines",
+          message: `Select grants from one machine at a time (got ${distinctAgents.join(", ")}).`,
+        })
+      }
       if (violations.length > 0) {
         return floorResponse(
           409,
@@ -171,9 +197,13 @@ export const createBundleProposalFromGrants = (request: Request) =>
           violations,
         )
       }
-      const normalizedAgents = normalizeAllowedAgents([...new Set(agents)])
+      const normalizedAgents = normalizeAllowedAgents(distinctAgents)
       if (Result.isFailure(normalizedAgents)) {
         return yield* new ApiError({ status: 400, message: normalizedAgents.failure })
+      }
+      const singleAgent = normalizedAgents.success[0]
+      if (singleAgent === undefined) {
+        return yield* new ApiError({ status: 400, message: "Select at least one active grant." })
       }
       const canonical = canonicalizeBundleMembers(validated)
       if (Result.isFailure(canonical)) {
@@ -197,8 +227,8 @@ export const createBundleProposalFromGrants = (request: Request) =>
       const prop = yield* bundles.createProposal({
         name: body.name,
         baseVersion: null,
-        agentId: normalizedAgents.success[0] ?? "person",
-        instanceId: null,
+        agentId: singleAgent,
+        instanceId: uiProposalInstanceId,
         displayHint: null,
         description: body.description ?? null,
         allowedAgents: normalizedAgents.success,

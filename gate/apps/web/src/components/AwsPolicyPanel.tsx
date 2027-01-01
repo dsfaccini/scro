@@ -19,6 +19,7 @@ import {
   type RuleBuilderSaveResult,
   type RuleDraftInput,
   ruleTargetEntries,
+  unrepresentablePromoteBounds,
   upsertGrantCapOverride,
   valuesFromGrantTargets,
 } from "../lib/rule-builder-schema"
@@ -166,16 +167,18 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate,
     consumedPromote.current = key
     const fields = fieldsForRuleAction(builder, promotePrefill.action)
     const values = valuesFromGrantTargets(fields, promotePrefill.targets)
+    const promoteWarnings = unrepresentablePromoteBounds(fields, promotePrefill.targets)
     const existingCap = inForce.policy.grantCaps.find((c) => c.action === promotePrefill.action)?.cap
     setViewMode("builder")
     setSheetDraft({
       index: null,
-      initialStep: 3,
+      initialStep: 2,
       action: promotePrefill.action,
-      mode: "allow",
+      mode: "ask",
       values,
       cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
       capConfigured: existingCap !== undefined,
+      ...(promoteWarnings.length === 0 ? {} : { promoteWarnings }),
     })
     onPromoteConsumed?.()
   }, [inForce, promotePrefill, onPromoteConsumed])

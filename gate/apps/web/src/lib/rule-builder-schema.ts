@@ -79,6 +79,8 @@ export interface RuleDraftInput {
   readonly cap: { readonly minutes: number; readonly uses: number } | null
   /** Whether a cap override existed before editing (so saving clears or updates it). */
   readonly capConfigured: boolean
+  /** Grant bounds that this gate's rule builder cannot represent on a policy rule. */
+  readonly promoteWarnings?: ReadonlyArray<string> | undefined
 }
 
 export interface RuleBuilderSaveResult {
@@ -359,12 +361,40 @@ export const valuesFromGrantTargets = (
   const out: Record<string, string> = {}
   for (const field of fields) {
     const bare = field.key.startsWith("when.") ? field.key.slice(5) : field.key
-    const match = targets[field.key] ?? targets[bare]
+    const match = Object.hasOwn(targets, field.key)
+      ? targets[field.key]
+      : Object.hasOwn(targets, bare)
+        ? targets[bare]
+        : undefined
     if (typeof match === "string" && match.trim() !== "") {
       out[field.key] = match.trim()
     }
   }
   return out
+}
+
+/**
+ * Returns sorted target/pin/bound keys present on a grant that the given rule
+ * builder schema cannot encode into a policy rule. Promoting such a grant
+ * opens on Scope review with `mode: "ask"` and an inline warning naming them.
+ */
+export const unrepresentablePromoteBounds = (
+  fields: ReadonlyArray<RuleFieldSpec>,
+  targets: Readonly<Record<string, string>> | undefined,
+): ReadonlyArray<string> => {
+  if (targets === undefined) return []
+  const represented = new Set<string>()
+  for (const field of fields) {
+    represented.add(field.key)
+    if (field.key.startsWith("when.")) represented.add(field.key.slice(5))
+  }
+  const missing: Array<string> = []
+  for (const key of Object.keys(targets)) {
+    if (!represented.has(key) && !represented.has(`when.${key}`)) {
+      missing.push(key)
+    }
+  }
+  return missing.toSorted()
 }
 
 /** Search params used by the Active Grants → Policy Rule Builder promote hand-off. */
