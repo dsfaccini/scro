@@ -85,22 +85,45 @@ export const sampleProxyTokenDecoy = (): string => {
   return `scro_${id}_${secret}`
 }
 
+export const jwtPlaceholderHeader = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0"
+export const jwtPlaceholderPayload = "eyJzdWIiOiIwIiwiaWF0IjowLCJleHAiOjQxMDI0NDQ4MDB9"
+export const jwtPlaceholderPrefix = `${jwtPlaceholderHeader}.${jwtPlaceholderPayload}.`
+
+export type PlaceholderFormat = "" | "jwt"
+
 const base32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
-const placeholderPresetShape = /^[a-z0-9]+$/
+const placeholderPresetShape = /^[a-z0-9-]+$/
 
-/** Samples a real-grammar `scro-<preset>-<8-char-base32>` placeholder decoy. */
-export const samplePlaceholderDecoy = (preset = "api"): string => {
+/** Samples a real-grammar `scro-<preset>-<8-char-base32>` (or 3-segment JWT) placeholder decoy. */
+export const samplePlaceholderDecoy = (preset = "api", format: PlaceholderFormat = ""): string => {
   const cleanPreset = preset.trim().toLowerCase() || "api"
   if (!placeholderPresetShape.test(cleanPreset)) {
-    throw new Error(`invalid placeholder preset ${JSON.stringify(preset)}: expected lowercase alphanumeric characters`)
+    throw new Error(`invalid placeholder preset ${JSON.stringify(preset)}: expected lowercase alphanumeric characters or hyphens`)
   }
   const raw = randomBytes(8)
   let suffix = ""
   for (let i = 0; i < 8; i++) {
     suffix += base32Alphabet[(raw[i] ?? 0) & 31] ?? "a"
   }
-  return `scro-${cleanPreset}-${suffix}`
+  const base = `scro-${cleanPreset}-${suffix}`
+  if (format !== "jwt") return base
+  if (base.startsWith(jwtPlaceholderPrefix)) {
+    throw new Error("placeholder base is already JWT-formatted")
+  }
+  let tail = base.replace(/\./g, "-")
+  switch (tail.length % 4) {
+    case 1:
+      tail += "-AA"
+      break
+    case 2:
+      tail += "-A"
+      break
+    case 3:
+      tail += "-"
+      break
+  }
+  return `${jwtPlaceholderPrefix}${tail}`
 }
 
 /** Loads the existing 32-byte `local_canary_key` without creating one; returns `undefined` if absent. */

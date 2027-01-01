@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/canaries"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -178,6 +179,7 @@ type CanaryDecoyStore interface {
 	RecordDecoyHit(entry canaries.DecoyEntry, sourceIP, instanceID string, localPeer *canaries.LocalPeerEvidence)
 	RegisterPrepared(tokenID, agentID, surface, hmacTag string, generation uint64) (canaries.DecoyEntry, error)
 	RegisterPreparedSampled(tokenID, agentID, surface, preset string, exists func(string) bool) (canaries.DecoyEntry, string, error)
+	RegisterPreparedSampledWithFormat(tokenID, agentID, surface, preset, format string, exists func(string) bool) (canaries.DecoyEntry, string, error)
 	Activate(tokenID, canaryID, receiptSHA256 string) (canaries.DecoyEntry, error)
 	Retire(tokenID, canaryID string) (canaries.DecoyEntry, error)
 	BumpTokenGeneration(tokenID, agentID, canaryPolicy string) (uint64, error)
@@ -408,13 +410,26 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 	switch path {
 	case forwarderCanaryPreparePath:
 		var body struct {
-			Surface    string `json:"surface"`
-			HMACTag    string `json:"hmac_tag"`
-			Generation uint64 `json:"generation"`
-			Preset     string `json:"preset,omitempty"`
+			Surface           string `json:"surface"`
+			HMACTag           string `json:"hmac_tag"`
+			Generation        uint64 `json:"generation"`
+			Preset            string `json:"preset,omitempty"`
+			PlaceholderFormat string `json:"placeholder_format,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
 			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "invalid json"}, false)
+			return false
+		}
+		if err := store.ValidatePlaceholderFormat(body.PlaceholderFormat); err != nil {
+			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
+			return false
+		}
+		if body.PlaceholderFormat != "" && body.Surface != canaries.SurfaceProxyHTTPHeader {
+			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "placeholder_format is only valid for proxy_http_header decoys"}, false)
+			return false
+		}
+		if body.PlaceholderFormat == store.PlaceholderFormatJWT && body.Preset != "" && body.Preset != "api" && !presets.SupportsJWTPlaceholder(body.Preset) {
+			writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "placeholder_format jwt is not supported for preset " + body.Preset}, false)
 			return false
 		}
 		if body.HMACTag == "" && (body.Surface == canaries.SurfaceProxyConnect || body.Surface == canaries.SurfaceProxyHTTPHeader) {
@@ -441,7 +456,7 @@ func (p *Proxy) serveForwarderCanary(bw *bufio.Writer, req *http.Request, s *ses
 					return ok
 				}
 			}
-			entry, decoyValue, err := p.cfg.CanaryDecoys.RegisterPreparedSampled(tok.ID, agentID, body.Surface, body.Preset, exists)
+			entry, decoyValue, err := p.cfg.CanaryDecoys.RegisterPreparedSampledWithFormat(tok.ID, agentID, body.Surface, body.Preset, body.PlaceholderFormat, exists)
 			if err != nil {
 				writeIntakeJSON(bw, req, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()}, false)
 				return false

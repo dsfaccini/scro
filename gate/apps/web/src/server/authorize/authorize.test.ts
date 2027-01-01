@@ -242,6 +242,8 @@ describe("authorize: the proxy process call", () => {
         JSON.stringify({ ...good, method: "get" }),
         JSON.stringify({ ...good, url: "http://api.github.com/user" }),
         JSON.stringify({ ...good, headers: { accept: "a\nb" } }),
+        JSON.stringify({ ...good, headers: { accept: "a\x01b" } }),
+        JSON.stringify({ ...good, headers: { accept: "a\x7fb" } }),
         JSON.stringify({ ...good, headers: { Accept: "a" } }),
         JSON.stringify({ ...good, headers: { "x-amz-meta-a b": "a" } }),
         JSON.stringify({ ...good, headers: { "x-amz-meta-a:b": "a" } }),
@@ -261,6 +263,11 @@ describe("authorize: the proxy process call", () => {
         const body = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String, status: Schema.Number }))(reply.body)
         assert.deepStrictEqual(body, { decision: "deny", status: 502 }, payload)
       }
+      // Horizontal tab stays allowed in wellFormed off AWS (RFC 9110).
+      const tabReply = yield* brokerPost(JSON.stringify({ ...good, headers: { accept: "a\tb" } }))
+      assert.strictEqual(tabReply.status, 200)
+      const tabBody = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String, status: Schema.Number }))(tabReply.body)
+      assert.notStrictEqual(tabBody.status, 502)
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 

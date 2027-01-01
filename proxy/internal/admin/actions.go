@@ -845,6 +845,9 @@ func (a *credentialFields) check() error {
 	if err := store.ValidatePlaceholder(a.Placeholder); err != nil {
 		return err
 	}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(a.credential()), a.Gate, a.Allow, a.Ask, a.Deny, a.Inject, a.Fields); err != nil {
+		return err
+	}
 	if err := store.ValidateFolder(a.Folder); err != nil {
 		return err
 	}
@@ -855,6 +858,9 @@ func (a *credentialFields) check() error {
 		return err
 	}
 	if err := store.ValidateFields(a.credential()); err != nil {
+		return err
+	}
+	if err := store.ValidatePlacementBounds(a.credential()); err != nil {
 		return err
 	}
 	return checkEnv(a.Env)

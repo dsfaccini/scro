@@ -347,7 +347,7 @@ The proxy process holds the offers and requests; the gate process notifies.
 - **`scro setup env`** rewrites the env file from it, keeps its
   `HTTPS_PROXY` line, writes atomically with mode `600`, and prints the
   names it added and removed. It refuses a line outside the page's shapes (a
-  D150 name, a value of `[A-Za-z0-9_.-]{1,128}`, `export NAME=word` or
+  D150 name, a value of `[A-Za-z0-9_.-]{1,256}`, `export NAME=word` or
   `export NAME="$NAME"`), since the env file is shell.
 - **The git credential lines** follow the `HTTPS_PROXY` line in every env
   file. Git can pass the proxy password to matching configured helpers.

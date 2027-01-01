@@ -130,8 +130,8 @@ test("credential.put_many refuses what the proxy process refuses", async () => {
 
 test("placeholders: the proxy process's rule, which the setup lines print as is", () => {
   // cram: a placeholder stored before the scro rename (C147).
-  for (const ok of ["scro", "scro-openai", "hf_scro-huggingface", "pylf_v1_eu_scro-paig.eu", `scro${"a".repeat(124)}`, "cram", "cram-github-main"]) assert.equal(v.placeholderValid(ok), true, ok);
-  for (const bad of ["", "sk-live-1", "SCRO", "CRAM", "cram openai", `scro${"a".repeat(125)}`, "scro openai", "scro$HOME", "scro'x", 'scro"x', "scro;x", "scro/x", "scro=x", "!~scro", "crém", null]) {
+  for (const ok of ["scro", "scro-openai", "hf_scro-huggingface", "pylf_v1_eu_scro-paig.eu", `scro${"a".repeat(252)}`, "cram", "cram-github-main"]) assert.equal(v.placeholderValid(ok), true, ok);
+  for (const bad of ["", "sk-live-1", "SCRO", "CRAM", "cram openai", `scro${"a".repeat(253)}`, "scro openai", "scro$HOME", "scro'x", 'scro"x', "scro;x", "scro/x", "scro=x", "!~scro", "crém", null]) {
     assert.equal(v.placeholderValid(bad), false, String(bad));
   }
 });
@@ -399,6 +399,7 @@ test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses 
         keyEnv: () => ["TEST_ENV"],
         widenings: () => [],
         showAgents: () => {},
+        syncJwtPlaceholderOptin: () => {},
         updateRulesSummary: () => {},
         saveCredentialDraft: () => {},
         showDialog: () => { shownDialog++; },

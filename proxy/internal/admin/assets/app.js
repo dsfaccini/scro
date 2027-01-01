@@ -8,12 +8,12 @@ import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
+  gatewayKeyHost, gatewayPlaceholder, gatewayRegion, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
-  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
+  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning, isJwtPlaceholder, supportsJwtPlaceholder,
 } from "./dotenv.js";
 
 // LINKED_VIEW names the view a link leaves in the address bar in place of its
@@ -2940,7 +2940,14 @@ async function putCredential(ev) {
     }
     throw new PageError("bad_request", "paste the secret");
   }
-  const placeholder = proposePlaceholder(rules, id, stored ? presetsOf(stored)[0]?.name : credentialChoice);
+  syncJwtPlaceholderOptin();
+  const jwtFormat = !stored && form.jwt_placeholder && form.jwt_placeholder.checked && !form.jwt_placeholder.disabled ? "jwt" : "";
+  if (!stored && jwtFormat === "jwt" && jwtPlaceholderIncompatibility(credentialChoice, gate, rules)) {
+    throw new PageError("bad_request", jwtPlaceholderIncompatibility(credentialChoice, gate, rules));
+  }
+  const placeholder = stored && stored.placeholder && v.placeholderValid(stored.placeholder)
+    ? stored.placeholder
+    : proposePlaceholder(rules, id, stored ? presetsOf(stored)[0]?.name : credentialChoice, jwtFormat);
   const slackProblem = gate === "slack" ? slackTokenProblem(placeholder, secret) : "";
   if (slackProblem) {
     markField(form.secret, "cred-secret-error", slackProblem, true);
@@ -3967,6 +3974,7 @@ function saveCredentialDraft() {
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
+    ...(!credentialReplacing && f.jwt_placeholder && !f.jwt_placeholder.disabled ? { jwt_placeholder: f.jwt_placeholder.checked } : {}),
   });
 }
 
@@ -4173,6 +4181,10 @@ function fillCredentialDialog(c) {
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
   $("rules-details").open = credentialChoice === "custom";
+  syncJwtPlaceholderOptin();
+  if (!c && draft && typeof draft.fields.jwt_placeholder === "boolean" && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
+    form.jwt_placeholder.checked = draft.fields.jwt_placeholder;
+  }
   $("credential-dialog-title").textContent = c ? `Edit the secret of ${c.id}` : "Add a credential";
   $("credential-chosen").hidden = Boolean(c);
   showCredentialStep(c || draft ? "form" : "choose");
@@ -4246,8 +4258,10 @@ function chooseCredential(p) {
     form.env.value = (p.env || []).join(" ");
   }
   if (form.llm_gate) form.llm_gate.checked = false;
+  if (form.jwt_placeholder) form.jwt_placeholder.checked = false;
   setGate(p ? p.gate || "" : "");
   syncLlmOptin();
+  syncJwtPlaceholderOptin();
   setChosenText(credentialChoice);
   showAgents(null);
   credChoiceCheckSeq++;
@@ -5078,7 +5092,13 @@ function importProblem(row, ids, p, uses) {
   if (!stored && row.id !== row.newId) return `${row.id} is no longer stored. Store this one as a new credential.`;
   const labelProblem = textProblem("label", rowLabel(row), 100);
   if (labelProblem) return `Label: ${labelProblem}.`;
-  const holder = heldBy(proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id), row.id);
+  let proposed = "";
+  try {
+    proposed = proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id);
+  } catch (err) {
+    return err.message;
+  }
+  const holder = heldBy(proposed, row.id);
   if (holder) return `The stored ${holder.id} holds the placeholder the page builds from the preset and this id.`;
   if (hasTemplates(p)) {
     const regions = words(row.regions);
@@ -6977,9 +6997,12 @@ const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 // (import-and-mint.md §1), or "" for none when that breaks the proxy
 // process's rule. chosen names the preset the person picked, if any. The
 // person never types one.
-function proposePlaceholder(rules, id, chosen) {
-  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id);
-  return v.placeholderValid(p) ? p : "";
+function proposePlaceholder(rules, id, chosen, format = "") {
+  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id, format);
+  if (!v.placeholderValid(p)) {
+    throw new PageError("bad_request", `the proposed placeholder for ${id} is invalid (must be 1 to 256 of A-Z, a-z, 0-9, '_', '.' and '-', holding scro)`);
+  }
+  return p;
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
 // null: the proxy process refuses a put that leaves one placeholder held twice.
@@ -9683,7 +9706,10 @@ async function readKey(flow) {
   }
   if (!o && k.request.custom) k.label = k.request.custom.label;
   if (o) await takeOffer(k, o);
-  else if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
+  else {
+    k.placeholderFormat = (k.request && k.request.placeholder_format) || "";
+    if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
+  }
   k.picked = new Set(k.proposed);
   if (!live()) return;
   sendKey(o ? "offer" : "request");
@@ -9695,6 +9721,7 @@ async function takeOffer(k, o) {
   k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
+  k.placeholderFormat = o.placeholder_format || "";
   if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
 }
 
@@ -9783,7 +9810,7 @@ function keyAction(k) {
   } : undefined;
   return addAction({
     id: k.id, sealed_sha256: k.offer.sealed_sha256, ...rules, gate, group: credentialGroup(gate, null), env: keyEnv(k),
-    placeholder: proposePlaceholder(rules, k.id, k.preset.name), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
+    placeholder: proposePlaceholder(rules, k.id, k.preset.name, k.placeholderFormat || (k.offer && k.offer.placeholder_format) || ""), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
     mcp_oauth: mo,
   });
 }
@@ -9858,6 +9885,7 @@ function findKeyClash(k) {
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
+  if (isJwtPlaceholder(old.placeholder) !== ((k.offer.placeholder_format || "") === "jwt")) return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
@@ -10335,6 +10363,8 @@ function renderKeyReady(k) {
     ] : null,
     o.preset !== CUSTOM_PRESET && o.preset !== "mcp" && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
+    (k.placeholderFormat || o.placeholder_format) === "jwt"
+      ? factList([["Placeholder format", mono("jwt")]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
     wide.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
       h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET || o.preset === "mcp" ? "Everything this key reaches" : "Changes that widen access"),
@@ -10442,6 +10472,10 @@ function openManualKeyEntry(k) {
     form.llm_gate.checked = true;
     setGate(LLM_GATE);
     syncLlmOptin();
+  }
+  syncJwtPlaceholderOptin();
+  if ((k.placeholderFormat === "jwt" || k.offer.placeholder_format === "jwt") && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
+    form.jwt_placeholder.checked = true;
   }
   if (!preset || widenings(k.offer).length > 0) $("rules-details").open = true;
   showAgents(null, [...k.picked]);
@@ -10990,8 +11024,10 @@ function storedOfPreset(p, r, token) {
   if (hasTemplates(p)) return null;
   const hosts = new Set(allowAndAsk(p).map((x) => x.host));
   const env = requestEnv(r);
+  const wantJWT = r.placeholder_format === "jwt";
   return credentials.find((c) => allowAndAsk(c).some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
-    && env.every((n) => (c.env || []).includes(n))) || null;
+    && env.every((n) => (c.env || []).includes(n))
+    && isJwtPlaceholder(c.placeholder) === wantJWT) || null;
 }
 
 // The request's screen reads it every 2 s while visible: an offer that
@@ -11055,6 +11091,7 @@ async function pasteKey(k, field) {
   const r = k.request;
   k.offer = { pasted: true, sealed: { enc: v.b64u(enc), ciphertext: v.b64u(ciphertext) }, sealed_sha256: await v.sealedSha256(enc, ciphertext),
     length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id],
+    placeholder_format: k.placeholderFormat || "",
     ...(r.custom ? customOffer(r.custom) : {}) };
   if (ak && ak.data === k && ak.state === "waitingForKey") sendKey("pasted");
 }
@@ -11081,7 +11118,13 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [
+    `scro key add ${p.name}`,
+    ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []),
+    `--label ${label ? shellWord(label) : "LABEL"}`,
+    ...requestEnv(r).map((n) => `--env ${n}`),
+    ...(r.placeholder_format === "jwt" ? ["--placeholder-format", "jwt"] : []),
+  ].join(" ");
 
 // rejectKeyRequest ends a change, custom or delete request. It needs no tap: nothing changes.
 const rejectKeyRequest = (id) => api("DELETE", `/v1/credential-requests/${id}`);
@@ -11096,6 +11139,7 @@ function renderCustomWaiting(k) {
   fill($("key-main"),
     h("p", null, `${requesterName(r)} proposed all of this at ${clock(r.asked_at)}.`),
     uncheckedText(rm.reveal(r.custom.label), "Label from the agent"),
+    r.placeholder_format === "jwt" ? factList([["Placeholder format", mono("jwt")]]) : null,
     h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
       h("h2", { id: "key-danger-title" }, "Everything this key reaches"),
       factList(widenings({ ...customOffer(r.custom), env: requestEnv(r) }))),
@@ -11167,6 +11211,7 @@ function renderKeyWaiting(k) {
   showCommand();
   fill($("key-main"),
     h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
+    r.placeholder_format === "jwt" ? factList([["Placeholder format", mono("jwt")]]) : null,
     h("div", { class: "field" }, h("label", { for: "key-request-label" }, "Label"), label),
     copy.warning ? h("div", { class: "banner warn", id: "key-request-warning" }, h("p", null, copy.warning), h("p", null, copy.instead.request)) : null,
     h("p", null, "On your computer, make a key at ", page, ", then run"),
@@ -14852,6 +14897,7 @@ function updateRulesSummary() {
   const el = $("rules-summary");
   syncFields();
   updateGateRefused();
+  syncJwtPlaceholderOptin();
   if (![form.allow, form.ask, form.deny, form.inject].some((f) => f && f.value.trim())) {
     el.className = "rules-summary empty";
     el.textContent = credentialTemplate ? "No hosts yet: name a region above." : "No rules yet. Pick a preset, or write them under Edit hosts and rules.";
@@ -14914,6 +14960,7 @@ function setGate(gate) {
   syncFields();
   renderGateHelp();
   showGroup();
+  syncJwtPlaceholderOptin();
 }
 
 // syncLlmOptin keeps the opt-in llm gate checkbox, disclosures, WebSocket
@@ -14942,6 +14989,71 @@ function syncLlmOptin() {
   wsEl.hidden = !ws;
   if (ws) fill(wsEl, h("strong", null, "WebSockets disabled while gated: "), `${ws} are refused on gated credentials. Keep this key ungated if your tools use WebSocket Realtime.`);
   $("cred-llm-downgrade-warn").hidden = !(credentialReplacing && credentialReplacing.gate === LLM_GATE && !checked);
+}
+
+// jwtPlaceholderIncompatibility returns a concise reason when presetName,
+// effective gate, injection schemes, or rules forbid JWT-shaped placeholders,
+// or "" when allowed.
+function jwtPlaceholderIncompatibility(presetName, gate, rules) {
+  if (presetName && !supportsJwtPlaceholder(presetName)) {
+    return `Not available for ${presetName}.`;
+  }
+  if (["aws", "slack", "mcp", "pg"].includes(gate || "")) {
+    return `Not available for gate ${gate}.`;
+  }
+  const inject = (rules && rules.inject) || [];
+  for (const inj of inject) {
+    if (["sigv4", "mcp_oauth", "pg_password"].includes(inj && inj.scheme)) {
+      return `Not available for ${inj.scheme} credentials.`;
+    }
+  }
+  const allow = (rules && rules.allow) || [];
+  const ask = (rules && rules.ask) || [];
+  const deny = (rules && rules.deny) || [];
+  for (const p of presetsNaming(presetCache, { allow, ask, deny, inject, gate: gate || "" })) {
+    if (!supportsJwtPlaceholder(p.name)) {
+      return `Not available for ${p.name}.`;
+    }
+  }
+  const hosts = [
+    ...allow.map((r) => r && r.host),
+    ...ask.map((r) => r && r.host),
+    ...deny.map((r) => r && r.host),
+    ...inject.map((i) => i && i.host),
+  ].filter(Boolean);
+  if (hosts.some((host) => gatewayRegion(host) !== null)) {
+    return "Not available for pydantic-ai-gateway.";
+  }
+  return "";
+}
+
+// syncJwtPlaceholderOptin disables the collapsed JWT placeholder toggle for
+// presets, gates, or injection schemes that require a non-JWT placeholder shape.
+function syncJwtPlaceholderOptin() {
+  const form = $("credential-form");
+  const hint = $("cred-jwt-placeholder-hint");
+  if (!form || !form.jwt_placeholder) return;
+  const presetName = credentialReplacing ? (presetsOf(credentialReplacing)[0]?.name || "custom") : credentialChoice;
+  let reason = "";
+  if (credentialReplacing) {
+    reason = "Replacement keeps the existing placeholder.";
+  } else if (presetName) {
+    let rules = null;
+    try {
+      rules = readRules(form);
+    } catch {
+      const p = (presetCache || []).find((x) => x.name === presetName);
+      if (p) rules = { allow: p.allow || [], ask: p.ask || [], inject: p.inject || [] };
+    }
+    reason = jwtPlaceholderIncompatibility(presetName, credentialGate, rules);
+  }
+  const ok = !credentialReplacing && Boolean(presetName) && !reason;
+  form.jwt_placeholder.disabled = !ok;
+  if (!ok) form.jwt_placeholder.checked = false;
+  if (hint) {
+    hint.textContent = reason;
+    hint.hidden = !reason;
+  }
 }
 
 // enableLlmGate runs the one-way C366 credential.set_rules ceremony adding

@@ -1684,8 +1684,10 @@ func TestScrubReaderAcrossReads(t *testing.T) {
 	t.Parallel()
 	secret := []byte("ghp_abcdefghijklmnop")
 	in := "start " + string(secret) + " middle " + string(secret) + string(secret) + " end ghp_abc"
+	red := newRedactor(secret)
+	defer red.Clear()
 	for _, size := range []int{1, 2, 3, 7, 1 << 10} {
-		r := newScrubReader(&chunkReader{data: []byte(in), size: size}, secret)
+		r := newScrubReader(&chunkReader{data: []byte(in), size: size}, red)
 		out, err := io.ReadAll(r)
 		if err != nil {
 			t.Fatal(err)
@@ -2194,7 +2196,7 @@ func TestSkillProxyMessages(t *testing.T) {
 	for _, reason := range sipCallReasons {
 		texts = append(texts, reason)
 	}
-	texts = append(texts, sipCallQuery, sipCallType, denyNoteMessage("GET /v1/x", presets.DenyNote{Why: "why", Instead: "instead"}))
+	texts = append(texts, sipCallQuery, sipCallType, denyNoteMessage("GET /v1/x", presets.DenyNote{Why: "why", Instead: "instead"}), awsInvalidAcceptReason, awsInvalidContentTypeReason)
 	for _, c := range socketCloses {
 		texts = append(texts, c.reason)
 	}

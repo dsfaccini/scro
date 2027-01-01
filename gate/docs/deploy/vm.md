@@ -636,9 +636,12 @@ overlays included.
   what changed, as an upgrade does. Run it when you can tap: it nearly
   always restarts the proxy process, which locks the vault. It refuses
   (C484) when the newer tree added a gate migration or raised the proxy
-  process's state version (`stateVersion` in its message), since the older
-  tree does not know what those wrote: fix forward with a new upgrade
-  instead. The first release after v0.6.0 raised the state version to 2
+  process's state version (`stateVersion` in its message) past what the
+  older tree can read, since the older tree does not know what those wrote:
+  fix forward with a new upgrade instead. When a newer tree raises
+  `stateVersion` conditionally (`baseStateVersion <= old.stateVersion < cur.stateVersion`),
+  rollback inspects the live `state.json` version pre-flight and refuses if
+  `state.json` exceeds the older tree's `stateVersion` or cannot be read. The first release after v0.6.0 raised the state version to 2
   (C472, C492), so a rollback from it, or from a later release, to a release
   before it refuses. It goes back one tree only, and going forward again is
   a new upgrade. Never start a gate older than v0.10.0 on a database a later

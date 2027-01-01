@@ -8,10 +8,13 @@
 - Every secret field shares the credential's one placeholder, so a request
   that carries it in any placement picks the credential.
 - The proxy process drops what the request itself puts in a header or
-  parameter a placement fills, then scrubs every secret field from the
-  response with the filled template, Basic's base64, and their JSON-escaped
-  and URL-encoded forms as the common encoders write them. Like the rest of
-  the scrub it is a backstop: a service can still write a value another way.
+  parameter a placement fills. Rendered placements are capped at `16 KiB`
+  (`store.MaxRenderedPlacementBytes`). Every secret field and exact
+  wire-injected placement (including Basic base64 and percent-encoded query
+  values) is scrubbed unconditionally from the response; language-specific
+  URL-encoded, JSON-escaped, and base64 variants are admitted within the
+  tiered redactor caps (`C-streaming-multiencoding-redactor`). Like the rest
+  of the scrub it is a backstop: a service can still write a value another way.
 - `query` returns after proxy D53 removed it, for custom credentials with
   fields only. No preset uses it, a carried socket refuses it, and the audit
   log names the parameter and never a secret field's value. A parameter that

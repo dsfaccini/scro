@@ -102,6 +102,7 @@ GATES_DIR=/var/lib/scro-host/gates
 GATES_FILE=$GATES_DIR/proxy-gate.env
 SELF_UPGRADE_RECEIPT=/run/scro-host/staged-self-upgrade.json
 SELF_UPGRADE_NOTICE=/run/scro-host/upgrade-notice
+PENDING_ROLLBACK=/run/scro-host/pending-rollback.json
 SELF_UPGRADE_LATEST_URL=https://scro.dev/releases/latest.json
 SELF_UPGRADE_GITHUB_LATEST_URL=https://api.github.com/repos/dsfaccini/scro/releases/latest
 SELF_UPGRADE_RELEASE_BASE=https://github.com/dsfaccini/scro/releases/download
@@ -794,15 +795,41 @@ for name, svc in sorted(c["services"].items()):
     print(name, svc.get("image") or c["name"] + "-" + name, h.hexdigest())'
 }
 
-# record_images ROOT: records the images now tagged as the ones built from the tree at ROOT.
+# record_images ROOT: atomically records the images now tagged as the ones built from ROOT.
 record_images() {
-  local inputs svc img sum
-  inputs=$(build_inputs "$1") || return
-  install -d -m 700 "${IMAGES%/*}"
+  local inputs svc img sum tmp img_id
+  inputs=$(build_inputs "$1") || return 1
+  install -d -m 700 "${IMAGES%/*}" || return 1
+  tmp=$(mktemp "${IMAGES%/*}/.images.XXXXXX") || return 1
   while read -r svc img sum; do
     [[ -n $svc ]] || continue
-    echo "$svc $img $sum $(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null)"
-  done <<<"$inputs" >"$IMAGES"
+    img_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+    [[ -n $img_id ]] || { rm -f "$tmp"; return 1; }
+    printf '%s %s %s %s\n' "$svc" "$img" "$sum" "$img_id" >>"$tmp" || { rm -f "$tmp"; return 1; }
+  done <<<"$inputs"
+  if [[ -d $IMAGES || -L $IMAGES ]]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  __TMP=$tmp __DST=$IMAGES python3 -c 'import os; os.replace(os.environ["__TMP"], os.environ["__DST"])' || { rm -f "$tmp"; return 1; }
+}
+
+# sync_deploy_configs SRC_DEPLOY DST_DEPLOY: mirrors deploy settings (.env, compose.local.yml, and
+# versions.json) from SRC_DEPLOY to DST_DEPLOY, removing absent optional files so stale copies in
+# DST_DEPLOY are never resurrected across rollback or abort.
+sync_deploy_configs() {
+  local src=$1 dst=$2
+  install -m 600 "$src/.env" "$dst/.env" || return 1
+  if [[ -f $src/compose.local.yml ]]; then
+    install -m 600 "$src/compose.local.yml" "$dst/compose.local.yml" || return 1
+  else
+    rm -f "$dst/compose.local.yml" || return 1
+  fi
+  if [[ -f $src/versions.json ]]; then
+    install -m 644 "$src/versions.json" "$dst/versions.json" || return 1
+  else
+    rm -f "$dst/versions.json" || return 1
+  fi
 }
 
 # image_recorded SVC IMG SUM: the kit built the image now tagged IMG from build inputs with hash SUM.
@@ -1269,6 +1296,18 @@ apply_restart() {
         compose stop gate
       fi
       proxy_restarted=1
+    fi
+    load_pending_rollback || return 1
+    if [[ -n ${SCRO_ROLLBACK_FROM:-} ]]; then
+      if [[ -d $SCRO_ROLLBACK_FROM/gate/deploy/host ]]; then
+        KIT=$SCRO_ROLLBACK_FROM/gate/deploy/host
+      fi
+      if [[ -n $proxy_id ]]; then
+        compose stop proxy
+      fi
+      if ! rollback_state_check "$SCRO_ROLLBACK_FROM" "$SCRO"; then
+        rollback_abort_restore "$SCRO_ROLLBACK_FROM" "$proxy_restarted"
+      fi
     fi
     SCRO_IMAGE_TAG=local compose up -d --no-build --force-recreate --no-deps proxy || return
     backend_ready proxy 8081/v1/status "$r21"
@@ -2140,6 +2179,39 @@ print(c["volumes"][m[0]["source"]]["name"])') || return 1
   docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null || true
 }
 
+# proxy_data_dir_strict: like proxy_data_dir, but fails closed on any docker volume inspect error
+# other than an explicit missing volume, and on an empty or missing mountpoint directory.
+proxy_data_dir_strict() {
+  local vol out trimmed rc=0
+  vol=$(compose config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+p = c["services"]["proxy"]
+d = (p.get("environment") or {}).get("SCRO_PROXY_DATA_DIR") or "/data"
+m = [v for v in p.get("volumes") or [] if v.get("target") == d]
+if len(m) != 1 or m[0].get("type") != "volume":
+    sys.exit("scro-host: the proxy data directory is not one named volume; nothing changed")
+print(c["volumes"][m[0]["source"]]["name"])') || return 1
+  out=$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    if [[ ${out,,} == *"no such volume"* ]]; then
+      return 0
+    fi
+    echo "scro-host: cannot inspect proxy data volume $vol: $out" >&2
+    return 1
+  fi
+  if [[ $out =~ ^[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
+    trimmed=${BASH_REMATCH[1]}
+  else
+    trimmed=""
+  fi
+  if [[ -z $trimmed || ! -d $trimmed ]]; then
+    echo "scro-host: proxy data volume $vol returned an empty or missing mountpoint" >&2
+    return 1
+  fi
+  printf '%s\n' "$trimmed"
+}
+
 # renew VOLUME...: deploy/.env again from install's settings only, with a new seam secret, scro's
 # containers and images removed and pulled again, or built again from a source tree, and the
 # named compose volumes deleted. Whoever had root until now could have copied or edited all of them.
@@ -2205,15 +2277,15 @@ cmd_rotate() {
   log "done: a new seam secret, proxy CA and TLS keys. Unlock the vault. Machine tokens stay valid; each machine needs the new proxy CA, from Show setup lines of its token on the vault page; in the tailnet model, a DNS token to set"
 }
 
-# schema_facts ROOT: the gate migrations and the proxy stateVersion of the tree at ROOT, as JSON. A
-# deploy bundle lists them in release.json; a source tree holds the files. Fails closed when either
-# cannot be read.
+# schema_facts ROOT: the gate migrations, the highest proxy stateVersion, and the base stateVersion
+# of the tree at ROOT, as JSON. A deploy bundle lists them in release.json; a source tree holds the
+# files. Fails closed when either cannot be read.
 schema_facts() {
   python3 -c '
 import json, os, re, sys
 root = sys.argv[1]
 release = os.path.join(root, "gate/deploy/release.json")
-migrations, state = None, None
+migrations, state, base_state = None, None, None
 if os.path.exists(release):
     try:
         data = json.load(open(release))
@@ -2222,12 +2294,17 @@ if os.path.exists(release):
     if isinstance(data, dict):
         migrations = data.get("gateMigrations")
         state = data.get("proxyStateVersion")
+        base_state = data.get("proxyBaseStateVersion")
+        if base_state is None and type(state) is int:
+            base_state = state
     if not (
         isinstance(migrations, list)
         and migrations
         and all(isinstance(m, str) and m for m in migrations)
         and type(state) is int
         and state >= 1
+        and type(base_state) is int
+        and 1 <= base_state <= state
     ):
         sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
 else:
@@ -2236,34 +2313,473 @@ else:
         migrations = [f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))]
     store = os.path.join(root, "proxy/internal/store/store.go")
     if os.path.isfile(store):
-        m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", open(store).read(), re.M)
+        text = open(store).read()
+        m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", text, re.M)
         if not m:
             sys.exit(f"scro-host: cannot roll back: could not read stateVersion in {store}")
         state = int(m.group(1))
+        bm = re.search(r"^\s*const\s+baseStateVersion\s*=\s*(\d+)\b", text, re.M)
+        base_state = int(bm.group(1)) if bm else state
+        if not (1 <= base_state <= state):
+            sys.exit(f"scro-host: cannot roll back: invalid baseStateVersion in {store}")
     if not migrations or state is None:
         sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {root}")
-print(json.dumps({"migrations": migrations, "state": state}))
+print(json.dumps({"migrations": migrations, "state": state, "base_state": base_state}))
 ' "$1"
 }
 
-# rollback_check CUR OLD: refuses rollback across a new gate migration, a higher proxy
-# stateVersion, or a missing image of OLD (Q10).
-rollback_check() {
-  local cur=$1 old=$2 cur_facts old_facts inputs cur_built svc img need
-  [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
-  cur_facts=$(schema_facts "$cur") || exit 1
-  old_facts=$(schema_facts "$old") || exit 1
-  __CUR=$cur_facts __OLD=$old_facts __ROOT=$old python3 -c '
+# write_pending_rollback ROLLED SAVED_IMAGES TARGET SCHEMA_DIR PRE_SWAP_OLD [TARGET_IMAGES] [PHASE] [TARGET_MAX_STATE] [NOTICE_IMAGE]:
+# persists rollback context atomically (mode 0600 inside a 0700 directory) BEFORE any docker tag or
+# tree swap so an interrupted upgrade --rollback resumed via --finish in a fresh process can replay
+# target tags, complete or abort the swap, enforce the quiescent state.json check, restore the
+# compatible tree, and finish any active upgrade notice.
+write_pending_rollback() {
+  local rolled=$1 saved_images=$2 target=${3:-$SCRO} schema_dir=${4:-$SCRO} pre_swap_old=${5:-$SCRO.old}
+  local target_images=${6:-} phase=${7:-swapping} target_max_override=${8:-} notice_image=${9:-} target_facts target_max dir
+  local has_overlay=${SCRO_ROLLBACK_HAS_OVERLAY:-} has_versions=${SCRO_ROLLBACK_HAS_VERSIONS:-}
+  if [[ -z $has_overlay ]]; then
+    if [[ -f $DEPLOY/compose.local.yml ]]; then has_overlay=true; else has_overlay=false; fi
+  fi
+  if [[ -z $has_versions ]]; then
+    if [[ -f $DEPLOY/versions.json ]]; then has_versions=true; else has_versions=false; fi
+  fi
+  if [[ -n $target_max_override ]]; then
+    target_max=$target_max_override
+  else
+    target_facts=$(schema_facts "$schema_dir") || return 1
+    target_max=$(__FACTS=$target_facts python3 -c 'import json, os; print(json.loads(os.environ["__FACTS"])["state"])') || return 1
+  fi
+  dir=$(dirname "$PENDING_ROLLBACK")
+  mkdir -p "$dir" || return 1
+  chmod 700 "$dir" || return 1
+  __PATH=$PENDING_ROLLBACK __FROM=$rolled __TARGET=$target __PRE_SWAP_OLD=$pre_swap_old \
+    __TARGET_MAX=$target_max __SAVED=$saved_images __TARGET_IMAGES=$target_images __PHASE=$phase \
+    __NOTICE_IMAGE=$notice_image __HAS_OVERLAY=$has_overlay __HAS_VERSIONS=$has_versions python3 -c '
+import json, os, sys, tempfile
+path = os.environ["__PATH"]
+def parse_pairs(raw):
+    out = []
+    for line in raw.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            out.append([parts[0], parts[1]])
+    return out
+phase = os.environ["__PHASE"]
+if phase not in ("swapping", "aborting"):
+    sys.exit(f"scro-host: invalid rollback phase {phase!r}")
+payload = {
+    "phase": phase,
+    "from": os.environ["__FROM"],
+    "target": os.environ["__TARGET"],
+    "pre_swap_old": os.environ["__PRE_SWAP_OLD"],
+    "target_max_state": int(os.environ["__TARGET_MAX"]),
+    "notice_image": os.environ.get("__NOTICE_IMAGE", ""),
+    "has_overlay": os.environ["__HAS_OVERLAY"] == "true",
+    "has_versions": os.environ["__HAS_VERSIONS"] == "true",
+    "saved_images": parse_pairs(os.environ.get("__SAVED", "")),
+    "target_images": parse_pairs(os.environ.get("__TARGET_IMAGES", "")),
+}
+data = (json.dumps(payload) + "\n").encode("utf-8")
+parent = os.path.dirname(path)
+fd, tmp = tempfile.mkstemp(prefix=".pending-rollback.", dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    os.write(fd, data)
+    os.fsync(fd)
+    os.close(fd)
+    fd = -1
+    os.replace(tmp, path)
+    dfd = os.open(parent, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+except Exception:
+    if fd >= 0:
+        os.close(fd)
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+' || return 1
+}
+
+# load_pending_rollback: restores SCRO_ROLLBACK_FROM, SCRO_ROLLBACK_PHASE,
+# SCRO_ROLLBACK_PRE_SWAP_OLD, SCRO_ROLLBACK_NOTICE_IMAGE, SCRO_ROLLBACK_SAVED_IMAGES,
+# SCRO_ROLLBACK_TARGET_IMAGES, and SCRO_ROLLBACK_TARGET_MAX_STATE from PENDING_ROLLBACK when not
+# already set in the environment.
+load_pending_rollback() {
+  if [[ -n ${SCRO_ROLLBACK_FROM:-} ]]; then
+    return 0
+  fi
+  if [[ ! -e $PENDING_ROLLBACK && ! -L $PENDING_ROLLBACK ]]; then
+    return 0
+  fi
+  local loaded
+  loaded=$(__PATH=$PENDING_ROLLBACK __TARGET=$SCRO python3 -c '
+import errno, json, os, stat, sys
+MAX_BYTES = 1024 * 1024
+path = os.environ["__PATH"]
+target = os.environ["__TARGET"]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(path, flags)
+except OSError as e:
+    if e.errno == errno.ELOOP:
+        sys.exit(f"scro-host: pending rollback file {path} is a symlink")
+    sys.exit(f"scro-host: could not open pending rollback file {path}: {e}")
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+        sys.exit(f"scro-host: pending rollback file {path} is invalid")
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(fd, min(65536, MAX_BYTES + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > MAX_BYTES:
+            sys.exit(f"scro-host: pending rollback file {path} exceeds {MAX_BYTES} bytes")
+    raw = b"".join(chunks)
+finally:
+    os.close(fd)
+try:
+    obj = json.loads(raw.decode("utf-8"))
+except Exception:
+    sys.exit(f"scro-host: pending rollback file {path} is not valid JSON")
+if not isinstance(obj, dict):
+    sys.exit(f"scro-host: pending rollback file {path} must be a JSON object")
+phase = obj.get("phase", "swapping")
+src = obj.get("from")
+tgt = obj.get("target")
+pre_swap_old = obj.get("pre_swap_old")
+notice_img = obj.get("notice_image", "")
+has_overlay = obj.get("has_overlay")
+has_versions = obj.get("has_versions")
+max_state = obj.get("target_max_state")
+saved = obj.get("saved_images")
+target_imgs = obj.get("target_images", [])
+if (
+    phase not in ("swapping", "aborting")
+    or not isinstance(src, str) or not src or "\n" in src
+    or not isinstance(tgt, str) or tgt != target
+    or not isinstance(pre_swap_old, str) or not pre_swap_old or "\n" in pre_swap_old
+    or not isinstance(notice_img, str) or "\n" in notice_img
+    or (has_overlay is not None and type(has_overlay) is not bool)
+    or (has_versions is not None and type(has_versions) is not bool)
+    or type(max_state) is not int or max_state < 1
+    or not isinstance(saved, list)
+    or not isinstance(target_imgs, list)
+):
+    sys.exit(f"scro-host: pending rollback file {path} has invalid fields")
+def check_pairs(entries, label):
+    out = []
+    for entry in entries:
+        if not (isinstance(entry, list) and len(entry) == 2 and all(isinstance(x, str) and x and not any(c.isspace() for c in x) for x in entry)):
+            sys.exit(f"scro-host: pending rollback file {path} has invalid {label} entry")
+        out.append(f"{entry[0]} {entry[1]}")
+    return out
+saved_lines = check_pairs(saved, "saved_images")
+target_lines = check_pairs(target_imgs, "target_images")
+print(phase)
+print(src)
+print(max_state)
+print(pre_swap_old)
+print(notice_img)
+print("" if has_overlay is None else ("true" if has_overlay else "false"))
+print("" if has_versions is None else ("true" if has_versions else "false"))
+for line in saved_lines:
+    print("S " + line)
+for line in target_lines:
+    print("T " + line)
+') || return 1
+  local line idx=0 saved="" targets=""
+  while IFS= read -r line; do
+    if (( idx == 0 )); then
+      SCRO_ROLLBACK_PHASE=$line
+    elif (( idx == 1 )); then
+      SCRO_ROLLBACK_FROM=$line
+    elif (( idx == 2 )); then
+      SCRO_ROLLBACK_TARGET_MAX_STATE=$line
+    elif (( idx == 3 )); then
+      SCRO_ROLLBACK_PRE_SWAP_OLD=$line
+    elif (( idx == 4 )); then
+      SCRO_ROLLBACK_NOTICE_IMAGE=$line
+    elif (( idx == 5 )); then
+      SCRO_ROLLBACK_HAS_OVERLAY=$line
+    elif (( idx == 6 )); then
+      SCRO_ROLLBACK_HAS_VERSIONS=$line
+    elif [[ $line == "S "* ]]; then
+      line=${line#S }
+      saved+="${saved:+$'\n'}$line"
+    elif [[ $line == "T "* ]]; then
+      line=${line#T }
+      targets+="${targets:+$'\n'}$line"
+    fi
+    idx=$((idx + 1))
+  done <<<"$loaded"
+  SCRO_ROLLBACK_SAVED_IMAGES=$saved
+  SCRO_ROLLBACK_TARGET_IMAGES=$targets
+  return 0
+}
+
+# advance_pending_rollback_swap: idempotently replays target image tags, deploy config transfer,
+# any unfinished rollback tree swap, chmod 700, parked-secret cleanup, and record_images. Uses
+# explicit || return 1 on every mutation because callers may invoke it inside conditional contexts
+# where Bash suppresses set -e.
+advance_pending_rollback_swap() {
+  local rolled=${SCRO_ROLLBACK_FROM:-} pre_old=${SCRO_ROLLBACK_PRE_SWAP_OLD:-$SCRO.old}
+  local img tgt_id cur_id
+  [[ -n $rolled ]] || return 0
+  if [[ -n ${SCRO_ROLLBACK_TARGET_IMAGES:-} ]]; then
+    while read -r img tgt_id; do
+      [[ -n $img && -n $tgt_id ]] || continue
+      cur_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || cur_id=""
+      if [[ $cur_id != "$tgt_id" ]]; then
+        docker tag "$tgt_id" "$img" || return 1
+      fi
+    done <<<"$SCRO_ROLLBACK_TARGET_IMAGES"
+  fi
+  if [[ ! -e $rolled && -d $SCRO && -d $pre_old ]]; then
+    # Interrupted before the first mv: sync configs unconditionally to match --rollback.
+    sync_deploy_configs "$DEPLOY" "$pre_old/gate/deploy" || return 1
+    [[ ! -e $rolled ]] || return 1
+    mv "$SCRO" "$rolled" || return 1
+    [[ ! -e $SCRO ]] || return 1
+    mv "$pre_old" "$SCRO" || return 1
+  elif [[ -d $rolled && ! -e $SCRO && -d $pre_old ]]; then
+    # Interrupted between first mv and second mv: sync configs if still present in $rolled.
+    if [[ -f $rolled/gate/deploy/.env ]]; then
+      sync_deploy_configs "$rolled/gate/deploy" "$pre_old/gate/deploy" || return 1
+    fi
+    [[ ! -e $SCRO ]] || return 1
+    mv "$pre_old" "$SCRO" || return 1
+  elif [[ ! -d $SCRO ]]; then
+    echo "scro-host: cannot resume rollback: missing both $SCRO and $pre_old" >&2
+    return 1
+  fi
+  if [[ ${SCRO_ROLLBACK_HAS_OVERLAY:-} == false ]]; then
+    rm -f "$DEPLOY/compose.local.yml" || return 1
+  fi
+  if [[ ${SCRO_ROLLBACK_HAS_VERSIONS:-} == false ]]; then
+    rm -f "$DEPLOY/versions.json" || return 1
+  fi
+  chmod 700 "$SCRO" || return 1
+  rm -f "$rolled/gate/deploy/.env" "$rolled/gate/deploy/compose.local.yml" "$SELF_UPGRADE_RECEIPT" || return 1
+  record_images "$SCRO" || return 1
+  if [[ -d $rolled/gate/deploy/host ]]; then
+    KIT=$rolled/gate/deploy/host
+  fi
+  return 0
+}
+
+clear_pending_rollback() {
+  rm -f "$PENDING_ROLLBACK"
+}
+
+# rollback_state_check CUR OLD: validates gate migrations, proxy baseStateVersion, and (when CUR
+# raises stateVersion conditionally) the live state.json version. Prints the refusal to stderr and
+# returns non-zero instead of exiting, so callers can restore the compatible tree after stopping
+# proxy.
+rollback_state_check() {
+  local cur=$1 old=$2 cur_facts old_facts need_live_check data
+  cur_facts=$(schema_facts "$cur") || return 1
+  old_facts=$(schema_facts "$old") || return 1
+  need_live_check=$(__CUR=$cur_facts __OLD=$old_facts __ROOT=$old __TARGET_MAX=${SCRO_ROLLBACK_TARGET_MAX_STATE:-} python3 -c '
 import json, os, sys
 cur, old = json.loads(os.environ["__CUR"]), json.loads(os.environ["__OLD"])
 added = sorted(set(cur["migrations"] or []) - set(old["migrations"] or []))
 if added:
     names, root = ", ".join(added), os.environ["__ROOT"]
     sys.exit(f"scro-host: cannot roll back: this tree added gate migration(s) ({names}) that {root} does not have; fix forward instead")
-c, o = cur["state"], old["state"]
+c, cb, o = cur["state"], cur["base_state"], old["state"]
+tmax = os.environ.get("__TARGET_MAX", "")
+if tmax:
+    try:
+        t = int(tmax)
+    except ValueError:
+        sys.exit(f"scro-host: cannot roll back: invalid saved target_max_state {tmax!r}")
+    if t < o:
+        o = t
+if cb is not None and o is not None and cb > o:
+    sys.exit(f"scro-host: cannot roll back: this tree raised proxy stateVersion from {o} to {cb}; fix forward instead")
 if c is not None and o is not None and c > o:
-    sys.exit(f"scro-host: cannot roll back: this tree raised proxy stateVersion from {o} to {c}; fix forward instead")
-' || exit 1
+    print("yes")
+else:
+    print("no")
+') || return 1
+  if [[ $need_live_check == "yes" ]]; then
+    if ! data=$(proxy_data_dir_strict); then
+      echo "scro-host: cannot roll back: could not locate proxy data directory to inspect state.json" >&2
+      return 1
+    fi
+    if [[ -n $data ]]; then
+      if [[ ! -d $data || ! -r $data || ! -x $data ]]; then
+        echo "scro-host: cannot roll back: proxy data directory $data is not readable; fix forward instead" >&2
+        return 1
+      fi
+      if [[ -e $data/state.json || -L $data/state.json ]]; then
+        __STATE="$data/state.json" __OLD=$old_facts __ROOT=$old __TARGET_MAX=${SCRO_ROLLBACK_TARGET_MAX_STATE:-} python3 -c '
+import errno, json, os, stat, sys
+MAX_STATE_BYTES = 16 * 1024 * 1024
+path = os.environ["__STATE"]
+old_max = json.loads(os.environ["__OLD"])["state"]
+tmax = os.environ.get("__TARGET_MAX", "")
+if tmax:
+    try:
+        t = int(tmax)
+    except ValueError:
+        sys.exit(f"scro-host: cannot roll back: invalid saved target_max_state {tmax!r}; fix forward instead")
+    if t < old_max:
+        old_max = t
+root = os.environ["__ROOT"]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(path, flags)
+except OSError as e:
+    if e.errno == errno.ELOOP:
+        sys.exit(f"scro-host: cannot roll back: state.json at {path} is a symlink; fix forward instead")
+    sys.exit(f"scro-host: cannot roll back: could not open state.json at {path} ({e}); fix forward instead")
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(f"scro-host: cannot roll back: state.json at {path} is not a regular file; fix forward instead")
+    if st.st_size > MAX_STATE_BYTES:
+        sys.exit(f"scro-host: cannot roll back: state.json at {path} exceeds {MAX_STATE_BYTES} bytes; fix forward instead")
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(fd, min(65536, MAX_STATE_BYTES + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > MAX_STATE_BYTES:
+            sys.exit(f"scro-host: cannot roll back: state.json at {path} exceeds {MAX_STATE_BYTES} bytes; fix forward instead")
+    raw = b"".join(chunks)
+finally:
+    os.close(fd)
+try:
+    obj = json.loads(raw.decode("utf-8"))
+    ver = obj.get("version") if isinstance(obj, dict) else None
+except Exception:
+    sys.exit(f"scro-host: cannot roll back: could not read state.json version at {path}; fix forward instead")
+if type(ver) is not int or ver < 1:
+    sys.exit(f"scro-host: cannot roll back: could not read state.json version at {path}; fix forward instead")
+if ver > old_max:
+    sys.exit(f"scro-host: cannot roll back: state.json is at version {ver}, which {root} (max stateVersion {old_max}) cannot read; fix forward instead")
+' || return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
+# rollback_abort_restore ROLLED: restores the compatible tree from ROLLED after a quiescent
+# rollback re-check rejects state.json. Restores saved pre-rollback :local image tags, swaps the
+# trees back (preserving deploy/.env, compose.local.yml, and versions.json), starts the compatible
+# proxy and gate, restores the agent route when an upgrade notice is active, re-enables R21
+# ingress when applicable, starts Caddy, and dies without ever starting the downgraded tree.
+rollback_abort_restore() {
+  local rolled=$1 proxy_was_running=${2:-0} old=${SCRO_ROLLBACK_PRE_SWAP_OLD:-$SCRO.old} img cur_id restored_r21=0 image_refs restored_proxy_img restored_gate_img
+  local model vault gate trust bridge gid i target_max=${SCRO_ROLLBACK_TARGET_MAX_STATE:-}
+  if [[ -n ${SCRO_ROLLBACK_PHASE:-} && -n $target_max ]] || [[ -e $PENDING_ROLLBACK ]]; then
+    if [[ -z $target_max && -d $SCRO ]]; then
+      target_max=$(schema_facts "$SCRO" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])' 2>/dev/null) || target_max=1
+    fi
+    write_pending_rollback "$rolled" "${SCRO_ROLLBACK_SAVED_IMAGES:-}" "$SCRO" "$SCRO" "$old" "${SCRO_ROLLBACK_TARGET_IMAGES:-}" "aborting" "${target_max:-1}" "${SCRO_ROLLBACK_NOTICE_IMAGE:-${FINISH_PROXY_IMAGE:-}}" ||
+      die "rollback aborted, and could not persist aborting rollback phase"
+    SCRO_ROLLBACK_PHASE=aborting
+  fi
+  if [[ -n ${SCRO_ROLLBACK_SAVED_IMAGES:-} ]]; then
+    while read -r img cur_id; do
+      [[ -n $img && -n $cur_id ]] || continue
+      docker tag "$cur_id" "$img" || die "rollback aborted, and could not restore image tag $img to $cur_id"
+    done <<<"$SCRO_ROLLBACK_SAVED_IMAGES"
+  fi
+  if [[ ! -e $rolled && -d $SCRO ]]; then
+    # Pre-swap abort (or retry after mv "$rolled" "$SCRO" succeeded): keep $SCRO in place.
+    :
+  elif [[ -d $rolled && ! -e $SCRO ]]; then
+    # Mid-swap / mid-abort: restore $rolled back into $SCRO.
+    mv "$rolled" "$SCRO" || die "rollback aborted, and could not move $rolled back to $SCRO"
+  elif [[ -d $rolled && -d $SCRO ]]; then
+    rm -rf "$old" || die "rollback aborted, and could not clear $old"
+    mv "$SCRO" "$old" || die "rollback aborted, and could not move $SCRO to $old"
+    [[ ! -e $SCRO ]] || die "rollback aborted, and $SCRO still exists before restoring $rolled"
+    mv "$rolled" "$SCRO" || die "rollback aborted, and could not move $rolled back to $SCRO"
+  elif [[ ! -d $SCRO ]]; then
+    die "rollback aborted, and neither $SCRO nor $rolled exists"
+  fi
+  # Always restore deploy settings from $old into $DEPLOY before removing $old's copy, so an
+  # abort interrupted after mv "$SCRO" "$old" or mv "$rolled" "$SCRO" never discards the last copy.
+  if [[ -f $old/gate/deploy/.env ]]; then
+    sync_deploy_configs "$old/gate/deploy" "$DEPLOY" || die "rollback aborted, and could not restore deploy settings"
+    [[ -s $DEPLOY/.env ]] || die "rollback aborted, and restored deploy/.env is missing or empty"
+    rm -f "$old/gate/deploy/.env" "$old/gate/deploy/compose.local.yml" || die "rollback aborted, and could not clear parked settings in $old"
+  fi
+  KIT=$HOST
+  chmod 700 "$SCRO" || die "rollback aborted, and could not chmod $SCRO"
+  setup_audit
+  sync_gates_file "$SCRO"
+  record_images "$SCRO" || die "rollback aborted, and could not record restored images"
+  if r21_tree; then
+    restored_r21=1
+    r21_prepare_ingress
+    r21_reconcile_web_firewall "$(network)"
+    r21_legacy_caddy_stop
+  fi
+  image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["services"]
+print(s["proxy"]["image"], s["gate"]["image"])
+')
+  read -r restored_proxy_img restored_gate_img <<<"$image_refs"
+  restored_proxy_img=$(docker image inspect -f '{{.Id}}' "$restored_proxy_img")
+  restored_gate_img=$(docker image inspect -f '{{.Id}}' "$restored_gate_img")
+  if [[ $proxy_was_running == 1 ]]; then
+    write_planned_restart "$(tree_version "$SCRO")"
+  fi
+  SCRO_IMAGE_TAG=local compose up -d --no-build --no-deps proxy || die "rollback aborted, and could not restart restored proxy"
+  backend_ready proxy 8081/v1/status "$restored_r21"
+  record_proxy_version
+  SCRO_IMAGE_TAG=local compose up -d --no-build --no-deps gate || die "rollback aborted, and could not restart restored gate"
+  backend_ready gate 3000/api/health "$restored_r21"
+  if [[ -n ${FINISH_PROXY_IMAGE:-} || -e $SELF_UPGRADE_NOTICE ]]; then
+    restore_agent_route "$restored_proxy_img" "$restored_gate_img"
+    rm -f "$SELF_UPGRADE_NOTICE" || die "rollback aborted, and could not clear $SELF_UPGRADE_NOTICE"
+  fi
+  if [[ $restored_r21 == 1 ]]; then
+    model=$(r21_model)
+    read -r vault gate trust bridge <<<"$model"
+    r21_check_bridge "$bridge" "$vault" "$gate" "$trust" || die "R21 bridge source does not match the Vault trusted peer"
+    systemctl enable scro-ingress-fence.service
+    systemctl restart scro-ingress-fence.service
+    gid=$(id -g caddy)
+    for ((i = 0; i < 50; i++)); do
+      r21_sockets_ok "$gid" && break
+      sleep 0.1
+    done
+    r21_sockets_ok "$gid" || die "R21 ingress did not create both owned Unix sockets"
+    r21_admission_ready
+  fi
+  start_caddy
+  clear_pending_rollback
+  trap - EXIT
+  die "rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored $(tree_version "$SCRO")"
+}
+
+# rollback_check CUR OLD: refuses rollback across a new gate migration, an incompatible proxy
+# stateVersion, or a missing image of OLD (Q10). When CUR raises stateVersion conditionally
+# (base_state <= OLD.state < CUR.state), inspects the live state.json version and refuses when
+# state.json exceeds OLD.state or cannot be read.
+rollback_check() {
+  local cur=$1 old=$2 inputs cur_built svc img need
+  [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
+  rollback_state_check "$cur" "$old" || exit 1
   inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
   cur_built=$(build_inputs "$cur") || die "cannot roll back: could not inspect $cur"
   while read -r svc img _; do
@@ -3626,6 +4142,7 @@ cmd_upgrade() {
       ;;
     --apply)
       [[ ! -e $SELF_UPGRADE_NOTICE ]] || die "an upgrade is already in progress: finish it or roll it back"
+      [[ ! -e $PENDING_ROLLBACK && ! -L $PENDING_ROLLBACK ]] || die "a rollback is already in progress: finish it with upgrade --finish"
       [[ -f $new/gate/deploy/compose.yml ]] || die "nothing staged: pipe the deploy bundle's tar into sudo scro-host upgrade first"
       if r21_tree "$new/gate/deploy"; then
         r21_nft_preflight
@@ -3649,7 +4166,7 @@ cmd_upgrade() {
       ;;
     --rollback)
       rollback_check "$SCRO" "$old"
-      local notice_image
+      local notice_image saved_images="" target_images="" cur_id prev_id
       notice_image=$(compose ps -q proxy)
       if [[ -n $notice_image ]]; then
         notice_image=$(docker inspect -f '{{.Image}}' "$notice_image")
@@ -3657,32 +4174,65 @@ cmd_upgrade() {
       inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
       cur_built=$(build_inputs "$SCRO") || die "cannot roll back: could not inspect $SCRO"
       while read -r svc img _; do
+        [[ -n $svc && -n $img ]] || continue
+        if cur_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) && [[ -n $cur_id ]]; then
+          saved_images+="${saved_images:+$'\n'}$img $cur_id"
+        fi
+      done <<<"$cur_built"
+      while read -r svc img _; do
+        [[ -n $svc && -n $img ]] || continue
+        prev=$(rollback_image "$cur_built" "$svc" "$img")
+        prev_id=$(docker image inspect -f '{{.Id}}' "$prev" 2>/dev/null) || prev_id=$prev
+        [[ -n $prev_id ]] || continue
+        target_images+="${target_images:+$'\n'}$img $prev_id"
+      done <<<"$inputs"
+      # Remove any stale .rolled-back before writing the WAL so phase detection sees only this rollback.
+      rm -rf "$rolled" || die "cannot roll back: could not remove stale $rolled"
+      # Write-ahead log: persist rollback context (including target_images and phase=swapping)
+      # BEFORE any docker tag or tree swap. If this fails (e.g. ENOSPC), the live installation and
+      # tags remain untouched.
+      local rb_has_overlay=false rb_has_versions=false
+      [[ ! -f $DEPLOY/compose.local.yml ]] || rb_has_overlay=true
+      [[ ! -f $DEPLOY/versions.json ]] || rb_has_versions=true
+      SCRO_ROLLBACK_HAS_OVERLAY=$rb_has_overlay SCRO_ROLLBACK_HAS_VERSIONS=$rb_has_versions \
+        write_pending_rollback "$rolled" "$saved_images" "$SCRO" "$old" "$old" "$target_images" "swapping" "" "$notice_image" ||
+        die "cannot roll back: could not persist pending rollback context; nothing changed"
+      while read -r svc img _; do
         [[ -n $svc ]] || continue
         prev=$(rollback_image "$cur_built" "$svc" "$img")
-        [[ $prev == "$img" ]] || docker tag "$prev" "$img"
+        [[ $prev == "$img" ]] || docker tag "$prev" "$img" || die "cannot roll back: could not tag $img to $prev"
       done <<<"$inputs"
-      record_images "$old"
-      install -m 600 "$DEPLOY/.env" "$old/gate/deploy/.env"
-      [[ ! -f $DEPLOY/compose.local.yml ]] || install -m 600 "$DEPLOY/compose.local.yml" "$old/gate/deploy/compose.local.yml"
-      [[ ! -f $DEPLOY/versions.json ]] || install -m 644 "$DEPLOY/versions.json" "$old/gate/deploy/versions.json"
+      record_images "$old" || die "cannot roll back: could not record images for $old"
+      sync_deploy_configs "$DEPLOY" "$old/gate/deploy" || die "cannot roll back: could not sync deploy configs to $old"
       if r21_tree && ! r21_tree "$old/gate/deploy"; then
         r21_stop_for_rollback
       fi
-      rm -rf "$rolled"
+      [[ ! -e $rolled ]] || die "cannot roll back: $rolled appeared before swap"
       mv "$SCRO" "$rolled"
+      [[ ! -e $SCRO ]] || die "cannot roll back: $SCRO still exists before swap"
       mv "$old" "$SCRO"
       chmod 700 "$SCRO"
-      rm -f "$rolled/gate/deploy/.env"
+      rm -f "$rolled/gate/deploy/.env" "$rolled/gate/deploy/compose.local.yml"
       rm -f "$SELF_UPGRADE_RECEIPT"
       log "rolling back to $(tree_version "$SCRO"); the rolled-back tree, without its deploy/.env, is in $rolled"
       # Keep the notice-capable kit when the previous tree predates the notice.
-      exec "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
+      exec env SCRO_ROLLBACK_FROM="$rolled" SCRO_ROLLBACK_PHASE="swapping" SCRO_ROLLBACK_PRE_SWAP_OLD="$old" \
+        SCRO_ROLLBACK_HAS_OVERLAY="$rb_has_overlay" SCRO_ROLLBACK_HAS_VERSIONS="$rb_has_versions" \
+        SCRO_ROLLBACK_NOTICE_IMAGE="$notice_image" SCRO_ROLLBACK_SAVED_IMAGES="$saved_images" SCRO_ROLLBACK_TARGET_IMAGES="$target_images" \
+        "$rolled/gate/deploy/host/scro-host" upgrade --finish "$notice_image" "$SCRO"
       ;;
     --finish)
+      load_pending_rollback || die "could not load pending rollback context; inspect $PENDING_ROLLBACK"
+      local finish_notice_image=${2:-${SCRO_ROLLBACK_NOTICE_IMAGE:-}}
+      FINISH_PROXY_IMAGE=$finish_notice_image
+      if [[ ${SCRO_ROLLBACK_PHASE:-} == aborting ]]; then
+        rollback_abort_restore "$SCRO_ROLLBACK_FROM" 1
+      fi
+      advance_pending_rollback_swap || die "could not complete pending rollback tree swap; inspect $PENDING_ROLLBACK"
       # Audit watches follow the inode, so the rule on deploy/.env moved with the old tree.
       setup_audit
       finish_images "$SCRO" ||
-        die "could not get the new images; the installed services are still running. Resume with sudo $KIT/scro-host upgrade --finish '${2:-}' $SCRO, or roll back with sudo scro-host upgrade --rollback"
+        die "could not get the new images; the installed services are still running. Resume with sudo $KIT/scro-host upgrade --finish '${finish_notice_image:-}' $SCRO, or roll back with sudo scro-host upgrade --rollback"
       local proxy_id image_refs proxy_image gate_image
       proxy_id=$(compose ps -q proxy)
       image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '
@@ -3698,12 +4248,13 @@ print(s["proxy"]["image"], s["gate"]["image"])
       fi
       if [[ ! -e $SELF_UPGRADE_NOTICE && -n $proxy_id ]] &&
         { service_needs_recreate proxy >/dev/null || service_needs_recreate gate >/dev/null; }; then
-        python3 "$KIT/upgrade-notice.py" start "$proxy_id" "$(tree_version "$SCRO")" "${2:-$proxy_image}" "$(network)" ||
+        python3 "$KIT/upgrade-notice.py" start "$proxy_id" "$(tree_version "$SCRO")" "${finish_notice_image:-$proxy_image}" "$(network)" ||
           die "the installed services are still running. Fix the agent update notice, then run sudo scro-host upgrade --finish"
       fi
-      trap 'printf "scro-host: upgrade interrupted. Resume with sudo %q upgrade --finish %q %q, or roll back with sudo scro-host upgrade --rollback\n" "$KIT/scro-host" "${2:-}" "$SCRO" >&2' EXIT
+      trap 'printf "scro-host: upgrade interrupted. Resume with sudo %q upgrade --finish %q %q, or roll back with sudo scro-host upgrade --rollback\n" "$KIT/scro-host" "${finish_notice_image:-}" "$SCRO" >&2' EXIT
       FINISH_PROXY_IMAGE=$proxy_image FINISH_GATE_IMAGE=$gate_image
       apply_restart
+      clear_pending_rollback
       trap - EXIT
       # An unlock advances the fence witness, and Gate follows on its next 5 s poll.
       if r21_tree; then

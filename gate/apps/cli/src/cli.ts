@@ -96,6 +96,7 @@ import {
   replaceKey,
   validateOfferAccount,
   validateOfferGate,
+  validatePlaceholderFormat,
 } from "./keys/add-key"
 import { addBatch } from "./keys/add-batch"
 import { addKeyPresets } from "./keys/preset-names"
@@ -2198,6 +2199,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.optional,
         notAsked,
       ),
+      placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
+        Flag.withDescription("Placeholder shape for this credential: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.optional,
+        notAsked,
+      ),
       region: Flag.String("region").pipe(
         Flag.withDescription("For the preset aws, which needs one: a region the key signs for, such as us-east-1. Repeat for several."),
         Flag.atLeast(0),
@@ -2294,6 +2300,9 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             const gate = Option.getOrUndefined(input.gate)
             const gateProblem = validateOfferGate(input.preset, gate)
             if (gateProblem !== undefined) return yield* new UsageError({ message: gateProblem })
+            const placeholderFormat = Option.getOrUndefined(input.placeholderFormat)
+            const pfProblem = validatePlaceholderFormat(input.preset, placeholderFormat)
+            if (pfProblem !== undefined) return yield* new UsageError({ message: pfProblem })
             const allow = yield* rules("--allow", input.allow)
             const dropDeny = yield* rules("--drop-deny", input.dropDeny)
             const custom = yield* customOffer(input)
@@ -2320,6 +2329,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               label,
               ...(input.folder === "" ? [] : ["--folder", input.folder]),
               ...(gate === undefined ? [] : ["--gate", gate]),
+              ...(placeholderFormat === "jwt" ? ["--placeholder-format", "jwt"] : []),
               ...input.region.flatMap((region) => ["--region", region]),
               ...input.location.flatMap((location) => ["--location", location]),
               ...input.vault.flatMap((vault) => ["--vault", vault]),
@@ -2345,6 +2355,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             const offer = {
               preset: input.preset,
               ...(gate === undefined ? {} : { gate }),
+              ...(placeholderFormat === undefined ? {} : { placeholderFormat }),
               for: input.for,
               label,
               env: custom === undefined ? [...new Set(input.env)].sort() : [],
@@ -2609,14 +2620,20 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
         Flag.atLeast(0),
       ),
       label: Flag.String("label").pipe(Flag.withDescription("For custom: the name the vault page shows for the key, such as the service's. The person can change it."), Flag.optional),
+      placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
+        Flag.withDescription("Placeholder shape for the requested key: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.optional,
+      ),
       timeout: requestTimeoutFlag,
     },
-    ({ targets, release, permission, env, host, allow, ask, deny, inject, label, timeout }) =>
+    ({ targets, release, permission, env, host, allow, ask, deny, inject, label, placeholderFormat, timeout }) =>
       reported(
         exited(
           Effect.gen(function* () {
             const timeoutMillis = yield* parseRequestTimeout(timeout)
+            const pf = Option.getOrUndefined(placeholderFormat)
             const first = targets[0] ?? ""
+            const pfFlags = pf === "jwt" ? ["--placeholder-format", "jwt"] : []
             const customFlags = [
               ...host.flatMap((x) => ["--host", x]),
               ...allow.flatMap((x) => ["--allow", x]),
@@ -2627,9 +2644,18 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
             ]
             if (first === "custom" && targets.length === 1) {
               if (release.length > 0 || permission.length > 0) return yield* new UsageError({ message: "scro key request custom takes no --release or --permission" })
-              const request = yield* validateCustomRequest({ host, allow, ask, deny, inject, env, label: Option.getOrElse(label, () => host[0] ?? "") })
+              const request = yield* validateCustomRequest({
+                host,
+                allow,
+                ask,
+                deny,
+                inject,
+                env,
+                label: Option.getOrElse(label, () => host[0] ?? ""),
+                ...(pf === undefined ? {} : { placeholderFormat: pf }),
+              })
               return yield* withEnvFileLoaded(
-                [...argvPrefix, "custom", ...customFlags, ...env.flatMap((n) => ["--env", n]), "--timeout", timeout],
+                [...argvPrefix, "custom", ...customFlags, ...env.flatMap((n) => ["--env", n]), ...pfFlags, "--timeout", timeout],
                 requestCustom(request, timeoutMillis),
               )
             }
@@ -2638,21 +2664,23 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
             }
             const byIds = release.length > 0 || targets.length > 1 || (permission.length === 0 && env.length === 0 && !presetSet.has(first))
             if (byIds) {
-              if (permission.length > 0 || env.length > 0) {
-                return yield* new UsageError({ message: "--permission and --env are for asking for a new key of a preset, not for stored credential ids" })
+              if (permission.length > 0 || env.length > 0 || pf !== undefined) {
+                return yield* new UsageError({ message: "--permission, --env and --placeholder-format are for asking for a new key of a preset, not for stored credential ids" })
               }
               const flags = [...release.flatMap((r) => ["--release", r]), "--timeout", timeout]
               return yield* withEnvFileLoaded([...argvPrefix, ...targets, ...flags], requestCredentials(targets, release, timeoutMillis))
             }
             const preset = first
+            const pfProblem = validatePlaceholderFormat(preset, pf)
+            if (pfProblem !== undefined) return yield* new UsageError({ message: pfProblem })
             if (permission.length > 0 && preset !== "cloudflare") return yield* new UsageError({ message: "--permission is for the preset cloudflare only" })
             const parsed = parsePermissions(permission, false)
             if (parsed._tag === "Refused") return yield* new UsageError({ message: parsed.reason })
             const names = [...new Set(env)].sort()
-            const flags = [...permission.flatMap((p) => ["--permission", p]), ...names.flatMap((n) => ["--env", n])]
+            const flags = [...permission.flatMap((p) => ["--permission", p]), ...names.flatMap((n) => ["--env", n]), ...pfFlags]
             return yield* withEnvFileLoaded(
               [...argvPrefix, preset, ...flags, "--timeout", timeout],
-              Effect.andThen(warn(parsed.warnings), requestKey(preset, timeoutMillis, { permissions: parsed.permissions, env: names, flags })),
+              Effect.andThen(warn(parsed.warnings), requestKey(preset, timeoutMillis, { permissions: parsed.permissions, env: names, flags, ...(pf === undefined ? {} : { placeholderFormat: pf }) })),
             )
           }),
         ),

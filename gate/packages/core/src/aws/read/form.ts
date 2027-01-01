@@ -4,6 +4,7 @@
  * space, names dotted into structures, `.member.N` lists and `.entry.N` maps
  * (§3, "Form bodies").
  */
+import { fold } from "../../fold"
 import { decodeUtf8 } from "../../github/classify/json"
 import type { AwsMemberRef, AwsServiceModel } from "../model"
 import { refuse } from "./refusal"
@@ -16,18 +17,24 @@ const hexValue = (c: number): number =>
  * One half of a form pair: `+` is a space and `%XX` one byte, decoded once,
  * then strict UTF-8. A raw byte outside printable ASCII, and a raw `;`, which
  * a server might split a pair on, are refused: botocore percent-encodes every
- * one.
+ * one. Parameter names also refuse decoded CTLs and space; values refuse NUL
+ * while keeping `%0A`, `%0D` and `%09` for policy documents and tags.
  */
-export const decodeFormComponent = (raw: string): string => {
+export const decodeFormComponent = (raw: string, isName = false): string => {
   const bytes: Array<number> = []
   for (let i = 0; i < raw.length; i++) {
     const c = raw.charCodeAt(i)
-    if (c === 0x2b) bytes.push(0x20)
-    else if (c === 0x25) {
+    if (c === 0x2b) {
+      if (isName) return refuse("bad-encoding", "a space in a form parameter name")
+      bytes.push(0x20)
+    } else if (c === 0x25) {
       const hi = hexValue(raw.charCodeAt(i + 1))
       const lo = hexValue(raw.charCodeAt(i + 2))
       if (hi < 0 || lo < 0) return refuse("bad-encoding", "a % not followed by two hex digits")
-      bytes.push(hi * 16 + lo)
+      const b = hi * 16 + lo
+      if (isName && (b <= 0x20 || b === 0x7f)) return refuse("bad-encoding", "a control byte or space in a form parameter name")
+      if (!isName && b === 0x00) return refuse("bad-encoding", "a NUL byte in a form parameter value")
+      bytes.push(b)
       i += 2
     } else if (c > 0x20 && c < 0x7f && c !== 0x3b) bytes.push(c)
     else return refuse("bad-encoding", "a raw byte outside printable ASCII, or a raw ;")
@@ -36,19 +43,23 @@ export const decodeFormComponent = (raw: string): string => {
   return text === undefined ? refuse("bad-encoding", "invalid UTF-8 after percent-decoding") : text
 }
 
-/** The pairs of a form body in order, each name taken once. */
+/** The pairs of a form body in order, each name taken once and never in two cases. */
 export const parseForm = (body: Uint8Array): ReadonlyArray<readonly [string, string]> => {
   const text = decodeUtf8(body)
   if (text === undefined) return refuse("bad-encoding", "the form body is not UTF-8")
   if (text === "") return []
   const seen = new Set<string>()
+  const foldedSeen = new Set<string>()
   return text.split("&").map((pair) => {
     const eq = pair.indexOf("=")
     if (eq <= 0) return refuse("bad-encoding", "a form pair without a name and =")
-    const name = decodeFormComponent(pair.slice(0, eq))
-    const value = decodeFormComponent(pair.slice(eq + 1))
+    const name = decodeFormComponent(pair.slice(0, eq), true)
+    const value = decodeFormComponent(pair.slice(eq + 1), false)
     if (seen.has(name)) refuse("repeated-name", "a form parameter appears twice")
+    const folded = fold(name)
+    if (foldedSeen.has(folded)) refuse("case-variant", "a form parameter appears in two cases")
     seen.add(name)
+    foldedSeen.add(folded)
     return [name, value] as const
   })
 }

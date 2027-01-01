@@ -2,11 +2,13 @@ package presets
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -21,8 +23,8 @@ import (
 // The shapes the setup lines print, as the vault page prints them, so a
 // pasted line is one assignment.
 var (
-	// PlaceholderShape is a placeholder value a setup line prints (C106).
-	PlaceholderShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	// PlaceholderShape is a placeholder value a setup line prints (C106, C-jwt-shaped-placeholders).
+	PlaceholderShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,256}$`)
 	// SetupLineShape is a preset's setup line, filled: one assignment of an
 	// upper-case name. A placeholder line takes any D150 name (PlaceholderLine).
 	SetupLineShape = regexp.MustCompile(`^export ([A-Z_][A-Z0-9_]*)=("\$[A-Z_]+"|[A-Za-z0-9_.-]+)$`)
@@ -155,22 +157,43 @@ func PlaceholderOf(c store.Credential) string {
 	return DefaultPlaceholder
 }
 
+// pydanticGatewayRegion returns the Pydantic AI Gateway region encoded by
+// host, or "" when host is not a Pydantic AI Gateway host.
+func pydanticGatewayRegion(host string) string {
+	h := host
+	if canon, err := allowlist.CanonicalHost(host); err == nil {
+		h = canon
+	}
+	if name, _, err := net.SplitHostPort(h); err == nil {
+		h = name
+	}
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	switch {
+	case h == "gateway.pydantic.info":
+		return "staging"
+	case strings.HasPrefix(h, "gateway-") && strings.HasSuffix(h, ".pydantic.dev"):
+		r := strings.TrimSuffix(strings.TrimPrefix(h, "gateway-"), ".pydantic.dev")
+		if r == "" || strings.HasPrefix(r, "staging") || strings.Trim(r, "abcdefghijklmnopqrstuvwxyz") != "" {
+			return ""
+		}
+		return r
+	default:
+		return ""
+	}
+}
+
+func isPydanticGatewayHost(host string) bool {
+	return pydanticGatewayRegion(host) != ""
+}
+
 // gatewayPlaceholder is pylf_v1_{region}_scro for hosts that are all one
 // region's Pydantic AI Gateway host, from which pydantic-ai infers that host
 // as from a real key; else "" (assets/dotenv.js gatewayPlaceholder).
 func gatewayPlaceholder(hosts []string) string {
 	region := ""
 	for _, h := range hosts {
-		r := ""
-		switch {
-		case h == "gateway.pydantic.info":
-			r = "staging"
-		case strings.HasPrefix(h, "gateway-") && strings.HasSuffix(h, ".pydantic.dev"):
-			r = strings.TrimSuffix(strings.TrimPrefix(h, "gateway-"), ".pydantic.dev")
-			if r == "" || strings.HasPrefix(r, "staging") || strings.Trim(r, "abcdefghijklmnopqrstuvwxyz") != "" {
-				return ""
-			}
-		default:
+		r := pydanticGatewayRegion(h)
+		if r == "" {
 			return ""
 		}
 		if region != "" && r != region {
@@ -469,26 +492,40 @@ func TokenUsesAll(tok store.Token, creds []store.Credential, preset string) []st
 }
 
 // RequestAnswer returns the credential that answers a credential request
-// from tok for a key of the preset named preset under names env: the first
-// credential tok may use, in its list's order, on a host of that preset whose
-// placeholder names hold every name of env; with no env, any (C222).
-// Answered is read, never stored.
+// from tok for a key of the preset named preset under names env with the
+// default placeholder format: the first credential tok may use, in its list's
+// order, on a host of that preset whose placeholder names hold every name of
+// env; with no env, any (C222). Answered is read, never stored.
 func RequestAnswer(tok store.Token, creds []store.Credential, preset string, env []string) (store.Credential, bool) {
+	return RequestAnswerWithFormat(tok, creds, preset, env, store.PlaceholderFormatDefault)
+}
+
+// RequestAnswerWithFormat is RequestAnswer requiring the credential's stored
+// placeholder format to match wantFormat after normalization.
+func RequestAnswerWithFormat(tok store.Token, creds []store.Credential, preset string, env []string, wantFormat string) (store.Credential, bool) {
 	for _, c := range TokenCredentials(tok, creds) {
 		if slices.ContainsFunc(Of(c), func(p Preset) bool { return p.Name == preset }) &&
-			!slices.ContainsFunc(env, func(name string) bool { return !slices.Contains(c.Env, name) }) {
+			!slices.ContainsFunc(env, func(name string) bool { return !slices.Contains(c.Env, name) }) &&
+			store.MatchesPlaceholderFormat(c, wantFormat) {
 			return c, true
 		}
 	}
 	return store.Credential{}, false
 }
 
-// Answer returns the credential that answers a credential request from tok:
-// for a names request (namesOf set), that credential once tok uses it and
-// its placeholder names are env; else RequestAnswer's.
+// Answer returns the credential that answers a credential request from tok
+// with the default placeholder format: for a names request (namesOf set), that
+// credential once tok uses it and its placeholder names are env; else
+// RequestAnswer's.
 func Answer(tok store.Token, creds []store.Credential, preset string, env []string, namesOf string) (store.Credential, bool) {
+	return AnswerWithFormat(tok, creds, preset, env, namesOf, store.PlaceholderFormatDefault)
+}
+
+// AnswerWithFormat is Answer requiring the credential's stored placeholder
+// format to match wantFormat for preset key requests.
+func AnswerWithFormat(tok store.Token, creds []store.Credential, preset string, env []string, namesOf, wantFormat string) (store.Credential, bool) {
 	if namesOf == "" {
-		return RequestAnswer(tok, creds, preset, env)
+		return RequestAnswerWithFormat(tok, creds, preset, env, wantFormat)
 	}
 	for _, c := range TokenCredentials(tok, creds) {
 		if c.ID == namesOf && slices.Equal(c.Env, env) {

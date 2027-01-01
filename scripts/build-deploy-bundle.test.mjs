@@ -110,6 +110,7 @@ test("release.json carries what the host kit's rollback compares", (t) => {
   assert.deepEqual(release.images, images)
   assert.deepEqual(release.gateMigrations, fs.readdirSync(path.join(root, facts[0])).sort())
   assert.match(fs.readFileSync(path.join(root, facts[1]), "utf8"), new RegExp(`const stateVersion = ${release.proxyStateVersion}\\b`))
+  assert.match(fs.readFileSync(path.join(root, facts[1]), "utf8"), new RegExp(`const baseStateVersion = ${release.proxyBaseStateVersion}\\b`))
 })
 
 test("Compose runs the pinned images and builds neither, on both network models", async (t) => {

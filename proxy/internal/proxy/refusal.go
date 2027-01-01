@@ -77,6 +77,7 @@ const (
 	refAWSCredentials
 	refQueryAuth
 	refAWSChunked
+	refAWSProtocol
 	refContentEncoding
 	refUndeclaredHeader
 	refReservedBucket
@@ -199,6 +200,7 @@ var refusalKinds = map[refusal]string{
 	refAWSCredentials:             "aws_credentials",
 	refQueryAuth:                  "query_auth",
 	refAWSChunked:                 "aws_chunked",
+	refAWSProtocol:                "aws_protocol",
 	refContentEncoding:            "content_encoding",
 	refUndeclaredHeader:           "undeclared_header",
 	refReservedBucket:             "reserved_bucket",
@@ -336,7 +338,8 @@ var refusals = map[refusal]refusalSpec{
 	refQueryAuth:                  {http.StatusForbidden, "the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it", "deny"},
 	refAWSChunked:                 {http.StatusBadRequest, "the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm", "deny"},
 	refContentEncoding:            {http.StatusBadRequest, "this AWS host takes no request Content-Encoding; send the body unencoded", "deny"},
-	refUndeclaredHeader:           {http.StatusBadRequest, "the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it", "deny"},
+	refUndeclaredHeader:           {http.StatusBadRequest, "the request carries an x-amz-*, x-amzn-* or smithy-protocol* header the gate does not declare; send the request without it", "deny"},
+	refAWSProtocol:                {http.StatusBadRequest, "the request uses an AWS wire protocol, header or RPC path scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, x-amz-target outside a JSON protocol host, or a path other than / on a query, EC2 or JSON host); send the request using the service's standard protocol on / without CBOR headers", "deny"},
 	refReservedBucket:             {http.StatusBadRequest, "the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name", "deny"},
 	refQueryString:                {http.StatusBadRequest, "this AWS host takes no query string, not even a bare ?; send every parameter in the body", "deny"},
 	refNoCanonicalForm:            {http.StatusBadRequest, "the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form", "deny"},
@@ -595,17 +598,48 @@ var azureOAuthCode = map[refusal]string{
 	refAzureRealSecret: azure.OAuthInvalidClient,
 }
 
+// awsProtocolRESTReason is refAWSProtocol's message for REST-JSON and REST-XML
+// hosts, whose URL path selects the resource and operation.
+const awsProtocolRESTReason = "the request uses an AWS wire protocol or header scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, or x-amz-target); send the request to its REST operation path using the service's standard protocol without CBOR headers"
+
+// awsProtocolMessage returns the protocol-aware message for refAWSProtocol so
+// RPC protocols advise / while REST protocols advise keeping the REST
+// operation path.
+func awsProtocolMessage(row sigv4.Row) string {
+	switch row.Protocol {
+	case sigv4.ProtocolRestJSON, sigv4.ProtocolRestXML:
+		return "scro: " + awsProtocolRESTReason
+	default:
+		return refAWSProtocol.message(nil)
+	}
+}
+
+const (
+	awsInvalidAcceptReason      = "the Accept header is not valid RFC 9110 media-range syntax (each entry must match type/subtype with optional valid parameters); send valid media ranges without comments or malformed parameters"
+	awsInvalidContentTypeReason = "the Content-Type header must be a single valid RFC 9110 media type (type/subtype with optional valid parameters, not empty or a comma-separated list); send a single valid Content-Type"
+)
+
+// awsInvalidMediaTypeMessage returns guidance specific to malformed, empty, or
+// multi-value Accept / Content-Type headers instead of CBOR removal advice.
+func awsInvalidMediaTypeMessage(lowerName string) string {
+	if lowerName == "content-type" {
+		return "scro: " + awsInvalidContentTypeReason
+	}
+	return "scro: " + awsInvalidAcceptReason
+}
+
 // awsRefusal is the refusal for a sigv4.Check result.
 var awsRefusal = map[sigv4.Refusal]refusal{
-	sigv4.RefuseQueryAuth:          refQueryAuth,
-	sigv4.RefuseAWSChunked:         refAWSChunked,
-	sigv4.RefuseContentEncoding:    refContentEncoding,
-	sigv4.RefuseUndeclaredHeader:   refUndeclaredHeader,
-	sigv4.RefuseReservedBucket:     refReservedBucket,
-	sigv4.RefuseQueryString:        refQueryString,
-	sigv4.RefuseNoCanonicalForm:    refNoCanonicalForm,
-	sigv4.RefuseHeaderName:         refHeaderName,
-	sigv4.RefuseRangeOrConditional: refRangeOrConditional,
+	sigv4.RefuseQueryAuth:           refQueryAuth,
+	sigv4.RefuseAWSChunked:          refAWSChunked,
+	sigv4.RefuseContentEncoding:     refContentEncoding,
+	sigv4.RefuseUndeclaredHeader:    refUndeclaredHeader,
+	sigv4.RefuseReservedBucket:      refReservedBucket,
+	sigv4.RefuseQueryString:         refQueryString,
+	sigv4.RefuseNoCanonicalForm:     refNoCanonicalForm,
+	sigv4.RefuseHeaderName:          refHeaderName,
+	sigv4.RefuseRangeOrConditional:  refRangeOrConditional,
+	sigv4.RefuseUnsupportedProtocol: refAWSProtocol,
 }
 
 // message is the agent-facing text of kind for req: "scro: " and the

@@ -150,8 +150,10 @@ func TestScrubReaderEveryReadBoundary(t *testing.T) {
 			}
 			for i := 0; i <= len(in); i++ {
 				for j := i; j <= len(in); j++ {
-					r := newScrubReader(&segmentReader{segs: []string{in[:i], in[i:j], in[j:]}}, forms...)
+					red := newRedactor(forms...)
+					r := newScrubReader(&segmentReader{segs: []string{in[:i], in[i:j], in[j:]}}, red)
 					out, err := io.ReadAll(r)
+					red.Clear()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -166,16 +168,19 @@ func TestScrubReaderEveryReadBoundary(t *testing.T) {
 
 // TestScrubReaderReleasesWholeEvents: a read that ends in '\n' leaves whole; a
 // read that ends mid-line holds back the bytes after its last '\n', up to
-// len(longest form)-1, whether or not they begin a secret.
+// maxExpandedPatternLen-1, whether or not they begin a secret.
 func TestScrubReaderReleasesWholeEvents(t *testing.T) {
 	t.Parallel()
 	secret := []byte("sk-proj-abc123")
 	forms := WireForms(store.Injection{Scheme: store.SchemeBearer}, secret, "")
+	red := newRedactor(forms...)
+	defer red.Clear()
+	keep := red.MaxPatternLen() - 1
 	r := newScrubReader(&segmentReader{segs: []string{
 		"data: one\n\n",
 		`data: {"auth":"Bearer ` + string(secret) + `"}` + "\n\n",
 		"data: two\n\n",
-	}}, forms...)
+	}}, red)
 	p := make([]byte, 1<<10)
 	for _, want := range []string{"data: one\n\n", `data: {"auth":"` + Redacted + `"}` + "\n\n", "data: two\n\n"} {
 		n, err := r.Read(p)
@@ -185,18 +190,18 @@ func TestScrubReaderReleasesWholeEvents(t *testing.T) {
 	}
 
 	for _, tail := range []string{"Bearer sk-pr", "zzzzzzzzzzzz", "Bearer sk-proj-abc12", "zzzzzzzzzzzzzzzzzzzz"} {
-		r := newScrubReader(&segmentReader{segs: []string{"data: one\n\n" + tail, "\n\n"}}, forms...)
+		r := newScrubReader(&segmentReader{segs: []string{"data: one\n\n" + tail, "\n\n"}}, red)
 		n, err := r.Read(p)
 		if want := "data: one\n\n"; err != nil || string(p[:n]) != want {
 			t.Errorf("tail %q: read %q %v, want %q", tail, p[:n], err, want)
 		}
 	}
 
-	// A line longer than the longest form holds back len(longest)-1 bytes.
-	long := "data: " + strings.Repeat("x", 100)
-	r = newScrubReader(&segmentReader{segs: []string{long, "\n\n"}}, forms...)
-	if n, _ := r.Read(p); n != len(long)-(len(forms[0])-1) {
-		t.Errorf("long line: released %d bytes, want %d", n, len(long)-(len(forms[0])-1))
+	// A line longer than the longest expanded pattern holds back maxExpandedPatternLen-1 bytes.
+	long := "data: " + strings.Repeat("x", keep+100)
+	r = newScrubReader(&segmentReader{segs: []string{long, "\n\n"}}, red)
+	if n, _ := r.Read(p); n != len(long)-keep {
+		t.Errorf("long line: released %d bytes, want %d", n, len(long)-keep)
 	}
 }
 
@@ -206,9 +211,11 @@ func TestScrubReaderReleasesWholeEvents(t *testing.T) {
 func TestScrubReaderSecretWithNewline(t *testing.T) {
 	t.Parallel()
 	secret := []byte("line1\nline2")
+	red := newRedactor(secret)
+	defer red.Clear()
 	in := "data: line1\nline2\n\n"
 	for i := 0; i <= len(in); i++ {
-		r := newScrubReader(&segmentReader{segs: []string{in[:i], in[i:]}}, secret)
+		r := newScrubReader(&segmentReader{segs: []string{in[:i], in[i:]}}, red)
 		out, _ := io.ReadAll(r)
 		if bytes.Contains(out, secret) {
 			t.Fatalf("split at %d: %q", i, out)
@@ -221,11 +228,92 @@ func TestScrubReaderSecretWithNewline(t *testing.T) {
 func TestScrubReaderBasicWireFormHasNoNewline(t *testing.T) {
 	t.Parallel()
 	secret := bytes.Repeat([]byte("s"), 200)
-	forms := WireForms(store.Injection{Scheme: store.SchemeBasic, Name: "x-access-token"}, secret, "")
+	forms, spec := WireSpec(store.Injection{Scheme: store.SchemeBasic, Name: "x-access-token"}, secret, "")
+	defer clearAll(forms)
 	if want := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + string(secret))); string(forms[0]) != want {
 		t.Fatalf("basic form %q", forms[0])
 	}
-	if !newScrubReader(nil, forms...).lineSafe {
+	red := newRedactorSpec(spec)
+	defer red.Clear()
+	if !red.LineSafe() {
 		t.Fatal("basic wire form turned off the line rule")
+	}
+}
+
+// TestMultiEncodingScrubbedHTTPAndSSE verifies that upper/lower percent-encoded
+// and 3-alignment base64 variants of a credential are scrubbed across response
+// headers, bodies, and chunked SSE events.
+func TestMultiEncodingScrubbedHTTPAndSSE(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	// Use a secret with characters that trigger percent-encoding and JSON escaping.
+	special := []byte("ghp_ab/cd+ef gh&12345")
+	h.state.mu.Lock()
+	h.state.secrets["github-main"] = special
+	h.state.mu.Unlock()
+
+	qUpper := strings.ReplaceAll(strings.ReplaceAll(string(special), "/", "%2F"), "+", "%2B")
+	qUpper = strings.ReplaceAll(strings.ReplaceAll(qUpper, " ", "%20"), "&", "%26")
+	qLower := strings.ToLower(qUpper)
+
+	for _, offset := range []int{0, 1, 2} {
+		prefix := bytes.Repeat([]byte{0x42}, offset)
+		wrap := append(append(prefix, special...), 0x99, 0x88)
+		b64 := base64.StdEncoding.EncodeToString(wrap)
+		lead := [3]int{0, 2, 3}[offset]
+		trail := 1
+		if (offset+len(special))%3 == 0 {
+			trail = 0
+		}
+		core := base64.RawStdEncoding.EncodeToString(append(bytes.Repeat([]byte{0x42}, offset), special...))
+		core = core[lead : len(core)-trail]
+
+		h.mu.Lock()
+		h.events = func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Pct-Upper", "v="+qUpper)
+			w.Header().Set("X-Pct-Lower", "v="+qLower)
+			w.Header().Set("X-B64", "blob="+b64)
+			rc := http.NewResponseController(w)
+			// Split the encoded base64 core across two flushed SSE writes.
+			mid := len(b64) / 2
+			io.WriteString(w, "data: "+b64[:mid])
+			rc.Flush()
+			io.WriteString(w, b64[mid:]+"\n\n")
+			rc.Flush()
+			io.WriteString(w, "data: "+qUpper+"\n\n")
+			rc.Flush()
+		}
+		h.mu.Unlock()
+
+		conn, br := h.terminated(h.ghHost)
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		req, _ := http.NewRequest(http.MethodGet, "https://"+h.ghHost+"/repos/o/r/events", nil)
+		if err := req.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(br, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		conn.Close()
+
+		for _, hdr := range []string{"X-Pct-Upper", "X-Pct-Lower", "X-B64"} {
+			v := resp.Header.Get(hdr)
+			if !strings.Contains(v, Redacted) {
+				t.Errorf("offset %d header %s = %q, missing %s", offset, hdr, v, Redacted)
+			}
+			if strings.Contains(v, core) || strings.Contains(v, qUpper) || strings.Contains(v, qLower) {
+				t.Errorf("offset %d header %s leaked secret variant: %q", offset, hdr, v)
+			}
+		}
+		if strings.Contains(string(body), core) || strings.Contains(string(body), qUpper) {
+			t.Errorf("offset %d body leaked secret variant: %q", offset, body)
+		}
+		if strings.Count(string(body), Redacted) < 2 {
+			t.Errorf("offset %d body = %q, expected at least 2 redactions", offset, body)
+		}
 	}
 }

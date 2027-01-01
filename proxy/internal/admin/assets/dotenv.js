@@ -543,9 +543,14 @@ export function gatewayKeyHost(value) {
 
 // gatewayRegion is the region whose key pydantic-ai sends to host, or null
 // for a host no region names.
-function gatewayRegion(host) {
-  if (host === STAGING_HOST) return "staging";
-  const m = REGION_HOST.exec(host);
+export function gatewayRegion(host) {
+  if (typeof host !== "string") return null;
+  let h = host.trim().toLowerCase();
+  const colon = h.lastIndexOf(":");
+  if (colon >= 0 && h.indexOf(":") === colon) h = h.slice(0, colon);
+  h = h.replace(/\.+$/, "");
+  if (h === STAGING_HOST) return "staging";
+  const m = REGION_HOST.exec(h);
   return m && !m[1].startsWith("staging") ? m[1] : null;
 }
 
@@ -588,14 +593,58 @@ export function importFolder(folders) {
   return `folder-${Math.max(0, ...n) + 1}`;
 }
 
+// JWT_PLACEHOLDER_* matches proxy/internal/store/placeholder.go verbatim:
+// base64url of {"alg":"none","typ":"JWT"} and {"sub":"0","iat":0,"exp":4102444800}.
+export const JWT_PLACEHOLDER_HEADER = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
+export const JWT_PLACEHOLDER_PAYLOAD = "eyJzdWIiOiIwIiwiaWF0IjowLCJleHAiOjQxMDI0NDQ4MDB9";
+export const JWT_PLACEHOLDER_PREFIX = `${JWT_PLACEHOLDER_HEADER}.${JWT_PLACEHOLDER_PAYLOAD}.`;
+
+// Presets whose client parser or protocol disambiguation forbids JWT-shaped
+// placeholders (matches proxy/internal/presets/presets.go).
+export const JWT_INCOMPATIBLE_PRESETS = new Set([
+  "aws",
+  "cloudflare-r2",
+  "slack",
+  "slack-user",
+  "mcp",
+  "mcp-oauth",
+  "pydantic-ai-gateway",
+]);
+
+export const supportsJwtPlaceholder = (presetName) => Boolean(presetName) && !JWT_INCOMPATIBLE_PRESETS.has(presetName);
+
+// isJwtPlaceholder reports whether p is a valid three-segment JWT-shaped
+// placeholder using the canonical header and payload prefix.
+export function isJwtPlaceholder(p) {
+  if (typeof p !== "string" || !p.startsWith(JWT_PLACEHOLDER_PREFIX)) return false;
+  const tail = p.slice(JWT_PLACEHOLDER_PREFIX.length);
+  return tail.length > 0 && !tail.includes(".") && /^[A-Za-z0-9_.-]{1,256}$/.test(p) && (p.includes("scro") || p.includes("cram"));
+}
+
 // credentialPlaceholder is the placeholder the vault page gives a
 // credential (import-and-mint.md §1): {part}-{id}, part being its preset's
 // placeholder or gatewayPlaceholder's, e.g. scro-openai or
 // pylf_v1_eu_scro-pydantic-ai-gateway. After a gateway region pydantic-ai
 // reads only A-Z, a-z, 0-9, _ and - (gatewayKeyHost), so there the id's dots
-// become dashes.
-export function credentialPlaceholder(part, id) {
-  return `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
+// become dashes. When format is "jwt", wraps the base placeholder as the third
+// dot-separated segment of an unsigned JWT shell, replacing dots with dashes so
+// the result always has exactly three segments and padding the third segment to
+// a multiple of four characters with "-AA" (len%4==1), "-A" (len%4==2), or "-"
+// (len%4==3) so all three segments are canonical RFC 4648 §3.5 base64url with
+// zero unused trailing pad bits while preserving marker word boundaries.
+export function credentialPlaceholder(part, id, format = "") {
+  const base = `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
+  if (format !== "jwt") return base;
+  if (base.startsWith(JWT_PLACEHOLDER_PREFIX)) {
+    throw new Error("placeholder base is already JWT-formatted");
+  }
+  let tail = base.replace(/\./g, "-");
+  switch (tail.length % 4) {
+    case 1: tail += "-AA"; break;
+    case 2: tail += "-A"; break;
+    case 3: tail += "-"; break;
+  }
+  return `${JWT_PLACEHOLDER_PREFIX}${tail}`;
 }
 
 // planImport sorts parsed entries by classifyEnv into what credential.put_many
@@ -1054,8 +1103,8 @@ export function fillSetup(p, values) {
 export const DEFAULT_PLACEHOLDER = "scro";
 // A placeholder value and a preset's setup line are printed into lines a
 // person pastes into a shell; only these shapes are printed, so each line
-// stays one assignment whatever the proxy process serves (C106).
-export const PLACEHOLDER_VALUE = /^[A-Za-z0-9_.-]{1,128}$/;
+// stays one assignment whatever the proxy process serves (C106, C-jwt-shaped-placeholders).
+export const PLACEHOLDER_VALUE = /^[A-Za-z0-9_.-]{1,256}$/;
 export const SETUP_LINE = /^export ([A-Z_][A-Z0-9_]*)=("\$[A-Z_]+"|[A-Za-z0-9_.-]+)$/;
 const CREDENTIAL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

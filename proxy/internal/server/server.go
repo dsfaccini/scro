@@ -44,6 +44,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -586,8 +587,10 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		})
 		proxyPGBroker = pgBrokerInstance
 	}
+	redactorBudget := redact.NewBudget(redact.DefaultBudgetBytes)
 	px, err = proxy.New(proxy.Config{
 		Counters:               counts,
+		RedactorBudget:         redactorBudget,
 		CA:                     brokerCA,
 		Tokens:                 adapter,
 		Credentials:            adapter,
@@ -667,29 +670,30 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
-		Counters:      counterReads,
-		Credentials:   adapter,
-		PGTargets:     st,
-		Tokens:        adapter,
-		Notices:       notices,
-		PasskeyOffers: adminHandler,
-		MachineOffers: machineOffersAdapter{adminHandler},
-		Vault:         adapter,
-		Passkeys:      adminHandler,
-		VaultStates:   adapter,
-		Requests:      records,
-		Audit:         auditLog,
-		SeamSecret:    seamSecret,
-		Gates:         cfg.Gates,
-		Now:           o.Clock.Now,
-		Logger:        logger,
-		UpstreamRoots: upstreamRoots,
-		Dial:          upstreamDial,
-		OnUpstream:    px.RecordUpstream,
-		DevicesSeam:   adminHandler,
-		GoogleTokens:  px,
-		CanaryEvents:  fetchCanaryEvents,
-		AzureTokens:   px,
+		Counters:       counterReads,
+		RedactorBudget: redactorBudget,
+		Credentials:    adapter,
+		PGTargets:      st,
+		Tokens:         adapter,
+		Notices:        notices,
+		PasskeyOffers:  adminHandler,
+		MachineOffers:  machineOffersAdapter{adminHandler},
+		Vault:          adapter,
+		Passkeys:       adminHandler,
+		VaultStates:    adapter,
+		Requests:       records,
+		Audit:          auditLog,
+		SeamSecret:     seamSecret,
+		Gates:          cfg.Gates,
+		Now:            o.Clock.Now,
+		Logger:         logger,
+		UpstreamRoots:  upstreamRoots,
+		Dial:           upstreamDial,
+		OnUpstream:     px.RecordUpstream,
+		DevicesSeam:    adminHandler,
+		GoogleTokens:   px,
+		CanaryEvents:   fetchCanaryEvents,
+		AzureTokens:    px,
 	})
 	if err != nil {
 		return err
