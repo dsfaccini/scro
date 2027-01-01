@@ -668,7 +668,7 @@ describe("legacy-compat matrix across all servedGates", () => {
           return Schema.decodeUnknownSync(Offered)(reply.body).model
         })
 
-      // The scro app 1.0 and 1.0.1 send the approval id alone, and refuse any member of `grant` they do not know.
+      // Clients that omit `grant_group_v1` (whether sending no capabilities or only `supports_choice_cap`) may not handle `grant.group`.
       for (const legacy of [{}, { supports_choice_cap: true }]) {
         const model = yield* offered(legacy)
         assert.isNull(model.grant, JSON.stringify(legacy))

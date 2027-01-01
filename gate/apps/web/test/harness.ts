@@ -827,7 +827,7 @@ export const approve = (
   _browser: TestBrowser,
   authenticator: SoftwareAuthenticator,
   approvalId: string,
-  grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string },
+  grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string; readonly groupId?: string },
   options?: { readonly supportsChoiceCap?: boolean; readonly clientCapabilities?: ReadonlyArray<string> },
 ) =>
   Effect.gen(function* () {
@@ -846,7 +846,13 @@ export const approve = (
         const scope = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
           Result.getOrThrow(parseCanonicalJson(choice.scope)),
         )
-        grantText = Result.getOrThrow(canonicalJson({ ...scope, limit: { minutes: grant.minutes, uses: grant.uses } }))
+        grantText = Result.getOrThrow(
+          canonicalJson({
+            ...scope,
+            ...(grant.groupId === undefined ? {} : { groupId: grant.groupId }),
+            limit: { minutes: grant.minutes, uses: grant.uses },
+          }),
+        )
       } else {
         // A grant the model does not offer: the page would not build it, a test may still send one.
         const intent = Result.getOrThrow(parseIntent(model.signed.change))

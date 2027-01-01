@@ -79,7 +79,7 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server, or whether this is a second SSH service on that host. Only when they confirm, propose its host key with `scro ssh target add`, under an id and a `--port` of its own for a second service. |
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
-| `the server does not support host-bound logins` | The server did not offer the host-bound login method: it is older than OpenSSH 8.9, or is not OpenSSH. Your client's version is another matter. Ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
+| `the server does not support host-bound logins` | The login used the ordinary publickey method instead of host-bound authentication: either the server is older than OpenSSH 8.9 (or is not OpenSSH), or client SSH config sets `PubkeyAuthentication unbound`. Check both client and server settings first; if the server itself lacks host-bound support, ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
 | `the person just allowed logins like this one` | Run the command again. |
 | `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |

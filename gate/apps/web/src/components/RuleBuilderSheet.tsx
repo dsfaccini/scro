@@ -20,7 +20,7 @@ import { Icon } from "./icons"
 
 const decisionCards: ReadonlyArray<{ readonly mode: Mode; readonly name: string; readonly effect: string }> = [
   { mode: "allow", name: "Allow", effect: "Runs without asking" },
-  { mode: "ask", name: "Ask", effect: "Phone tap to approve" },
+  { mode: "ask", name: "Ask", effect: "Passkey tap to approve" },
   { mode: "deny", name: "Deny", effect: "Blocked silently" },
 ]
 

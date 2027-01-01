@@ -676,7 +676,7 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	// An allow for a client that left signs nothing.
 	signErr := clientLeft(ctx)
 	if signErr == nil {
-		signature, signErr = b.signAllowed(l, p, decision, r.Data)
+		signature, signErr = b.signAllowed(ctx, l, p, decision, r.Data)
 	}
 	state, reason := "succeeded", ""
 	if signErr != nil {
@@ -717,7 +717,7 @@ func (b *Broker) report(ctx context.Context, r gate.ActionOutcomeReport) {
 
 // signAllowed checks the proof or the grant behind an allow, then opens the
 // key and signs data.
-func (b *Broker) signAllowed(l login, p pending, decision gate.ActionV1Decision, data []byte) ([]byte, error) {
+func (b *Broker) signAllowed(ctx context.Context, l login, p pending, decision gate.ActionV1Decision, data []byte) ([]byte, error) {
 	switch {
 	case decision.Proof != nil:
 		if err := b.verify(l, p, decision); err != nil {
@@ -729,7 +729,7 @@ func (b *Broker) signAllowed(l login, p pending, decision gate.ActionV1Decision,
 		b.log.Warn("ssh allow without a verified approval refused", "credential", l.scope.credentialID, "target", l.targetID())
 		return nil, forbidden("approval_not_proven", errProof.Error())
 	}
-	if err := b.stillHolds(l, p); err != nil {
+	if err := b.stillHolds(ctx, l, p); err != nil {
 		return nil, err
 	}
 	secret, err := b.o.Vault.OpenSecret(l.credential)
@@ -740,6 +740,9 @@ func (b *Broker) signAllowed(l login, p pending, decision gate.ActionV1Decision,
 		return nil, refuse(http.StatusInternalServerError, "internal", "scro could not open the SSH key")
 	}
 	defer clear(secret)
+	if err := clientLeft(ctx); err != nil {
+		return nil, err
+	}
 	key, err := sshkey.ParsePrivateKey(secret)
 	if err != nil {
 		return nil, refuse(http.StatusInternalServerError, "internal", "the stored SSH key does not parse")
@@ -752,7 +755,7 @@ func (b *Broker) signAllowed(l login, p pending, decision gate.ActionV1Decision,
 	if _, err := l.key.Verify(data, signature); err != nil {
 		return nil, refuse(http.StatusInternalServerError, "internal", "the SSH key's signature does not verify")
 	}
-	if err := b.stillHolds(l, p); err != nil {
+	if err := b.stillHolds(ctx, l, p); err != nil {
 		clear(signature)
 		return nil, err
 	}
@@ -760,9 +763,12 @@ func (b *Broker) signAllowed(l login, p pending, decision gate.ActionV1Decision,
 }
 
 // stillHolds checks again, right before and after the key is used, that
-// nothing ended the login: a lock, a block, the token, or a change of the key
-// or the target.
-func (b *Broker) stillHolds(l login, p pending) error {
+// nothing ended the login: a disconnect, a lock, a block, the token, or a
+// change of the key or the target.
+func (b *Broker) stillHolds(ctx context.Context, l login, p pending) error {
+	if err := clientLeft(ctx); err != nil {
+		return err
+	}
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}

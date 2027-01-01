@@ -214,6 +214,8 @@ describe("Policy builder & Active Grants bridge UI", () => {
     )
     assert.include(html, "build-box")
     assert.include(html, "credentialId")
+    assert.include(html, "Passkey tap to approve")
+    assert.notInclude(html, "Phone tap to approve")
     assert.notInclude(html, "m-allow")
     const rule = (mode: "allow" | "ask" | "deny") =>
       Schema.decodeUnknownResult(SshRule)(buildRuleObject({ baseRule: undefined, fields: sshRuleBuilder.fields, action: scope.action, mode, values }))

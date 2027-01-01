@@ -174,6 +174,31 @@ describe("the SSH lists", () => {
       const targets = yield* run("target", "list")
       assert.notStrictEqual(targets.code, 0)
       assert.include(printed(targets), "not this machine")
+
+      broker.answers.set("/v1/targets", () => ({
+        status: 200,
+        body: {
+          targets: [
+            {
+              id: "ipv6-box",
+              label: "IPv6 box",
+              env: "production",
+              dial_host: "2001:db8::1",
+              port: 22,
+              host_keys: [{ algorithm: key.algorithm, public_key_b64: key.blob.toString("base64"), fingerprint_sha256: sshFingerprint(key.blob) }],
+              allowed_users: ["deploy"],
+              allowed_credential_ids: ["deploy-key"],
+              approver_requirement: "ios_if_paired",
+              revision: 1,
+              contract_sha256: "a".repeat(64),
+              updated_at: "2026-12-30T09:30:00Z",
+            },
+          ],
+        },
+      }))
+      const listed = yield* run("target", "list")
+      assert.strictEqual(listed.code, 0, printed(listed))
+      assert.deepStrictEqual(listed.out, [`ipv6-box  production  deploy@[2001:db8::1]:22  ios_if_paired  keys deploy-key  ${sshFingerprint(key.blob)}`])
     }),
   )
 })

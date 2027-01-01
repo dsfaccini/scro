@@ -18,6 +18,7 @@ import { sshGrantWidth } from "@scro/core/ssh"
 import { Schema } from "effect"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { agentMessage, FrameReader, sessionBindExtension } from "../../apps/cli/src/ssh/agent-protocol"
+import { readSshAgentStatus } from "../../apps/cli/src/ssh/agent-server"
 import { startForwarderServer } from "../../apps/cli/src/forwarder/server"
 import { formatForwarderUrl, hashForwarderSecret, newForwarderSecret } from "../../apps/cli/src/forwarder/store"
 import { approveOnce, denyApproval, waitForNewApproval } from "./approver"
@@ -183,8 +184,14 @@ describe("SSH logins with a key that stays in the vault", () => {
   })
 
   afterAll(async () => {
-    for (const child of children) await child.stop()
-    await stack?.stop(!passed)
+    try {
+      // Stop dependents (clients, agents, forwarder) before sshd so no child holds pipes open.
+      for (const child of [...children].reverse()) {
+        await child.stop().catch(() => undefined)
+      }
+    } finally {
+      await stack?.stop(!passed)
+    }
   }, 60_000)
 
   it("makes a key in the vault and enrolls a server", async () => {
@@ -301,7 +308,9 @@ describe("SSH logins with a key that stays in the vault", () => {
     const proxyUrl = formatForwarderUrl(agentId, secret, forwarder.port)
     copyFileSync(stack.agent.boot.ca_pem_path, join(scroDir, "ca.pem"))
     writeFileSync(join(scroDir, "env"), `export HTTPS_PROXY=${proxyUrl}\n`, { mode: 0o600 })
-    const machine = { ...env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: proxyUrl }
+    const machine: Record<string, string> = { ...env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: proxyUrl }
+    delete machine["SCRO_SSH_AUTH_SOCK"]
+    delete machine["SSH_AUTH_SOCK"]
     writeFileSync(join(home, "known_hosts"), `${sshd.knownHost}\n`)
     writeFileSync(join(home, "deploy-key.pub"), `${pubkey}\n`)
     const userConfig = join(home, ".ssh", "config")
@@ -312,8 +321,24 @@ describe("SSH logins with a key that stays in the vault", () => {
     )
     const setUp = startIn(machine, scroBinary, "setup", "ssh", "--lifeline")
     expect(await setUp.ended, setUp.output()).toBe(0)
-    startIn(machine, scroBinary, "ssh", "agent")
-    await waitFor("the SSH agent behind the forwarder", 30_000, () => (existsSync(join(scroDir, "ssh", "agent.sock")) ? true : undefined))
+    const machineSocket = join(scroDir, "ssh", "agent.sock")
+    expect(existsSync(machineSocket)).toBe(false)
+    // Register cleanup for the on-demand agent before starting ssh clients so teardown stops clients -> agent -> forwarder -> sshd.
+    children.push({
+      stop: async () => {
+        const agentStatus = await readSshAgentStatus(machineSocket).catch(() => undefined)
+        if (agentStatus !== undefined) {
+          try {
+            process.kill(agentStatus.pid, "SIGTERM")
+          } catch {
+            // already exited
+          }
+          await waitFor("on-demand SSH agent exit", 5_000, async () =>
+            (await readSshAgentStatus(machineSocket).catch(() => undefined)) === undefined ? true : undefined,
+          ).catch(() => undefined)
+        }
+      },
+    })
 
     // OpenSSH takes `~` from the password database, so the test names its own home.
     const config = join(home, "ssh_config")
@@ -321,9 +346,11 @@ describe("SSH logins with a key that stays in the vault", () => {
     const sshArgs = ["-F", config, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${join(home, "known_hosts")}`, "-o", "GlobalKnownHostsFile=/dev/null"]
     const ssh = (command: string) => startIn(machine, sshBinary, ...sshArgs, "real-box", command)
 
+    // Clean first login with no pre-started agent: OpenSSH's Match exec invokes `scro ssh agent --ensure` on demand.
     const open = ssh("echo logged in; cat")
     const { intent } = await approveOnce(stack.browser, stack.phone, await nextApproval())
     expect(intent).toContain("real-box")
+    expect(await readSshAgentStatus(machineSocket)).toBeDefined()
     await waitFor("the login", 30_000, () => {
       if (open.child.exitCode !== null) throw new Error(`ssh ended early: ${open.output()}`)
       return open.output().includes("logged in") ? true : undefined

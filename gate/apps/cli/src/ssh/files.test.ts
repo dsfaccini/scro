@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { afterEach, assert, beforeEach, describe, it } from "vitest"
 import { publicKeyLine, publicKeyOf, sshFingerprint } from "./public-key"
 import { machineSocketPath, sshConfigPath, sshLifelineConfigPath } from "./paths"
-import { removeSshSetup, setUpSsh, sshIncludeLine, sshIsInstalled, sshLifelineLines, sshSetupState } from "./setup"
+import { removeSshSetup, setUpSsh, sshIncludeLine, sshIsInstalled, sshLifelineLines, sshSetupFix, sshSetupState } from "./setup"
 import { hostKeysOf, parseSshTargetFile, type SshTargetFile, sshTargetOf } from "./targets"
 
 let home: string
@@ -174,21 +174,37 @@ describe("scro setup ssh", () => {
     assert.strictEqual(read().get("forwardagent"), "no")
   })
 
-  it("leaves each host its own route under --lifeline, and carries every other", async () => {
-    writeUser("Host inner\n    ProxyJump jump.example.com\nHost custom\n    ProxyCommand nc %h %p\n")
+  it("leaves each host its own route under --lifeline, including Match final, and carries every other", async () => {
+    writeUser(
+      [
+        "Host direct-jump",
+        "    ProxyJump jump.example.invalid",
+        "Host via-command",
+        "    ProxyCommand /usr/bin/true existing-route",
+        "Match final host finalized.example.invalid",
+        "    ProxyJump jump.example.invalid",
+        "",
+      ].join("\n"),
+    )
     await setUpSsh(setup(true))
-    const inner = read({}, "inner")
-    assert.strictEqual(inner.get("proxyjump"), "jump.example.com")
-    assert.isUndefined(inner.get("proxycommand"))
-    assert.strictEqual(read({}, "custom").get("proxycommand"), "nc %h %p")
-    assert.match(read().get("proxycommand") ?? "", lifelineCommand)
+    const evalHost = (...args: ReadonlyArray<string>) => read({}, "-o", "CanonicalizeHostname=no", ...args)
+    const directJump = evalHost("direct-jump")
+    assert.strictEqual(directJump.get("proxyjump"), "jump.example.invalid")
+    assert.isUndefined(directJump.get("proxycommand"))
+    assert.strictEqual(evalHost("via-command").get("proxycommand"), "/usr/bin/true existing-route")
+    const finalized = evalHost("finalized.example.invalid")
+    assert.strictEqual(finalized.get("proxyjump"), "jump.example.invalid")
+    assert.isUndefined(finalized.get("proxycommand"))
+    const plain = evalHost("plain.example.invalid")
+    assert.match(plain.get("proxycommand") ?? "", lifelineCommand)
+    assert.isUndefined(plain.get("proxyjump"))
     // The connection to a jump host is an ssh of its own, which reads the same config.
-    assert.match(read({}, "jump.example.com").get("proxycommand") ?? "", lifelineCommand)
-    const jumped = read({}, "-J", "jump.example.com", "build.example.com")
-    assert.strictEqual(jumped.get("proxyjump"), "jump.example.com")
+    assert.match(evalHost("jump.example.invalid").get("proxycommand") ?? "", lifelineCommand)
+    const jumped = evalHost("-J", "jump.example.invalid", "plain.example.invalid")
+    assert.strictEqual(jumped.get("proxyjump"), "jump.example.invalid")
     assert.isUndefined(jumped.get("proxycommand"))
-    for (const host of ["inner", "custom", "build.example.com"]) {
-      assert.strictEqual(read({}, host).get("identityagent"), machineSocketPath(home), host)
+    for (const host of ["direct-jump", "via-command", "finalized.example.invalid", "plain.example.invalid"]) {
+      assert.strictEqual(evalHost(host).get("identityagent"), machineSocketPath(home), host)
     }
   })
 
@@ -259,5 +275,37 @@ describe("scro setup ssh", () => {
     assert.deepStrictEqual(await gaps(), ["it no longer sets ForwardAgent no"])
     writeFileSync(scroConfig(), text.replace("    ControlPath none\n", ""))
     assert.deepStrictEqual(await gaps(), ["it no longer sets ControlPath none"])
+  })
+
+  it("reports a replaced or deleted lifeline file while preserving --lifeline in the repair command", async () => {
+    await setUpSsh(setup(true))
+    assert.deepStrictEqual(await sshSetupState(home), { installed: true, lifeline: true, gaps: [] })
+
+    // 1. Replaced with a comment: ssh keeps IdentityAgent and loses ProxyCommand.
+    writeFileSync(sshLifelineConfigPath(home), "# commented out\n", { mode: 0o600 })
+    const commented = await sshSetupState(home)
+    assert.strictEqual(commented.installed, true)
+    assert.strictEqual(commented.lifeline, true)
+    assert.isNotEmpty(commented.gaps)
+    assert.isTrue(commented.gaps.some((g) => g.source === "~/.config/scro/ssh_lifeline_config"))
+    assert.strictEqual(sshSetupFix(commented), "Run scro setup ssh --lifeline again.")
+    assert.strictEqual(read().get("identityagent"), machineSocketPath(home))
+    assert.isUndefined(read().get("proxycommand"))
+
+    // 2. Deleted while ~/.ssh/config still includes it: still reports lifeline gap and --lifeline fix.
+    rmSync(sshLifelineConfigPath(home))
+    const deleted = await sshSetupState(home)
+    assert.strictEqual(deleted.installed, true)
+    assert.strictEqual(deleted.lifeline, true)
+    assert.isNotEmpty(deleted.gaps)
+    assert.isTrue(deleted.gaps.some((g) => g.source === "~/.config/scro/ssh_lifeline_config" && g.what.includes("missing")))
+    assert.strictEqual(sshSetupFix(deleted), "Run scro setup ssh --lifeline again.")
+    assert.strictEqual(read().get("identityagent"), machineSocketPath(home))
+    assert.isUndefined(read().get("proxycommand"))
+
+    // 3. Re-running setup repairs both cleanly.
+    assert.isTrue(await setUpSsh(setup(true)))
+    assert.deepStrictEqual(await sshSetupState(home), { installed: true, lifeline: true, gaps: [] })
+    assert.match(read().get("proxycommand") ?? "", lifelineCommand)
   })
 })

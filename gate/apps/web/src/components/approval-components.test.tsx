@@ -2,10 +2,12 @@ import { buildIntent, defaultPolicy, evaluate, type Intent } from "@scro/core/gi
 import { readFileSync } from "node:fs"
 import { titleWords, ViewSection } from "@scro/core"
 import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest"
-import { Schema } from "effect"
+import { Effect, Fiber, Schema } from "effect"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
+import { approvalDetail, newAuthenticator, setUp, TestBrowser } from "../../test/harness"
+import { held as heldSshLogin, world as sshWorld } from "../../test/ssh-login"
 import { routeTree } from "../routeTree.gen"
 import type { ApprovalDetail, ApprovalOptions } from "../lib/approval-api"
 import { endsAbout } from "../lib/duration"
@@ -1043,29 +1045,31 @@ describe("another gate's approval (C74)", () => {
     assert.include(html, "Review and approve")
   })
 
-  it("shows what an SSH login warns of, as the vault page does", () => {
-    const lines = [
-      { label: "Unenrolled SSH host key", text: "Single login only. Verify the SHA256 fingerprint before you approve.", tone: "danger" as const },
-      { label: "Approve on your iPhone", text: "Only a phone passkey.", tone: "info" as const },
-      { label: "Unverified client command hint", text: "ssh\u202e", tone: "warning" as const },
-    ]
-    const page = (gate: string) => renderWithPayload(
-      <GateApprovalDeciding
-        detail={detail({ gate, intent: "{}", summary: "ssh.connect_unknown_host unknown", context: lines })}
-        busy={false}
-        error={null}
-        onApprove={noop}
-        onDeny={noop}
-        onLiftBlock={noop}
-        pick={pickOnce}
-        onPick={noop}
-      />,
-    )
-    const html = page("ssh")
-    assert.match(html, /<div class="ask-note ask-note-danger" role="alert">(?:(?!<\/div>)[^])*Verify the SHA256 fingerprint before you approve\./)
-    assert.match(html, /<div class="ask-note ask-note-info is-calm">(?:(?!<\/div>)[^])*Only a phone passkey\./)
-    assert.include(said(html), "Unverified client command hint: ssh⟨U+202E⟩")
-  })
+  it.effect("shows what an SSH login warns of from the real detailOf payload, without unreturned vault-only hints", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      const passkey = newAuthenticator()
+      assert.strictEqual((yield* setUp(browser, passkey)).status, 200)
+      const { call, approvalId } = yield* heldSshLogin({ unknownHost: true, requirement: "ios_required", hint: "ssh\u202e" })
+      const realDetail = yield* approvalDetail(browser, approvalId)
+      const html = renderWithPayload(
+        <GateApprovalDeciding
+          detail={realDetail}
+          busy={false}
+          error={null}
+          onApprove={noop}
+          onDeny={noop}
+          onLiftBlock={noop}
+          pick={pickOnce}
+          onPick={noop}
+        />,
+      )
+      assert.match(html, /<div class="ask-note ask-note-danger" role="alert">(?:(?!<\/div>)[^])*Verify the SHA256 fingerprint before you approve\./)
+      assert.match(html, /<div class="ask-note ask-note-info is-calm">(?:(?!<\/div>)[^])*paired or set up your iPhone\./)
+      assert.notInclude(html, "Unverified client command hint")
+      yield* Fiber.interrupt(call)
+    }).pipe(Effect.provide(sshWorld())),
+  )
 
   it("says an SSH login another approval covers has to run again", () => {
     const page = (gate: string) =>

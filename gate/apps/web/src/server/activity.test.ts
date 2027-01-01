@@ -395,6 +395,10 @@ describe("activity page API", () => {
       ssh("grant.create", { scope: JSON.stringify(scope) }),
       `you granted "log in to build-box as deploy with deploy-key", for 60 min or 5 uses`,
     )
+    assert.strictEqual(
+      ssh("grant.create", { scope: JSON.stringify({ ...scope, groupId: "fw:AAECAwQFBgc:g_build1" }) }),
+      `you granted "log in to build-box as deploy with deploy-key in session group g_build1", for 60 min or 5 uses`,
+    )
     assert.strictEqual(ssh("approval.settle", {}, "grant_1"), "grant_1 now covers it, so this login ended: the agent has to run it again")
     assert.strictEqual(ssh("approval.consume", { actionId: "act_1" }), "scro passed the approved login to the proxy process")
     const outcome = (state: string, kind = "action.outcome") => ssh(kind, { state, targetId: "build-box", operationId: "ssh.connect" })

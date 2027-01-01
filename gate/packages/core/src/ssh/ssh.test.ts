@@ -20,6 +20,7 @@ import {
   sshDiffLoosens,
   type SshGrant,
   sshGrantOffer,
+  sshGrantReach,
   sshGrantScopeFor,
   sshIntentApprover,
   sshLetsThrough,
@@ -151,6 +152,9 @@ describe("who may approve", () => {
     assert.isFalse(refused("ios_if_paired", true, true))
     assert.isTrue(refused("ios_required", false, false))
     assert.isFalse(refused("ios_required", true, true))
+    assert.include(sshApproverIssue("ios_required", { phone: false, phonePaired: true }) ?? "", "paired or set up your iPhone")
+    const phoneLine = sshApprovalContext(sshDefaultPolicy, intentOf(classify()), null).find((line) => line.label === "Approve on your iPhone")
+    assert.include(phoneLine?.text ?? "", "paired or set up your iPhone")
   })
 })
 
@@ -207,6 +211,15 @@ describe("the SSH intent and its grants", () => {
     assert.isNull(sshGrantOffer(sshDefaultPolicy, intentOf(forwarded())))
     assert.isTrue(Result.isFailure(scopeOf(classify(), undefined, "fw:aaaaaaaaaaa:g_abcd1234")), "a group of another session")
     assert.isTrue(Result.isFailure(scopeOf(unknownHost())))
+  })
+
+  it("includes the group or run audience in sshGrantReach when scoped narrower than the whole machine", () => {
+    const machineScope = Result.getOrThrow(scopeOf(classify()))
+    const groupScope = Result.getOrThrow(scopeOf(classify(), "fw:aaaaaaaaaaa:g_build1/m_1", "fw:aaaaaaaaaaa:g_build1"))
+    const runScope = Result.getOrThrow(scopeOf(classify(), "jwt:ci:run_42", "jwt:ci:run_42"))
+    assert.strictEqual(sshGrantReach(machineScope), "log in to build-box as deploy with deploy-key")
+    assert.strictEqual(sshGrantReach(groupScope), "log in to build-box as deploy with deploy-key in session group g_build1")
+    assert.strictEqual(sshGrantReach(runScope), "log in to build-box as deploy with deploy-key in run jwt:ci:run_42")
   })
 
   it("titles the card with the login and warns where the person must look", () => {

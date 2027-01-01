@@ -81,10 +81,18 @@ export const startSshd = async (dir: string, authorizedKey: string): Promise<Ssh
   const child = spawn(binaries.sshd, ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"] })
   let log = ""
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => (log += chunk))
-  const ended = new Promise<void>((resolve) => child.once("close", () => resolve()))
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
   const stop = async () => {
-    if (child.exitCode === null) child.kill("SIGTERM")
-    await ended
+    if (child.exitCode === null) {
+      child.kill("SIGTERM")
+      const timer = setTimeout(() => {
+        if (child.exitCode === null) child.kill("SIGKILL")
+      }, 5_000)
+      timer.unref()
+      await exited
+      clearTimeout(timer)
+    }
+    child.stderr.destroy()
   }
   try {
     await waitFor("sshd", 10_000, () => {

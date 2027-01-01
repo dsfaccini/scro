@@ -877,6 +877,34 @@ func TestDeadlineWhileKeyOpens(t *testing.T) {
 	}
 }
 
+// TestClientGoneWhileKeyOpens: a caller that disconnects while OpenSecret runs
+// aborts signing and settles refused_pre_exec / client_gone rather than succeeded.
+func TestClientGoneWhileKeyOpens(t *testing.T) {
+	w := newWorld(t)
+	ctx, leave := context.WithCancel(t.Context())
+	opened := 0
+	w.onOpen = func() {
+		opened++
+		leave()
+	}
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		return w.tap(a, w.phone, nil), nil
+	}
+	signature, err := w.b.Sign(ctx, w.caller(), w.login("web", nil))
+	if opened != 1 {
+		t.Fatalf("the key opened %d times", opened)
+	}
+	if refusal, ok := errors.AsType[*Refusal](err); !ok || refusal.Code != "client_gone" {
+		t.Errorf("err %v, want client_gone", err)
+	}
+	if signature != nil {
+		t.Error("a signature left after the client disconnected")
+	}
+	if len(w.outcomes) != 1 || w.outcomes[0].State != "refused_pre_exec" || w.outcomes[0].RefusalReason != "client_gone" {
+		t.Errorf("outcomes %+v", w.outcomes)
+	}
+}
+
 // TestDialPort: an address names one service. A known port compares with the
 // target at that port, and a client that knows none could mean any.
 func TestDialPort(t *testing.T) {

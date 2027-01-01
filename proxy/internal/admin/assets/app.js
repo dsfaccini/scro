@@ -9455,12 +9455,16 @@ async function sshKeyFacts(ssh) {
   ].filter(Boolean);
 }
 
+function sshHostPort(host, port) {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
 function sshTargetFacts(t) {
   return [
     ["Id", mono(rm.reveal(t.id))],
     t.label !== t.id ? ["Label", rm.reveal(t.label)] : null,
     ["Environment", t.env],
-    ["Address", t.dial_host ? mono(rm.reveal(`${t.dial_host}:${t.port}`)) : `any, port ${t.port}`],
+    ["Address", t.dial_host ? mono(rm.reveal(sshHostPort(t.dial_host, t.port))) : `any, port ${t.port}`],
     ["Host keys", list(t.host_keys.map((k) => h("span", null, mono(k.algorithm), " ", h("code", { class: "hash" }, k.fingerprint_sha256))))],
     ["Log in as", list(t.allowed_users.map((u) => mono(rm.reveal(u))))],
     ["SSH keys", (t.allowed_credential_ids || []).length ? list(t.allowed_credential_ids.map(mono)) : "any SSH key the machine may use"],

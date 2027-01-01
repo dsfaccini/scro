@@ -7,6 +7,7 @@ import { Result, Schema } from "effect"
 import {
   coveringGrantsWith,
   fitsCap,
+  formatInstanceScope,
   type GrantCap,
   GrantError,
   grantGroupContains,
@@ -45,8 +46,12 @@ export type SshGrantable = Pick<SshCallAction, "action" | "targetId" | "remoteUs
 export const sshGrantCapFor = (policy: Pick<SshPolicy, "grantCaps">, action: SshActionName): GrantCap =>
   grantCapForWith((a: SshActionName) => sshActions[a], policy, action)
 
-export const sshGrantReach = (scope: SshGrantScope): string =>
-  `log in to ${scope.targetId} as ${scope.remoteUser} with ${scope.credentialId}`
+export const sshGrantReach = (scope: SshGrantScope): string => {
+  const base = `log in to ${scope.targetId} as ${scope.remoteUser} with ${scope.credentialId}`
+  if (scope.groupId === undefined) return base
+  const audience = formatInstanceScope(scope.groupId)
+  return `${base} in ${audience.kind} ${audience.short}`
+}
 
 export const sshGrantText = (scope: SshGrantScope): string => `SSH logins to ${scope.targetId} as ${scope.remoteUser}`
 

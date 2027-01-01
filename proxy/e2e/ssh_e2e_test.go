@@ -899,6 +899,9 @@ func TestSSHOpenSSHE2E(t *testing.T) {
 
 	t.Run("mldsa44_ed25519_pq_login", func(t *testing.T) {
 		if !pqSupported {
+			if os.Getenv("SCRO_REQUIRE_MLDSA_SSH") == "1" {
+				t.Fatalf("ssh (%s) does not support %s (SCRO_REQUIRE_MLDSA_SSH=1)", sshBin, sshkey.AlgMLDSA44Ed25519)
+			}
 			t.Skip("local ssh does not support ssh-mldsa44-ed25519")
 		}
 		sshdPQ := startUnprivilegedSSHD(t, sshdBin, h.dir, "sshd_pq", sshkey.TypeMLDSA44Ed25519, authKeys)

@@ -24,7 +24,7 @@ export const sshApproverIssue = (
 ): string | undefined => {
   if (signer.phone || requirement === "any_passkey") return undefined
   if (requirement === "ios_if_paired" && !signer.phonePaired) return undefined
-  return "This login needs a phone passkey: approve it in the scro app, or with the passkey that paired your iPhone."
+  return "This login needs a phone passkey: approve it in the scro app, or with the passkey that paired or set up your iPhone."
 }
 
 /** From the least shown to the most. */

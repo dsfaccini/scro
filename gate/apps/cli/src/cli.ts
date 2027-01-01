@@ -4141,6 +4141,9 @@ const sshTargetAddCommand = Command.make(
   ]),
 )
 
+const formatSshHostPort = (host: string, port: number): string =>
+  host === "" ? `?:${port}` : host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`
+
 const sshTargetListCommand = Command.make("list", {}, () =>
   reported(
     Effect.gen(function* () {
@@ -4150,7 +4153,7 @@ const sshTargetListCommand = Command.make("list", {}, () =>
           ? ["No SSH target. Enroll a server with scro ssh target add."]
           : targets.map((t) =>
               escapeTerminal(
-                `${t.id}  ${t.env}  ${t.allowed_users.join(",")}@${t.dial_host === "" ? "?" : t.dial_host}:${t.port}  ${t.approver_requirement}  keys ${t.allowed_credential_ids.join(",") || "any"}  ${t.host_keys.map((k) => k.fingerprint_sha256).join(" ")}`,
+                `${t.id}  ${t.env}  ${t.allowed_users.join(",")}@${formatSshHostPort(t.dial_host, t.port)}  ${t.approver_requirement}  keys ${t.allowed_credential_ids.join(",") || "any"}  ${t.host_keys.map((k) => k.fingerprint_sha256).join(" ")}`,
               ),
             ),
       )

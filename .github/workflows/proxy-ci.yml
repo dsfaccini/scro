@@ -113,13 +113,44 @@ jobs:
       - name: Install gh
         run: test -x /usr/bin/gh || { sudo apt-get update && sudo apt-get install -y gh; }
       - run: /usr/bin/gh --version
-      # e2e/ssh_e2e_test.go logs in with the real ssh to a real sshd.
-      - name: Install OpenSSH
-        run: test -x /usr/bin/ssh -a -x /usr/sbin/sshd || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends openssh-client openssh-server; }
+      # e2e/ssh_e2e_test.go logs in with the real ssh to a real sshd, including
+      # composite ML-DSA-44+Ed25519 (requires OpenSSH 10.6+).
+      - name: Cache OpenSSH 10.6p1
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/scro/openssh-10.6p1
+          key: openssh-10.6p1-${{ runner.os }}-${{ runner.arch }}
+      - name: Install OpenSSH 10.6p1
+        shell: bash
+        run: |
+          prefix="$HOME/.cache/scro/openssh-10.6p1"
+          if [ ! -x "$prefix/bin/ssh" ] || [ ! -x "$prefix/sbin/sshd" ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends build-essential libssl-dev zlib1g-dev
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            curl --fail --silent --show-error --location --retry 3 \
+              https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p1.tar.gz \
+              -o "$tmp/openssh.tar.gz"
+            printf '%s  %s\n' \
+              a9dc9565dffe8640f64d863cd29a32bc4a3dbdec0566a7fc44c5d6ee767d5f39 \
+              "$tmp/openssh.tar.gz" | sha256sum --check
+            tar -xzf "$tmp/openssh.tar.gz" -C "$tmp"
+            (
+              cd "$tmp/openssh-10.6p1"
+              ./configure --prefix="$prefix" --without-pam --with-privsep-path="$prefix/empty"
+              make -j"$(nproc)"
+              make install-nokeys
+            )
+          fi
+          printf '%s\n%s\n' "$prefix/bin" "$prefix/sbin" >> "$GITHUB_PATH"
+          "$prefix/bin/ssh" -V
       - uses: astral-sh/setup-uv@v10.3.0
         with:
           version: "0.13.5"
       - run: make e2e
+        env:
+          SCRO_REQUIRE_MLDSA_SSH: "1"
       - name: Fake AWS self-test (boto3 and the AWS CLI straight to the fake, no proxy)
         run: make fake-aws
       - name: Fake Google self-test (google-genai straight to the fake, no proxy)

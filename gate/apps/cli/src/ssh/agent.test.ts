@@ -1,5 +1,5 @@
 /** scro's SSH agent and `scro ssh dial`, over the agent protocol and a loopback TCP server. */
-import { execFile, spawn } from "node:child_process"
+import { execFile, spawn, spawnSync } from "node:child_process"
 import { createHash, generateKeyPairSync } from "node:crypto"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer as createTlsServer } from "node:https"
@@ -292,6 +292,11 @@ describe("sshDestination", () => {
       [["ssh", "build.example.com", "-p", "2222", "ls", "-p", "3"], { host: "build.example.com", port: 2222 }],
       [["ssh", "-oPort=2222", "-p", "22", "build.example.com"], { host: "build.example.com", port: 2222 }],
       [["ssh", "-o", "port 2222", "build.example.com"], { host: "build.example.com", port: 2222 }],
+      [["ssh", "-o", "Port=ssh", "-p", "2222", "build.example.invalid"], { host: "build.example.invalid" }],
+      [["ssh", "-oPort=ssh", "-p", "2222", "build.example.invalid"], { host: "build.example.invalid" }],
+      [["ssh", "-p", "000022", "build.example.invalid"], { host: "build.example.invalid", port: 22 }],
+      [["ssh", "-o", "Port=000022", "-p", "2222", "build.example.invalid"], { host: "build.example.invalid", port: 22 }],
+      [["ssh", "-p", "00000", "build.example.invalid"], { host: "build.example.invalid" }],
       [["ssh", "-o", "ProxyCommand=nc -p 22 %h", "build.example.com"], { host: "build.example.com" }],
       [["ssh", "-F", "/tmp/team config", "build.example.invalid"], { host: "build.example.invalid" }],
       [["ssh", "-p", "0", "build.example.com"], { host: "build.example.com" }],
@@ -307,6 +312,31 @@ describe("sshDestination", () => {
       [["/usr/bin/git", "fetch", "origin"], undefined],
     ]
     for (const [argv, want] of cases) assert.deepStrictEqual(sshDestination(argv), want, argv.join(" "))
+  })
+
+  it("matches OpenSSH -G first-wins port selection and leading-zero normalization", () => {
+    const sshPort = (args: ReadonlyArray<string>): number | undefined => {
+      const r = spawnSync("ssh", ["-G", "-F", "/dev/null", "-o", "CanonicalizeHostname=no", ...args], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"], HOME: root },
+      })
+      if (r.error !== undefined && "code" in r.error && r.error.code === "ENOENT") return undefined
+      assert.strictEqual(r.status, 0, `ssh -G ${args.join(" ")}: ${r.stderr}`)
+      const line = r.stdout.split("\n").find((l) => l.startsWith("port "))
+      return line === undefined ? undefined : Number(line.slice(5).trim())
+    }
+    const namedFirst = ["-o", "Port=ssh", "-p", "2222", "build.example.invalid"]
+    const namedPort = sshPort(namedFirst)
+    if (namedPort !== undefined) {
+      assert.strictEqual(namedPort, 22)
+      assert.deepStrictEqual(sshDestination(["ssh", ...namedFirst]), { host: "build.example.invalid" })
+    }
+    const padded = ["-p", "000022", "build.example.invalid"]
+    const paddedPort = sshPort(padded)
+    if (paddedPort !== undefined) {
+      assert.strictEqual(paddedPort, 22)
+      assert.deepStrictEqual(sshDestination(["ssh", ...padded]), { host: "build.example.invalid", port: paddedPort })
+    }
   })
 
   it("gets arguments whole, or none of them", async () => {

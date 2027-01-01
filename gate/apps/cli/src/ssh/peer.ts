@@ -155,7 +155,10 @@ export interface SshDestination {
 }
 
 const validPort = (raw: string): number | undefined => {
-  const port = /^\d{1,5}$/.test(raw) ? Number(raw) : 0
+  if (!/^\d+$/.test(raw)) return undefined
+  const digits = raw.replace(/^0+/, "")
+  if (digits === "" || digits.length > 5) return undefined
+  const port = Number(digits)
   return port >= 1 && port <= 65_535 ? port : undefined
 }
 
@@ -171,11 +174,15 @@ const destinationOf = (word: string): { readonly host: string | undefined; reado
   return { host: validDialHost(bare.startsWith("[") && bare.endsWith("]") ? bare.slice(1, -1) : bare) }
 }
 
-/** The port an `ssh` option sets, when it is one that sets a port. */
+/** The port an `ssh` option sets, when it is one that sets a port. Locks first-wins even when non-numeric. */
 const optionPort = (flag: string, value: string): { readonly port: number | undefined } | undefined => {
   if (flag === "p") return { port: validPort(value) }
-  const assigned = flag === "o" ? /^\s*port\s*[=\s]\s*"?(\d+)"?\s*$/i.exec(value) : null
-  return assigned === null ? undefined : { port: validPort(assigned[1] ?? "") }
+  if (flag !== "o") return undefined
+  const assigned = /^\s*port(?:\s*=\s*|\s+)(.*)$/i.exec(value)
+  if (assigned === null) return undefined
+  const raw = (assigned[1] ?? "").trim()
+  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1) : raw
+  return { port: validPort(unquoted) }
 }
 
 /**

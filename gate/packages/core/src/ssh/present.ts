@@ -94,7 +94,7 @@ export const sshApprovalContext = (policy: SshPolicy, intent: SshIntent, offer: 
     ...(requirement === "any_passkey"
       ? []
       : a.phonePaired || requirement === "ios_required"
-        ? [contextLine("Approve on your iPhone", "Only a phone passkey can approve this login: the scro app's, or the one that paired your iPhone.", "info")]
+        ? [contextLine("Approve on your iPhone", "Only a phone passkey can approve this login: the scro app's, or the one that paired or set up your iPhone.", "info")]
         : [contextLine("No iPhone paired", "Any of your passkeys can approve this login until you pair the scro app.", "warning")]),
     ...(noGrant === undefined ? [] : [contextLine("No grant", noGrant, "info")]),
   ].slice(0, renderBounds.context)

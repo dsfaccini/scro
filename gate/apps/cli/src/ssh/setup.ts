@@ -63,14 +63,31 @@ export const renderSshConfig = ({ home, self }: Pick<SshSetup, "home" | "self">)
   ].join("\n")
 }
 
-/** OpenSSH puts `exec` before a `ProxyCommand` itself, and dash refuses a second one. */
+/** OpenSSH puts `exec` before a `ProxyCommand` itself, and dash refuses a second one. `Match final all` runs on OpenSSH's second pass, so a host's `Match final` route above it wins. */
 const renderLifelineConfig = (self: ReadonlyArray<string>): string =>
   [
     "# Written by scro setup ssh --lifeline. Change it with that command; scro setup ssh without --lifeline takes it out.",
-    "Match all",
+    "Match final all",
     `    ProxyCommand ${commandWords(self)} ssh dial --host %h --port %p`,
     "",
   ].join("\n")
+
+const matchFinalAllPattern = /^\s*Match\s+final\s+all\s*$/i
+const lifelineProxyCommandPattern = /^\s*ProxyCommand\s+.+\sssh\s+dial\s+--host\s+%h\s+--port\s+%p\s*$/i
+
+/** What of `text`, scro's `ssh_lifeline_config`, no longer does its job. */
+const sshLifelineConfigGaps = (text: string): ReadonlyArray<string> => {
+  const lines = directives(text)
+  const matchIndex = lines.findIndex((line) => matchFinalAllPattern.test(line))
+  if (matchIndex < 0) {
+    const hasCommand = lines.some((line) => lifelineProxyCommandPattern.test(line))
+    return hasCommand ? ["Match final all"] : ["Match final all", "ProxyCommand"]
+  }
+  const rest = lines.slice(matchIndex + 1)
+  const nextBlock = rest.findIndex((line) => /^\s*(?:Host|Match)\s+/i.test(line))
+  const block = nextBlock < 0 ? rest : rest.slice(0, nextBlock)
+  return block.some((line) => lifelineProxyCommandPattern.test(line)) ? [] : ["ProxyCommand"]
+}
 
 /** What of `text`, scro's `ssh_config`, no longer does its job. */
 const sshConfigGaps = (text: string): ReadonlyArray<string> => {
@@ -177,7 +194,7 @@ export const sshIsInstalled = (home: string): Promise<boolean> => isFile(sshConf
 export interface SshSetupState {
   /** scro's `ssh_config` exists. */
   readonly installed: boolean
-  /** So does the config of `--lifeline`. */
+  /** `--lifeline` is configured (its file or its include in `~/.ssh/config` is present). */
   readonly lifeline: boolean
   /** What keeps SSH from going through scro as set up. */
   readonly gaps: ReadonlyArray<{ readonly source: string; readonly what: string }>
@@ -186,10 +203,13 @@ export interface SshSetupState {
 /** What `scro ssh status` and `scro doctor` say of this machine's SSH setup. */
 export const sshSetupState = async (home: string): Promise<SshSetupState> => {
   const config = await readFile(sshConfigPath(home), "utf8").catch(() => undefined)
-  const lifeline = await isFile(sshLifelineConfigPath(home))
-  if (config === undefined) return { installed: false, lifeline, gaps: [] }
+  const lifelineText = await readFile(sshLifelineConfigPath(home), "utf8").catch(() => undefined)
   const user = await readFile(join(home, ".ssh", "config"), "utf8").catch(() => "")
+  const lifelineIncluded = directives(user).some((line) => lifelinePattern.test(line))
+  const lifeline = lifelineText !== undefined || lifelineIncluded
+  if (config === undefined) return { installed: false, lifeline, gaps: [] }
   const missing = sshConfigGaps(config)
+  const lifelineMissing = lifelineText === undefined ? [] : sshLifelineConfigGaps(lifelineText)
   return {
     installed: true,
     lifeline,
@@ -199,6 +219,10 @@ export const sshSetupState = async (home: string): Promise<SshSetupState> => {
       ...(lifeline && !includesLifelineLast(user)
         ? [{ source: "~/.ssh/config", what: "scro's lifeline config is not included last, so a lock or a block may leave connections open" }]
         : []),
+      ...(lifelineIncluded && lifelineText === undefined
+        ? [{ source: "~/.config/scro/ssh_lifeline_config", what: "scro's lifeline config is missing, so a lock or a block may leave connections open" }]
+        : []),
+      ...(lifelineMissing.length === 0 ? [] : [{ source: "~/.config/scro/ssh_lifeline_config", what: `it no longer sets ${lifelineMissing.join(", ")}` }]),
     ],
   }
 }

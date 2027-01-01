@@ -23,6 +23,7 @@ import { Base64Url } from "effect/encoding"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import {
+  approvalDetail,
   approve,
   begin,
   brokerSecret,
@@ -228,6 +229,52 @@ describe("an SSH login the person approves", () => {
       assert.strictEqual((yield* Fiber.join(first.call)).decision, "allow")
       const settled = yield* Fiber.join(second)
       assert.deepInclude(settled, { decision: "deny", reason: "settled", status: 409 })
+    }).pipe(Effect.provide(world())),
+  )
+
+  it.effect("shows the signed audience on group-scoped vs machine-wide SSH grant receipts", () =>
+    Effect.gen(function* () {
+      const { browser, passkey } = yield* ready
+      const groupId = "fw:AAECAwQFBgc:g_build1"
+      const groupFirst = yield* held({ instanceId: `${groupId}/m_1` })
+      const groupSecond = yield* Effect.forkChild(ask(yield* login({ instanceId: `${groupId}/m_2` })))
+      yield* holding(2)
+      const groupPending = yield* (yield* sshStores.approvals).listPending
+      const groupSecondId = groupPending.find((r) => r.id !== groupFirst.approvalId)?.id
+      if (groupSecondId === undefined) return assert.fail("missing second group approval")
+      assert.strictEqual(
+        (yield* approve(
+          browser,
+          passkey,
+          groupFirst.approvalId,
+          { minutes: 60, uses: 5, width: "login", groupId },
+          { clientCapabilities: ["choice_cap_v1", "grant_group_v1"] },
+        )).status,
+        200,
+      )
+      assert.strictEqual((yield* Fiber.join(groupFirst.call)).decision, "allow")
+      assert.deepInclude(yield* Fiber.join(groupSecond), { decision: "deny", reason: "settled", status: 409 })
+
+      const groupDetail = yield* approvalDetail(browser, groupFirst.approvalId)
+      const groupSettledDetail = yield* approvalDetail(browser, groupSecondId)
+      assert.strictEqual(groupDetail.grant?.reach, "log in to build-box as deploy with deploy-key in session group g_build1")
+      assert.strictEqual(groupSettledDetail.settledBy, "you allowed it for now: laptop may log in to build-box as deploy with deploy-key in session group g_build1")
+
+      // Machine-wide grant receipt omits any session group qualifier.
+      const machineFirst = yield* held({ instanceId: "fw:AAECAwQFBgc:g_other1/m_1" })
+      assert.strictEqual(
+        (yield* approve(
+          browser,
+          passkey,
+          machineFirst.approvalId,
+          { minutes: 60, uses: 5, width: "login" },
+          { clientCapabilities: ["choice_cap_v1", "grant_group_v1"] },
+        )).status,
+        200,
+      )
+      assert.strictEqual((yield* Fiber.join(machineFirst.call)).decision, "allow")
+      const machineDetail = yield* approvalDetail(browser, machineFirst.approvalId)
+      assert.strictEqual(machineDetail.grant?.reach, "log in to build-box as deploy with deploy-key")
     }).pipe(Effect.provide(world())),
   )
 })
