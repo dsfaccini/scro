@@ -25,7 +25,7 @@ import { revealInvisible } from "../intent-schema"
 import type { Mode } from "../mode"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
-import { type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
+import { normalizePayloadVisibility, type PayloadVisibility, payloadVisibilityLoosens } from "../llm-payload"
 import { type GcpActionName, gcpActionNames, gcpActions, type GcpConditionKey, gcpConditionKeys } from "./actions"
 import { type GcpFactsAction, gcpFactsRules, gcpGrantCapFor, gcpOtherAction, gcpPayloadVisibilityOf, gcpPolicyRules, type GcpPolicy, type GcpRule, type GcpRuleFacts } from "./policy"
 
@@ -271,7 +271,8 @@ export const diffGcpGrantCaps = (before: GcpPolicy, after: GcpPolicy): ReadonlyA
 export const diffGcpPayloadVisibility = (before: GcpPolicy, after: GcpPolicy): GcpPayloadVisibilityChange | undefined => {
   const b = gcpPayloadVisibilityOf(before)
   const a = gcpPayloadVisibilityOf(after)
-  return b === a ? undefined : { before: b, after: a, loosens: payloadVisibilityLoosens(b, a) }
+  if (normalizePayloadVisibility(b, "gcp") === normalizePayloadVisibility(a, "gcp")) return undefined
+  return { before: b, after: a, loosens: payloadVisibilityLoosens(b, a, "gcp") }
 }
 
 export const gcpPolicyDiff = (before: GcpPolicy, after: GcpPolicy, work: number = maxGcpDiffWork): GcpPolicyDiff => {
@@ -328,7 +329,10 @@ export const gcpChangeLines = (
           {
             text: diff.payloadVisibility.loosens
               ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — approvers will see less request payload text on approvals and in History`
-              : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
+              : normalizePayloadVisibility(diff.payloadVisibility.before, "gcp") === "counts_only" &&
+                  normalizePayloadVisibility(diff.payloadVisibility.after, "gcp") === "tool_names"
+                ? `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — declared tool names will appear on approvals and in History (no prompt previews)`
+                : `Approval payload visibility: ${diff.payloadVisibility.before} → ${diff.payloadVisibility.after} — prompt text previews will appear on approvals and in History`,
             loosens: diff.payloadVisibility.loosens,
             loopholes: [],
           },

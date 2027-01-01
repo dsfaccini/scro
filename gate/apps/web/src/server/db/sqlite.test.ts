@@ -694,11 +694,11 @@ describe("sqlite", () => {
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
   })
 
-  it.effect("0063 migrates person_settings, remembered_picks, sessions, and approvals with owner/default defaults and approval_signatures uniqueness", () => {
-    const dir = mkdtempSync(join(tmpdir(), "scro-0063-"))
+  it.effect("0064 migrates person_settings, remembered_picks, sessions, and approvals with owner/default defaults and approval_signatures uniqueness", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scro-0064-"))
     const file = join(dir, "scro.db")
     return Effect.gen(function* () {
-      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 63)) }).pipe(
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 64)) }).pipe(
         Effect.provide(SqliteClient.layer({ filename: file })),
       )
       yield* Effect.gen(function* () {

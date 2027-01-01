@@ -116,6 +116,7 @@ export const unfreezeFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, asse
           kind: signer.kind,
           ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
+          ...(signer.roles === undefined ? {} : { roles: signer.roles }),
         },
       }),
     )

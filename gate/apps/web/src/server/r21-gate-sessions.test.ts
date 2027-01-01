@@ -5170,17 +5170,22 @@ describe("R21 Gate sessions & proof enforcement", () => {
     }),
   )
 
-  it.live("scopes enforced logoutEverywhere to calling principal without bumping global_signout_epoch or ending other principals", () =>
+  it.live("enforced logoutEverywhere calls sessionEnd for non-owner without bumping global_signout_epoch, and calls signoutEverywhere for owner", () =>
     Effect.gen(function* () {
       const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))
       const aliceDev = makeEcDeviceKey("ES384")
       const aliceUi = makeEcDeviceKey("ES384")
-      const bobDev = makeEcDeviceKey("ES384")
-      const bobUi = makeEcDeviceKey("ES384")
+      const ownerDev = makeEcDeviceKey("ES384")
+      const ownerUi = makeEcDeviceKey("ES384")
       let globalSignoutCalls = 0
+      const endedSessions: Array<{ readonly session_hash: string; readonly device_id: string }> = []
       const nowS = () => Math.floor(Date.now() / 1000)
 
       const layer = makeHarness(passkey, {
+        sessionEnd: (req) => {
+          endedSessions.push({ session_hash: req.session_hash, device_id: req.device_id })
+          return Effect.succeed({ ok: true as const })
+        },
         signoutEverywhere: () => {
           globalSignoutCalls++
           return Effect.succeed({ ok: true as const, global_signout_epoch: "2" })
@@ -5207,23 +5212,23 @@ describe("R21 Gate sessions & proof enforcement", () => {
         })
         assert.isDefined(aliceCookie)
 
-        const bobTok = yield* randomBase64Url(32)
-        const bobHash = sha256Base64Url(bobTok)
-        const bobBind = yield* randomBase64Url(16)
-        const bobCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
-          token: bobTok,
-          deviceId: bobDev.id,
+        const ownerTok = yield* randomBase64Url(32)
+        const ownerHash = sha256Base64Url(ownerTok)
+        const ownerBind = yield* randomBase64Url(16)
+        const ownerCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: ownerTok,
+          deviceId: ownerDev.id,
           enforcementGeneration: "1",
           deviceRevocationVersion: "1",
           globalSignoutEpoch: "1",
-          gateBindingId: bobBind,
+          gateBindingId: ownerBind,
         })
-        assert.isDefined(bobCookie)
+        assert.isDefined(ownerCookie)
 
         yield* sql`
           INSERT INTO sessions (token_hash, passkey_id, principal_id, principal_signout_epoch, created_at, expires_at, device_id, ui_device_id, binding_id, enforcement_generation, device_revocation_version, global_signout_epoch, published)
           VALUES (${aliceHash}, ${passkey.credentialId}, 'alice', 0, ${now}, ${now + 600_000}, ${aliceDev.id}, ${aliceUi.id}, ${aliceBind}, 1, 1, 1, 1),
-                 (${bobHash}, ${passkey.credentialId}, 'bob', 0, ${now}, ${now + 600_000}, ${bobDev.id}, ${bobUi.id}, ${bobBind}, 1, 1, 1, 1)
+                 (${ownerHash}, ${passkey.credentialId}, 'owner', 0, ${now}, ${now + 600_000}, ${ownerDev.id}, ${ownerUi.id}, ${ownerBind}, 1, 1, 1, 1)
         `
 
         const loeRes = yield* logoutEverywhere(
@@ -5253,11 +5258,12 @@ describe("R21 Gate sessions & proof enforcement", () => {
         )
         assert.strictEqual(loeRes.status, 200)
         assert.strictEqual(globalSignoutCalls, 0)
+        assert.deepStrictEqual(endedSessions, [{ session_hash: aliceHash, device_id: aliceDev.id }])
         assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 1)
         assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'alice'`, 0)
-        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'bob'`, 1)
+        assert.lengthOf(yield* sql`SELECT token_hash FROM sessions WHERE principal_id = 'owner'`, 1)
 
-        // Alice's cookie now fails; Bob's cookie continues to pass protectedRead.
+        // Alice's cookie now fails; owner's cookie continues to pass protectedRead.
         const aliceReadErr = yield* Effect.flip(
           protectedRead(
             new Request(`${uiOrigin}/api/waiting`, {
@@ -5285,22 +5291,22 @@ describe("R21 Gate sessions & proof enforcement", () => {
         )
         assert.strictEqual(aliceReadErr.status, 401)
 
-        const bobReadOk = yield* protectedRead(
+        const ownerReadOk = yield* protectedRead(
           new Request(`${uiOrigin}/api/waiting`, {
             method: "GET",
             headers: {
-              cookie: `__Host-scro-session=${bobCookie}`,
+              cookie: `__Host-scro-session=${ownerCookie}`,
               "x-scro-device-proof": makeHttpV1Header({
-                signer: bobUi,
+                signer: ownerUi,
                 purpose: "gate.read",
                 method: "GET",
                 url: `${uiOrigin}/api/waiting`,
                 rawBody: "",
-                deviceId: bobDev.id,
+                deviceId: ownerDev.id,
                 enforcementGeneration: "1",
                 deviceRevocationVersion: "1",
                 globalSignoutEpoch: "1",
-                sessionBindingId: bobBind,
+                sessionBindingId: ownerBind,
                 timestampS: ts,
                 requestNonce: yield* randomBase64Url(16),
               }),
@@ -5308,7 +5314,175 @@ describe("R21 Gate sessions & proof enforcement", () => {
           }),
           () => Effect.succeed(Response.json({ ok: true })),
         )
-        assert.strictEqual(bobReadOk.status, 200)
+        assert.strictEqual(ownerReadOk.status, 200)
+
+        // Owner calling POST /api/logout-everywhere preserves cross-origin global sign-out revocation.
+        const ownerLoeRes = yield* logoutEverywhere(
+          new Request(`${uiOrigin}/api/logout-everywhere`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${ownerCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: ownerUi,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/logout-everywhere`,
+                rawBody: "{}",
+                deviceId: ownerDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: ownerBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: "{}",
+          }),
+        )
+        assert.strictEqual(ownerLoeRes.status, 200)
+        assert.strictEqual(globalSignoutCalls, 1)
+        assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 2)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("persists approval_signatures on recovered approval.deny_scoped and uses changeChallenge(group) on recovered approvals.finish", () =>
+    Effect.gen(function* () {
+      const passkey = yield* Effect.promise(() => makePasskey(vaultOrigin, "vault.fixture.invalid"))
+      const layer = makeHarness(passkey)
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const callbacks = yield* createGateStartupCallbacks()
+        const applyHistoric = callbacks.applyHistoricRedo
+        assert.isDefined(applyHistoric)
+        const now = yield* Clock.currentTimeMillis
+        const pendingState = JSON.stringify({ _tag: "Pending", createdAt: now - 1000 })
+        const intentObj = {
+          version: 3,
+          agentId: "laptop",
+          credential: { id: "gh-1" },
+          request: {
+            method: "POST",
+            url: "https://api.github.com/repos/o/r/issues/1/comments",
+            sentUrl: "https://api.github.com/repos/o/r/issues/1/comments",
+            bodyHmac: "a".repeat(64),
+            bodyTruncated: false,
+          },
+          actions: [{ action: "comment.create", mode: "ask", targets: { repo: "o/r", issue: 1 } }],
+          facts: [],
+          agentText: [],
+        }
+        const intentText = Result.getOrThrow(canonicalJson(intentObj))
+        const fp = "fp_r2_redo"
+
+        // 1. HOLD-5B: scoped-deny redo persists approval_signatures atomically inside applyRecoveredScopedDeny.
+        yield* sql`
+          INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at)
+          VALUES ('apr_deny_redo_001', 'github', 'laptop', ${fp}, 's', ${intentText}, 'req_d1', 'pending', ${pendingState}, ${now + 60_000}, ${now - 1000})
+        `
+        const denyChange = JSON.stringify({ approvalId: "apr_deny_redo_001", kind: "approval.deny_scoped", nonce: "n1", origin: uiOrigin })
+        const denyPayload = Result.getOrThrow(
+          canonicalJson({
+            approval_id: "apr_deny_redo_001",
+            change: denyChange,
+            decided_at: now,
+            decision: "deny",
+            passkey_id: passkey.credentialId,
+            scoped: true,
+            signature: '{"sig":"deny"}',
+            signer: {
+              alg: -7,
+              credential_id: passkey.credentialId,
+              kind: "approves only",
+              principal_id: "alice",
+              public_key: passkey.publicKeyB64u,
+            },
+          }),
+        )
+        yield* applyHistoric({
+          commit_id: "commit_deny_redo_1",
+          commit_seq: "1",
+          commit_class: "historic_decision",
+          committed_fence_seq: "1",
+          enforcement_generation: "1",
+          op_kind: "approval.deny_scoped",
+          passkey_id: passkey.credentialId,
+          device_id: null,
+          payload_sha256: sha256Hex(denyPayload),
+          redo_payload_json: denyPayload,
+        })
+        const denySigs = yield* sql`
+          SELECT target_kind, target_id, principal_id, challenge_digest, signature_json
+          FROM approval_signatures WHERE target_id = 'apr_deny_redo_001'
+        `
+        assert.deepStrictEqual(denySigs, [
+          {
+            target_kind: "approval",
+            target_id: "apr_deny_redo_001",
+            principal_id: "alice",
+            challenge_digest: sha256Hex(denyChange),
+            signature_json: '{"sig":"deny"}',
+          },
+        ])
+
+        // 2. HOLD-5A: group redo stores challenge_digest = sha256Hex(group), matching live approvalsFinish.
+        yield* sql`
+          INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at)
+          VALUES ('apr_grp_redo_0001', 'github', 'laptop', ${fp}, 's', ${intentText}, 'req_g1', 'pending', ${pendingState}, ${now + 60_000}, ${now - 1000})
+        `
+        const groupChange = JSON.stringify({ kind: "approvals.group", members: ["apr_grp_redo_0001"] })
+        const groupPayload = Result.getOrThrow(
+          canonicalJson({
+            decided_at: now,
+            decision: "approve_group",
+            group: groupChange,
+            members: [
+              {
+                approval_id: "apr_grp_redo_0001",
+                fingerprint: fp,
+                intent_text: intentText,
+                nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                policy_version: null,
+              },
+            ],
+            signature: '{"sig":"grp"}',
+            signer: {
+              alg: -7,
+              credential_id: passkey.credentialId,
+              kind: "approves only",
+              principal_id: "bob",
+              public_key: passkey.publicKeyB64u,
+            },
+          }),
+        )
+        yield* applyHistoric({
+          commit_id: "commit_grp_redo_1",
+          commit_seq: "2",
+          commit_class: "historic_decision",
+          committed_fence_seq: "2",
+          enforcement_generation: "1",
+          op_kind: "approvals.finish",
+          passkey_id: passkey.credentialId,
+          device_id: null,
+          payload_sha256: sha256Hex(groupPayload),
+          redo_payload_json: groupPayload,
+        })
+        const grpSigs = yield* sql`
+          SELECT target_kind, target_id, principal_id, challenge_digest, signature_json
+          FROM approval_signatures WHERE target_id = 'apr_grp_redo_0001'
+        `
+        assert.deepStrictEqual(grpSigs, [
+          {
+            target_kind: "approval",
+            target_id: "apr_grp_redo_0001",
+            principal_id: "bob",
+            challenge_digest: sha256Hex(groupChange),
+            signature_json: '{"sig":"grp"}',
+          },
+        ])
       }).pipe(Effect.provide(layer))
     }),
   )

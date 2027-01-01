@@ -2,10 +2,15 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   defaultAwsPayloadVisibility,
   defaultGcpPayloadVisibility,
+  defaultLlmPayloadVisibility,
+  extractDirectLlmPayload,
   extractLlmPayload,
   extractVertexLlmPayload,
   isLlmVertexMethod,
+  meetPayloadVisibility,
+  normalizePayloadVisibility,
   payloadVisibilityLoosens,
+  payloadVisibilityRank,
   scrubCredentials,
 } from "./llm-payload"
 import {
@@ -454,5 +459,93 @@ describe("extractVertexLlmPayload", () => {
     const awsTopSummary = extractLlmPayload({ candidateCount: 2 }, "summary")
     assert.isUndefined(awsTopSummary.facts.find((f) => f.key === "llm:params"))
     assert.strictEqual(awsTopSummary.facts.find((f) => f.key === "member:candidateCount")?.value, "2")
+  })
+})
+
+describe("unified 4-level payloadVisibility lattice", () => {
+  it("maps legacy policy values backward-compatibly and computes monotonic ranks and meet", () => {
+    assert.strictEqual(defaultLlmPayloadVisibility, "redacted")
+    assert.strictEqual(normalizePayloadVisibility("redacted", "aws"), "tool_names")
+    assert.strictEqual(normalizePayloadVisibility("redacted", "gcp"), "counts_only")
+    assert.strictEqual(normalizePayloadVisibility("redacted", "llm"), "counts_only")
+    assert.strictEqual(normalizePayloadVisibility("summary", "aws"), "redacted_text")
+    assert.strictEqual(normalizePayloadVisibility("summary", "gcp"), "redacted_text")
+    assert.strictEqual(normalizePayloadVisibility("full", "llm"), "full")
+
+    assert.strictEqual(payloadVisibilityRank("counts_only"), 0)
+    assert.strictEqual(payloadVisibilityRank("tool_names"), 1)
+    assert.strictEqual(payloadVisibilityRank("redacted_text"), 2)
+    assert.strictEqual(payloadVisibilityRank("full"), 3)
+
+    assert.isTrue(payloadVisibilityLoosens("redacted_text", "tool_names"))
+    assert.isTrue(payloadVisibilityLoosens("tool_names", "counts_only"))
+    assert.isFalse(payloadVisibilityLoosens("counts_only", "tool_names"))
+
+    assert.strictEqual(meetPayloadVisibility("counts_only", "redacted_text", "full"), "redacted_text")
+    assert.strictEqual(meetPayloadVisibility("tool_names", "full", "counts_only"), "tool_names")
+    assert.strictEqual(meetPayloadVisibility("counts_only", "full", "tool_names"), "tool_names")
+    // Conflicting floor > ceiling fails closed to ceiling (privacy cap wins).
+    assert.strictEqual(meetPayloadVisibility("full", "tool_names", "full"), "tool_names")
+  })
+
+  it("applies counts_only and tool_names consistently across AWS, GCP, and direct LLM extractors", () => {
+    const awsBody = {
+      system: "AWS_SYS_SECRET",
+      messages: [{ role: "user", content: [{ text: "AWS_USER_SECRET" }] }],
+      toolConfig: { tools: [{ toolSpec: { name: "aws_secret_tool", description: "AWS_TOOL_DESC" } }] },
+    }
+    const awsCounts = extractLlmPayload(awsBody, "counts_only")
+    assert.strictEqual(awsCounts.facts.find((f) => f.key === "llm:tools")?.value, "1 tool")
+    assert.notInclude(JSON.stringify(awsCounts.facts), "aws_secret_tool")
+    assert.notInclude(JSON.stringify(awsCounts.facts), "AWS_USER_SECRET")
+    assert.include(awsCounts.policyRedacted, "tools")
+
+    const awsNames = extractLlmPayload(awsBody, "tool_names")
+    assert.strictEqual(awsNames.facts.find((f) => f.key === "llm:tools")?.value, "aws_secret_tool")
+    assert.notInclude(JSON.stringify(awsNames.facts), "AWS_USER_SECRET")
+    assert.notInclude(JSON.stringify(awsNames.facts), "AWS_TOOL_DESC")
+
+    const vertexBody = {
+      systemInstruction: { parts: [{ text: "VERTEX_SYS_SECRET" }] },
+      contents: [{ role: "user", parts: [{ text: "VERTEX_USER_SECRET" }] }],
+      tools: [{ functionDeclarations: [{ name: "vertex_tool_alpha", description: "VERTEX_TOOL_DESC" }] }],
+    }
+    const vertexNames = extractVertexLlmPayload(vertexBody, "tool_names")
+    assert.strictEqual(vertexNames.facts.find((f) => f.key === "llm:tools")?.value, "vertex_tool_alpha")
+    assert.notInclude(JSON.stringify(vertexNames.facts), "VERTEX_USER_SECRET")
+    assert.notInclude(JSON.stringify(vertexNames.facts), "VERTEX_TOOL_DESC")
+
+    const directBody = {
+      instructions: "DIRECT_SYS_SECRET",
+      input: "DIRECT_USER_SECRET",
+      tools: [{ type: "function", function: { name: "direct_tool_beta", description: "DIRECT_TOOL_DESC" } }],
+    }
+    const directCounts = extractDirectLlmPayload(directBody, "counts_only")
+    assert.strictEqual(directCounts.facts.find((f) => f.key === "llm:tools")?.value, "1 tool")
+    assert.notInclude(JSON.stringify(directCounts.facts), "direct_tool_beta")
+    const directNames = extractDirectLlmPayload(directBody, "tool_names")
+    assert.strictEqual(directNames.facts.find((f) => f.key === "llm:tools")?.value, "direct_tool_beta")
+    assert.notInclude(JSON.stringify(directNames.facts), "DIRECT_USER_SECRET")
+    assert.notInclude(JSON.stringify(directNames.facts), "DIRECT_TOOL_DESC")
+
+    // AWS Bedrock counts_only must never emit raw agent-supplied image.format or source.media_type strings.
+    const awsMedia = extractLlmPayload(
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { image: { format: "x-evil-format-sentinel", source: { bytes: "YWJjZA==" } } },
+              { type: "image", source: { media_type: "image/x-evil-mime-sentinel", data: "YWJjZA==" } },
+            ],
+          },
+        ],
+      },
+      "counts_only",
+    )
+    const mediaText = awsMedia.facts.find((f) => f.key === "llm:attachments")?.value ?? ""
+    assert.include(mediaText, "2 images")
+    assert.notInclude(mediaText, "x-evil-format-sentinel")
+    assert.notInclude(mediaText, "x-evil-mime-sentinel")
   })
 })

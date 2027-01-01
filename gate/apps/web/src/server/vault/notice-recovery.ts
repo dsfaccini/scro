@@ -112,16 +112,16 @@ export const noticeRecoveryFinish = vaultCall(
       const auth = yield* store.authorizeRecoveryAfterAssertion({
         ceremonyId: body.ceremony_id,
         nowS,
+        beforeCommitInTx: recordApprovalSignature({
+          targetKind: "notice_recovery",
+          targetId: ceremony.value.recoveryId,
+          signer,
+          challenge,
+          signatureJson: JSON.stringify(body.assertion),
+          signedAt: nowMs,
+        }).pipe(Effect.orDie),
       })
       if (Result.isFailure(auth)) return yield* mapNoticeError(auth.failure)
-      yield* recordApprovalSignature({
-        targetKind: "notice_recovery",
-        targetId: ceremony.value.recoveryId,
-        signer,
-        challenge,
-        signatureJson: JSON.stringify(body.assertion),
-        signedAt: nowMs,
-      }).pipe(Effect.orDie)
       return auth.success
     }),
 )

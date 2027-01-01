@@ -198,6 +198,7 @@ export class SignIns extends Context.Service<
         readonly vaultBindingId?: string | null
         readonly principalId?: string | undefined
       },
+      principalId?: string,
     ): Effect.Effect<Option.Option<VerifiedSignInWitness>>
     /** Ends the staged sign-in the code and cookie both name and returns its passkey; none for anything else. */
     redeem(code: string, cookie: string): Effect.Effect<Option.Option<string>>
@@ -316,7 +317,7 @@ export class SignIns extends Context.Service<
             })
           }).pipe(Effect.orDie),
 
-        verifyWithWitness: (nonceHash, passkeyId, enforced) =>
+        verifyWithWitness: (nonceHash, passkeyId, enforced, explicitPrincipalId) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const row = yield* byNonce(nonceHash)
@@ -327,7 +328,7 @@ export class SignIns extends Context.Service<
             if (Option.isNone(next) || next.value === "redeemed" || next.value._tag !== "Verified") {
               return Option.none<VerifiedSignInWitness>()
             }
-            const principalId = effectivePrincipalId(enforced?.principalId)
+            const principalId = effectivePrincipalId(explicitPrincipalId ?? enforced?.principalId)
             const updatedRows =
               enforced === undefined
                 ? yield* sql`UPDATE signins SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, principal_id = ${principalId}, expires_at = ${next.value.expiresAt}
@@ -1208,11 +1209,8 @@ export const signInFinish = vaultCall(SignInFinishBody, (body, ctx) =>
       nonceHash,
       signer.credentialId,
       enforcedInfo === undefined ? undefined : { ...enforcedInfo, principalId: signerPrincipalId },
+      signerPrincipalId,
     )
-    if (Option.isSome(verified) && enforcedInfo === undefined) {
-      const sql = yield* SqlClient.SqlClient
-      yield* sql`UPDATE signins SET principal_id = ${signerPrincipalId} WHERE nonce_hash = ${nonceHash}`.pipe(Effect.orDie)
-    }
     if (Option.isNone(verified)) {
       return yield* vaultError("not_found", "This sign-in is used or older than 5 minutes. Start again from the scro page.")
     }

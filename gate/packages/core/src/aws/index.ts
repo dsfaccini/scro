@@ -73,6 +73,7 @@ export {
   awsFactsRules,
   awsGrantCapFor,
   awsOtherAction,
+  awsCanonicalPayloadVisibilityOf,
   awsPayloadVisibilityOf,
   AwsPolicy,
   awsPolicyRules,

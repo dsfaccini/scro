@@ -188,14 +188,15 @@ export const truncatedAndUnshownFacts = (
   truncated: ReadonlyArray<string>,
   maxChars: number,
   policyRedacted: ReadonlyArray<string> = [],
-  visibility: "summary" | "redacted" | "full" = "summary",
+  visibility: "summary" | "redacted" | "counts_only" | "tool_names" | "redacted_text" | "full" = "summary",
 ): ReadonlyArray<IntentFact> => {
   if (truncated.length === 0 && policyRedacted.length === 0) return unshownFact(unshown)
   const unshownNames = unshown === wholeBody ? [] : unshown
   const combined = [...unshownNames, ...truncated, ...policyRedacted]
   const problem = overflowProblem(combined, "fields the approval does not show in full")
   if (problem !== undefined) return [{ key: unshownOverflowKey, label, value: problem, code: false }]
-  const mode: "summary" | "redacted" = visibility === "redacted" ? "redacted" : "summary"
+  const mode: "summary" | "redacted" =
+    visibility === "redacted" || visibility === "counts_only" || visibility === "tool_names" ? "redacted" : "summary"
   return [
     ...unshownFact(unshown),
     ...policyRedactedFact(policyRedacted, mode),

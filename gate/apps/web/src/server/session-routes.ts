@@ -219,7 +219,53 @@ export const logoutEverywhere = (request: Request) =>
       const auth = yield* authorizeGateRequest(request, "gate.session_action", rawBytes)
       const session = auth.session
       const principalId = effectivePrincipalId(session.principalId)
-      yield* (yield* Sessions).endAll(principalId)
+
+      if (auth.enforced) {
+        const fenceOpt = yield* Effect.serviceOption(GateFence)
+        const authorityOpt = yield* Effect.serviceOption(DeviceAuthority)
+        if (Option.isNone(fenceOpt) || Option.isNone(authorityOpt)) {
+          return yield* new ApiError({ status: 503, message: "Device authority fence is unavailable." })
+        }
+        const fence = fenceOpt.value
+        const authority = authorityOpt.value
+        const meta = yield* fence.meta
+        if (meta.vaultId === null || session.deviceId == null || session.bindingId == null) {
+          return yield* new ApiError({ status: 503, message: "Gate fence unavailable." })
+        }
+        if (principalId === defaultPrincipalId) {
+          // Solo owner preserves cross-origin R21 global sign-out revocation on Proxy.
+          const res = yield* authority
+            .signoutEverywhere({
+              vault_id: meta.vaultId,
+            })
+            .pipe(Effect.mapError((err) => new ApiError({ status: err.status, message: `${err.code}: ${err.message}` })))
+          const nextEpoch = isDPlus(res.global_signout_epoch) ? Number(res.global_signout_epoch) : Number.NaN
+          if (!Number.isSafeInteger(nextEpoch) || nextEpoch < meta.globalSignoutEpoch) {
+            return yield* new ApiError({ status: 503, message: "Invalid global_signout_epoch from device authority." })
+          }
+          yield* fence.applyGlobalSignout({
+            vaultId: meta.vaultId,
+            enforcementGeneration: meta.enforcementGeneration,
+            globalSignoutEpoch: nextEpoch,
+          })
+        } else {
+          // Non-owner revokes only their own sessions locally and notifies Proxy per session.
+          const ended = yield* (yield* Sessions).endAll(principalId)
+          for (const s of ended) {
+            if (s.deviceId !== null) {
+              yield* authority
+                .sessionEnd({
+                  vault_id: meta.vaultId,
+                  session_hash: s.tokenHash,
+                  device_id: s.deviceId,
+                })
+                .pipe(Effect.ignore)
+            }
+          }
+        }
+      } else {
+        yield* (yield* Sessions).endAll(principalId)
+      }
       yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: { principalId } })
       return Response.json(
         { ok: true },
@@ -506,6 +552,9 @@ const applyRecoveredScopedDeny = <T extends GateTypes>(
     readonly passkeyId: string
     readonly decidedAt: number
     readonly deferWakes?: Set<string>
+    readonly change?: string | undefined
+    readonly signature?: string | undefined
+    readonly signer?: Signer | undefined
   },
   mode: "apply" | "validate_after_start_over" = "apply",
 ) =>
@@ -556,6 +605,18 @@ const applyRecoveredScopedDeny = <T extends GateTypes>(
       standing: false,
       decidedAt: input.decidedAt,
       ...(input.deferWakes === undefined ? {} : { deferWakes: input.deferWakes }),
+      ...(input.signer !== undefined && input.change !== undefined && input.signature !== undefined
+        ? {
+            afterDenyInTx: recordApprovalSignature({
+              targetKind: "approval",
+              targetId: record.id,
+              signer: input.signer,
+              challenge: changeChallenge(input.change),
+              signatureJson: input.signature,
+              signedAt: input.decidedAt,
+            }).pipe(Effect.orDie),
+          }
+        : {}),
     }).pipe(
       Effect.catchTags({
         ApprovalNotFound: () => Effect.fail(redoApplyFailed(`Approval ${record.id} not found for redo ${input.commitId}.`)),
@@ -679,15 +740,20 @@ const applyRecoveredOrdinaryApproval = <T extends GateTypes>(
       ...(input.group === undefined ? {} : { group: input.group }),
       ...(input.deferWakes === undefined ? {} : { deferWakes: input.deferWakes }),
       beforeCommitInTx: Effect.gen(function* () {
-        const intentObj = yield* Effect.orDie(Effect.fromResult(parseCanonicalJson(input.intentText)))
-        const nonceBytes = Result.getOrThrow(Base64Url.decode(input.nonce))
-        const digestBytes = yield* challengeDigest({
-          intent: intentObj,
-          grantScope: checked.success,
-          nonce: nonceBytes,
-        }).pipe(
-          Effect.orElseSucceed(() => changeChallenge(`${input.intentText}\0${checkedGrantScopeText}\0${input.nonce}`)),
-        )
+        const digestBytes =
+          input.group !== undefined
+            ? changeChallenge(input.group)
+            : yield* Effect.gen(function* () {
+                const intentObj = yield* Effect.orDie(Effect.fromResult(parseCanonicalJson(input.intentText)))
+                const nonceBytes = Result.getOrThrow(Base64Url.decode(input.nonce))
+                return yield* challengeDigest({
+                  intent: intentObj,
+                  grantScope: checked.success,
+                  nonce: nonceBytes,
+                }).pipe(
+                  Effect.orElseSucceed(() => changeChallenge(`${input.intentText}\0${checkedGrantScopeText}\0${input.nonce}`)),
+                )
+              })
         yield* recordApprovalSignature({
           targetKind: "approval",
           targetId: record.id,
@@ -773,6 +839,14 @@ export const createGateStartupCallbacks = (options?: {
           ) {
             return yield* redoApplyFailed(`Malformed scoped-deny redo payload for ${entry.commit_id}.`)
           }
+          const decodedSigner =
+            parsed.signer !== undefined ? Schema.decodeUnknownOption(RedoSignerSchema)(parsed.signer) : Option.none()
+          const denySigner = Option.isSome(decodedSigner) ? toSigner(decodedSigner.value) : undefined
+          if (denySigner !== undefined && denySigner.credentialId !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          const denyChange = typeof parsed.change === "string" ? parsed.change : undefined
+          const denySignature = typeof parsed.signature === "string" ? parsed.signature : undefined
           const found = yield* findApprovalOn(approvalId, (gate, record) =>
             applyRecoveredScopedDeny(
               gate,
@@ -782,6 +856,9 @@ export const createGateStartupCallbacks = (options?: {
                 passkeyId: entry.passkey_id,
                 decidedAt,
                 ...(mode === "apply" ? { deferWakes: deferredWakes } : {}),
+                ...(denyChange === undefined ? {} : { change: denyChange }),
+                ...(denySignature === undefined ? {} : { signature: denySignature }),
+                ...(denySigner === undefined ? {} : { signer: denySigner }),
               },
               mode,
             ),

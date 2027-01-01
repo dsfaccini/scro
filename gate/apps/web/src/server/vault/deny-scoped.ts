@@ -161,13 +161,24 @@ export const approvalDenyScopedFinish = vaultCall(
         .consumeRelayAuth(auth.auth_id, auth.purpose, Number(auth.expires_at_s) * 1000)
         .pipe(Effect.mapError(() => vaultError("not_pending", "Scoped deny relay authorization was already used.")))
 
+      const signatureText = JSON.stringify(body.assertion)
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
           approval_id: approvalId,
+          change,
           decided_at: decidedAt,
           decision: "deny",
           passkey_id: signer.credentialId,
           scoped: true,
+          signature: signatureText,
+          signer: {
+            alg: signer.alg,
+            credential_id: signer.credentialId,
+            kind: signer.kind,
+            ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
+            public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
+          },
         }),
       )
       const payloadSha256 = sha256Hex(redoPayloadJson)

@@ -232,6 +232,7 @@ export const auditExportFinish = vaultCall(
             kind: signer.kind,
             ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
           snapshot_at: snapshotAt,
           snapshot_audit_id: snapshotAuditId,

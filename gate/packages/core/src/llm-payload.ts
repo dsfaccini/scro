@@ -12,7 +12,31 @@ import { boundText, type Json, type JsonObject } from "./render-model"
 const isJsonObject = (value: Json | undefined): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-export const PayloadVisibility = Schema.Literals(["summary", "redacted", "full"])
+/** Canonical 4-level monotonic payload visibility lattice. */
+export const CanonicalPayloadVisibility = Schema.Literals([
+  "counts_only",
+  "tool_names",
+  "redacted_text",
+  "full",
+])
+export type CanonicalPayloadVisibility = typeof CanonicalPayloadVisibility.Type
+
+/** Which gate's legacy `"redacted"` mapping applies when decoding legacy policy JSON. */
+export type PayloadVisibilityGate = "aws" | "gcp" | "llm"
+
+/**
+ * Policy field schema accepting both canonical 4-level lattice values and
+ * legacy 3-level values (`"summary"`, `"redacted"`, `"full"`) so existing
+ * signed policy JSON decodes unchanged.
+ */
+export const PayloadVisibility = Schema.Literals([
+  "summary",
+  "redacted",
+  "counts_only",
+  "tool_names",
+  "redacted_text",
+  "full",
+])
 export type PayloadVisibility = typeof PayloadVisibility.Type
 
 /** AWS absent default preserves exposure strictly below today's 4,096-char member display. */
@@ -24,18 +48,77 @@ export const defaultGcpPayloadVisibility: PayloadVisibility = "redacted"
 /** Direct LLM absent default preserves zero-prompt-persistence behavior until a person explicitly signs a change. */
 export const defaultLlmPayloadVisibility: PayloadVisibility = "redacted"
 
-/** Exposure order: reducing visibility (`full -> summary -> redacted`) loosens because approvers inspect less. */
-const visibilityRank: Readonly<Record<PayloadVisibility, number>> = {
-  redacted: 0,
-  summary: 1,
-  full: 2,
+const canonicalVisibilityOrder: ReadonlyArray<CanonicalPayloadVisibility> = [
+  "counts_only",
+  "tool_names",
+  "redacted_text",
+  "full",
+]
+
+const canonicalVisibilityRank: Readonly<Record<CanonicalPayloadVisibility, number>> = {
+  counts_only: 0,
+  tool_names: 1,
+  redacted_text: 2,
+  full: 3,
 }
 
-export const payloadVisibilityLoosens = (before: PayloadVisibility, after: PayloadVisibility): boolean =>
-  visibilityRank[after] < visibilityRank[before]
+/**
+ * Normalizes a canonical or legacy `PayloadVisibility` value onto the unified
+ * 4-level lattice. Legacy mapping preserves each gate's exact historical
+ * behavior: AWS `"redacted"` -> `"tool_names"`, GCP/LLM `"redacted"` ->
+ * `"counts_only"`, `"summary"` -> `"redacted_text"`, `"full"` -> `"full"`.
+ */
+export const normalizePayloadVisibility = (
+  raw: PayloadVisibility,
+  gate: PayloadVisibilityGate = "llm",
+): CanonicalPayloadVisibility => {
+  switch (raw) {
+    case "counts_only":
+    case "tool_names":
+    case "redacted_text":
+    case "full":
+      return raw
+    case "summary":
+      return "redacted_text"
+    case "redacted":
+      return gate === "aws" ? "tool_names" : "counts_only"
+  }
+}
+
+/** Monotonic exposure rank: `counts_only` (0) < `tool_names` (1) < `redacted_text` (2) < `full` (3). */
+export const payloadVisibilityRank = (
+  level: PayloadVisibility,
+  gate: PayloadVisibilityGate = "llm",
+): number => canonicalVisibilityRank[normalizePayloadVisibility(level, gate)]
+
+/**
+ * Clamps `requested` into `[floor, ceiling]` on the 4-level lattice. If
+ * `floor` exceeds `ceiling`, privacy ceiling wins (`ceiling`).
+ */
+export const meetPayloadVisibility = (
+  floor: PayloadVisibility,
+  ceiling: PayloadVisibility,
+  requested: PayloadVisibility,
+  gate: PayloadVisibilityGate = "llm",
+): CanonicalPayloadVisibility => {
+  const f = canonicalVisibilityRank[normalizePayloadVisibility(floor, gate)]
+  const c = canonicalVisibilityRank[normalizePayloadVisibility(ceiling, gate)]
+  const r = canonicalVisibilityRank[normalizePayloadVisibility(requested, gate)]
+  if (f > c) return canonicalVisibilityOrder[c] ?? "counts_only"
+  const clamped = Math.min(Math.max(r, f), c)
+  return canonicalVisibilityOrder[clamped] ?? "counts_only"
+}
+
+/** Exposure order: reducing visibility (`full -> redacted_text/summary -> tool_names -> counts_only`) loosens because approvers inspect less. */
+export const payloadVisibilityLoosens = (
+  before: PayloadVisibility,
+  after: PayloadVisibility,
+  gate: PayloadVisibilityGate = "llm",
+): boolean => payloadVisibilityRank(after, gate) < payloadVisibilityRank(before, gate)
 
 export const payloadVisibilityMaxChars = {
   summary: 1024,
+  redacted_text: 1024,
   full: 4096,
 } as const
 
@@ -274,12 +357,16 @@ const scanAttachments = (value: Json, out: AttachmentSummary): void => {
   }
 }
 
-const formatAttachments = (a: AttachmentSummary): string | undefined => {
+const formatAttachments = (a: AttachmentSummary, allowlistedOnly: boolean): string | undefined => {
   const parts: Array<string> = []
   if (a.images > 0) {
-    const fmt = a.imageFormats.size === 1 ? [...a.imageFormats][0] : "image"
-    const label = fmt !== undefined && fmt.includes("/") ? fmt : `image/${fmt ?? "bin"}`
-    parts.push(`${a.images} ${label}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    if (allowlistedOnly) {
+      parts.push(`${a.images} ${a.images === 1 ? "image" : "images"}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    } else {
+      const fmt = a.imageFormats.size === 1 ? [...a.imageFormats][0] : "image"
+      const label = fmt !== undefined && fmt.includes("/") ? fmt : `image/${fmt ?? "bin"}`
+      parts.push(`${a.images} ${label}${a.imageBytes > 0 ? ` (${formatBytes(a.imageBytes)})` : ""}`)
+    }
   }
   if (a.documents > 0) {
     parts.push(`${a.documents} ${a.documents === 1 ? "document" : "documents"}${a.documentBytes > 0 ? ` (${formatBytes(a.documentBytes)})` : ""}`)
@@ -436,8 +523,10 @@ export const extractLlmPayload = (
   visibility: PayloadVisibility,
   options: { readonly where?: string; readonly maxFullChars?: number } = {},
 ): LlmExtractedPayload => {
+  const mode = normalizePayloadVisibility(visibility, "aws")
+  const hideText = mode === "counts_only" || mode === "tool_names"
   const where = options.where ?? "body"
-  const maxChars = visibility === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.summary
+  const maxChars = mode === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.redacted_text
   const facts: Array<IntentFact> = []
   const findings: Array<LlmHighRiskToolFinding> = []
   const truncated: Array<string> = []
@@ -459,7 +548,7 @@ export const extractLlmPayload = (
         paramParts.push(`${outKey}: ${v}`)
         seenParams.add(outKey)
       } else if (typeof v === "string") {
-        if (visibility === "full") unshown.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
+        if (mode === "full") unshown.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
         else policyRedacted.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
       }
     }
@@ -472,7 +561,7 @@ export const extractLlmPayload = (
         paramParts.push(`${outKey}: ${String(v)}`)
         seenParams.add(outKey)
       } else if (typeof v === "string") {
-        if (visibility === "full") unshown.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
+        if (mode === "full") unshown.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
         else policyRedacted.add(prefix === "" ? rawKey : `${prefix}.${rawKey}`)
       }
     }
@@ -481,7 +570,7 @@ export const extractLlmPayload = (
       handled.add("thinking")
       if (isJsonObject(thinking) && typeof thinking["budget_tokens"] === "number" && Number.isFinite(thinking["budget_tokens"])) {
         paramParts.push(`thinking: ${thinking["budget_tokens"]}`)
-      } else if (visibility === "full") {
+      } else if (mode === "full") {
         unshown.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
       } else {
         policyRedacted.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
@@ -491,7 +580,7 @@ export const extractLlmPayload = (
       if (obj[stringParam] !== undefined) {
         handled.add(stringParam)
         const name = prefix === "" ? stringParam : `${prefix}.${stringParam}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -499,7 +588,7 @@ export const extractLlmPayload = (
       for (const key of Object.keys(obj)) {
         if (handled.has(key) || obj[key] === undefined) continue
         const name = `${prefix}.${key}`
-        if (credentialKeyPattern.test(key) || visibility === "full") unshown.add(name)
+        if (credentialKeyPattern.test(key) || mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -524,11 +613,11 @@ export const extractLlmPayload = (
           ? [{ role: "user", text: source["inputText"] }]
           : []
   const totalTurnChars = turns.reduce((sum, t) => sum + t.text.length, 0)
-  if (turns.length > 0 || (visibility === "redacted" && systemText.length > 0)) {
+  if (turns.length > 0 || (hideText && systemText.length > 0)) {
     const formatted = formatTurnsFact(
       turns.map((t) => t.role),
       totalTurnChars,
-      visibility === "redacted" ? { systemChars: systemText.length } : {},
+      hideText ? { systemChars: systemText.length } : {},
     )
     facts.push({ key: "llm:turns", label: "Conversation", value: formatted.value, code: false })
     if (formatted.truncated) truncated.push("turns")
@@ -537,7 +626,7 @@ export const extractLlmPayload = (
   // 3. Attachments & URIs (omit row completely when none present).
   const attachments = newAttachmentSummary()
   scanAttachments(source, attachments)
-  const rawAttachmentText = formatAttachments(attachments)
+  const rawAttachmentText = formatAttachments(attachments, mode === "counts_only")
   if (rawAttachmentText !== undefined) {
     const bounded = boundText(rawAttachmentText, maxAttachmentsFactChars)
     facts.push({ key: "llm:attachments", label: "Attachments & URIs", value: bounded, code: false })
@@ -550,7 +639,12 @@ export const extractLlmPayload = (
     findings.push({ kind: "llm-high-risk-tool", categories: riskCategories, where })
   }
   if (tools.length > 0) {
-    if (visibility === "full") {
+    if (mode === "counts_only") {
+      const countText = `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
+      const riskText = riskCategories.length > 0 ? ` (${riskCategories.length} high risk)` : ""
+      facts.push({ key: "llm:tools", label: "Declared tools", value: `${countText}${riskText}`, code: false })
+      policyRedacted.add("tools")
+    } else if (mode === "full") {
       const specs = tools.slice(0, maxDisplayedToolNames).map((t) => ({
         name: t.name,
         ...(t.riskCategory === undefined ? {} : { risk: t.riskCategory }),
@@ -572,10 +666,10 @@ export const extractLlmPayload = (
   }
 
   // 5. Latest user prompt BEFORE System prompt.
-  if (visibility === "redacted") {
+  if (hideText) {
     if (turns.length > 0) policyRedacted.add("messages")
     if (systemText.length > 0) policyRedacted.add("system")
-  } else if (visibility === "summary") {
+  } else if (mode === "redacted_text") {
     if (turns.length > 0) {
       let lastUserIdx = -1
       for (let i = turns.length - 1; i >= 0; i--) {
@@ -620,7 +714,7 @@ export const extractLlmPayload = (
       unshown.add(k)
       continue
     }
-    if (visibility === "redacted") {
+    if (hideText) {
       policyRedacted.add(k)
       continue
     }
@@ -1018,8 +1112,10 @@ export const extractVertexLlmPayload = (
   visibility: PayloadVisibility,
   options: { readonly where?: string; readonly maxFullChars?: number } = {},
 ): LlmExtractedPayload => {
+  const mode = normalizePayloadVisibility(visibility, "gcp")
+  const hideText = mode === "counts_only" || mode === "tool_names"
   const where = options.where ?? "body"
-  const maxChars = visibility === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.summary
+  const maxChars = mode === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.redacted_text
   const facts: Array<IntentFact> = []
   const findings: Array<LlmHighRiskToolFinding> = []
   const truncated: Array<string> = []
@@ -1042,7 +1138,7 @@ export const extractVertexLlmPayload = (
         seenParams.add(outKey)
       } else if (typeof v === "string") {
         const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1056,7 +1152,7 @@ export const extractVertexLlmPayload = (
         seenParams.add(outKey)
       } else if (typeof v === "string") {
         const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1067,7 +1163,7 @@ export const extractVertexLlmPayload = (
       const budget = isJsonObject(tc) ? (tc["thinkingBudget"] ?? tc["thinking_budget"]) : undefined
       if (typeof budget === "number" && Number.isFinite(budget)) {
         paramParts.push(`thinking: ${budget}`)
-      } else if (visibility === "full") {
+      } else if (mode === "full") {
         unshown.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
       } else {
         policyRedacted.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
@@ -1076,7 +1172,7 @@ export const extractVertexLlmPayload = (
         for (const key of Object.keys(tc)) {
           if (key === "thinkingBudget" || key === "thinking_budget" || tc[key] === undefined) continue
           const path = prefix === "" ? `${tcKey}.${key}` : `${prefix}.${tcKey}.${key}`
-          if (credentialKeyPattern.test(key) || visibility === "full") unshown.add(path)
+          if (credentialKeyPattern.test(key) || mode === "full") unshown.add(path)
           else policyRedacted.add(path)
         }
       }
@@ -1086,7 +1182,7 @@ export const extractVertexLlmPayload = (
       handled.add("thinking")
       if (isJsonObject(thinking) && typeof thinking["budget_tokens"] === "number" && Number.isFinite(thinking["budget_tokens"])) {
         paramParts.push(`thinking: ${thinking["budget_tokens"]}`)
-      } else if (visibility === "full") {
+      } else if (mode === "full") {
         unshown.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
       } else {
         policyRedacted.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
@@ -1096,7 +1192,7 @@ export const extractVertexLlmPayload = (
       if (obj[stringParam] !== undefined) {
         handled.add(stringParam)
         const name = prefix === "" ? stringParam : `${prefix}.${stringParam}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1104,7 +1200,7 @@ export const extractVertexLlmPayload = (
       for (const key of Object.keys(obj)) {
         if (handled.has(key) || obj[key] === undefined) continue
         const name = `${prefix}.${key}`
-        if (credentialKeyPattern.test(key) || visibility === "full") unshown.add(name)
+        if (credentialKeyPattern.test(key) || mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1113,7 +1209,7 @@ export const extractVertexLlmPayload = (
   const genConfigKey = source["generationConfig"] !== undefined ? "generationConfig" : "generation_config"
   if (genConfig !== undefined) {
     if (isJsonObject(genConfig)) scanParams(genConfig, genConfigKey)
-    else if (visibility === "full") unshown.add(genConfigKey)
+    else if (mode === "full") unshown.add(genConfigKey)
     else policyRedacted.add(genConfigKey)
   }
   scanParams(source, "")
@@ -1127,7 +1223,7 @@ export const extractVertexLlmPayload = (
   const scrubbedInTurns = new Set<string>()
   const systemText = extractVertexSystemText(source, attachments, fnCounts, scrubbedInTurns)
   const { turns, invalidBodyShape } = parseVertexTurns(source, attachments, fnCounts, scrubbedInTurns)
-  if (visibility !== "redacted") {
+  if (!hideText) {
     for (const s of scrubbedInTurns) unshown.add(s)
   } else {
     for (const s of scrubbedInTurns) {
@@ -1136,16 +1232,16 @@ export const extractVertexLlmPayload = (
   }
   if (invalidBodyShape) {
     const key = source["contents"] !== undefined ? "contents" : "messages"
-    if (visibility === "redacted") policyRedacted.add(key)
+    if (hideText) policyRedacted.add(key)
     else unshown.add(key)
   }
   const totalTurnChars = turns.reduce((sum, t) => sum + t.text.length, 0)
-  if (turns.length > 0 || fnCounts.functionCalls > 0 || fnCounts.functionResponses > 0 || (visibility === "redacted" && systemText.length > 0)) {
+  if (turns.length > 0 || fnCounts.functionCalls > 0 || fnCounts.functionResponses > 0 || (hideText && systemText.length > 0)) {
     const formatted = formatTurnsFact(
       turns.map((t) => t.role),
       totalTurnChars,
       {
-        ...(visibility === "redacted" ? { systemChars: systemText.length } : {}),
+        ...(hideText ? { systemChars: systemText.length } : {}),
         functionCalls: fnCounts.functionCalls,
         functionResponses: fnCounts.functionResponses,
       },
@@ -1163,18 +1259,18 @@ export const extractVertexLlmPayload = (
   }
 
   // 4. Tools & high-risk tool findings.
-  // In GCP `redacted` mode, emit gate-computed count ONLY (zero tool names or function names).
+  // In `counts_only` mode (GCP legacy `redacted`), emit gate-computed count ONLY.
   const { tools, riskCategories } = extractVertexTools(source, unshown)
   if (riskCategories.length > 0) {
     findings.push({ kind: "llm-high-risk-tool", categories: riskCategories, where })
   }
   if (tools.length > 0) {
-    if (visibility === "redacted") {
+    if (mode === "counts_only") {
       const countText = `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
       const riskText = riskCategories.length > 0 ? ` (${riskCategories.length} high risk)` : ""
       facts.push({ key: "llm:tools", label: "Declared tools", value: `${countText}${riskText}`, code: false })
       policyRedacted.add("tools")
-    } else if (visibility === "full") {
+    } else if (mode === "full") {
       const specs = tools.slice(0, maxDisplayedToolNames).map((t) => ({
         name: t.name,
         ...(t.riskCategory === undefined ? {} : { risk: t.riskCategory }),
@@ -1199,7 +1295,7 @@ export const extractVertexLlmPayload = (
   for (const tcKey of ["toolConfig", "tool_config"] as const) {
     const tc = source[tcKey]
     if (tc === undefined) continue
-    if (visibility === "redacted") {
+    if (hideText) {
       scrubCredentials(tc, tcKey, unshown)
       policyRedacted.add(tcKey)
     } else {
@@ -1214,7 +1310,7 @@ export const extractVertexLlmPayload = (
   }
 
   // 5. Latest user prompt BEFORE System prompt.
-  if (visibility === "redacted") {
+  if (hideText) {
     if (turns.length > 0) policyRedacted.add(source["contents"] !== undefined ? "contents" : "messages")
     if (systemText.length > 0) {
       policyRedacted.add(
@@ -1225,7 +1321,7 @@ export const extractVertexLlmPayload = (
             : "system",
       )
     }
-  } else if (visibility === "summary") {
+  } else if (mode === "redacted_text") {
     if (turns.length > 0) {
       let lastUserIdx = -1
       for (let i = turns.length - 1; i >= 0; i--) {
@@ -1270,7 +1366,7 @@ export const extractVertexLlmPayload = (
       unshown.add(k)
       continue
     }
-    if (visibility === "redacted") {
+    if (hideText) {
       policyRedacted.add(k)
       continue
     }
@@ -1333,8 +1429,10 @@ export const extractDirectLlmPayload = (
   visibility: PayloadVisibility,
   options: { readonly where?: string; readonly maxFullChars?: number } = {},
 ): LlmExtractedPayload => {
+  const mode = normalizePayloadVisibility(visibility, "llm")
+  const hideText = mode === "counts_only" || mode === "tool_names"
   const where = options.where ?? "body"
-  const maxChars = visibility === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.summary
+  const maxChars = mode === "full" ? (options.maxFullChars ?? payloadVisibilityMaxChars.full) : payloadVisibilityMaxChars.redacted_text
   const facts: Array<IntentFact> = []
   const findings: Array<LlmHighRiskToolFinding> = []
   const truncated: Array<string> = []
@@ -1357,7 +1455,7 @@ export const extractDirectLlmPayload = (
         seenParams.add(outKey)
       } else if (typeof v === "string") {
         const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1371,7 +1469,7 @@ export const extractDirectLlmPayload = (
         seenParams.add(outKey)
       } else if (typeof v === "string") {
         const name = prefix === "" ? rawKey : `${prefix}.${rawKey}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1382,7 +1480,7 @@ export const extractDirectLlmPayload = (
       const budget = isJsonObject(tc) ? (tc["thinkingBudget"] ?? tc["thinking_budget"]) : undefined
       if (typeof budget === "number" && Number.isFinite(budget)) {
         paramParts.push(`thinking: ${budget}`)
-      } else if (visibility === "full") {
+      } else if (mode === "full") {
         unshown.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
       } else {
         policyRedacted.add(prefix === "" ? tcKey : `${prefix}.${tcKey}`)
@@ -1393,7 +1491,7 @@ export const extractDirectLlmPayload = (
       handled.add("thinking")
       if (isJsonObject(thinking) && typeof thinking["budget_tokens"] === "number" && Number.isFinite(thinking["budget_tokens"])) {
         paramParts.push(`thinking: ${thinking["budget_tokens"]}`)
-      } else if (visibility === "full") {
+      } else if (mode === "full") {
         unshown.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
       } else {
         policyRedacted.add(prefix === "" ? "thinking" : `${prefix}.thinking`)
@@ -1403,7 +1501,7 @@ export const extractDirectLlmPayload = (
       if (obj[stringParam] !== undefined) {
         handled.add(stringParam)
         const name = prefix === "" ? stringParam : `${prefix}.${stringParam}`
-        if (visibility === "full") unshown.add(name)
+        if (mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1411,7 +1509,7 @@ export const extractDirectLlmPayload = (
       for (const key of Object.keys(obj)) {
         if (handled.has(key) || obj[key] === undefined) continue
         const name = `${prefix}.${key}`
-        if (credentialKeyPattern.test(key) || visibility === "full") unshown.add(name)
+        if (credentialKeyPattern.test(key) || mode === "full") unshown.add(name)
         else policyRedacted.add(name)
       }
     }
@@ -1420,7 +1518,7 @@ export const extractDirectLlmPayload = (
   const genConfigKey = source["generationConfig"] !== undefined ? "generationConfig" : "generation_config"
   if (genConfig !== undefined) {
     if (isJsonObject(genConfig)) scanParams(genConfig, genConfigKey)
-    else if (visibility === "full") unshown.add(genConfigKey)
+    else if (mode === "full") unshown.add(genConfigKey)
     else policyRedacted.add(genConfigKey)
   }
   scanParams(source, "")
@@ -1492,20 +1590,20 @@ export const extractDirectLlmPayload = (
   }
 
   for (const s of scrubbedInTurns) {
-    if (visibility !== "redacted" || credentialKeyPattern.test(s)) unshown.add(s)
+    if (!hideText || credentialKeyPattern.test(s)) unshown.add(s)
   }
   if (invalidBodyShape) {
-    if (visibility === "redacted") policyRedacted.add(turnField)
+    if (hideText) policyRedacted.add(turnField)
     else unshown.add(turnField)
   }
 
   const totalTurnChars = turns.reduce((sum, t) => sum + t.text.length, 0)
-  if (turns.length > 0 || fnCounts.functionCalls > 0 || fnCounts.functionResponses > 0 || (visibility === "redacted" && systemText.length > 0)) {
+  if (turns.length > 0 || fnCounts.functionCalls > 0 || fnCounts.functionResponses > 0 || (hideText && systemText.length > 0)) {
     const formatted = formatTurnsFact(
       turns.map((t) => t.role),
       totalTurnChars,
       {
-        ...(visibility === "redacted" ? { systemChars: systemText.length } : {}),
+        ...(hideText ? { systemChars: systemText.length } : {}),
         functionCalls: fnCounts.functionCalls,
         functionResponses: fnCounts.functionResponses,
       },
@@ -1523,18 +1621,18 @@ export const extractDirectLlmPayload = (
   }
 
   // 4. Tools & high-risk tool findings.
-  // In direct LLM `redacted` mode, emit gate-computed count ONLY (zero tool or function names).
+  // In `counts_only` mode (direct LLM legacy `redacted`), emit gate-computed count ONLY.
   const { tools, riskCategories } = extractVertexTools(source, unshown)
   if (riskCategories.length > 0) {
     findings.push({ kind: "llm-high-risk-tool", categories: riskCategories, where })
   }
   if (tools.length > 0) {
-    if (visibility === "redacted") {
+    if (mode === "counts_only") {
       const countText = `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
       const riskText = riskCategories.length > 0 ? ` (${riskCategories.length} high risk)` : ""
       facts.push({ key: "llm:tools", label: "Declared tools", value: `${countText}${riskText}`, code: false })
       policyRedacted.add("tools")
-    } else if (visibility === "full") {
+    } else if (mode === "full") {
       const specs = tools.slice(0, maxDisplayedToolNames).map((t) => ({
         name: t.name,
         ...(t.riskCategory === undefined ? {} : { risk: t.riskCategory }),
@@ -1558,7 +1656,7 @@ export const extractDirectLlmPayload = (
   for (const tcKey of ["toolConfig", "tool_config"] as const) {
     const tc = source[tcKey]
     if (tc === undefined) continue
-    if (visibility === "redacted") {
+    if (hideText) {
       scrubCredentials(tc, tcKey, unshown)
       policyRedacted.add(tcKey)
     } else {
@@ -1581,10 +1679,10 @@ export const extractDirectLlmPayload = (
         : source["system_instruction"] !== undefined
           ? "system_instruction"
           : "system"
-  if (visibility === "redacted") {
+  if (hideText) {
     if (turns.length > 0) policyRedacted.add(turnField)
     if (systemText.length > 0) policyRedacted.add(systemField)
-  } else if (visibility === "summary") {
+  } else if (mode === "redacted_text") {
     if (turns.length > 0) {
       let lastUserIdx = -1
       for (let i = turns.length - 1; i >= 0; i--) {
@@ -1628,7 +1726,7 @@ export const extractDirectLlmPayload = (
       unshown.add(k)
       continue
     }
-    if (visibility === "redacted") {
+    if (hideText) {
       policyRedacted.add(k)
       continue
     }

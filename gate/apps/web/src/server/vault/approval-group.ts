@@ -158,6 +158,7 @@ export const approvalsFinish = vaultCall(
             kind: signer.kind,
             ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
             public_key: signer.publicKey,
+            ...(signer.roles === undefined ? {} : { roles: signer.roles }),
           },
         }),
       )

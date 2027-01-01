@@ -122,8 +122,8 @@ export class Sessions extends Context.Service<
     touchEnforced(tokenHash: string): Effect.Effect<void>
     /** Ends one session, live or not. In enforced mode marks push subscriptions ended/ineligible instead of deleting retained security-notice rows. */
     end(tokenHash: string): Effect.Effect<void>
-    /** Ends every session of one principal (default `"owner"`), bumping `principal_signout_epochs`. Push subscriptions stay retained (C272). */
-    endAll(principalId?: string): Effect.Effect<void>
+    /** Ends every session of one principal (default `"owner"`), bumping `principal_signout_epochs` and returning ended sessions for Proxy cleanup. Push subscriptions stay retained (C272). */
+    endAll(principalId?: string): Effect.Effect<ReadonlyArray<{ readonly tokenHash: string; readonly deviceId: string | null }>>
     /** Ends every session across the entire vault, on every device and principal. Push subscriptions stay retained (C272). */
     readonly endAllVaultWide: Effect.Effect<void>
     /**
@@ -484,6 +484,11 @@ export class Sessions extends Context.Service<
       const endAll = (principalId?: string) =>
         Effect.gen(function* () {
           const pid = effectivePrincipalId(principalId)
+          const endedSessions = yield* SqlSchema.findAll({
+            Request: Schema.String,
+            Result: Schema.Struct({ token_hash: Schema.String, device_id: Schema.NullOr(Schema.String) }),
+            execute: (p) => sql`SELECT token_hash, device_id FROM sessions WHERE principal_id = ${p}`,
+          })(pid).pipe(Effect.catchCause(() => Effect.succeed([])))
           yield* sql`
             INSERT INTO principal_signout_epochs (principal_id, epoch) VALUES (${pid}, 1)
             ON CONFLICT (principal_id) DO UPDATE SET epoch = epoch + 1
@@ -513,7 +518,8 @@ export class Sessions extends Context.Service<
           `
           yield* sql`DELETE FROM sessions WHERE principal_id = ${pid}`
           yield* sql`DELETE FROM signins WHERE principal_id = ${pid}`
-        }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
+          return endedSessions.map((row) => ({ tokenHash: row.token_hash, deviceId: row.device_id }))
+        }).pipe(sql.withTransaction, Effect.orDie)
 
       const endAllVaultWide = Effect.gen(function* () {
         const distinctSessions = yield* SqlSchema.findAll({
