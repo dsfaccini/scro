@@ -1008,3 +1008,84 @@ func TestBlockedEndpointsConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestCorporateNetworkSettings(t *testing.T) {
+	// Valid settings parse cleanly and strip userinfo from every string/log output.
+	c, err := Parse(base(
+		"SCRO_PROXY_UPSTREAM_CA_FILE=/etc/ssl/corp-root.pem",
+		"SCRO_PROXY_UPSTREAM_PROXY_URL=https://alice:top-secret-pw@proxy.corp.internal:8443/",
+		"SCRO_PROXY_JWKS_ALLOW_CIDRS=10.20.0.0/16, fd00:1::/48",
+	))
+	if err != nil {
+		t.Fatalf("valid corporate network settings failed: %v", err)
+	}
+	if c.UpstreamCAFile != "/etc/ssl/corp-root.pem" {
+		t.Fatalf("UpstreamCAFile = %q", c.UpstreamCAFile)
+	}
+	if c.RedactedUpstreamProxyURL() != "https://proxy.corp.internal:8443" {
+		t.Fatalf("RedactedUpstreamProxyURL = %q", c.RedactedUpstreamProxyURL())
+	}
+	if len(c.JWKSAllowCIDRs) != 2 || c.JWKSAllowCIDRs[0].String() != "10.20.0.0/16" || c.JWKSAllowCIDRs[1].String() != "fd00:1::/48" {
+		t.Fatalf("JWKSAllowCIDRs = %v", c.JWKSAllowCIDRs)
+	}
+	for _, out := range []string{c.String(), c.GoString(), fmt.Sprintf("%+v", c)} {
+		if strings.Contains(out, "top-secret-pw") || strings.Contains(out, "alice:") {
+			t.Fatalf("config output leaked proxy credentials: %q", out)
+		}
+		if strings.Contains(out, "alice@") {
+			t.Fatalf("config output leaked proxy username: %q", out)
+		}
+	}
+
+	// Relative CA file fails closed.
+	if _, err := Parse(base("SCRO_PROXY_UPSTREAM_CA_FILE=corp-root.pem")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_UPSTREAM_CA_FILE") {
+		t.Fatalf("relative CA file accepted: %v", err)
+	}
+
+	// Invalid proxy URLs fail closed and never echo embedded secrets.
+	for _, bad := range []string{
+		"",
+		"file:///etc/passwd",
+		"socks5://alice:top-secret-pw@proxy.corp.internal:1080",
+		"ftp://alice:top-secret-pw@proxy.corp.internal:21",
+		"http://",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443\r\nInjected: 1",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443/path",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443?k=v",
+		"https://alice:top-secret-pw@proxy.corp.internal:99999",
+		"not a url top-secret-pw",
+	} {
+		_, err := Parse(base("SCRO_PROXY_UPSTREAM_PROXY_URL=" + bad))
+		if err == nil {
+			t.Fatalf("expected invalid SCRO_PROXY_UPSTREAM_PROXY_URL %q to fail", bad)
+		}
+		if strings.Contains(err.Error(), "top-secret-pw") || strings.Contains(err.Error(), "alice") {
+			t.Fatalf("error leaked proxy credentials for %q: %v", bad, err)
+		}
+	}
+
+	// Invalid JWKS CIDRs (wildcards, broad, loopback, link-local, IMDS, cloud-internal) fail closed.
+	for _, bad := range []string{
+		"",
+		"0.0.0.0/0",
+		"::/0",
+		"128.0.0.0/1",
+		"127.0.0.0/8",
+		"::1/128",
+		"169.254.0.0/16",
+		"fe80::/10",
+		"168.63.129.16/32",
+		"161.26.0.0/16",
+		"166.8.0.0/14",
+		"203.0.113.0/24",
+		"10.0.0.1/8",
+		"10.0.0.0/8,",
+		"not-a-cidr",
+		"224.0.0.0/4",
+		"::ffff:10.0.0.0/104",
+	} {
+		if _, err := Parse(base("SCRO_PROXY_JWKS_ALLOW_CIDRS=" + bad)); err == nil {
+			t.Fatalf("expected invalid SCRO_PROXY_JWKS_ALLOW_CIDRS %q to fail", bad)
+		}
+	}
+}

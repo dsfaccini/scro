@@ -844,7 +844,7 @@ describe("scro", () => {
       assert.strictEqual((yield* run(url, "approval", "wait", id, "--timeout", "0s")).code, 2)
       const approvalTable = yield* run(url, "approval", "list", "--pending", "--table")
       assert.strictEqual(approvalTable.code, 0)
-      assert.match(approvalTable.out[0] ?? "", /^ID\s+STATUS\s+SUMMARY\s+URL$/)
+      assert.match(approvalTable.out[0] ?? "", /^ID\s+STATUS\s+TURN\s+SUMMARY\s+URL$/)
       assert.include(approvalTable.out[2] ?? "", id)
 
       const actionsTable = yield* run(url, "policy", "actions", "--table")
@@ -1321,13 +1321,21 @@ describe("scro --json", () => {
       // run hands --json to the command it runs, mcp speaks MCP's JSON-RPC, and the rest print text.
       const noReply = [
         "add-key",
+        "approval ack",
+        "approval reply",
         "audit export wait",
         "audit export withdraw",
+        "bundle ack",
         "bundle delete withdraw",
         "bundle propose withdraw",
+        "bundle reply",
         "bundle request",
         "bundle revoke",
         "bundle show",
+        "bundle wait",
+        "config get",
+        "config set",
+        "config unset",
         "gateway",
         "import",
         "key add",

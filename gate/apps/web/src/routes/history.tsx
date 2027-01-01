@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@t
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
 import {
+  AuditChainStatus,
   AuditLog,
   auditFilters,
   EndedList,
@@ -142,6 +143,10 @@ function History() {
     enabled: tab === "audit",
     placeholderData: keepPreviousData,
   })
+  const auditChain = useQuery({
+    ...reads.auditChain,
+    enabled: tab === "audit",
+  })
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -212,6 +217,7 @@ function History() {
         queries.invalidateQueries({ queryKey: ["history-ended"] }),
         queries.invalidateQueries({ queryKey: reads.workflowScan.queryKey }),
         queries.invalidateQueries({ queryKey: ["audit"] }),
+        queries.invalidateQueries({ queryKey: reads.auditChain.queryKey }),
       ]),
     [queries],
   )
@@ -397,16 +403,19 @@ function History() {
           (audit.data === undefined ? (
             shown ? null : <Loading />
           ) : (
-            <AuditLog
-              entries={audit.data.pages.flatMap((page) => page.entries)}
-              filtered={hasFilters}
-              more={audit.hasNextPage}
-              busy={busy || audit.isFetchingNextPage || audit.isPlaceholderData}
-              onClearFilters={clearFilters}
-              onMore={() => {
-                audit.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
-              }}
-            />
+            <div className="stack">
+              {auditChain.data !== undefined && <AuditChainStatus chain={auditChain.data} />}
+              <AuditLog
+                entries={audit.data.pages.flatMap((page) => page.entries)}
+                filtered={hasFilters}
+                more={audit.hasNextPage}
+                busy={busy || audit.isFetchingNextPage || audit.isPlaceholderData}
+                onClearFilters={clearFilters}
+                onMore={() => {
+                  audit.fetchNextPage().catch((cause: unknown) => setError(errorMessage(cause)))
+                }}
+              />
+            </div>
           ))}
       </div>
     </Page>

@@ -634,12 +634,12 @@ async function prepareProtectedProof(
   }
 }
 
-export const getJson = async <T>(path: string, schema: Schema.Decoder<T>): Promise<T> => {
+export const getJson = async <T>(path: string, schema: Schema.Decoder<T>, signal?: AbortSignal): Promise<T> => {
   const { headers, sessionToken, snap } = await prepareProtectedProof("GET", path, "")
   if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed before request dispatch.")
   }
-  return read(await fetch(path, { headers }), schema, path, snap, sessionToken)
+  return read(await fetch(path, { headers, ...(signal === undefined ? {} : { signal }) }), schema, path, snap, sessionToken)
 }
 
 export const postJson = async <T>(path: string, body: unknown, schema: Schema.Decoder<T>): Promise<T> => {
@@ -659,7 +659,7 @@ export const postJson = async <T>(path: string, body: unknown, schema: Schema.De
     snap,
     sessionToken,
   )
-  if (path === "/api/logout" || path === "/api/logout-everywhere") {
+  if (path === "/api/logout" || path === "/api/logout-everywhere" || path === "/api/logout-everywhere/vault") {
     clearSessionBinding()
     if (isCookieFreeOrigin()) {
       await clearCookieFreeSessionTokenIfMatches(sessionToken).catch(() => undefined)
@@ -1007,8 +1007,9 @@ export const unlockOnVault = (returnPath: string): Promise<void> => handOff(`unl
 export const approveOnVault = (approvalId: string, uses?: number): Promise<void> =>
   handOff(uses === undefined ? `approval=${approvalId}` : `approval=${approvalId}&uses=${uses}`)
 
-/** Approve each of an approval group once, with one tap on the vault page (C487). */
-export const approveGroupOnVault = (approvalIds: ReadonlyArray<string>): Promise<void> => handOff(`approvals=${approvalIds.join(",")}`)
+/** Approve each of an approval group (C487) or generalized batch (`approval.batch`) once, with one tap on the vault page. */
+export const approveGroupOnVault = (approvalIds: ReadonlyArray<string>, mode?: "batch"): Promise<void> =>
+  handOff(mode === "batch" ? `approvals=${approvalIds.join(",")}&mode=batch` : `approvals=${approvalIds.join(",")}`)
 
 /** Passkey-only scoped approval deny on the vault page from an unconfirmed browser. */
 export const scopedDenyOnVault = (approvalId: string): Promise<void> => handOff(`deny=${approvalId}`)

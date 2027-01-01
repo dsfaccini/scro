@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -765,5 +766,47 @@ func TestFetchDialRefusesBlockedEndpoint(t *testing.T) {
 	_ = c.Close()
 	if !slices.Equal(dialed, []string{"127.0.0.1:9443"}) {
 		t.Fatalf("unexpected dialed list: %v", dialed)
+	}
+}
+
+func TestFetchMultiEncodingScrubbed(t *testing.T) {
+	hs := newHarness(t)
+	special := "ghp_ab/cd+ef gh&12345"
+	hs.state.mu.Lock()
+	hs.state.secrets["github-ro"] = special
+	hs.state.mu.Unlock()
+
+	pctUpper := strings.ReplaceAll(strings.ReplaceAll(special, "/", "%2F"), "+", "%2B")
+	pctUpper = strings.ReplaceAll(strings.ReplaceAll(pctUpper, " ", "%20"), "&", "%26")
+	b64Off2 := base64.StdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))
+	core2 := base64.RawStdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))
+	core2 = core2[3 : len(core2)-1]
+	if (2+len(special))%3 == 0 {
+		core2 = base64.RawStdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))[3:]
+	}
+
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Etag", pctUpper)
+		io.WriteString(w, `{"p":"`+pctUpper+`","b":"`+b64Off2+`"}`)
+	}))
+	t.Cleanup(up.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(up.Certificate())
+	hs.h.upstream = &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, up.Listener.Addr().String())
+			},
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	resp, body := decode(t, hs.do(t, seamSecret, fetchBody("github-ro", "GET", "https://api.example.com/repos/o/r/pulls/1", "")))
+	if resp.Headers["etag"] != proxy.Redacted {
+		t.Fatalf("etag = %q, want %q", resp.Headers["etag"], proxy.Redacted)
+	}
+	if strings.Contains(string(body), pctUpper) || strings.Contains(string(body), core2) || strings.Count(string(body), proxy.Redacted) != 2 {
+		t.Fatalf("body = %q", body)
 	}
 }

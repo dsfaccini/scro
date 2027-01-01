@@ -107,5 +107,5 @@ var (
 // droppedHeaders are SDK metadata the proxy process drops.
 var (
 	replacedHeaders = []string{"x-amz-content-sha256", "x-amz-date", "x-amz-security-token"}
-	droppedHeaders  = []string{"x-amz-user-agent"}
+	droppedHeaders  = []string{"x-amz-user-agent", "x-amzn-trace-id"}
 )

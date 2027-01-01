@@ -31,7 +31,7 @@ name list:
 | `{name}` | Ceremony | Hand-off from the UI origin |
 |---|---|---|
 | `approval.begin`, `approval.finish` | approve once or with a grant | `#approval=<approval id>` |
-| `approvals.begin`, `approvals.finish` | approve an approval group, each once (C487) | `#approvals=<approval id>,<approval id>[,…]` |
+| `approvals.begin`, `approvals.finish` | approve an approval group or same-agent batch, each once (C487) | `#approvals=<approval id>,<approval id>[,…][&mode=group\|batch]` |
 | `approval.deny_scoped.begin`, `approval.deny_scoped.finish` | passkey-only scoped approval deny without known-device proof | `#approval=<approval id>` |
 | `policy.begin`, `policy.finish` | policy version: first, re-sign, next | `#policy=<draft id>[&return=<return path>]` |
 | `unfreeze.begin`, `unfreeze.finish` | frozen-branch lift | `#unfreeze=<pr repo>/<pr>/<frozen at>[&return=<return path>]`, e.g. `#unfreeze=octo/hello/12/1793533320000&return=/approvals` |
@@ -289,7 +289,7 @@ The page, before the tap:
    with the members in order (vector: `testdata/approval_group.json`).
 4. Lists every member with its own lines before the one button.
 
-**`approvals.finish`** `{"ceremony_id": "…", "assertion": {…}}` →
+**`approvals.finish`** `{"ceremony_id": "…", "confirm_high_impact"?: <bool>, "assertion": {…}}` →
 `200 {"ok": true}`.
 
 The gate takes the ceremony (`410`) and checks, before it approves any
@@ -302,7 +302,20 @@ group change in each approval's audit record. When `skip_approval_done` is
 enabled, `approvals.finish` likewise returns `{"ok": true, "auto_return": true}`
 and the vault page returns immediately to `/approvals/<first id>/next`. A member decided or changed
 between those checks and its own approval stops the rest (`409 not_pending`), and the
-message says how many members were approved before it. The page offers
+message says how many members were approved before it.
+
+For generalized same-agent batches (`#approvals=<ids>&mode=batch`, or heterogeneous
+approval sets without `mode: "group"`), `approvals.begin` returns
+`{"ceremony_id": "…", "batch_kind": "approval.batch", "heterogeneous": <bool>, "has_high_impact": <bool>, "auto_return_allowed": <bool>, "members": [{"approval_id": "apr_…", "gate": "<gate id>", "high_impact": <bool>, "model": <render model>}, …]}`
+with high-impact members pinned first. The vault page verifies that the returned
+`approval_id` set is an exact permutation of the hand-off IDs, validates every
+member's model and proxy request record, signs the canonical `approval.batch`
+change (`{"approvals":[…],"kind":"approval.batch"}`), renders zero agent-written
+text, requires an explicit checkbox sending `confirm_high_impact: true`
+(`409 high_impact_unconfirmed`) whenever `has_high_impact` is true, and respects
+`auto_return_allowed: false` on heterogeneous or high-impact batches. Explicit
+`mode: "group"` refuses heterogeneous sets (`409 not_one_group`). The batch
+commits atomically inside one SQLite transaction. The page offers
 Back to scro beside Start again. It answers once every held request has its answer,
 or after 15 s.
 
@@ -422,12 +435,16 @@ denied), checks `baseVersion` matches the active template version, builds the
 canonical `bundle.template` signed change (at most 64 KiB, with `loophole`
 warnings embedded where defined), and stores a 30-minute pending ceremony.
 
-**`bundle_template.finish`** `{"ceremony_id": "…", "confirm_loosening": <bool>, "confirm_high_impact": <bool>, "assertion": {…}}` →
+**`bundle_template.finish`** `{"ceremony_id": "…", "confirm_loosening": <bool>, "confirm_high_impact": <bool>, "confirm_escalation"?: <bool>, "assertion": {…}}` →
 `200 {"ok": true, "name": "…", "version": <int>, "template_digest": "<hex64>"}`.
 
 Requires a passkey whose kind is `unlocks` (`403 unlocks_required`), verifies
 `confirm_loosening` when creating or loosening, verifies `confirm_high_impact`
-when any member is high-impact, and commits through `linearizeRelayFinish`.
+when any member is high-impact, verifies `confirm_escalation` when replacing
+pending approvals with widened or added scope (`409 escalation_unconfirmed`),
+and commits through `linearizeRelayFinish`. When replacing pending approvals,
+the canonical sorted `replacesApprovalIds` array is bound inside the signed
+change and shown in Vault Web (omitted for non-replacing bundles).
 
 **`bundle_activate.begin`** `{"activation_id": "bda_…"}` →
 `200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.activate">}`.
@@ -440,15 +457,18 @@ re-validates every policy floor and recomputes `loophole` / `highImpact` drift
 computes `mint` vs `already_allowed` dispositions (`409 already_allowed` when
 none mint), and returns the render model bound to `templateDigest`.
 
-**`bundle_activate.finish`** `{"ceremony_id": "…", "confirm_high_impact": <bool>, "assertion": {…}}` →
+**`bundle_activate.finish`** `{"ceremony_id": "…", "confirm_high_impact": <bool>, "confirm_escalation"?: <bool>, "assertion": {…}}` →
 `200 {"ok": true, "activation_id": "bda_…", "grant_ids": […], "already_allowed_count": <int>}`.
 
 Accepts any listed passkey (`verifiedSigner`), enforces `confirm_high_impact`
-server-side, re-verifies each gate's `policySha256` and template digest inside
+and `confirm_escalation` (`409 escalation_unconfirmed`) server-side, binds
+sorted `replacesApprovalIds` inside the signed change when non-empty,
+re-verifies each gate's `policySha256` and template digest inside
 `validatePrepareInTx` (`409 policy_changed` / `409 template_stale`), and
-atomically commits minted grants, same-`(agentId, groupId)` replacements, and
-waiting settlements through `linearizeRelayFinish`. No bundle ceremony
-honors `skip_approval_done` / `auto_return`.
+atomically commits minted grants, same-`(agentId, groupId)` replacements,
+withdrawn replaced approvals, and waiting settlements through
+`linearizeRelayFinish`. No bundle ceremony honors `skip_approval_done` /
+`auto_return`.
 
 **`bundle_remove.begin`** `{"removal_id": "bdr_…"}` →
 `200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.remove">}`.
@@ -586,9 +606,10 @@ A model has exactly the members of its ceremony.
 | `request_id` | approval | `^req_[A-Za-z0-9_-]{22}$` |
 | `grant` | approval | a grant offer or `null` |
 | `summary` | policy.version | a policy summary |
-| `summary` | bundle.template | `{"loosens": <bool>, "high_impact": <bool>, "added_count": <int>, "removed_count": <int>, "changed_count": <int>}` |
+| `summary` | bundle.template | `{"loosens": <bool>, "high_impact": <bool>, "added_count": <int>, "removed_count": <int>, "changed_count": <int>, "requires_escalation_confirm"?: <bool>}` |
 | `base` | policy.version, bundle.template | a base change object or `null` |
 | `high_impact` | bundle.activate | boolean |
+| `requires_escalation_confirm` | bundle.activate | optional boolean |
 
 - `signed.change` bound: approval 192 KiB; policy.version, bundle.template and
   bundle.activate 64 KiB; branch.unfreeze, ui.session, notice.recover and

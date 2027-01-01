@@ -45,6 +45,8 @@ describe("sqlite", () => {
       for (const table of [
         "account_checks",
         "agent_blocks",
+        "approval_messages",
+        "approval_signatures",
         "approvals",
         "audit",
         "ceremonies",
@@ -64,6 +66,7 @@ describe("sqlite", () => {
         "policy_drafts",
         "policy_versions",
         "poll_watermark",
+        "principal_signout_epochs",
         "proposals",
         "push_subscriptions",
         "revocation_cursor",
@@ -73,6 +76,7 @@ describe("sqlite", () => {
         "sessions",
         "sign_counts",
         "signins",
+        "staged_agent_notes",
         "staged_start_over_authorizations",
         "teardown_resources",
         "update_check_state",
@@ -686,6 +690,61 @@ describe("sqlite", () => {
               VALUES ('prop_bad', 'aws', 'ci', NULL, 'bad', '[]', '{}', NULL, 'withdrawn', 200, NULL)`,
         )
         assert.strictEqual(missingClosed._tag, "SqlError")
+      }).pipe(Effect.provide(Layer.fresh(sqliteLayer(file))))
+    }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
+  })
+
+  it.effect("0064 migrates person_settings, remembered_picks, sessions, and approvals with owner/default defaults and approval_signatures uniqueness", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scro-0064-"))
+    const file = join(dir, "scro.db")
+    return Effect.gen(function* () {
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 64)) }).pipe(
+        Effect.provide(SqliteClient.layer({ filename: file })),
+      )
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO person_settings (id, after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds)
+                   VALUES (1, 'list', 1, 800, 60, 240)`
+        yield* sql`INSERT INTO remembered_picks (gate, agent_id, kind, grant_id, signed_at)
+                   VALUES ('github', 'laptop', 'k1', 'gr_1', 1234)`
+        yield* sql`INSERT INTO sessions (token_hash, passkey_id, created_at, expires_at, published)
+                   VALUES ('tok_legacy', 'pk_1', 100, 200, 1)`
+        yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at)
+                   VALUES ('apr_legacy', 'github', 'laptop', 'fp', 's', '{}', 'req', 'pending', '{}', 100)`
+      }).pipe(Effect.provide(SqliteClient.layer({ filename: file })))
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const settings = yield* sql`SELECT principal_id, after_decision, skip_approval_done, agent_note_max_chars, default_reply_timeout_seconds, org_max_reply_timeout_seconds FROM person_settings`
+        assert.deepStrictEqual(settings, [
+          {
+            principal_id: "owner",
+            after_decision: "list",
+            skip_approval_done: 1,
+            agent_note_max_chars: 800,
+            default_reply_timeout_seconds: 60,
+            org_max_reply_timeout_seconds: 240,
+          },
+        ])
+        const picks = yield* sql`SELECT principal_id, gate, agent_id, kind, grant_id, signed_at FROM remembered_picks`
+        assert.deepStrictEqual(picks, [
+          { principal_id: "owner", gate: "github", agent_id: "laptop", kind: "k1", grant_id: "gr_1", signed_at: 1234 },
+        ])
+        const sess = yield* sql`SELECT token_hash, principal_id FROM sessions`
+        assert.deepStrictEqual(sess, [{ token_hash: "tok_legacy", principal_id: "owner" }])
+        const appr = yield* sql`SELECT id, workspace_id, actor_json FROM approvals`
+        assert.deepStrictEqual(appr, [{ id: "apr_legacy", workspace_id: "default", actor_json: null }])
+
+        // approval_signatures enforces UNIQUE(target_kind, target_id, principal_id).
+        yield* sql`INSERT INTO approval_signatures (id, target_kind, target_id, principal_id, passkey_id, challenge_digest, signature_json, signed_at)
+                   VALUES ('sig_1', 'approval', 'apr_legacy', 'alice', 'pk_a', 'aa', '{}', 100)`
+        const dup = yield* Effect.flip(
+          sql`INSERT INTO approval_signatures (id, target_kind, target_id, principal_id, passkey_id, challenge_digest, signature_json, signed_at)
+              VALUES ('sig_2', 'approval', 'apr_legacy', 'alice', 'pk_a2', 'bb', '{}', 101)`,
+        )
+        assert.strictEqual(dup._tag, "SqlError")
+        yield* sql`INSERT INTO approval_signatures (id, target_kind, target_id, principal_id, passkey_id, challenge_digest, signature_json, signed_at)
+                   VALUES ('sig_3', 'approval', 'apr_legacy', 'bob', 'pk_b', 'aa', '{}', 102)`
       }).pipe(Effect.provide(Layer.fresh(sqliteLayer(file))))
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
   })

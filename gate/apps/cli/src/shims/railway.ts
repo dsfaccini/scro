@@ -24,12 +24,10 @@ import {
 } from "./managed-shim"
 
 export const railwayShimHeaderPrefix = shimHeaderPrefix("railway")
-export const railwayShimVersion = "v1"
+export const railwayShimVersion = "v2"
 
-/** Exact complete bytes of the current shipped managed `railway` shim. */
-export const railwayShimScript: string = renderPosixShim({
+const railwayShimOptions = {
   command: "railway",
-  version: railwayShimVersion,
   headerComment: [
     "Installed by `scro setup railway`.",
     "Runs the real installed Railway CLI (railway) through `scro run`.",
@@ -38,6 +36,16 @@ export const railwayShimScript: string = renderPosixShim({
     "scro: real railway CLI not found on PATH; install Railway CLI (https://docs.railway.com/guides/cli)",
   execRealBlock: `${renderNestedFrameGuard("railway")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `railway` shim retained for exact-byte upgrade. */
+export const railwayShimScriptV1: string = renderPosixShim({ ...railwayShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `railway` shim. */
+export const railwayShimScript: string = renderPosixShim({
+  ...railwayShimOptions,
+  version: railwayShimVersion,
+  leadingScroFlags: true,
 })
 
 export const formatRailwayManualCommand = (resolvedTargetPath: string | undefined): string =>
@@ -47,7 +55,7 @@ export const railwayShimConfig: ShimConfig = {
   command: "railway",
   setupSubcommand: "scro setup railway",
   script: railwayShimScript,
-  previousShipped: [],
+  previousShipped: [railwayShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `railway` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatRailwayManualCommand,

@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { DenyChoice } from "./ApprovalDecision"
+import { clearAskDraft } from "./ApprovalCommsSheet"
 import { ApprovalScreen, readableApproval } from "./ApprovalScreen"
 import { Page } from "./Page"
 import { LiftStatus, useLift } from "./Lift"
@@ -12,6 +13,7 @@ import { approveGroupOnVault, approveOnVault, errorMessage, postJson, RequestFai
 import { desktopClassHere } from "../lib/device"
 import { cameBackToFinished, consumeFinishedReturn, ensurePopTracking, markFinished, onReturnToFinished } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
+import { useWaitingEvents } from "../lib/waiting-events"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
 import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
@@ -181,6 +183,19 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
     refresh().catch(() => undefined)
   }
 
+  // Subscribe `/approvals/$id` (which omits `<Nav />`) to live turn-state and decision updates while pending.
+  const isLivePending = page._tag === "Deciding" || page._tag === "PolicyReview"
+  useWaitingEvents(() => {
+    if (mounted.current) check()
+  }, isLivePending && !passing)
+
+  // Clear saved per-request Ask drafts once the approval reaches a terminal state (before the sheet unmounts).
+  useEffect(() => {
+    if (page._tag === "Decided" || page._tag === "MovingOn" || page._tag === "Unreadable") {
+      clearAskDraft(id)
+    }
+  }, [id, page._tag])
+
   // Between a tap and the page leaving for the vault page, the screen stays as it was (C218).
   const { opening, handOff } = useHandOff(approvalFlow, peek, send, refresh)
 
@@ -234,12 +249,15 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
     })
   }
 
-  /** Approve the approval group with one tap on the vault page (C487). */
+  /** Approve the approval group (C487) or generalized batch (`approval.batch`) with one tap on the vault page. */
   const approveGroup = () => {
     if (page._tag !== "Deciding") return
-    const { group } = page.detail
+    const { group, batchIds, batchHeterogeneous } = page.detail
+    const useBatch =
+      batchIds !== undefined && batchIds.length > 1 && (batchHeterogeneous === true || batchIds.length > group.length)
     handOff(async () => {
-      await approveGroupOnVault(group)
+      if (useBatch) await approveGroupOnVault(batchIds, "batch")
+      else await approveGroupOnVault(group)
       return true
     })
   }

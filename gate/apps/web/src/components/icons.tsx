@@ -61,6 +61,7 @@ const paths = {
     </>
   ),
   policy: <path d="M7 3h7l4 4v14H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v4h4M9.5 12h6M9.5 16h6" />,
+  message: <path d="M4 5h16v11H9l-5 4V5z" />,
   proposal: <path d="M4 5h16v11H9l-5 4V5zM8.5 9.5h7M8.5 12.5h4" />,
   plus: <path d="M12 5v14M5 12h14" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />,

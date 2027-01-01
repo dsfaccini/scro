@@ -255,3 +255,62 @@ func TestForwarderCanaryRoutesDisabledWhenFlagOff(t *testing.T) {
 		}
 	}
 }
+
+func TestForwarderCanaryPreparePlaceholderFormatValidation(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	mgr, err := canaries.Open(canaries.Options{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := store.Token{ID: "tokAAAAAAAA", AgentID: "m1", PublicKey: spki}
+	s := &session{keyProofVerified: true}
+	p := &Proxy{
+		cfg: Config{
+			Now:               func() time.Time { return now },
+			CanaryDecoys:      mgr,
+			CanaryReplayCache: newCanaryRPCReplayCache(),
+		},
+		log: slog.New(slog.DiscardHandler),
+	}
+
+	call := func(nonce, payload string) string {
+		var buf bytes.Buffer
+		bw := bufio.NewWriter(&buf)
+		req := httptest.NewRequest(http.MethodPost, forwarderCanaryPreparePath, strings.NewReader(payload))
+		ts := strconv.FormatInt(now.Unix(), 10)
+		req.Header.Set(forwarderTimestampHeader, ts)
+		req.Header.Set(forwarderNonceHeader, nonce)
+		req.Header.Set(forwarderSignatureHeader, signTestForwarderRPC(t, priv, http.MethodPost, forwarderCanaryPreparePath, ts, nonce, []byte(payload)))
+		p.serveForwarderCanary(bw, req, s, tok, requestLog{method: http.MethodPost, path: forwarderCanaryPreparePath})
+		_ = bw.Flush()
+		return buf.String()
+	}
+
+	for i, tc := range []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"jwt on proxy_connect rejected", `{"surface":"proxy_connect","placeholder_format":"jwt"}`, "400 Bad Request"},
+		{"jwt on local_forwarder rejected", `{"surface":"local_forwarder","hmac_tag":"` + strings.Repeat("a", 64) + `","placeholder_format":"jwt"}`, "400 Bad Request"},
+		{"jwt on aws rejected", `{"surface":"proxy_http_header","preset":"aws","placeholder_format":"jwt"}`, "400 Bad Request"},
+		{"jwt on dotted preset rejected", `{"surface":"proxy_http_header","preset":"openai.prod","placeholder_format":"jwt"}`, "400 Bad Request"},
+		{"jwt on openai accepted", `{"surface":"proxy_http_header","preset":"openai","placeholder_format":"jwt"}`, "200 OK"},
+	} {
+		nonce := strings.Repeat(strconv.FormatInt(int64(i+2), 16), 32)
+		resp := call(nonce, tc.payload)
+		if !strings.Contains(resp, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, resp, tc.want)
+		}
+	}
+}

@@ -28,7 +28,7 @@ export {
   type SecretMemberLength,
   type TargetAccount,
 } from "./classify"
-export type { AwsServiceModel, ServiceModelName } from "./model"
+export { acceptedAwsProtocol, type AwsServiceModel, type ServiceModelName, type SupportedAwsProtocol } from "./model"
 export { awsModels, botocoreVersion } from "./models.gen"
 export {
   AwsGrant,
@@ -73,6 +73,7 @@ export {
   awsFactsRules,
   awsGrantCapFor,
   awsOtherAction,
+  awsCanonicalPayloadVisibilityOf,
   awsPayloadVisibilityOf,
   AwsPolicy,
   awsPolicyRules,

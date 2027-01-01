@@ -1,14 +1,20 @@
 package proxy
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -245,4 +251,268 @@ func TestSocketInjectionFields(t *testing.T) {
 	if socketInjection(inj) {
 		t.Error("a socket takes a query placement")
 	}
+}
+
+func TestFieldsWorstCase8x4KiBBoundedAndScrubbed(t *testing.T) {
+	const (
+		nFields   = 8
+		fieldSize = 4 << 10
+	)
+	fields := make([]store.Field, nFields)
+	places := make([]store.Placement, nFields)
+	secretMap := make(map[string]string, nFields)
+	for i := range nFields {
+		name := fmt.Sprintf("k%d", i)
+		fields[i] = store.Field{Name: name, Kind: store.FieldSecret}
+		if i == 0 {
+			places[i] = store.Placement{In: store.PlaceBasic, Value: fmt.Sprintf("{k0}:{%s}", "k1")}
+		} else {
+			places[i] = headerPlace(fmt.Sprintf("X-K-%d", i), fmt.Sprintf("Hdr%d {%s}", i, name))
+		}
+		buf := make([]byte, fieldSize)
+		for j := range buf {
+			c := byte('A' + ((i*17 + j*29) % 26))
+			if (i+j)%11 == 0 {
+				c = byte('0' + ((i + j) % 10))
+			}
+			buf[j] = c
+		}
+		secretMap[name] = string(buf)
+	}
+	secretJSON, err := json.Marshal(secretMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := store.Credential{
+		ID:     "max-fields",
+		Fields: fields,
+		Inject: []store.Injection{{Host: "example.com:443", Scheme: store.SchemeFields, Place: places}},
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	forms, spec, err := injectFields(req, cred, cred.Inject[0], secretJSON)
+	if err != nil {
+		t.Fatalf("injectFields: %v", err)
+	}
+	defer clearAll(forms)
+
+	budget := redact.NewBudget(redact.DefaultBudgetBytes)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	red, rel, err := budget.Compile(t.Context(), spec, []byte(Redacted))
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	defer rel()
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	t.Logf("injectFields 8x4KiB x8 placements: table=%d bytes (%.2f MiB), heapDelta=%d bytes (%.2f MiB)",
+		red.MemoryBytes(), float64(red.MemoryBytes())/(1<<20),
+		int64(after.HeapAlloc)-int64(before.HeapAlloc), float64(int64(after.HeapAlloc)-int64(before.HeapAlloc))/(1<<20))
+
+	if red.MemoryBytes() > 3<<20 {
+		t.Fatalf("redactor table too large: %d bytes", red.MemoryBytes())
+	}
+	// Every raw secret field and exact Basic wire form must be scrubbed.
+	for i := range nFields {
+		v := secretMap[fmt.Sprintf("k%d", i)]
+		if got := red.RedactString("leak=" + v); got != "leak="+Redacted {
+			t.Fatalf("field k%d not scrubbed", i)
+		}
+	}
+	basicWire := base64.StdEncoding.EncodeToString([]byte(secretMap["k0"] + ":" + secretMap["k1"]))
+	if got := red.RedactString("auth=" + basicWire); got != "auth="+Redacted {
+		t.Fatalf("basic wire form not scrubbed")
+	}
+}
+
+func TestFieldsRejectsOversizedRenderedPlacement(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("A", 4096)
+	secretJSON, _ := json.Marshal(map[string]string{"s": big})
+	// Repeat {s} 5 times -> 20 KiB > store.MaxRenderedPlacementBytes (16 KiB).
+	cred := store.Credential{
+		ID:     "amp-fields",
+		Fields: []store.Field{{Name: "s", Kind: store.FieldSecret}},
+		Inject: []store.Injection{{
+			Host:   "example.com:443",
+			Scheme: store.SchemeFields,
+			Place:  []store.Placement{headerPlace("X-Amp", "{s}{s}{s}{s}{s}")},
+		}},
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	if _, _, err := injectFields(req, cred, cred.Inject[0], secretJSON); err == nil {
+		t.Fatal("expected oversized rendered placement to be rejected")
+	}
+}
+
+func TestFieldsQueryWireValueAlwaysTier1Scrubbed(t *testing.T) {
+	t.Parallel()
+	// Verify both a short (< MinEncodedLen) and an oversized (> 512 B)
+	// PlaceQuery secret containing percent-encoded characters have their exact
+	// as-sent queryValue scrubbed unconditionally even when Tier 2 derived
+	// capacity is completely exhausted.
+	shortSecret := "a+b/c"
+	oversizedSecret := "Q+/" + strings.Repeat("Z", 520) + " end"
+	shortWire := queryValue(shortSecret)
+	oversizedWire := queryValue(oversizedSecret)
+	if shortWire == shortSecret || oversizedWire == oversizedSecret {
+		t.Fatal("test secrets must change under queryValue")
+	}
+
+	cred := store.Credential{
+		ID: "query-tier1",
+		Fields: []store.Field{
+			{Name: "short_k", Kind: store.FieldSecret},
+			{Name: "big_k", Kind: store.FieldSecret},
+		},
+		Inject: []store.Injection{{
+			Host:   "example.com:443",
+			Scheme: store.SchemeFields,
+			Place: []store.Placement{
+				queryPlace("s", "{short_k}"),
+				queryPlace("b", "{big_k}"),
+			},
+		}},
+	}
+	secretJSON, err := json.Marshal(map[string]string{
+		"short_k": shortSecret,
+		"big_k":   oversizedSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
+	forms, spec, err := injectFields(req, cred, cred.Inject[0], secretJSON)
+	if err != nil {
+		t.Fatalf("injectFields: %v", err)
+	}
+	defer clearAll(forms)
+
+	// Exhaust Tier 2 derived cap completely before compiling.
+	filler := []byte(strings.Repeat("D", redact.DefaultMaxDerivedPatternBytes))
+	spec.DerivedLiterals = append([][]byte{filler}, spec.DerivedLiterals...)
+
+	red := redact.New(spec, []byte(Redacted))
+	defer red.Clear()
+
+	if got := red.RedactString("url=?s=" + shortWire); got != "url=?s="+Redacted {
+		t.Fatalf("short PlaceQuery wire value not scrubbed: %q", got)
+	}
+	if got := red.RedactString("url=?b=" + oversizedWire); got != "url=?b="+Redacted {
+		t.Fatalf("oversized PlaceQuery wire value not scrubbed: %q", got)
+	}
+}
+
+func TestRedactorBudgetExhaustionFailsClosed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.proxy.redactors = redact.NewBudget(1) // smaller than any compiled redactor
+	r := h.get("/repos/o/r", nil)
+	if r.status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+	}
+	if len(h.hits()) != 0 {
+		t.Fatalf("upstream was called despite exhausted redactor budget")
+	}
+}
+
+func TestRedactorBudgetWaitUnblocksOnLockStopAndTimeout(t *testing.T) {
+	t.Parallel()
+	// 1. Timeout bounds wait when budget stays full (never hangs indefinitely).
+	t.Run("timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 80 * time.Millisecond
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+		start := time.Now()
+		r := h.get("/repos/o/r", nil)
+		elapsed := time.Since(start)
+		if r.status != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("waited too long on exhausted budget: %v", elapsed)
+		}
+	})
+
+	// 2. Vault lock unblocks waiting compile immediately.
+	t.Run("vault_lock", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 10 * time.Second
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+
+		done := make(chan result, 1)
+		go func() {
+			done <- h.get("/repos/o/r", nil)
+		}()
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancelWait()
+		if !h.proxy.redactors.WaitForWaiters(waitCtx, 1) {
+			t.Fatal("request did not park on redactor budget")
+		}
+		h.state.mu.Lock()
+		h.state.unlocked = false
+		h.state.mu.Unlock()
+		h.proxy.WindowClosed()
+
+		select {
+		case r := <-done:
+			if r.status != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+			}
+			if !strings.Contains(r.body, "vault locked") {
+				t.Fatalf("expected vault locked refusal, got %q", r.body)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not unblock on vault lock")
+		}
+	})
+
+	// 3. Proxy stop unblocks compileRedactor immediately.
+	t.Run("proxy_stop", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 10 * time.Second
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := h.proxy.compileRedactor(context.Background(), redact.Spec{Seeds: [][]byte{[]byte("sk-stop-test-1234")}}, nil)
+			done <- err
+		}()
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancelWait()
+		if !h.proxy.redactors.WaitForWaiters(waitCtx, 1) {
+			t.Fatal("compileRedactor did not park on redactor budget")
+		}
+		h.proxy.Close()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("expected error when proxy stopped during compile wait")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("compileRedactor did not unblock on proxy Close")
+		}
+	})
 }

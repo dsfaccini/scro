@@ -154,6 +154,9 @@ type Offer struct {
 	// Gate is an opt-in gate requested by the offer (currently "llm" for
 	// Tier-1 direct LLM presets); "" keeps the preset's gate.
 	Gate string
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); ""
+	// keeps the default placeholder shape.
+	PlaceholderFormat string
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer
@@ -459,7 +462,7 @@ func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer
 	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
 	n.Code = code(n.ID, n.SealedSHA256)
 	if n.Replaces == "" && n.Batch == nil {
-		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
+		n.Answers, n.For = b.answersLocked(n)
 	}
 	b.offers = append(b.offers, &n)
 	return copyOffer(&n), nil

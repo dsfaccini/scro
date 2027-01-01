@@ -59,11 +59,19 @@ const readCall = (request: Request) =>
  * gate's declared headers pass, `x-amz-meta-*` with any key S3 takes among
  * them.
  */
+const hasDisallowedHeaderControl = (value: string): boolean => {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if ((c < 0x20 && c !== 0x09) || c === 0x7f) return true
+  }
+  return false
+}
+
 const wellFormed = (call: AuthorizeRequest) =>
   Effect.gen(function* () {
     if (!/^[A-Z]+$/.test(call.method) || URL.parse(call.url)?.protocol !== "https:") return false
     for (const [name, value] of Object.entries(call.headers)) {
-      if (!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || /[\r\n\0]/.test(value)) return false
+      if (!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || hasDisallowedHeaderControl(value)) return false
     }
     const body = authorizeRequestBody(call)
     if (call.body_streamed === true) return body.length === 0
@@ -144,7 +152,11 @@ export const authorize = (request: Request) =>
         agentId: call.value.agent_id,
         data: { ...describeCall(call.value), decision: answer.decision, reason: outcome.reason, actions: [], status: 503 },
       })
-      return Response.json(answer)
+      const warningHeader = outcome._tag === "Deny" ? outcome.warning : undefined
+    return Response.json(
+      answer,
+      warningHeader === undefined ? undefined : { headers: { "x-scro-warning": warningHeader } },
+    )
     }
     // Every `Allow` path inside `gate.value.decide` (policy-allow, `consumeApproved`,
     // `spendGrants`) rechecks `confirmedAuthority` and commits its costs atomically
@@ -176,5 +188,9 @@ export const authorize = (request: Request) =>
         ...(outcome._tag === "Allow" && outcome.grantIds !== undefined ? { grants: outcome.grantIds } : {}),
       },
     })
-    return Response.json(answer)
+    const warningHeader = outcome._tag === "Deny" ? outcome.warning : undefined
+    return Response.json(
+      answer,
+      warningHeader === undefined ? undefined : { headers: { "x-scro-warning": warningHeader } },
+    )
   })

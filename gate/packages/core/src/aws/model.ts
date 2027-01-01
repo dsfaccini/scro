@@ -103,6 +103,28 @@ export interface AwsServiceModel {
   readonly shapes: Readonly<Record<string, AwsShape>>
 }
 
+export type SupportedAwsProtocol = "query" | "ec2" | "json" | "rest-json" | "rest-xml"
+
+const unsupportedCborProtocols = new Set(["smithy-rpc-v2-cbor", "rpc-v2-cbor"])
+
+const isSupportedAwsProtocol = (p: string): p is SupportedAwsProtocol =>
+  p === "query" || p === "ec2" || p === "json" || p === "rest-json" || p === "rest-xml"
+
+/**
+ * Picks the single accepted non-CBOR wire protocol from a service model's
+ * `metadata.protocols`. Ignores `smithy-rpc-v2-cbor` and `rpc-v2-cbor` (which
+ * newer botocore models may advertise alongside a legacy protocol while the
+ * proxy and gate refuse CBOR on the wire). Fails closed (`undefined`) if zero
+ * or more than one non-CBOR protocol is listed, or if the remaining protocol
+ * has no reader.
+ */
+export const acceptedAwsProtocol = (protocols: ReadonlyArray<string>): SupportedAwsProtocol | undefined => {
+  const nonCbor = protocols.filter((p) => !unsupportedCborProtocols.has(p))
+  if (nonCbor.length !== 1) return undefined
+  const [only] = nonCbor
+  return only !== undefined && isSupportedAwsProtocol(only) ? only : undefined
+}
+
 /** Each input member under `shape`, depth first, with its path and the member reference. */
 export const inputMembers = (
   model: AwsServiceModel,

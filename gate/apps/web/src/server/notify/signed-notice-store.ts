@@ -430,6 +430,7 @@ export interface SignedNoticeStoreShape {
   readonly authorizeRecoveryAfterAssertion: (input: {
     readonly ceremonyId: string
     readonly nowS: bigint
+    readonly beforeCommitInTx?: Effect.Effect<void, never, SqlClient.SqlClient> | undefined
   }) => Effect.Effect<
     Result.Result<
       { readonly state: "authorized"; readonly recovery_id: string; readonly expires_at_s: string },
@@ -2736,6 +2737,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
       const authorizeRecoveryAfterAssertion: SignedNoticeStoreShape["authorizeRecoveryAfterAssertion"] = ({
         ceremonyId,
         nowS,
+        beforeCommitInTx,
       }) =>
         Effect.gen(function* () {
           const now = Number(nowS) * 1000
@@ -2776,6 +2778,9 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 RETURNING recovery_id
               `
               if (updated.length !== 1) return Result.fail(gone("Recovery ceremony already used."))
+              if (beforeCommitInTx !== undefined) {
+                yield* beforeCommitInTx.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+              }
               return Result.succeed({
                 state: "authorized" as const,
                 recovery_id: prop.recovery_id,

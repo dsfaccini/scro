@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { canonicalJson } from "@scro/core"
 import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -95,11 +96,272 @@ export interface AuditEntry {
   readonly passkeyId?: string
   /** The passkey that signed, with its public key. */
   readonly signer?: Signer
+  /** Optional durable principal identifier for multi-user attribution. */
+  readonly principalId?: string
+  /** Optional logical workspace identifier for scoped tenancy attribution. */
+  readonly workspaceId?: string
+  /** Optional verified actor metadata stored as canonical JSON. */
+  readonly actor?: Record<string, unknown>
   /** Stored as canonical JSON. Never a request body, a header value or a query string. */
   readonly data: Record<string, unknown>
   /** The assertion JSON when a passkey signed. */
   readonly signature?: string
 }
+
+/** `prev_hash` anchor for the first hash-chained row in Gate's `audit` table. */
+export const auditChainGenesis = "genesis"
+
+export interface AuditChainFields {
+  readonly seq: number
+  readonly prev_hash: string
+  readonly at: number
+  readonly kind: string
+  readonly gate: string | null
+  readonly agent_id: string | null
+  readonly approval_id: string | null
+  readonly grant_id: string | null
+  readonly passkey_id: string | null
+  readonly detail: string
+  readonly signature: string | null
+  readonly signer_key: string | null
+  readonly principal_id: string | null
+  readonly workspace_id: string | null
+  readonly actor_json: string | null
+}
+
+/** Computes the lowercase hex SHA-256 over the canonical JSON of a chained audit row. */
+export const computeAuditEntryHash = (fields: AuditChainFields) =>
+  Effect.fromResult(canonicalJson(fields)).pipe(
+    Effect.map((payload) => createHash("sha256").update(payload).digest("hex")),
+  )
+
+export type AuditChainVerification =
+  | { readonly ok: true; readonly count: number; readonly tipHash: string | null }
+  | { readonly ok: false; readonly reason: string; readonly seq: number | null; readonly id: number | null; readonly checked?: number }
+
+const auditChainChunkSize = 500
+
+const AuditChainTipRow = Schema.Struct({
+  seq: Schema.Number,
+  entry_hash: Schema.String,
+})
+
+const AuditChainPartialRow = Schema.Struct({
+  id: Schema.Number,
+  seq: Schema.NullOr(Schema.Number),
+})
+
+const AuditChainRow = Schema.Struct({
+  id: Schema.Number,
+  seq: Schema.Number,
+  prev_hash: Schema.String,
+  entry_hash: Schema.String,
+  at: Schema.Number,
+  kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
+  agent_id: Schema.NullOr(Schema.String),
+  approval_id: Schema.NullOr(Schema.String),
+  grant_id: Schema.NullOr(Schema.String),
+  passkey_id: Schema.NullOr(Schema.String),
+  data: Schema.String,
+  signature: Schema.NullOr(Schema.String),
+  signer_key: Schema.NullOr(Schema.String),
+  principal_id: Schema.NullOr(Schema.String),
+  workspace_id: Schema.NullOr(Schema.String),
+  actor_json: Schema.NullOr(Schema.String),
+})
+
+/**
+ * Walks all hash-chained rows in Gate's `audit` table in bounded keyset chunks
+ * (`seq > lastSeq`, yielding between chunks for bounded event-loop slices) and
+ * detects modified fields (including attribution and signature columns),
+ * deleted middle rows, tail nulling, post-genesis unchained insertions,
+ * reordered rows, partial chain metadata, or broken `prev_hash` links.
+ */
+export const verifyAuditChain = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const partialRows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainPartialRow))(
+    yield* sql`
+      SELECT id, seq FROM audit
+      WHERE (seq IS NULL AND (prev_hash IS NOT NULL OR entry_hash IS NOT NULL))
+         OR (seq IS NOT NULL AND (prev_hash IS NULL OR entry_hash IS NULL))
+      ORDER BY id ASC
+      LIMIT 1
+    `,
+  )
+  if (partialRows[0] !== undefined) {
+    return {
+      ok: false,
+      reason: "partial hash-chain metadata on audit row",
+      seq: partialRows[0].seq,
+      id: partialRows[0].id,
+      checked: 0,
+    } satisfies AuditChainVerification
+  }
+  const nonPositiveRows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainPartialRow))(
+    yield* sql`
+      SELECT id, seq FROM audit
+      WHERE seq IS NOT NULL AND seq <= 0
+      ORDER BY id ASC
+      LIMIT 1
+    `,
+  )
+  if (nonPositiveRows[0] !== undefined) {
+    return {
+      ok: false,
+      reason: `invalid non-positive seq ${nonPositiveRows[0].seq} on audit row`,
+      seq: nonPositiveRows[0].seq,
+      id: nonPositiveRows[0].id,
+      checked: 0,
+    } satisfies AuditChainVerification
+  }
+  const minRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ min_id: Schema.NullOr(Schema.Number) })))(
+    yield* sql`SELECT MIN(id) AS min_id FROM audit WHERE seq IS NOT NULL`,
+  )
+  const minChainedId = minRows[0]?.min_id ?? null
+  if (minChainedId !== null) {
+    const postGenesisUnchained = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.Number })))(
+      yield* sql`
+        SELECT id FROM audit
+        WHERE seq IS NULL AND id > ${minChainedId}
+        ORDER BY id ASC
+        LIMIT 1
+      `,
+    )
+    if (postGenesisUnchained[0] !== undefined) {
+      return {
+        ok: false,
+        reason: "unchained audit row found after hash-chain genesis (possible tail nulling or unchained insert)",
+        seq: null,
+        id: postGenesisUnchained[0].id,
+        checked: 0,
+      } satisfies AuditChainVerification
+    }
+  }
+  let expectedSeq = 1
+  let expectedPrevHash = auditChainGenesis
+  let prevId = -1
+  let lastSeq = 0
+  let checked = 0
+  while (true) {
+    const chunk = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainRow))(
+      yield* sql`
+        SELECT id, seq, prev_hash, entry_hash, at, kind, gate, agent_id, approval_id, grant_id,
+               passkey_id, data, signature, signer_key, principal_id, workspace_id, actor_json
+        FROM audit
+        WHERE seq IS NOT NULL AND seq > ${lastSeq}
+        ORDER BY seq ASC
+        LIMIT ${auditChainChunkSize}
+      `,
+    )
+    if (chunk.length === 0) break
+    for (const row of chunk) {
+      if (row.seq !== expectedSeq) {
+        return {
+          ok: false,
+          reason: `expected seq ${expectedSeq} but found ${row.seq} (missing or reordered audit row)`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      if (row.id <= prevId) {
+        return {
+          ok: false,
+          reason: `audit row id ${row.id} is out of order relative to previous chained row id ${prevId}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      if (row.prev_hash !== expectedPrevHash) {
+        return {
+          ok: false,
+          reason: `broken prev_hash link at seq ${row.seq}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      const recomputed = yield* computeAuditEntryHash({
+        seq: row.seq,
+        prev_hash: row.prev_hash,
+        at: row.at,
+        kind: row.kind,
+        gate: row.gate,
+        agent_id: row.agent_id,
+        approval_id: row.approval_id,
+        grant_id: row.grant_id,
+        passkey_id: row.passkey_id,
+        detail: row.data,
+        signature: row.signature,
+        signer_key: row.signer_key,
+        principal_id: row.principal_id,
+        workspace_id: row.workspace_id,
+        actor_json: row.actor_json,
+      })
+      if (row.entry_hash !== recomputed) {
+        return {
+          ok: false,
+          reason: `entry_hash mismatch at seq ${row.seq}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      expectedSeq += 1
+      expectedPrevHash = row.entry_hash
+      prevId = row.id
+      lastSeq = row.seq
+      checked += 1
+    }
+    if (chunk.length < auditChainChunkSize) break
+    yield* Effect.yieldNow
+  }
+  return {
+    ok: true,
+    count: checked,
+    tipHash: checked === 0 ? null : expectedPrevHash,
+  } satisfies AuditChainVerification
+}).pipe(Effect.orDie)
+
+/** Cheaply reads the current chained audit tip `(seq, entry_hash)` for cache validation. */
+export const readAuditChainTip = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainTipRow))(
+    yield* sql`SELECT seq, entry_hash FROM audit WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+  )
+  return rows[0] ?? null
+}).pipe(Effect.orDie)
+
+const AuditChainSummaryRow = Schema.Struct({
+  id: Schema.Number,
+  seq: Schema.Number,
+  at: Schema.Number,
+  kind: Schema.String,
+  gate: Schema.NullOr(Schema.String),
+  agent_id: Schema.NullOr(Schema.String),
+  prev_hash: Schema.String,
+  entry_hash: Schema.String,
+  principal_id: Schema.NullOr(Schema.String),
+  workspace_id: Schema.NullOr(Schema.String),
+})
+
+/** Returns the newest hash-chained audit rows with safe summary metadata for chain inspection. */
+export const recentChainedAuditRows = (limit = 12) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)))
+    return yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainSummaryRow))(
+      yield* sql`
+        SELECT id, seq, at, kind, gate, agent_id, prev_hash, entry_hash, principal_id, workspace_id
+        FROM audit
+        WHERE seq IS NOT NULL AND prev_hash IS NOT NULL AND entry_hash IS NOT NULL
+        ORDER BY seq DESC
+        LIMIT ${safeLimit}
+      `,
+    )
+  }).pipe(Effect.orDie)
 
 /** Which records `Audit.list` returns: kinds by prefix (`grant.` for every grant kind), an agent, a gate, time window, search, older than a record. */
 export interface AuditQuery {
@@ -133,7 +395,7 @@ export const AuditRecord = Schema.Struct({
 })
 export type AuditRecord = typeof AuditRecord.Type
 
-/** The append-only audit log (D30: signatures stored, no hash chain). */
+/** The append-only audit log with transactional SHA-256 hash chaining for new rows. */
 export class Audit extends Context.Service<
   Audit,
   {
@@ -203,19 +465,63 @@ export class Audit extends Context.Service<
         ),
         record: (entry) =>
           Effect.gen(function* () {
-            const data = yield* Effect.fromResult(canonicalJson(entry.data))
-            yield* sql`INSERT INTO audit ${sql.insert({
-              at: yield* Clock.currentTimeMillis,
-              kind: entry.kind,
-              gate: entry.gate ?? null,
-              agent_id: entry.agentId?.toLowerCase() ?? null,
-              approval_id: entry.approvalId ?? null,
-              grant_id: entry.grantId ?? null,
-              passkey_id: entry.signer?.credentialId ?? entry.passkeyId ?? null,
-              data,
-              signature: entry.signature ?? null,
-              signer_key: entry.signer === undefined ? null : signerRecord(entry.signer),
-            })}`
+            const detail = yield* Effect.fromResult(canonicalJson(entry.data))
+            const actorJson = entry.actor === undefined ? null : yield* Effect.fromResult(canonicalJson(entry.actor))
+            const gate = entry.gate ?? null
+            const agentId = entry.agentId?.toLowerCase() ?? null
+            const approvalId = entry.approvalId ?? null
+            const grantId = entry.grantId ?? null
+            const passkeyId = entry.signer?.credentialId ?? entry.passkeyId ?? null
+            const signature = entry.signature ?? null
+            const signerKey = entry.signer === undefined ? null : signerRecord(entry.signer)
+            const principalId = entry.principalId ?? null
+            const workspaceId = entry.workspaceId ?? null
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                const at = yield* Clock.currentTimeMillis
+                const tips = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainTipRow))(
+                  yield* sql`SELECT seq, entry_hash FROM audit WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+                )
+                const tip = tips[0]
+                const seq = tip === undefined ? 1 : tip.seq + 1
+                const prevHash = tip === undefined ? auditChainGenesis : tip.entry_hash
+                const entryHash = yield* computeAuditEntryHash({
+                  seq,
+                  prev_hash: prevHash,
+                  at,
+                  kind: entry.kind,
+                  gate,
+                  agent_id: agentId,
+                  approval_id: approvalId,
+                  grant_id: grantId,
+                  passkey_id: passkeyId,
+                  detail,
+                  signature,
+                  signer_key: signerKey,
+                  principal_id: principalId,
+                  workspace_id: workspaceId,
+                  actor_json: actorJson,
+                })
+                yield* sql`INSERT INTO audit ${sql.insert({
+                  at,
+                  kind: entry.kind,
+                  gate,
+                  agent_id: agentId,
+                  approval_id: approvalId,
+                  grant_id: grantId,
+                  passkey_id: passkeyId,
+                  data: detail,
+                  signature,
+                  signer_key: signerKey,
+                  seq,
+                  prev_hash: prevHash,
+                  entry_hash: entryHash,
+                  principal_id: principalId,
+                  workspace_id: workspaceId,
+                  actor_json: actorJson,
+                })}`
+              }),
+            )
           }).pipe(Effect.orDie),
       })
     }),

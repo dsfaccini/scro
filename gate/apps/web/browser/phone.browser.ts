@@ -376,9 +376,12 @@ describe("phone layout", () => {
       const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
       const decision = await approve.boundingBox()
       assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
       const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
       assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
+      await page.locator(".comms-orb").click()
+      await page.getByRole("tab", { name: "Payload" }).click()
+      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
+      await page.keyboard.press("Escape")
       await fitsWidth("a push with a sensitive workflow path")
       assert.deepStrictEqual(errors, [])
     } finally {
@@ -2364,9 +2367,9 @@ describe("phone layout", () => {
         await runAxe("Cloudflare browser-rendering light")
         await saveShot("14-cloudflare-browser-no-model-light-390x844.png")
 
-        // Direct LLM gate (#86 Slice 1) Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
+        // Direct LLM gate Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
         await page.goto(`${origin}/policy?gate=llm`)
-        await page.getByText("Default on Direct LLM").waitFor()
+        await page.getByText("Passkey-signed policy", { exact: true }).waitFor()
         assert.include(await page.locator("main").innerText(), "llm.invoke")
         await fitsWidth("Direct LLM policy panel at 390px")
         await checkTargets("Direct LLM policy panel at 390px")

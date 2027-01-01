@@ -44,6 +44,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/uds"
@@ -183,6 +184,18 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		logOut = o.Log
 	}
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
+
+	upstreamRoots, upstreamCAInfo, err := loadUpstreamRootsWithInfo(cfg.UpstreamCAFile, o.UpstreamRoots)
+	if err != nil {
+		return fmt.Errorf("SCRO_PROXY_UPSTREAM_CA_FILE: %w", err)
+	}
+	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
+	upstreamDial := o.Dial
+	jwksUpstreamDial := o.Dial
+	if o.Dial == nil && cfg.UpstreamProxyURL != nil {
+		upstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, nil), blockedEndpoints, o.Resolver, nil)
+		jwksUpstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), blockedEndpoints, o.Resolver, nil)
+	}
 
 	var dataDir *os.File
 	if cfg.DataDirWaitTimeout > 0 {
@@ -407,7 +420,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		counterCanaries = canaryMgr
 	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
-	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClient(o, cfg), Now: o.Clock.Now})
+	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClientWith(o, cfg, blockedEndpoints, upstreamRoots, jwksUpstreamDial), Now: o.Clock.Now})
 	if cfg.AdmissionKeyFile != "" {
 		ak, err := loadAdmissionKey(cfg.AdmissionKeyFile)
 		if err != nil {
@@ -489,7 +502,6 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		awsSvc.SetHostedBindings(hostedBindings)
 		attestService = awsSvc
 	}
-	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
@@ -520,9 +532,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		ProxyHost:              primaryProxyHost,
 		ProxyPort:              cfg.ProxyPort(),
 		NoProxy:                proxy.NoProxy(),
+		UpstreamCA:             upstreamCAInfo,
+		UpstreamProxyURL:       cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
 		Intakes:                adminIntakes,
 		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: o.UpstreamRoots, Dial: o.Dial, Now: o.Clock.Now}),
+		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: upstreamDial, Now: o.Clock.Now}),
 		JWTTrustChecker:        jwtVerifier,
 		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
@@ -557,7 +572,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return out
 		},
 		ReadCookieKey: readCookieKey,
-		HintClient:    hintClient(o, blockedEndpoints),
+		HintClient:    hintClientWith(upstreamRoots, upstreamDial, o.Resolver, o.Dial != nil, blockedEndpoints),
 		Version:       o.Version,
 		Build:         o.Build,
 		StartedAt:     startedAt,
@@ -629,8 +644,10 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		})
 		proxyPGBroker = pgBrokerInstance
 	}
+	redactorBudget := redact.NewBudget(redact.DefaultBudgetBytes)
 	px, err = proxy.New(proxy.Config{
 		Counters:               counts,
+		RedactorBudget:         redactorBudget,
 		CA:                     brokerCA,
 		Tokens:                 adapter,
 		Credentials:            adapter,
@@ -685,9 +702,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		BlockedEndpoints: blockedEndpoints,
 		Now:              o.Clock.Now,
 		Logger:           logger,
-		UpstreamRoots:    o.UpstreamRoots,
+		UpstreamRoots:    upstreamRoots,
 		Resolver:         o.Resolver,
-		Dial:             o.Dial,
+		Dial:             upstreamDial,
 	})
 	if err != nil {
 		return err
@@ -712,6 +729,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
 		Counters:         counterReads,
+		RedactorBudget:   redactorBudget,
 		Credentials:      adapter,
 		PGTargets:        st,
 		Tokens:           adapter,
@@ -727,8 +745,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		Gates:            cfg.Gates,
 		Now:              o.Clock.Now,
 		Logger:           logger,
-		UpstreamRoots:    o.UpstreamRoots,
-		Dial:             o.Dial,
+		UpstreamRoots:    upstreamRoots,
+		Dial:             upstreamDial,
 		Resolver:         o.Resolver,
 		BlockedEndpoints: blockedEndpoints,
 		OnUpstream:       px.RecordUpstream,
@@ -1249,16 +1267,15 @@ func (k *keys) CheckBatchOverlap(entries []keybox.BatchEntry) (code, message str
 func (k *keys) SetCredentialsOff() bool { return k.setCredentialsOff }
 
 // jwksClient builds an SSRF-guarded HTTP client for OIDC discovery and JWKS
-// fetches (H1): resolves once, refuses non-public/interface/self/gate-process
-// addresses, disables redirects, and uses TLS 1.2+.
+// fetches (H1): resolves once, refuses non-public (unless explicitly covered by
+// cfg.JWKSAllowCIDRs), interface, self, and gate-process addresses, disables
+// redirects, and uses TLS 1.2+.
 func jwksClient(o Options, cfg config.Config) *http.Client {
-	baseDial := o.Dial
-	if baseDial == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second}
-		baseDial = d.DialContext
-	}
-	selfPrefixes := slices.Clone(cfg.SelfAddrs)
 	blocked := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
+	return jwksClientWith(o, cfg, blocked, o.UpstreamRoots, o.Dial)
+}
+
+func jwksClientWith(o Options, cfg config.Config, blocked *proxy.EndpointBlocker, upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 	var gateHost string
 	var gatePort uint16
 	if cfg.GateProcess != nil && cfg.GateProcess.UnixSocket == "" && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
@@ -1276,106 +1293,44 @@ func jwksClient(o Options, cfg config.Config) *http.Client {
 			gatePort = uint16(n)
 		}
 	}
-	guardedDial := func(ctx context.Context, network, address string) (net.Conn, error) {
-		if o.Dial != nil {
-			// Test hook injected explicitly.
-			return o.Dial(ctx, network, address)
-		}
-		host, portStr, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		port64, err := strconv.ParseUint(portStr, 10, 16)
-		if err != nil {
-			return nil, err
-		}
-		port := uint16(port64)
-		var addrs []netip.Addr
-		if a, err := netip.ParseAddr(host); err == nil {
-			addrs = []netip.Addr{a.Unmap()}
-		} else {
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			for _, ip := range ips {
-				addrs = append(addrs, ip.Unmap())
-			}
-		}
-		ifAddrs, err := net.InterfaceAddrs()
-		if err != nil {
-			return nil, errors.New("network guard: cannot list interface addresses")
-		}
-		localSet := map[netip.Addr]struct{}{}
-		for _, a := range ifAddrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				localSet[p.Addr().Unmap()] = struct{}{}
-			}
-		}
-		gateSet := map[netip.AddrPort]struct{}{}
-		if gateHost != "" && gatePort != 0 {
-			if a, err := netip.ParseAddr(gateHost); err == nil {
-				gateSet[netip.AddrPortFrom(a.Unmap(), gatePort)] = struct{}{}
-			} else if ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", gateHost); err == nil {
-				for _, ip := range ips {
-					gateSet[netip.AddrPortFrom(ip.Unmap(), gatePort)] = struct{}{}
-				}
-			}
-		}
-		var lastErr error
-		for _, ip := range addrs {
-			if !proxy.PublicAddr(ip) {
-				continue
-			}
-			if _, ok := localSet[ip]; ok {
-				continue
-			}
-			if slices.ContainsFunc(selfPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {
-				continue
-			}
-			ap := netip.AddrPortFrom(ip, port)
-			if _, ok := gateSet[ap]; ok || blocked.IsBlocked(ap) {
-				continue
-			}
-			c, err := baseDial(ctx, "tcp", ap.String())
-			if err == nil {
-				return c, nil
-			}
-			lastErr = err
-		}
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, errors.New("network guard refused JWKS address")
-	}
-	return &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext:         guardedDial,
-			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return jwttrust.NewGuardedHTTPClient(jwttrust.GuardedClientOptions{
+		AllowCIDRs:    cfg.JWKSAllowCIDRs,
+		SelfAddrs:     cfg.SelfAddrs,
+		GateHost:      gateHost,
+		GatePort:      gatePort,
+		UpstreamRoots: upstreamRoots,
+		Timeout:       10 * time.Second,
+		IsPublic:      proxy.PublicAddr,
+		IsBlocked:     blocked.IsBlocked,
+		Dial:          dial,
+		OverrideDial:  o.Dial,
+	})
 }
 
 // hintClient is the admin handler's client for the key hint's provider reads
 // (C472): the fetch listener's upstream dial and roots, refusing blocked local
 // scro service endpoints, no redirects.
 func hintClient(o Options, blocked *proxy.EndpointBlocker) *http.Client {
-	dial := o.Dial
+	return hintClientWith(o.UpstreamRoots, o.Dial, o.Resolver, o.Dial != nil, blocked)
+}
+
+func hintClientWith(upstreamRoots *x509.CertPool, dial func(context.Context, string, string) (net.Conn, error), resolver proxy.Resolver, customDial bool, blocked *proxy.EndpointBlocker) *http.Client {
 	if dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		dial = d.DialContext
-	}
-	resolver := o.Resolver
-	if resolver == nil && o.Dial == nil {
-		resolver = net.DefaultResolver
+		if resolver == nil && !customDial {
+			resolver = net.DefaultResolver
+		}
+		if blocked != nil {
+			dial = blocked.DialContext(dial, resolver)
+		}
+	} else if customDial && blocked != nil {
+		dial = blocked.DialContext(dial, resolver)
 	}
 	return &http.Client{
 		Transport: &http.Transport{
-			DialContext:         blocked.DialContext(dial, resolver),
-			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
+			DialContext:         dial,
+			TLSClientConfig:     &tls.Config{RootCAs: upstreamRoots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

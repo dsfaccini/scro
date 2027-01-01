@@ -7,7 +7,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
 import { isCookieFreeOriginUrl } from "../lib/cookie-free"
-import { loadTlsKeyPair, WebConfig } from "./config"
+import { loadTlsKeyPair, readAdmissionKeyFile, setConfiguredAdmissionKeyFile, WebConfig } from "./config"
 import { retryKey } from "./crypto"
 
 const fromEnv = (env: Record<string, string>) =>
@@ -16,7 +16,7 @@ const fromEnv = (env: Record<string, string>) =>
   )
 
 describe("WebConfig", () => {
-  it.effect("refuses a set-but-empty Gate admission key path at startup", () =>
+  it.effect("refuses a set-but-empty Gate admission key path at startup and routes valid path through WebConfig", () =>
     Effect.gen(function* () {
       vi.stubEnv("SCRO_GATE_ADMISSION_KEY_FILE", "")
       try {
@@ -24,6 +24,29 @@ describe("WebConfig", () => {
         assert.include(String(error), "SCRO_GATE_ADMISSION_KEY_FILE must not be empty")
       } finally {
         vi.unstubAllEnvs()
+        setConfiguredAdmissionKeyFile(undefined)
+      }
+      try {
+        const inside = yield* WebConfig.useSync((config) => ({
+          admissionKeyFile: config.admissionKeyFile,
+          resolved: readAdmissionKeyFile(),
+        })).pipe(
+          Effect.provide(
+            WebConfig.layer.pipe(
+              Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { SCRO_GATE_ADMISSION_KEY_FILE: "/etc/scro-fence/admission.key" } }))),
+            ),
+          ),
+        )
+        assert.strictEqual(inside.admissionKeyFile, "/etc/scro-fence/admission.key")
+        assert.strictEqual(inside.resolved, "/etc/scro-fence/admission.key")
+        // Layer scope finalizer restores prior state automatically.
+        assert.isUndefined(readAdmissionKeyFile())
+
+        const unsetCfg = yield* fromEnv({})
+        assert.isUndefined(unsetCfg.admissionKeyFile)
+        assert.isUndefined(readAdmissionKeyFile())
+      } finally {
+        setConfiguredAdmissionKeyFile(undefined)
       }
     }),
   )

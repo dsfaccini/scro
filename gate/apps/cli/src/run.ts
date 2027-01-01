@@ -14,8 +14,10 @@
  * (`proxyFromEnvFile`).
  */
 import { spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { constants as fsConstants } from "node:fs"
 import { access, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
+import { request as httpRequest } from "node:http"
 import { constants, tmpdir, userInfo } from "node:os"
 import { basename, dirname, isAbsolute, join, relative } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
@@ -49,13 +51,28 @@ import {
   WHOLE_AGENT_BRIDGE_MOUNT_DIR,
 } from "./confinement"
 import {
+  type CliConfigData,
+  maxStoredAgentNoteChars,
+  readCliConfig,
+  resolveHoldTimeout,
+  resolveReplyTimeout,
+  standingRequestOptionsFromConfig,
+  validateAgentNote,
+} from "./cli-config"
+import {
+  applyUsernameSuffixToProxyUrl,
+  encodeDirectRequestOptionsSuffix,
   endForwarderSession,
   type ForwarderEndpoint,
   isForwarderSessionUrl,
   type MintedSession,
   mintForwarderSession,
+  noteTokenPattern,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
+  registerForwarderRequestContext,
+  setForwarderStandingDefaults,
+  stripUsernameSuffixFromProxyUrl,
 } from "./forwarder/session-client"
 import { checkRootOwnedPath } from "./forwarder/store"
 import { postEnrollIntentOverSocket } from "./gateway/mcp-routes"
@@ -131,8 +148,23 @@ export const envFileOf = (machine: { readonly home: string; readonly env: Readon
 /** Allowed shape of a local session label (`--label` / `SCRO_SESSION_LABEL`). */
 export const sessionLabelShape = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
+/** Preserves pre-existing SCRO_* timeout and note variables across env-file sourcing. */
+const preserveScroVarsStart = [
+  '_scro_had_wait=${SCRO_WAIT_TIMEOUT+1}; _scro_wait=${SCRO_WAIT_TIMEOUT-}',
+  '_scro_had_hold=${SCRO_HOLD_TIMEOUT+1}; _scro_hold=${SCRO_HOLD_TIMEOUT-}',
+  '_scro_had_reply=${SCRO_REPLY_TIMEOUT+1}; _scro_reply=${SCRO_REPLY_TIMEOUT-}',
+  '_scro_had_note=${SCRO_NOTE+1}; _scro_note=${SCRO_NOTE-}',
+].join("\n")
+
+const preserveScroVarsEnd = [
+  'if [ -n "$_scro_had_wait" ]; then SCRO_WAIT_TIMEOUT=$_scro_wait; export SCRO_WAIT_TIMEOUT; fi',
+  'if [ -n "$_scro_had_hold" ]; then SCRO_HOLD_TIMEOUT=$_scro_hold; export SCRO_HOLD_TIMEOUT; fi',
+  'if [ -n "$_scro_had_reply" ]; then SCRO_REPLY_TIMEOUT=$_scro_reply; export SCRO_REPLY_TIMEOUT; fi',
+  'if [ -n "$_scro_had_note" ]; then SCRO_NOTE=$_scro_note; export SCRO_NOTE; fi',
+].join("\n")
+
 /** The source is on fd 3. `$1` retains the env file path, and the rest is the command. */
-const loadEnv = 'env_file=$1; shift; . /dev/fd/3 || exit $?; exec 3<&-'
+const loadEnv = `${preserveScroVarsStart}\nenv_file=$1; shift; . /dev/fd/3 || exit $?; exec 3<&-\n${preserveScroVarsEnd}`
 
 /** Restores `SCRO_SESSION_PROXY_OVERRIDE` after sourcing the env file so attenuated forwarder sessions are never widened back to the root forwarder secret. */
 const applyProxyOverride = [
@@ -147,7 +179,8 @@ const loadAndExec = `${loadEnv}\n${applyProxyOverride}\nexec "$@"`
 
 /**
  * Same as `loadAndExec`, but after loading the env file appends `+$SCRO_SESSION_LABEL`
- * to the username of `HTTPS_PROXY` and `https_proxy` (keeping the capability token out of argv).
+ * to the username of `HTTPS_PROXY` and `https_proxy` (preserving any `~ctx` suffix
+ * and keeping the capability token out of argv).
  */
 const loadAndExecWithLabel = [
   loadEnv,
@@ -162,9 +195,13 @@ const loadAndExecWithLabel = [
   '      case "$_a" in',
   "        *:*@*)",
   "          _u=${_a%%:*}",
+  '          _suf=""',
+  '          case "$_u" in',
+  '            *~*) _suf="~${_u#*~}"; _u=${_u%%~*} ;;',
+  "          esac",
   "          _u=${_u%%+*}",
   "          _t=${_r#*:}",
-  '          printf "%s://%s+%s:%s" "$_s" "$_u" "$SCRO_SESSION_LABEL" "$_t"',
+  '          printf "%s://%s+%s%s:%s" "$_s" "$_u" "$SCRO_SESSION_LABEL" "$_suf" "$_t"',
   "          return 0",
   "          ;;",
   "      esac",
@@ -266,7 +303,9 @@ const runLoaded = (
     }),
   )
 
-export type RunOutcome = { readonly _tag: "Exited"; readonly code: number } | { readonly _tag: "Refused"; readonly reason: string }
+export type RunOutcome =
+  | { readonly _tag: "Exited"; readonly code: number }
+  | { readonly _tag: "Refused"; readonly reason: string; readonly exitCode?: number }
 
 const noEnvFile = (path: string, home: string, agent: string | undefined) =>
   agent === undefined || path === envFilePath(home)
@@ -292,6 +331,92 @@ export interface RunSessionOptions {
   readonly noCredentials?: boolean
   readonly ttlSeconds?: number | undefined
   readonly confinement?: RunConfinementMode | undefined
+  readonly note?: string | undefined
+  readonly holdTimeout?: string | undefined
+  readonly replyTimeout?: string | undefined
+}
+
+const maxStageNoteResponseBytes = 16 * 1024
+
+/** Stages a note via `POST /v1/agent/notes/stage?nonce=...` over the pinned proxy CA tunnel for non-forwarder token fallback. */
+const stageDirectAgentNote = async (input: {
+  readonly proxyUrl: URL
+  readonly caPem: string
+  readonly note: string
+}): Promise<string> => {
+  const tunnel = await openProxyTunnel(input.proxyUrl, "scro.agent", 443, input.caPem, 5_000)
+  if (tunnel._tag !== "Connected") {
+    throw new Error("could not reach scro.agent through proxy to stage agent note")
+  }
+  const nonce = randomBytes(12).toString("base64url")
+  const body = Buffer.from(JSON.stringify({ note: input.note.trim() }), "utf8")
+  return new Promise<string>((resolve, reject) => {
+    let settled = false
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      tunnel.socket.destroy()
+      fn()
+    }
+    const req = httpRequest(
+      {
+        host: "scro.agent",
+        port: 443,
+        method: "POST",
+        path: `/v1/agent/notes/stage?nonce=${encodeURIComponent(nonce)}`,
+        headers: {
+          Host: "scro.agent",
+          "Content-Type": "application/json",
+          "Content-Length": String(body.length),
+          Accept: "application/json",
+          "User-Agent": `scro-cli/${packageJson.version}`,
+          Connection: "close",
+        },
+        timeout: 5_000,
+        createConnection: () => tunnel.socket,
+      },
+      (res) => {
+        const chunks: Array<Buffer> = []
+        let total = 0
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.length
+          if (total > maxStageNoteResponseBytes) {
+            req.destroy()
+            finish(() => reject(new Error("response from /v1/agent/notes/stage exceeded 16 KiB limit")))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on("error", (err) => finish(() => reject(err)))
+        res.on("end", () =>
+          finish(() => {
+            const payloadText = Buffer.concat(chunks).toString("utf8")
+            const status = res.statusCode ?? 0
+            if (status < 200 || status >= 300) {
+              return reject(new Error(`scro refused agent note (HTTP ${status}): ${payloadText.trim().slice(0, 200)}`))
+            }
+            try {
+              const parsed: unknown = JSON.parse(payloadText)
+              const token = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "token") : undefined
+              if (typeof token !== "string" || !noteTokenPattern.test(token)) {
+                return reject(new Error("scro returned an invalid note token from /v1/agent/notes/stage"))
+              }
+              resolve(token)
+            } catch {
+              reject(new Error("could not decode response from /v1/agent/notes/stage"))
+            }
+          }),
+        )
+      },
+    )
+    req.on("timeout", () => {
+      req.destroy()
+      finish(() => reject(new Error("staging agent note timed out")))
+    })
+    req.on("error", (err) => finish(() => reject(err)))
+    req.write(body)
+    req.end()
+  })
 }
 
 export const DARWIN_CLT_BIN = "/Library/Developer/CommandLineTools/usr/bin"
@@ -1164,7 +1289,7 @@ export const runWithEnvFile = (
   agent?: string,
   label?: string,
   sessionOptions?: RunSessionOptions,
-) =>
+): Effect.Effect<RunOutcome, never, AgentMachine | SelfCommand> =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
     if (command.length === 0) {
@@ -1182,6 +1307,85 @@ export const runWithEnvFile = (
       } satisfies RunOutcome
     }
 
+    // Detect active confinement before touching cli.json because macOS Seatbelt denies reads under ~/.config/scro except CA files.
+    const inActiveSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+
+    // Resolve and validate per-request options (flag > SCRO_* env > cli.json > default).
+    // Surface invalid/untrusted ~/.config/scro/cli.json errors clearly outside confinement.
+    let cliCfg: CliConfigData = { version: 1 }
+    if (!inActiveSandbox) {
+      const cliCfgRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => readCliConfig(machine.home),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(cliCfgRes)) {
+        return { _tag: "Refused", reason: cliCfgRes.failure, exitCode: 2 } satisfies RunOutcome
+      }
+      cliCfg = cliCfgRes.success.config
+    }
+    const standingFromFile = standingRequestOptionsFromConfig(cliCfg)
+    const rawHoldFlag = sessionOptions?.holdTimeout
+    const rawHoldEnv = machine.env["SCRO_HOLD_TIMEOUT"]
+    const hasExplicitHold =
+      (rawHoldFlag !== undefined && rawHoldFlag.trim() !== "") ||
+      (rawHoldEnv !== undefined && rawHoldEnv.trim() !== "")
+    const resolvedHoldRes = yield* Effect.result(
+      resolveHoldTimeout({ flag: rawHoldFlag, env: rawHoldEnv, file: cliCfg.holdTimeout }),
+    )
+    if (Result.isFailure(resolvedHoldRes)) {
+      return { _tag: "Refused", reason: resolvedHoldRes.failure.message, exitCode: 2 } satisfies RunOutcome
+    }
+    const resolvedHoldMs = resolvedHoldRes.success
+    const explicitHoldMs = hasExplicitHold ? resolvedHoldMs : undefined
+    const explicitHoldResetDefault =
+      hasExplicitHold && (rawHoldFlag?.trim() === "default" || (rawHoldFlag === undefined && rawHoldEnv?.trim() === "default"))
+
+    const rawReplyFlag = sessionOptions?.replyTimeout
+    const rawReplyEnv = machine.env["SCRO_REPLY_TIMEOUT"]
+    const hasExplicitReply =
+      (rawReplyFlag !== undefined && rawReplyFlag.trim() !== "") ||
+      (rawReplyEnv !== undefined && rawReplyEnv.trim() !== "")
+    const resolvedReplyRes = yield* Effect.result(
+      resolveReplyTimeout({ flag: rawReplyFlag, env: rawReplyEnv, file: cliCfg.replyTimeout }),
+    )
+    if (Result.isFailure(resolvedReplyRes)) {
+      return { _tag: "Refused", reason: resolvedReplyRes.failure.message, exitCode: 2 } satisfies RunOutcome
+    }
+    const resolvedReplyMs = resolvedReplyRes.success
+    const explicitReplyMs = hasExplicitReply ? resolvedReplyMs : undefined
+
+    const rawNoteFlag = sessionOptions?.note
+    const rawNoteEnv = machine.env["SCRO_NOTE"]
+    const effectiveNote =
+      rawNoteFlag !== undefined && rawNoteFlag !== ""
+        ? rawNoteFlag
+        : rawNoteEnv !== undefined && rawNoteEnv !== ""
+          ? rawNoteEnv
+          : undefined
+    if (effectiveNote !== undefined) {
+      // Validate locally against maxStoredAgentNoteChars (2000) so orgs raising agentNoteMaxChars above 500 are not blocked locally.
+      const noteProblem = validateAgentNote(effectiveNote, maxStoredAgentNoteChars)
+      if (noteProblem !== undefined) {
+        return { _tag: "Refused", reason: noteProblem, exitCode: 2 } satisfies RunOutcome
+      }
+    }
+    const hasExplicitRequestOptions =
+      explicitHoldMs !== undefined || explicitReplyMs !== undefined || effectiveNote !== undefined
+    const shouldClearInheritedCtx = explicitHoldResetDefault && explicitReplyMs === undefined && effectiveNote === undefined
+    const effectiveHoldEnv =
+      rawHoldFlag !== undefined && rawHoldFlag !== "" ? rawHoldFlag : rawHoldEnv !== undefined && rawHoldEnv !== "" ? rawHoldEnv : undefined
+    const effectiveReplyEnv =
+      rawReplyFlag !== undefined && rawReplyFlag !== "" ? rawReplyFlag : rawReplyEnv !== undefined && rawReplyEnv !== "" ? rawReplyEnv : undefined
+    const withRequestEnv = (env: Record<string, string>): Record<string, string> => {
+      const next: Record<string, string> = { ...env }
+      if (effectiveNote !== undefined) next["SCRO_NOTE"] = effectiveNote
+      if (effectiveHoldEnv !== undefined) next["SCRO_HOLD_TIMEOUT"] = effectiveHoldEnv
+      if (effectiveReplyEnv !== undefined) next["SCRO_REPLY_TIMEOUT"] = effectiveReplyEnv
+      return next
+    }
+
     const restriction = parseCredentialRestriction(sessionOptions?.only, sessionOptions?.noCredentials === true)
     if (!restriction.ok) {
       return { _tag: "Refused", reason: restriction.error } satisfies RunOutcome
@@ -1196,7 +1400,6 @@ export const runWithEnvFile = (
     const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
     const inheritedParsed = parseForwarderProxyUrl(inheritedProxy)
     const inInheritedSession = inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy)
-    const inActiveSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
 
     if (inActiveSandbox) {
       if (sessionOptions?.confinement === "none") {
@@ -1228,15 +1431,49 @@ export const runWithEnvFile = (
       if (bin === undefined) {
         return { _tag: "Refused", reason: "scro run needs a command after --, such as scro run -- claude" } satisfies RunOutcome
       }
-      const childEnv: Record<string, string> = {
+      const childEnv: Record<string, string> = withRequestEnv({
         ...machine.env,
         [CONFINEMENT_ACTIVE_ENV]: "1",
         ...(inWholeAgent ? { [CONFINEMENT_PROFILE_ENV]: "whole-agent" } : {}),
-      }
-      if (inheritedProxy !== undefined && effectiveLabel !== undefined) {
-        const labeled = applyLabelToProxyUrl(inheritedProxy, effectiveLabel)
-        childEnv["HTTPS_PROXY"] = labeled
-        childEnv["https_proxy"] = labeled
+      })
+      let sandboxProxy = inheritedProxy
+      if (sandboxProxy !== undefined) {
+        if (hasExplicitRequestOptions) {
+          const fwEndpoint = parseForwarderProxyUrl(sandboxProxy)
+          if (fwEndpoint === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: cannot apply per-request options inside sandbox without a forwarder proxy URL",
+              exitCode: 2,
+            } satisfies RunOutcome
+          }
+          const ctxRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                registerForwarderRequestContext(fwEndpoint, {
+                  hold_millis: explicitHoldMs,
+                  reply_timeout_millis: explicitReplyMs,
+                  agent_note: effectiveNote,
+                }),
+              catch: (err) => (err instanceof Error ? err.message : String(err)),
+            }),
+          )
+          if (Result.isFailure(ctxRes)) {
+            return {
+              _tag: "Refused",
+              reason: `could not register request context inside sandbox: ${ctxRes.failure}`,
+              exitCode: 2,
+            } satisfies RunOutcome
+          }
+          sandboxProxy = applyUsernameSuffixToProxyUrl(sandboxProxy, ctxRes.success.ctxId)
+        } else if (shouldClearInheritedCtx) {
+          sandboxProxy = stripUsernameSuffixFromProxyUrl(sandboxProxy)
+        }
+        if (effectiveLabel !== undefined) {
+          sandboxProxy = applyLabelToProxyUrl(sandboxProxy, effectiveLabel)
+        }
+        childEnv["HTTPS_PROXY"] = sandboxProxy
+        childEnv["https_proxy"] = sandboxProxy
       }
       if (effectiveLabel !== undefined) childEnv["SCRO_SESSION_LABEL"] = effectiveLabel
       const caBundlePath = join(machine.home, ".config", "scro", "ca-bundle.pem")
@@ -1796,6 +2033,31 @@ export const runWithEnvFile = (
               () => false,
             ),
           )
+          let effectiveSessionProxyUrl = minted.proxy_url
+          const mintedEndpoint = { ...mintEndpoint, secret: minted.secret }
+          if (standingFromFile !== undefined) {
+            yield* Effect.tryPromise(() => setForwarderStandingDefaults(mintedEndpoint, standingFromFile)).pipe(
+              Effect.ignore,
+            )
+          }
+          if (hasExplicitRequestOptions) {
+            const ctxRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  registerForwarderRequestContext(mintedEndpoint, {
+                    hold_millis: explicitHoldMs,
+                    reply_timeout_millis: explicitReplyMs,
+                    agent_note: effectiveNote,
+                    ttl_seconds: sessionOptions?.ttlSeconds,
+                  }),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (Result.isFailure(ctxRes)) {
+              return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
+            effectiveSessionProxyUrl = applyUsernameSuffixToProxyUrl(minted.proxy_url, ctxRes.success.ctxId)
+          }
           const policyRes = yield* Effect.result(
             Effect.tryPromise({
               try: () =>
@@ -1815,19 +2077,21 @@ export const runWithEnvFile = (
           const childEnvRes = yield* Effect.result(
             Effect.try({
               try: () =>
-                buildConfinedChildEnv({
-                  parentEnv: machine.env,
-                  extracted,
-                  sessionProxyUrl: minted.proxy_url,
-                  home: machine.home,
-                  caBundlePath,
-                  agentId: parseForwarderProxyUrl(minted.proxy_url)?.agentId ?? mintEndpoint.agentId,
-                  ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
-                  isLinuxBwrap: preflight.backend === "linux-bwrap",
-                  certsDirExists,
-                  cwd: realCwd,
-                  writableRoots: policyRes.success.writableRoots,
-                }),
+                withRequestEnv(
+                  buildConfinedChildEnv({
+                    parentEnv: machine.env,
+                    extracted,
+                    sessionProxyUrl: effectiveSessionProxyUrl,
+                    home: machine.home,
+                    caBundlePath,
+                    agentId: parseForwarderProxyUrl(minted.proxy_url)?.agentId ?? mintEndpoint.agentId,
+                    ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+                    isLinuxBwrap: preflight.backend === "linux-bwrap",
+                    certsDirExists,
+                    cwd: realCwd,
+                    writableRoots: policyRes.success.writableRoots,
+                  }),
+                ),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
           )
@@ -1959,7 +2223,94 @@ export const runWithEnvFile = (
         rawProxy,
       })
     })
-    const baseChildEnv = effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel }
+    const envTextForOptions = yield* readEnvFile(path)
+    const fileProxyForOptions = envTextForOptions === undefined ? undefined : proxyUrlOf(envTextForOptions)
+    const activeProxyForOptions = sessionProxyOverride ?? fileProxyForOptions ?? inheritedProxy
+
+    // On forwarder machines, sync standing cli.json defaults without baking an ephemeral ~ctxId into HTTPS_PROXY.
+    // Only bake ~<ctxId> when explicit per-invocation flags/SCRO_* env vars are set.
+    if (activeProxyForOptions !== undefined && activeProxyForOptions !== "") {
+      const fwEndpoint = parseForwarderProxyUrl(activeProxyForOptions)
+      if (fwEndpoint !== undefined) {
+        if (standingFromFile !== undefined) {
+          yield* Effect.tryPromise(() => setForwarderStandingDefaults(fwEndpoint, standingFromFile)).pipe(
+            Effect.ignore,
+          )
+        }
+        if (hasExplicitRequestOptions) {
+          const ctxRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                registerForwarderRequestContext(fwEndpoint, {
+                  hold_millis: explicitHoldMs,
+                  reply_timeout_millis: explicitReplyMs,
+                  agent_note: effectiveNote,
+                  ttl_seconds: sessionOptions?.ttlSeconds,
+                }),
+              catch: (err) => (err instanceof Error ? err.message : String(err)),
+            }),
+          )
+          if (Result.isFailure(ctxRes)) {
+            return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+          }
+          sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, ctxRes.success.ctxId)
+        } else if (shouldClearInheritedCtx && sessionProxyOverride !== undefined) {
+          sessionProxyOverride = stripUsernameSuffixFromProxyUrl(sessionProxyOverride)
+        }
+      } else if (hasExplicitRequestOptions) {
+        const parsedDirect = URL.parse(activeProxyForOptions)
+        if (parsedDirect !== null) {
+          let noteToken: string | undefined
+          if (effectiveNote !== undefined) {
+            // Pin strictly to the proxy CA file (~/.config/scro/ca.pem); never SSL_CERT_FILE/ca-bundle.pem which holds public roots.
+            const caPath = join(machine.home, ".config", "scro", "ca.pem")
+            const caPem = yield* Effect.tryPromise(() => readFile(caPath, "utf8")).pipe(
+              Effect.orElseSucceed(() => undefined),
+            )
+            if (caPem === undefined) {
+              return {
+                _tag: "Refused",
+                reason: "could not read pinned proxy CA at ~/.config/scro/ca.pem to stage --note for direct token proxy",
+                exitCode: 2,
+              } satisfies RunOutcome
+            }
+            const stagedRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => stageDirectAgentNote({ proxyUrl: parsedDirect, caPem, note: effectiveNote }),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (Result.isFailure(stagedRes)) {
+              return { _tag: "Refused", reason: stagedRes.failure, exitCode: 2 } satisfies RunOutcome
+            }
+            noteToken = stagedRes.success
+          }
+          const directSuffixRes = yield* Effect.result(
+            Effect.try({
+              try: () =>
+                encodeDirectRequestOptionsSuffix({
+                  holdMillis: explicitHoldMs,
+                  replyTimeoutMillis: explicitReplyMs,
+                  noteToken,
+                }),
+              catch: (err) => (err instanceof Error ? err.message : String(err)),
+            }),
+          )
+          if (Result.isFailure(directSuffixRes)) {
+            return { _tag: "Refused", reason: directSuffixRes.failure, exitCode: 2 } satisfies RunOutcome
+          }
+          if (directSuffixRes.success !== undefined) {
+            sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, directSuffixRes.success)
+          }
+        }
+      } else if (shouldClearInheritedCtx && sessionProxyOverride !== undefined) {
+        sessionProxyOverride = stripUsernameSuffixFromProxyUrl(sessionProxyOverride)
+      }
+    }
+
+    const baseChildEnv = withRequestEnv(
+      effectiveLabel === undefined ? machine.env : { ...machine.env, SCRO_SESSION_LABEL: effectiveLabel },
+    )
     const childEnv =
       sessionProxyOverride === undefined
         ? baseChildEnv

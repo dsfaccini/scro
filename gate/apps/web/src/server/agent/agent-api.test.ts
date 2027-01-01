@@ -230,6 +230,9 @@ describe("agent signature", () => {
           credentials: [],
           tokenCredentials: ["github-main"],
         },
+        agentNoteMaxChars: 500,
+        defaultReplyTimeoutSeconds: 45,
+        orgMaxReplyTimeoutSeconds: 300,
       })
       assert.strictEqual(reply.headers.get("cache-control"), "no-store")
     }).pipe(Effect.provide(testLayer)),

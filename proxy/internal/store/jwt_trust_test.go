@@ -38,8 +38,8 @@ func TestStateVersionBackwardCompatible(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open version %d failed: %v", ver, err)
 		}
-		if got := s.Snapshot().Version; got != stateVersion {
-			t.Fatalf("version %d loaded as %d, want %d", ver, got, stateVersion)
+		if got := s.Snapshot().Version; got != baseStateVersion {
+			t.Fatalf("version %d loaded as %d, want %d", ver, got, baseStateVersion)
 		}
 	}
 }

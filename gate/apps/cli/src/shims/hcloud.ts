@@ -24,12 +24,10 @@ import {
 } from "./managed-shim"
 
 export const hcloudShimHeaderPrefix = shimHeaderPrefix("hcloud")
-export const hcloudShimVersion = "v1"
+export const hcloudShimVersion = "v2"
 
-/** Exact complete bytes of the current shipped managed `hcloud` shim. */
-export const hcloudShimScript: string = renderPosixShim({
+const hcloudShimOptions = {
   command: "hcloud",
-  version: hcloudShimVersion,
   headerComment: [
     "Installed by `scro setup hcloud`.",
     "Runs the real installed Hetzner Cloud CLI (hcloud) through `scro run`.",
@@ -38,6 +36,16 @@ export const hcloudShimScript: string = renderPosixShim({
     "scro: real hcloud CLI not found on PATH; install Hetzner Cloud CLI (https://github.com/hetznercloud/cli)",
   execRealBlock: `${renderNestedFrameGuard("hcloud")}
 exec "$_scro" run -- "$_real" "$@"`,
+}
+
+/** Exact complete bytes of the v1 managed `hcloud` shim retained for exact-byte upgrade. */
+export const hcloudShimScriptV1: string = renderPosixShim({ ...hcloudShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `hcloud` shim. */
+export const hcloudShimScript: string = renderPosixShim({
+  ...hcloudShimOptions,
+  version: hcloudShimVersion,
+  leadingScroFlags: true,
 })
 
 export const formatHcloudManualCommand = (resolvedTargetPath: string | undefined): string =>
@@ -47,7 +55,7 @@ export const hcloudShimConfig: ShimConfig = {
   command: "hcloud",
   setupSubcommand: "scro setup hcloud",
   script: hcloudShimScript,
-  previousShipped: [],
+  previousShipped: [hcloudShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `hcloud` can run outside scro unless the environment is already set up for it.",
   formatManualCommand: formatHcloudManualCommand,

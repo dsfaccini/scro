@@ -32,7 +32,7 @@ import { CopyPolicyButton } from "./CopyPolicyButton"
 import { CredentialIdLink } from "./CredentialLink"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { Loading } from "./Loader"
-import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
+import { PayloadVisibilityCard } from "./PayloadVisibilityCard"
 import { formatOptionalCapChip, PolicyRuleCard } from "./PolicyRuleCard"
 import { PolicyToolbar } from "./PolicyToolbar"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
@@ -107,24 +107,6 @@ const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
     Result.try({ try: (): unknown => JSON.parse(text), catch: () => "The draft is not JSON." }),
     (json) => Result.mapError(Schema.decodeUnknownResult(AwsPolicy)(json), (error) => `Invalid policy: ${error.message}`),
   )
-
-const payloadVisibilityOptions: ReadonlyArray<PayloadVisibilityOption> = [
-  {
-    value: "summary",
-    label: "Summary",
-    description: "Default on AWS. Shows model, inference settings, tool names, latest prompt, and system prompt (up to 1,024 chars).",
-  },
-  {
-    value: "redacted",
-    label: "Redacted",
-    description: "Shows counts and metadata only — zero prompt text, tool names, function names, or S3 URIs on approvals or in History.",
-  },
-  {
-    value: "full",
-    label: "Full",
-    description: "Shows all conversation turns and tool schemas (up to 4,096 chars per field).",
-  },
-]
 
 /** The AWS gate's policy on the policy page (C74), with schema-driven rule builder, JSON mode, credential map, and STS region verification. */
 export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate, promotePrefill, onPromoteConsumed }: LazyGatePanelProps) {
@@ -408,7 +390,7 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate,
           )}
           <PayloadVisibilityCard
             active={activeVisibility}
-            options={payloadVisibilityOptions}
+            gate="aws"
             busy={busy}
             onSelect={(value) => {
               const nextPolicy: AwsPolicy = { ...policy, payloadVisibility: value }

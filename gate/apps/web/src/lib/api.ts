@@ -30,11 +30,20 @@ export const Passkey = Schema.Struct({
   createdAt: Schema.String,
   /** Whether the current session signed in with this passkey. */
   current: Schema.Boolean,
+  /** Optional durable principal id owning this passkey; omitted when implicit solo default. */
+  principalId: Schema.optionalKey(Schema.String),
+  /** Optional roles assigned to this passkey; omitted when implicit solo default. */
+  roles: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Passkey = typeof Passkey.Type
 
 /** `available` is false when the gate process cannot read the proxy process's list. */
-export const PasskeyList = Schema.Struct({ passkeys: Schema.Array(Passkey), available: Schema.Boolean })
+export const PasskeyList = Schema.Struct({
+  passkeys: Schema.Array(Passkey),
+  available: Schema.Boolean,
+  /** Optional principal id of the current session when non-default. */
+  principalId: Schema.optionalKey(Schema.String),
+})
 
 /**
  * `setupRequired`: the proxy process's list holds no passkey yet, so the

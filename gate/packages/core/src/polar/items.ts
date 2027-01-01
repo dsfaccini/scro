@@ -117,10 +117,10 @@ const waitText = (retryAt: number | undefined): string => (retryAt === undefined
 /** One `GET` of `segments`, read as `schema`; the failure says what the agent does next. */
 export const readPolar = <A>(credentialId: string, noun: string, scope: string, segments: ReadonlyArray<string>, schema: Schema.Decoder<A>): Effect.Effect<A, string, PolarResolver> =>
   Effect.gen(function* () {
-    const { fetch } = yield* PolarResolver
+    const resolver = yield* PolarResolver
     const id = segments.filter((s) => s !== "state").at(-1) ?? ""
     const failed = `could not read ${noun} ${id} on Polar`
-    const { status, body, retryAt } = yield* fetch(credentialId, `https://${polarHost}${plainPath(segments)}`).pipe(
+    const { status, body, retryAt } = yield* resolver.fetch(credentialId, `https://${polarHost}${plainPath(segments)}`).pipe(
       Effect.mapError((error) => `${failed}: ${error.detail}${error.retryAt === undefined ? "" : `. ${waitText(error.retryAt)}`}`),
     )
     if (status === 429) return yield* Effect.fail(`${failed}: Polar's rate limit is spent. ${waitText(retryAt)}`)

@@ -1,4 +1,4 @@
-import { ContextLine, EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
+import { ApprovalMessage, ContextLine, EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, TurnState, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -28,6 +28,12 @@ export const ApprovalSummary = Schema.Struct({
    * when approved.
    */
   waiting: Schema.Boolean,
+  /** Optional additive approval communication metadata (ignored by older iOS clients). */
+  turnState: Schema.optionalKey(TurnState),
+  interactive: Schema.optionalKey(Schema.Boolean),
+  hasAgentNote: Schema.optionalKey(Schema.Boolean),
+  /** Optional additive high-impact cue for burst review parity. */
+  highImpact: Schema.optionalKey(Schema.Boolean),
 })
 export type ApprovalSummary = typeof ApprovalSummary.Type
 
@@ -72,6 +78,10 @@ export type AfterDecision = typeof AfterDecision.Type
 export const SettingsResponse = Schema.Struct({
   afterDecision: AfterDecision,
   skipApprovalDone: Schema.Boolean,
+  grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
+  agentNoteMaxChars: Schema.optionalKey(Schema.Int),
+  defaultReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
+  orgMaxReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
 })
 export type SettingsResponse = typeof SettingsResponse.Type
 
@@ -79,6 +89,17 @@ export type SettingsResponse = typeof SettingsResponse.Type
 export const SettingsRequest = Schema.Struct({
   afterDecision: Schema.optional(AfterDecision),
   skipApprovalDone: Schema.optional(Schema.Boolean),
+  grantDurations: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1440))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(12),
+      ),
+    ),
+  ),
+  agentNoteMaxChars: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(2000))),
+  defaultReplyTimeoutSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(900))),
+  orgMaxReplyTimeoutSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(900))),
 })
 
 /** The person's queue: every pending approval, grouped by agent, every agent blocked now, and every frozen branch. */
@@ -248,6 +269,8 @@ export const ApprovalOptions = Schema.Struct({
       durations: Schema.Array(Schema.Int),
       /** The policy's own grant durations, those over the grant cap too; absent when the policy sets none. */
       grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
+      /** The signed-in principal's saved unsigned duration shortcuts, clamped client-side to the action cap. */
+      principalGrantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
       /** The grant's uses: the cap's, a runaway bound the details state. */
       uses: Schema.Int,
       /** What the uses count: `pushes`. */
@@ -437,6 +460,14 @@ export const ApprovalDetail = Schema.Struct({
    */
   group: Schema.Array(Schema.String),
   /**
+   * Generalized burst batch across all gates and heterogeneous actions for the
+   * same agent (`approval.batch`), high-impact members pinned to the top; empty
+   * when fewer than 2 pending approvals exist for this agent.
+   */
+  batchIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  batchHasHighImpact: Schema.optionalKey(Schema.Boolean),
+  batchHeterogeneous: Schema.optionalKey(Schema.Boolean),
+  /**
    * A pending approval that repeats one the person approved within the hour
    * before it whose request never went through (C226, in-force-now §4.1.3):
    * that approval and when it was approved; `null` otherwise.
@@ -466,6 +497,19 @@ export const ApprovalDetail = Schema.Struct({
   ),
   /** As in `ApprovalQueue`. */
   vaultUrl: Schema.NullOr(Schema.String),
+  /** Optional additive approval communication fields (ignored by older iOS clients). */
+  turnState: Schema.optionalKey(TurnState),
+  turnCount: Schema.optionalKey(Schema.Int),
+  turnDeadline: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  questionDeliveredAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  agentNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  interactive: Schema.optionalKey(Schema.Boolean),
+  question: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reply: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  messages: Schema.optionalKey(Schema.Array(ApprovalMessage)),
+  agentNoteMaxChars: Schema.optionalKey(Schema.Int),
+  defaultReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
+  orgMaxReplyTimeoutSeconds: Schema.optionalKey(Schema.Int),
 })
 export type ApprovalDetail = typeof ApprovalDetail.Type
 

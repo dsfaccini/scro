@@ -42,7 +42,7 @@ import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
-import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
+import { changeChallenge, checkedModel, recordApprovalSignature, requireAuthority, verifiedSigner } from "./verify"
 
 const PolicyCeremony = Schema.fromJsonString(
   Schema.Struct({
@@ -169,7 +169,13 @@ const finish = <T extends GateTypes>(
         "This version gives agents more access, or is the first. Confirm the loosening changes before you sign.",
       )
     }
-    const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(change), "Signing a policy version")
+    const challenge = changeChallenge(change)
+    const signer = yield* requireAuthority(
+      yield* verifiedSigner(body.assertion, challenge),
+      "policy.sign",
+      { gate: gate.module.id },
+      "Signing a policy version",
+    )
     const mapFenceError = (err: FenceError) => {
       if (
         err.code === "closed_proposal" ||
@@ -211,7 +217,9 @@ const finish = <T extends GateTypes>(
           alg: signer.alg,
           credential_id: signer.credentialId,
           kind: signer.kind,
+          ...(signer.principalId === undefined ? {} : { principal_id: signer.principalId }),
           public_key: signer.publicKey,
+          ...(signer.roles === undefined ? {} : { roles: signer.roles }),
         },
       }),
     )
@@ -219,7 +227,23 @@ const finish = <T extends GateTypes>(
       Effect.mapError((err) => new FenceError({ status: 409, code: err.code, message: err.message })),
     )
     const applyEffect = Effect.gen(function* () {
-      const version = yield* storePolicyVersion(gate, { change, base, policy, proposal, signer, signature: signatureText })
+      const version = yield* storePolicyVersion(gate, {
+        change,
+        base,
+        policy,
+        proposal,
+        signer,
+        signature: signatureText,
+        beforeCommitInTx: (storedVersion, signedAt) =>
+          recordApprovalSignature({
+            targetKind: "policy_version",
+            targetId: `${gate.module.id}:v${storedVersion}`,
+            signer,
+            challenge,
+            signatureJson: signatureText,
+            signedAt,
+          }).pipe(Effect.orDie),
+      })
       yield* (yield* PolicyDrafts).signed(draftId)
       return { ok: true as const, version }
     })

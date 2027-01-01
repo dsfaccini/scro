@@ -152,3 +152,10 @@ https://scro.dev/docs/llms.txt lists every page.
   `~/.fly/config.yml`) login.
   `railway logout` clears `~/.railway/config.json` locally without a network
   call, while `railway ssh` and remote `railway mcp` still bypass scro.
+- Managed shims (v2) parse leading `--scro-note`, `--scro-hold-timeout`,
+  `--scro-reply-timeout`, `--scro-label`, `--scro-help`, and `--scro--` strictly
+  before the first subcommand or tool flag (downstream args such as
+  `gh issue create --body "--scro-note x"` are never touched). Run
+  `<shim> --scro-help` for shim flags; `--help` passes through to the real CLI.
+  For unshimmed CLIs or SDKs (`curl`, `python`, `node`, `psql`, `terraform`,
+  `cf`, `gws`, `gog`), wrap with `scro run --note … --hold-timeout … -- CMD`.

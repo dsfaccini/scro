@@ -18,6 +18,15 @@ export const bundleMemberKeyPattern = /^m(0|[1-9][0-9]*)$/
 export const bundleAgentIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const maxBundleMembers = 12
+export const maxBundleReplacesApprovals = 15
+export const approvalIdPattern = /^apr_[A-Za-z0-9_-]{16}$/
+export const ReplacesApprovalId = Schema.String.check(Schema.isPattern(approvalIdPattern))
+export const ReplacesApprovalIds = Schema.Array(ReplacesApprovalId).check(
+  Schema.isMaxLength(maxBundleReplacesApprovals),
+  Schema.makeFilter((ids: ReadonlyArray<string>) =>
+    new Set(ids).size === ids.length ? undefined : "duplicate approval id in replacesApprovalIds",
+  ),
+)
 export const maxBundleAllowedAgents = 32
 export const maxBundleDescriptionLength = 200
 export const maxBundleRemovalReasonLength = 200
@@ -137,6 +146,7 @@ export const BundleTemplateSignedChange = Schema.Struct({
     Schema.isMaxLength(maxBundleMembers),
   ),
   highImpact: Schema.Boolean,
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
   nonce: Nonce16,
 })
 export type BundleTemplateSignedChange = typeof BundleTemplateSignedChange.Type
@@ -157,6 +167,7 @@ export const BundleActivateSignedChange = Schema.Struct({
     Schema.isMaxLength(maxBundleMembers),
   ),
   highImpact: Schema.Boolean,
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
   nonce: Nonce16,
 })
 export type BundleActivateSignedChange = typeof BundleActivateSignedChange.Type
@@ -192,6 +203,7 @@ export const CreateBundleProposalRequest = Schema.Struct({
   allowedAgents: Schema.optionalKey(BundleAllowedAgents),
   allowSensitive: Schema.optionalKey(Schema.Boolean),
   displayHint: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
   members: Schema.Array(ProposeBundleMemberInput).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(maxBundleMembers),
@@ -206,6 +218,7 @@ export const RequestBundleActivationBody = Schema.Struct({
   uses: Schema.optionalKey(SafeInt1),
   memberLimits: Schema.optionalKey(Schema.Record(BundleMemberKey, GrantLimit)),
   displayHint: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+  replacesApprovalIds: Schema.optionalKey(ReplacesApprovalIds),
 })
 export type RequestBundleActivationBody = typeof RequestBundleActivationBody.Type
 

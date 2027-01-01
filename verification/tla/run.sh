@@ -224,4 +224,17 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     do
         witness SuspendDeadline 'Fault = "none"' "$predicate"
     done
+
+    check ApprovalCoordination ApprovalCoordinationGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        ZeroStrandedApprovedWaiter NoSiblingHoldDeadlock NoWithdrawUnderReservation AtomicBatchCommit NoLostHumanApproval AtMostOneExecutionPerRequest WholeBundleTurnAtomicity
+    witness ApprovalCoordination 'Fault = "fireAndForgetReply"' ZeroStrandedApprovedWaiter
+    witness ApprovalCoordination 'Fault = "holdSiblingsOnAsk"' NoSiblingHoldDeadlock
+    witness ApprovalCoordination 'Fault = "skipReservationCheck"' NoWithdrawUnderReservation
+    witness ApprovalCoordination 'Fault = "partialBatch"' AtomicBatchCommit
+    witness ApprovalCoordination 'Fault = "withdrawApproved"' NoLostHumanApproval
+    witness ApprovalCoordination 'Fault = "settleApproved"' AtMostOneExecutionPerRequest
+    witness ApprovalCoordination 'Fault = "partialBundleTurn"' WholeBundleTurnAtomicity
+    for predicate in WitnessAskReplyApproveObserve WitnessSiblingHoldReleased WitnessBatchCommitted WitnessBundleTurnCycle WitnessReplacePending; do
+        witness ApprovalCoordination 'Fault = "none"' "$predicate"
+    done
 )

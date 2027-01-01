@@ -30,6 +30,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
+	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
@@ -146,6 +147,14 @@ type Options struct {
 	// NoProxy are the setup lines' NO_PROXY entries, proxy.NoProxy: the
 	// destinations the network guard refuses. GET /v1/status reports them.
 	NoProxy []string
+	// UpstreamCA summarizes SCRO_PROXY_UPSTREAM_CA_FILE when configured.
+	// Never contains raw certificate PEM or full directory paths.
+	UpstreamCA *UpstreamCAInfo
+	// UpstreamProxyURL is SCRO_PROXY_UPSTREAM_PROXY_URL when configured.
+	// Serialized strictly with userinfo stripped via RedactedUpstreamProxyURL.
+	UpstreamProxyURL *url.URL
+	// JWKSAllowCIDRs is SCRO_PROXY_JWKS_ALLOW_CIDRS when configured.
+	JWKSAllowCIDRs []netip.Prefix
 	// Relay forwards POST /v1/relay/{name} to the gate process; nil without a
 	// gate process, when every relayed name answers 503.
 	Relay Relay
@@ -662,6 +671,48 @@ type passkeyView struct {
 	Recovery *time.Time `json:"recovery,omitempty"`
 }
 
+// UpstreamCAInfo summarizes a configured custom upstream CA bundle without
+// exposing certificate PEM contents or full host directory paths.
+type UpstreamCAInfo struct {
+	Label     string `json:"label,omitempty"`
+	CertCount int    `json:"cert_count"`
+	SHA256    string `json:"sha256"`
+}
+
+// NetworkSubstrate reports optional read-only corporate egress overrides on
+// GET /v1/status. Omitted completely when all three overrides are unset.
+type NetworkSubstrate struct {
+	UpstreamCA       *UpstreamCAInfo `json:"upstream_ca,omitempty"`
+	UpstreamProxyURL string          `json:"upstream_proxy_url,omitempty"`
+	JWKSAllowCIDRs   []string        `json:"jwks_allow_cidrs,omitempty"`
+}
+
+func (h *Handler) networkSubstrate() *NetworkSubstrate {
+	var caInfo *UpstreamCAInfo
+	if h.o.UpstreamCA != nil && h.o.UpstreamCA.CertCount > 0 {
+		copied := *h.o.UpstreamCA
+		caInfo = &copied
+	}
+	proxyURL := ""
+	if h.o.UpstreamProxyURL != nil {
+		proxyURL = (config.Config{UpstreamProxyURL: h.o.UpstreamProxyURL}).RedactedUpstreamProxyURL()
+	}
+	var cidrs []string
+	for _, prefix := range h.o.JWKSAllowCIDRs {
+		if prefix.IsValid() {
+			cidrs = append(cidrs, prefix.String())
+		}
+	}
+	if caInfo == nil && proxyURL == "" && len(cidrs) == 0 {
+		return nil
+	}
+	return &NetworkSubstrate{
+		UpstreamCA:       caInfo,
+		UpstreamProxyURL: proxyURL,
+		JWKSAllowCIDRs:   cidrs,
+	}
+}
+
 type statusView struct {
 	Vault        string     `json:"vault"`
 	WindowEndsAt *time.Time `json:"window_ends_at"`
@@ -713,6 +764,9 @@ type statusView struct {
 	CASHA256 string `json:"ca_sha256,omitempty"`
 	// NoProxy are the entries the setup lines put in NO_PROXY; [] for none.
 	NoProxy []string `json:"no_proxy"`
+	// NetworkSubstrate reports optional corporate network overrides; omitted
+	// completely when unset so standard installs carry no extra metadata.
+	NetworkSubstrate *NetworkSubstrate `json:"network_substrate,omitempty"`
 	// SealKey is the seal key's public half while unlocked, absent while
 	// locked: the vault page seals a pasted secret to it for credential.add
 	// (docs/formats.md, "Seal key").
@@ -814,6 +868,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		CACurve:               caCurve,
 		CASHA256:              caSHA256,
 		NoProxy:               append([]string{}, h.o.NoProxy...),
+		NetworkSubstrate:      h.networkSubstrate(),
 	}
 	if !h.o.StartedAt.IsZero() {
 		started := h.o.StartedAt.UTC().Truncate(time.Second)
@@ -1559,8 +1614,14 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 		return offersOff()
 	}
 	if rules, ok := a.body.(*credentialSetRulesAction); ok {
-		_, err := setRules(h.o.Store.Snapshot(), rules)
-		return err
+		cred, err := setRules(h.o.Store.Snapshot(), rules)
+		if err != nil {
+			return err
+		}
+		if len(cred.Fields) > 0 && h.o.Vault.State() == vault.Unlocked {
+			return h.checkFieldsSecret(cred)
+		}
+		return nil
 	}
 	if env, ok := a.body.(*credentialSetEnvAction); ok {
 		_, err := setEnv(h.o.Store.Snapshot(), env)
