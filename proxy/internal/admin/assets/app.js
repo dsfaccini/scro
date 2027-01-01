@@ -9415,6 +9415,7 @@ const isChangeRequest = (r) => (r.credentials || []).length + (r.release || []).
 
 function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
+  renderTabBadges();
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${offerNoun(o)} from ${senderName(o)}`),
@@ -14347,7 +14348,7 @@ function showStepError(c, id, code = null) {
 
 // ---- rendering ----
 
-const VIEWS = ["vault", "credentials", "tokens", "passkeys", "audit"];
+const VIEWS = ["vault", "credentials", "tokens", "matrix", "passkeys", "audit"];
 // SUB_TABS are the hashes of the views with sub-tabs, the one each opens on
 // first; that one is the view's own hash.
 const SUB_TABS = { vault: ["vault", "proxy-ca"], tokens: ["tokens", "cloud-jobs"] };
@@ -14443,6 +14444,8 @@ function showView() {
   }
   renderReadNeeded();
   renderPendingDevices(pendingDevicesList);
+  renderTabBadges();
+  if (view === "matrix" && !noShell && !signedOut) renderMatrix();
 }
 
 // ---- durations ----
@@ -15307,11 +15310,11 @@ function renderStatus() {
     );
   }));
   renderOverview();
+  renderTabBadges();
+  renderMatrix();
   const r21Mode = r21Ctx()?.mode;
   if (!r21Review && !r21Enroll && !ho && (r21Mode === "enforced" || r21Mode === "staged")) loadKnownDevices().catch(() => undefined);
 }
-
-// renderWindowNotice says, beside the window and on the tokens view, when a
 // machine token outlives the open window: when the vault locks, the latest
 // expiry, and that the tokens stop at the lock and work again after the next
 // unlock. A token's lifetime reads as a promise the window does not keep.
@@ -15397,6 +15400,280 @@ const agentsOf = (c) => [
 ];
 
 const credentialFilter = { timer: 0, hadQuery: false };
+let selectedMachineFilter = "all";
+let matrixPendingKey = null;
+let lastSyncSnapshot = null;
+let syncToastTimer = 0;
+
+function gateMarkFor(gate) {
+  if (gate === "mcp") return h("span", { class: "surface-tag", title: "MCP server" }, "MCP");
+  if (gate && gate !== "route" && gate !== "llm" && Object.hasOwn(GATE_SURFACE_ICONS, gate)) {
+    const label = Object.hasOwn(GATE_SURFACE_LABELS, gate) ? GATE_SURFACE_LABELS[gate] : gate;
+    return h("span", { class: "mark-box", title: label }, surfaceIcon(GATE_SURFACE_ICONS[gate]));
+  }
+  const title = gate === "llm" ? "Direct LLM · API key" : "API key";
+  return h("span", { class: "surface-tag", title }, surfaceIcon("icon-key"), h("span", null, "KEY"));
+}
+
+function expiryShort(expiresAt) {
+  const left = Math.floor((Date.parse(expiresAt) - Date.now()) / 1000);
+  if (left <= 0) return { expired: true, soon: false, short: "Expired", full: "Expired" };
+  const d = Math.floor(left / 86400);
+  const hr = Math.floor(left / 3600);
+  const m = Math.max(1, Math.floor(left / 60));
+  const short = d ? `${d}d` : hr ? `${hr}h` : `${m}m`;
+  const full = expiry(expiresAt).text;
+  return { expired: false, soon: left < 86400, short, full };
+}
+
+function renderTabBadges() {
+  const credBadge = $("nav-cred-badge");
+  if (credBadge) {
+    const pending = keyOffers.length + keyRequests.length;
+    credBadge.hidden = pending === 0;
+    if (pending > 0) {
+      const label = `${pending} pending ${pending === 1 ? "offer" : "offers"}`;
+      credBadge.title = label;
+      fill(credBadge, String(pending), h("span", { class: "sr-only" }, ` ${label}`));
+    } else fill(credBadge);
+  }
+  const machBadge = $("nav-machine-badge");
+  if (machBadge) {
+    const expSoon = tokens.filter((t) => {
+      const e = expiryShort(t.expires_at);
+      return !e.expired && e.soon;
+    }).length;
+    machBadge.hidden = expSoon === 0;
+    if (expSoon > 0) {
+      const label = `${expSoon} expiring soon`;
+      machBadge.title = label;
+      fill(machBadge, String(expSoon), h("span", { class: "sr-only" }, ` ${label}`));
+    } else fill(machBadge);
+  }
+}
+
+function clearSyncToast() {
+  clearTimeout(syncToastTimer);
+  syncToastTimer = 0;
+  const el = $("sync-toast");
+  if (el) el.hidden = true;
+}
+
+function showSyncToast(text) {
+  const el = $("sync-toast");
+  const msg = $("sync-toast-text");
+  if (!el || !msg || !text) return;
+  msg.textContent = `✓ ${text}`;
+  el.hidden = false;
+  clearTimeout(syncToastTimer);
+  syncToastTimer = setTimeout(() => { el.hidden = true; syncToastTimer = 0; }, 6000);
+}
+
+function buildSyncSnapshot(creds, toks) {
+  return {
+    creds: new Map(creds.map((c) => [c.id, `${c.updated_at || ""}|${c.label || ""}`])),
+    toks: new Map(toks.map((t) => [t.id, `${t.expires_at || ""}|${[...(t.credentials || [])].sort().join(",")}`])),
+  };
+}
+
+function diffSyncSnapshot(prev, creds, toks) {
+  if (!prev) return "";
+  const addedCreds = creds.filter((c) => !prev.creds.has(c.id));
+  if (addedCreds.length) return `Live sync: ${addedCreds[0].id} added`;
+  const removedCredIds = [...prev.creds.keys()].filter((id) => !creds.some((c) => c.id === id));
+  if (removedCredIds.length) return `Live sync: ${removedCredIds[0]} removed`;
+  const updatedCred = creds.find((c) => prev.creds.get(c.id) !== `${c.updated_at || ""}|${c.label || ""}`);
+  if (updatedCred) return `Live sync: ${updatedCred.id} updated`;
+  const addedToks = toks.filter((t) => !prev.toks.has(t.id));
+  if (addedToks.length) return `Live sync: ${addedToks[0].agent_id} added`;
+  const removedTokIds = [...prev.toks.keys()].filter((id) => !toks.some((t) => t.id === id));
+  if (removedTokIds.length) return "Live sync: machine list updated";
+  const changedTok = toks.find((t) => prev.toks.get(t.id) !== `${t.expires_at || ""}|${[...(t.credentials || [])].sort().join(",")}`);
+  if (changedTok) {
+    const oldVal = prev.toks.get(changedTok.id) || "";
+    const oldExp = oldVal.split("|")[0];
+    if (oldExp !== (changedTok.expires_at || "")) return `Live sync: ${changedTok.agent_id} updated`;
+    return `Live sync: ${changedTok.agent_id} assignments updated`;
+  }
+  return "";
+}
+
+function syncMachineFilterOptions() {
+  const sel = $("credential-machine-filter");
+  if (!sel) return;
+  if (selectedMachineFilter !== "all" && !tokens.some((t) => t.id === selectedMachineFilter)) {
+    selectedMachineFilter = "all";
+  }
+  const currentOpts = [
+    h("option", { value: "all" }, "All machines"),
+    ...tokens.map((t) => h("option", { value: t.id }, machineName(t))),
+  ];
+  fill(sel, ...currentOpts);
+  sel.value = selectedMachineFilter;
+}
+
+function jumpToMachine(tokenId) {
+  selectTab("#tokens");
+  const list = $("token-list");
+  const card = list ? [...list.querySelectorAll("li[data-token-id]")].find((el) => el.dataset.tokenId === tokenId) : null;
+  if (card) {
+    for (const prev of list.querySelectorAll("li.linked")) prev.classList.remove("linked");
+    card.classList.add("linked");
+    card.scrollIntoView({ block: "center" });
+    setTimeout(() => card.classList.remove("linked"), 2200);
+  }
+}
+
+function jumpToCredsFor(tokenId) {
+  selectedMachineFilter = tokens.some((t) => t.id === tokenId) ? tokenId : "all";
+  const sel = $("credential-machine-filter");
+  if (sel) sel.value = selectedMachineFilter;
+  selectTab("#credentials");
+  renderCredentialList({ announce: true });
+}
+
+function matrixErrorBox() {
+  return $("matrix-error");
+}
+
+function showMatrixError(err) {
+  const box = matrixErrorBox();
+  if (!box) {
+    showError(err);
+    return;
+  }
+  const code = err instanceof PageError ? err.code : "error";
+  const msg = err instanceof Error ? err.message : String(err);
+  fill(box, h("p", null, h("strong", null, errorLead(code)), ` ${sentence(msg)}`));
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest" });
+  box.focus({ preventScroll: true });
+}
+
+function clearMatrixError() {
+  const box = matrixErrorBox();
+  if (box) {
+    fill(box);
+    box.hidden = true;
+  }
+}
+
+async function toggleMatrixCell(c, t) {
+  if (matrixPendingKey || !setCredentialsOn() || status.vault !== "unlocked") return;
+  clearMatrixError();
+  const adding = !t.credentials.includes(c.id);
+  const key = `${c.id}:${t.id}`;
+  matrixPendingKey = key;
+  renderMatrix();
+  const action = { kind: "credential.set_tokens", id: c.id };
+  const ref = [{ id: t.id, stamp: t.stamp }];
+  if (adding) action.add = ref;
+  else action.remove = ref;
+  try {
+    await signed(action, {
+      dangerRows: adding ? [["Machines that gain it", h("ul", { class: "plain danger" }, h("li", null, tokenTitle(t)))]] : [],
+      danger: adding,
+      title: adding ? `Give ${c.id} to ${machineName(t)}` : `Remove ${c.id} from ${machineName(t)}`,
+      needsUnlocks: adding ? WIDENING[action.kind] : false,
+    });
+    notice(adding ? `${machineName(t)} can now use ${c.id}.` : `${machineName(t)} can no longer use ${c.id}.`);
+    await refreshAfterAction();
+  } catch (err) {
+    if (err instanceof Cancelled || (err instanceof PageError && (err.code === "cancelled" || err.code === "passkey_cancelled")) || err?.name === "NotAllowedError") {
+      // User dismissed the passkey prompt; leave state unchanged without an error banner.
+      return;
+    }
+    if (err instanceof PageError && err.code === "token_changed") {
+      const read = await readList("/v1/tokens").catch(() => null);
+      if (read) renderTokens(read.tokens);
+    }
+    showMatrixError(err);
+  } finally {
+    matrixPendingKey = null;
+    renderMatrix();
+  }
+}
+
+function renderMatrix() {
+  const body = $("matrix-body");
+  if (!body || !status || status.setup_needed) return;
+  const off = !setCredentialsOn();
+  const locked = status.vault !== "unlocked";
+  const offEl = $("matrix-off");
+  const lockEl = $("matrix-locked");
+  if (offEl) offEl.hidden = !off;
+  if (lockEl) lockEl.hidden = off || !locked || canRead === false;
+  if (canRead === false) {
+    fill(body);
+    return;
+  }
+  if (!credentials.length) {
+    fill(body, h("div", { class: "matrix-empty" },
+      h("p", null, "No credentials yet."),
+      h("p", { class: "hint" }, "Add a credential to assign it across machines."),
+      h("a", { class: "button secondary small", href: "#credentials" }, "Go to Credentials")));
+    return;
+  }
+  if (!tokens.length) {
+    fill(body, h("div", { class: "matrix-empty" },
+      h("p", null, "No machines yet."),
+      h("p", { class: "hint" }, "Add a machine to control which credentials it may use."),
+      h("a", { class: "button secondary small", href: "#tokens" }, "Go to Machines")));
+    return;
+  }
+function matrixColumnLabel(t, allTokens) {
+  const base = t.agent_id || t.id;
+  const first = base.includes("-") ? base.split("-")[0] : base;
+  const sharesFirst = allTokens.filter((o) => {
+    const ob = o.agent_id || o.id;
+    return (ob.includes("-") ? ob.split("-")[0] : ob) === first;
+  }).length > 1;
+  const label = sharesFirst && base.includes("-") ? base.slice(first.length + 1) : first;
+  const sharesLabel = allTokens.filter((o) => {
+    const ob = o.agent_id || o.id;
+    const of = ob.includes("-") ? ob.split("-")[0] : ob;
+    return (sharesFirst && ob.includes("-") ? ob.slice(of.length + 1) : of) === label;
+  }).length > 1;
+  return sharesLabel ? `${label} (${t.id.slice(0, 4)})` : label;
+}
+
+  const headRow = h("tr", null,
+    h("th", { scope: "col" }, "Credential"),
+    ...tokens.map((t) => {
+      const e = expiryShort(t.expires_at);
+      const name = machineName(t);
+      const short = matrixColumnLabel(t, tokens);
+      return h("th", { scope: "col", class: "cell-center", title: `${name} (${e.full})` },
+        h("span", { class: "matrix-machine-head" },
+          e.soon || e.expired ? h("span", { class: "matrix-warn-dot", "aria-hidden": "true" }, "⚠") : null,
+          h("span", { translate: "no" }, short)));
+    }));
+  const rows = credentials.map((c) => h("tr", null,
+    h("th", { scope: "row" },
+      h("div", { class: "card-id" },
+        gateMarkFor(c.gate),
+        h("span", { class: "matrix-cred-title", title: c.id, translate: "no" }, c.id))),
+    ...tokens.map((t) => {
+      const on = t.credentials.includes(c.id);
+      const key = `${c.id}:${t.id}`;
+      const isBusy = matrixPendingKey === key;
+      const disabled = locked || off || matrixPendingKey !== null;
+      return h("td", { class: "cell-center" },
+        h("button", {
+          type: "button",
+          class: `cell-toggle${on ? " on" : ""}`,
+          "aria-pressed": String(on),
+          "aria-label": `${c.id} on ${machineName(t)}`,
+          "aria-busy": isBusy ? "true" : null,
+          disabled,
+          onclick: () => { toggleMatrixCell(c, t).catch(showMatrixError); },
+        }, isBusy ? "…" : on ? "✓" : "—"));
+    })));
+  fill(body, h("div", { class: "matrix-wrap" },
+    h("table", { class: "matrix", "aria-label": "Credential and machine access matrix" },
+      h("thead", null, headRow),
+      h("tbody", null, ...rows))));
+}
 
 function credentialInfo(c) {
   const llmProvider = !c.gate ? llmProviderOfAllow(c.allow, c.ask || []) : null;
@@ -15454,30 +15731,53 @@ function renderCredentialList({ announce = false } = {}) {
   const live = $("credential-filter-count");
   const query = input ? input.value.trim() : "";
   const searching = query.length > 0;
-  const shown = searching ? credentialMatches(presetCache, credentials, query) : credentials;
-  // A label is a note that decides nothing, so the id is always beside it (C149).
+  const activeToken = selectedMachineFilter !== "all" ? tokens.find((t) => t.id === selectedMachineFilter) : null;
+  const machineFiltered = Boolean(activeToken);
+  const pool = activeToken ? credentials.filter((c) => activeToken.credentials.includes(c.id)) : credentials;
+  const shown = searching ? credentialMatches(presetCache, pool, query) : pool;
+  // Rigid 2-row credential cards: Row 1 = provider mark + id + machine count; Row 2 = clickable machine chips + actions.
   const row = (c) => {
     const [copy, copyState] = copyButton(`Copy ${c.id}`, () => c.id, { tip: "Copy id", failed: "Not copied: open the credential and select its id." });
+    const usingTokens = tokens.filter((t) => t.credentials.includes(c.id));
+    const usingTrusts = trustsUsing(c);
+    const totalMachines = usingTokens.length + usingTrusts.length;
+    const hint = keyHint(c);
+    const skipped = skippedGate(c);
+    const hasSubmeta = Boolean(c.label || hint || skipped);
     return h("li", null,
-      h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
-        h("span", { class: "row-mark", "aria-hidden": "true" }, icon("icon-key")),
-        h("span", { class: "row-text" },
-          h("span", { class: "item-title mono credential-id", translate: "no" }, c.id),
-          h("span", { class: "meta" }, serviceOf(c), c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null),
-          keyHint(c),
-          skippedGate(c) ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skippedGate(c).gate), ". Edit rules or Edit secret stores it with the gate.") : null)),
-      // A sibling of the row's open button, so a copy opens nothing.
-      h("div", { class: "item-actions icon-actions" },
-        copy,
-        rowMenu(`Edit ${c.id}`, [
-          ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
-          [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
-          ["Edit rules", () => openRulesDialog(c)],
-          ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
-          ["Edit secret", () => openCredentialDialog(c)],
-          ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
-        ]),
-        h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder"))),
+      h("div", { class: "card-row-1" },
+        h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
+          h("span", { class: "card-id" },
+            gateMarkFor(c.gate),
+            h("span", { class: "item-title mono credential-id", translate: "no" }, c.id))),
+        h("span", { class: "card-right card-count" }, `${totalMachines} ${totalMachines === 1 ? "machine" : "machines"}`)),
+      h("div", { class: "card-row-2" },
+        h("div", { class: "card-chips" },
+          ...(totalMachines > 0 ? [
+            ...usingTokens.map((t) => h("button", {
+              type: "button",
+              class: "chip-btn machine",
+              title: expiry(t.expires_at).expired ? `${machineName(t)} (expired)` : `View ${machineName(t)}`,
+              onclick: () => jumpToMachine(t.id),
+            }, machineName(t))),
+            ...usingTrusts.map((jt) => h("span", { class: "cloud-chip", title: `Cloud job: ${jt.id}` }, jt.id)),
+          ] : [h("span", { class: "meta" }, "Unassigned")])),
+        // Sibling of the row's open button, so actions never trigger rowInfo.
+        h("div", { class: "item-actions icon-actions" },
+          copy,
+          rowMenu(`Edit ${c.id}`, [
+            ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
+            [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
+            ["Edit rules", () => openRulesDialog(c)],
+            ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
+            ["Edit secret", () => openCredentialDialog(c)],
+            ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
+          ]),
+          h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder")))),
+      hasSubmeta ? h("div", { class: "card-submeta" },
+        c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null,
+        hint,
+        skipped ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skipped.gate), ". Edit rules or Edit secret stores it with the gate.") : null) : null,
       copyState,
       presetAskUpdatePrompt(c),
       presetSocketUpdatePrompt(c),
@@ -15487,23 +15787,30 @@ function renderCredentialList({ announce = false } = {}) {
   const { folders, loose } = byFolder(shown);
   fill($("credential-list"), ...(shown.length ? [
     ...folders.map(([name, cs]) => h("li", { class: "folder-row" }, folderGroup("credentials", name, cs.length, h("ul", { class: "rows" }, cs.map(row)), {
-      forceOpen: searching,
+      forceOpen: searching || machineFiltered,
       actions: [h("button", { type: "button", class: "icon-button", "aria-label": `Rename ${name}`, "data-tip": "Rename", onclick: () => openFolderDialog(name) }, icon("icon-pencil"))],
     }))),
     ...loose.map(row),
-  ] : searching ? [h("li", { class: "empty" },
-    h("p", null, `No credentials match “${query}”.`),
+  ] : searching || machineFiltered ? [h("li", { class: "empty" },
+    h("p", null, searching && machineFiltered
+      ? `No credentials on ${machineName(activeToken)} match “${query}”.`
+      : machineFiltered
+        ? `No credentials assigned to ${machineName(activeToken)}.`
+        : `No credentials match “${query}”.`),
     h("button", { type: "button", class: "secondary small", onclick: () => {
       input.value = "";
+      selectedMachineFilter = "all";
+      const sel = $("credential-machine-filter");
+      if (sel) sel.value = "all";
       renderCredentialList({ announce: true });
       input.focus();
-    } }, "Clear search"))]
+    } }, machineFiltered ? "Clear filters" : "Clear search"))]
   : [h("li", { class: "empty" },
     h("p", null, "No credentials yet."),
     h("p", { class: "hint" }, "Add one for each token or API key an agent needs: GitHub, an LLM provider, or any other API."))]));
   if (announce && live) {
     clearTimeout(credentialFilter.timer);
-    if (searching) {
+    if (searching || machineFiltered) {
       credentialFilter.hadQuery = true;
       const said = shown.length
         ? `${count(shown.length, "credential")} ${shown.length === 1 ? "matches" : "match"}.`
@@ -15529,6 +15836,14 @@ function initCredentialFilter() {
       renderCredentialList({ announce: true });
     }
   });
+  const sel = $("credential-machine-filter");
+  if (sel) {
+    sel.addEventListener("change", () => {
+      selectedMachineFilter = sel.value || "all";
+      renderCredentialList({ announce: true });
+    });
+  }
+  $("sync-toast-close")?.addEventListener("click", clearSyncToast);
 }
 
 function renderCredentials(creds) {
@@ -15538,12 +15853,16 @@ function renderCredentials(creds) {
   if (bar) bar.hidden = creds.length === 0;
   if (!creds.length && input && input.value) {
     input.value = "";
+    selectedMachineFilter = "all";
     credentialFilter.hadQuery = false;
     clearTimeout(credentialFilter.timer);
     const live = $("credential-filter-count");
     if (live) live.textContent = "";
   }
+  syncMachineFilterOptions();
   renderCredentialList();
+  renderTabBadges();
+  renderMatrix();
 
   const box = $("token-credentials");
   const checked = new Set([...box.querySelectorAll("input[name=credential]:checked")].map((i) => i.value));
@@ -15591,49 +15910,74 @@ function renderTokens(items) {
   const locked = status.vault !== "unlocked";
   const max = status.max_token_ttl_s;
   fill($("token-list"), ...(items.length ? items.map((t) => {
-    const e = expiry(t.expires_at);
+    const e = expiryShort(t.expires_at);
+    const urgent = e.soon || e.expired;
     const renewable = t.id === renewLinked || Date.parse(t.expires_at) - Date.now() < (max / 2) * 1000;
     const live = storedIds(t);
     const gone = deletedIds(t);
-    const uses = live.length > 2 ? [live.slice(0, 2), ` and ${live.length - 2} more`] : [live, ""];
     const unbound = !t.key_tier && !t.bind_first_use && (!t.source_cidrs.length || t.source_cidrs.some((c) => UNBOUND.has(c)));
     const twin = items.some((o) => o.id !== t.id && o.agent_id === t.agent_id);
     const tierBadge = t.key_tier ? h("span", { class: "badge outline key-tier-badge" }, v.keyTierLabel(t.key_tier) || t.key_tier) : null;
-    const renewIcon = renewable ? iconButton("icon-renew", `Renew ${t.agent_id}`, "Renew", () => openRenewDial(t), { id: `renew-${t.id}`, disabled: locked, "aria-haspopup": "dialog" }) : null;
+    const renewIcon = renewable ? iconButton("icon-renew", `Renew ${t.agent_id}`, "Renew", () => openRenewDial(t), {
+      id: `renew-${t.id}`,
+      class: urgent ? "icon-button ico-btn primary" : "icon-button ico-btn",
+      disabled: locked,
+      "aria-haspopup": "dialog",
+    }) : null;
     const mBadge = h("span", { class: "badge warn block-badge", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id, hidden: true });
     const mBlockBtn = iconButton("icon-block", "", "", () => tapBlock(t.agent_id, null, t),
       { class: "icon-button block-button", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id });
-    return h("li", { class: cardClass("token-card", t.agent_id) },
-      h("button", { type: "button", class: "item-main row-open", onclick: () => tokenInfo(t) },
-        h("span", { class: "row-text" },
-          h("span", { class: "item-title" }, mono(t.agent_id)),
-          // The token label tells tokens apart; the agent id stays the token's identity (C96).
-          h("span", { class: "meta" }, h("span", { class: `expiry-badge ${e.expired ? "badge danger" : e.soon ? "badge warn" : "badge"}` }, e.text),
-            tierBadge,
-            mBadge,
-            t.label ? h("span", { class: "label-chip token-label" }, t.label) : null),
-          h("span", { class: "meta token-uses" }, live.length ? h("span", null, idNames(uses[0]), uses[1]) : "No credentials"),
-          gone.length ? h("span", { class: "meta warn-text" }, mono(gone.join(", ")), " deleted") : null,
-          unbound ? h("span", { class: "meta" }, "From ", whereNodes(t)) : null,
-          // The mint time tells apart tokens with one agent id (C176).
-          twin ? h("span", { class: "meta" }, `Added ${fmtTime(t.created_at)}`) : null)),
-      h("div", { class: "item-actions icon-actions" },
-        renewIcon,
-        rowMenu(`Edit ${t.agent_id}`, [
-          ["Show setup lines", () => showSetup(t)],
-          ["New token like this", () => mintAgain(t)],
-          setCredentialsOn() ? ["Edit credentials", () => openEditTokenDialog(t)] : null,
-          [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
-          ["Edit source CIDRs", () => openCidrsDialog(t)],
-          ["Edit alerts", () => openAlertsDialog(t)],
-          breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
-        ].filter(Boolean)),
-        mBlockBtn,
-        iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked })));
+    const hasSubmeta = Boolean(tierBadge || t.label || gone.length || unbound || twin);
+    return h("li", { class: cardClass("token-card", t.agent_id), "data-token-id": t.id },
+      h("div", { class: "card-row-1" },
+        h("button", { type: "button", class: "item-main row-open", onclick: () => tokenInfo(t) },
+          h("span", { class: "card-id" },
+            h("span", { class: "item-title" }, mono(t.agent_id)))),
+        h("div", { class: "card-right" },
+          h("span", { class: `expiry-badge expiry-pill ${e.expired ? "danger" : e.soon ? "warn" : "ok"}`, title: e.full },
+            e.soon ? "⚠ " : "",
+            e.short),
+          mBadge,
+          renewIcon)),
+      h("div", { class: "card-row-2" },
+        h("div", { class: "card-chips token-uses" },
+          ...(live.length
+            ? live.map((credId) => h("button", {
+              type: "button",
+              class: "chip-btn cred",
+              title: `Filter credentials to ${machineName(t)}`,
+              onclick: () => jumpToCredsFor(t.id),
+            }, credId))
+            : [h("span", { class: "meta" }, "No credentials")])),
+        h("div", { class: "item-actions icon-actions" },
+          rowMenu(`Edit ${t.agent_id}`, [
+            ["Show setup lines", () => showSetup(t)],
+            ["New token like this", () => mintAgain(t)],
+            setCredentialsOn() ? ["Edit credentials", () => openEditTokenDialog(t)] : null,
+            [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
+            ["Edit source CIDRs", () => openCidrsDialog(t)],
+            ["Edit alerts", () => openAlertsDialog(t)],
+            breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
+          ].filter(Boolean)),
+          mBlockBtn,
+          iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked }))),
+      hasSubmeta ? h("div", { class: "card-submeta" },
+        tierBadge,
+        t.label ? h("span", { class: "label-chip token-label" }, t.label) : null,
+        gone.length ? h("span", { class: "meta warn-text" }, mono(gone.join(", ")), " deleted") : null,
+        unbound ? h("span", { class: "meta" }, "From ", whereNodes(t)) : null,
+        // The mint time tells apart tokens with one agent id (C176).
+        twin ? h("span", { class: "meta" }, `Added ${fmtTime(t.created_at)}`) : null) : null);
   }) : [h("li", { class: "empty" },
     h("p", null, "No machines yet."),
     h("p", { class: "hint" }, "Add one for each machine your agents work on."))]));
   fill($("token-count"), items.length ? String(items.length) : "");
+  syncMachineFilterOptions();
+  if (credentials.length && !$("credential-list")?.querySelector(".row-menu[open]")) {
+    keepListFocus("credential-list", () => renderCredentialList());
+  }
+  renderTabBadges();
+  renderMatrix();
   renderBlocks();
   $("set-credentials-off").hidden = setCredentialsOn() || !items.length;
   const linkedRenew = renewFocus && !locked ? items.find((t) => t.id === renewLinked) : null;
@@ -15931,16 +16275,18 @@ async function refresh() {
     clearStartupWait();
     return true;
   }
-  const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
+  const [{ credentials: loadedCredentials, retired_credential_ids: retired }, { tokens: loadedTokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
   retiredIds = retired || [];
   jwtTrusts = trusts || [];
   jwtTrustPresets = trustPresets || [];
   blocks = blocksNow;
   canaryState = canariesNow || { incidents: [], policies: [], decoys: [], diagnostics: {} };
   renderSecurityIncidents();
-  keepListFocus("credential-list", () => renderCredentials(credentials));
-  keepListFocus("token-list", () => renderTokens(tokens));
+  tokens = loadedTokens;
+  keepListFocus("credential-list", () => renderCredentials(loadedCredentials));
+  keepListFocus("token-list", () => renderTokens(loadedTokens));
   keepListFocus("jwt-trust-list", renderJwtTrusts);
+  lastSyncSnapshot = buildSyncSnapshot(loadedCredentials, loadedTokens);
   showLinkedMachine();
   renderDrafts();
   dashboardDrawn();
@@ -18356,7 +18702,28 @@ function init() {
       if (startupRetry.state() === "exhausted") return refresh();
       const r21Mode = r21Ctx()?.mode;
       const devicesTask = (r21Mode === "enforced" || r21Mode === "staged") ? loadKnownDevices() : Promise.resolve();
-      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks(), devicesTask]);
+      const syncTask = canRead && !status?.setup_needed && !busy && !matrixPendingKey
+        ? Promise.all([readList("/v1/credentials"), readList("/v1/tokens")]).then(([credRes, tokRes]) => {
+          if (!credRes || !tokRes || busy || matrixPendingKey) return;
+          const nextCreds = credRes.credentials || [];
+          const nextToks = tokRes.tokens || [];
+          retiredIds = credRes.retired_credential_ids || [];
+          const msg = diffSyncSnapshot(lastSyncSnapshot, nextCreds, nextToks);
+          if (msg) {
+            const credMenuOpen = Boolean($("credential-list")?.querySelector(".row-menu[open]"));
+            const tokMenuOpen = Boolean($("token-list")?.querySelector(".row-menu[open]"));
+            if (!credMenuOpen) keepListFocus("credential-list", () => renderCredentials(nextCreds));
+            else credentials = nextCreds;
+            if (!tokMenuOpen) keepListFocus("token-list", () => renderTokens(nextToks));
+            else tokens = nextToks;
+            if (!credMenuOpen && !tokMenuOpen) {
+              lastSyncSnapshot = buildSyncSnapshot(nextCreds, nextToks);
+              showSyncToast(msg);
+            }
+          }
+        }).catch(() => undefined)
+        : Promise.resolve();
+      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks(), devicesTask, syncTask]);
     }).catch(showDashboardError);
   }, 15000);
   const onReturnToView = () => {

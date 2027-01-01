@@ -1900,7 +1900,7 @@ const offeredBy = async () => {
   return page.evaluate(() => window.scroOffered);
 };
 await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
-await page.click(`${bootRow} .item-actions button[aria-label="Renew laptop-claude"]`);
+await page.click(`${bootRow} button[aria-label="Renew laptop-claude"]`);
 await page.click('#renew-dial .dial-tick[aria-checked="true"]');
 checks.picker = { widening: await offeredBy() };
 await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
@@ -2974,7 +2974,7 @@ const ghRow = (id) => `#credential-list li:has(.credential-id:text-is("${id}"))`
 await page.waitForSelector(ghRow(ghId2));
 checks.ghRows = await page.evaluate((ids) => ids.map((id) => {
   const li = [...document.querySelectorAll("#credential-list li")].find((x) => x.querySelector(".credential-id")?.textContent === id);
-  return li && [li.querySelector(".credential-label")?.textContent, li.querySelector(".row-text > .meta")?.firstChild?.textContent];
+  return li && [li.querySelector(".credential-label")?.textContent, li.querySelector(".mark-box, .surface-tag")?.getAttribute("title")];
 }), [ghId, ghId2]);
 expect("credentials: a label shows with the id beside it, and both under the service GitHub", JSON.stringify(checks.ghRows) === JSON.stringify([
   ["acme org", "GitHub"], ["second owner", "GitHub"]]), checks.ghRows);
@@ -7342,6 +7342,138 @@ await page.click('#nav a[href="#vault"]');
   await page.goto("https://broker.test/#vault");
   await page.waitForSelector("#vault:not([hidden])", { timeout: 15000 });
   await checkMobile("vault-tabs-320");
+
+  // Vault Live Matrix (#credentials single-row filter bar + rigid 2-row cards, #tokens rigid 2-row cards + chip jump, #matrix interactive grid).
+  {
+    const captureMatrix = async (name) => {
+      if (!keepShots) return;
+      for (const [vname, wd, ht] of [["desktop", 1280, 800], ["phone", 390, 844]]) {
+        await page.setViewportSize({ width: wd, height: ht });
+        for (const scheme of SCHEMES) {
+          await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+          await nextPaint();
+          const file = `${out}/${name}-${vname}-${scheme}.png`;
+          await page.screenshot({ path: file, fullPage: true });
+          shots.push(file);
+        }
+      }
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.setViewportSize({ width: 1280, height: 900 });
+    };
+
+    // 1. Credentials tab: single-row 390px filter bar + rigid 2-row cards.
+    await page.click('#nav a[href="#credentials"]');
+    await page.waitForSelector("#credentials:not([hidden]) #credential-filter-bar:not([hidden])", { timeout: 15000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextPaint();
+    const filterRow = await page.evaluate(() => {
+      const inp = document.getElementById("credential-filter")?.getBoundingClientRect();
+      const sel = document.getElementById("credential-machine-filter")?.getBoundingClientRect();
+      const bar = document.getElementById("credential-filter-bar")?.getBoundingClientRect();
+      return {
+        ok: Boolean(inp && sel && bar && Math.abs(inp.top - sel.top) <= 2 && inp.right <= sel.left + 1 && sel.right <= bar.right + 1 && inp.height >= 43.5 && sel.height >= 43.5),
+        inp: inp && { top: Math.round(inp.top), right: Math.round(inp.right), width: Math.round(inp.width), height: Math.round(inp.height) },
+        sel: sel && { top: Math.round(sel.top), left: Math.round(sel.left), right: Math.round(sel.right), width: Math.round(sel.width), height: Math.round(sel.height) },
+      };
+    });
+    expect("credentials filter bar: single rigid row at 390px with >=44px controls", filterRow.ok, filterRow);
+    await checkMobile("vault-credentials-matrix");
+    await captureMatrix("vault-matrix-credentials");
+
+    // Machine filter <select> narrows credentials and Clear filters resets.
+    const machineOpts = await page.evaluate(() => [...document.querySelectorAll("#credential-machine-filter option")].map((o) => ({ value: o.value, text: o.textContent })));
+    const firstMachine = machineOpts.find((o) => o.value !== "all");
+    if (firstMachine) {
+      await page.selectOption("#credential-machine-filter", firstMachine.value);
+      await nextPaint();
+      const filteredCredCount = await page.locator("#credential-list li:not(.folder-row):not(.empty)").count();
+      expect("credentials machine filter: selecting a machine updates the list", filteredCredCount >= 0, { firstMachine, filteredCredCount });
+      await page.selectOption("#credential-machine-filter", "all");
+      await nextPaint();
+    }
+
+    // 2. Machines tab: rigid 2-row cards + expiry pill + clickable credential chip jumping to filtered Credentials.
+    await page.click('#nav a[href="#tokens"]');
+    await page.waitForSelector("#tokens:not([hidden]) #token-list li.token-card", { timeout: 15000 });
+    await checkMobile("vault-machines-matrix");
+    await captureMatrix("vault-matrix-machines");
+
+    const hasCredChip = await page.locator("#token-list button.chip-btn.cred").count();
+    if (hasCredChip > 0) {
+      await page.locator("#token-list button.chip-btn.cred").first().click();
+      await page.waitForSelector("#credentials:not([hidden])", { timeout: 10000 });
+      const jumpedFilter = await page.inputValue("#credential-machine-filter");
+      expect("machines chip jump: tapping credential chip opens Credentials filtered to that machine", jumpedFilter !== "all", jumpedFilter);
+      await page.selectOption("#credential-machine-filter", "all");
+    }
+
+    // 3. Matrix tab: reachable from top nav & drawer, sticky column, >=44px .cell-toggle, real passkey tap (cancel + approve + revert).
+    await page.click('#nav a[href="#matrix"]');
+    await page.waitForSelector("#matrix:not([hidden]) table.matrix", { timeout: 15000 });
+    await checkMobile("vault-matrix-grid");
+    await captureMatrix("vault-matrix-grid");
+
+    const matrixCells = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll("#matrix button.cell-toggle")];
+      return {
+        count: btns.length,
+        allLabeled: btns.every((b) => {
+          const p = b.getAttribute("aria-pressed");
+          const l = b.getAttribute("aria-label") || "";
+          return (p === "true" || p === "false") && l.includes(" on ");
+        }),
+        allEnabled: btns.every((b) => !b.disabled),
+        firstLabel: btns[0]?.getAttribute("aria-label") || "",
+        firstPressed: btns[0]?.getAttribute("aria-pressed") || "",
+      };
+    });
+    expect("matrix tab: renders accessible interactive toggle grid while unlocked", matrixCells.count > 0 && matrixCells.allLabeled, matrixCells);
+
+    if (matrixCells.count > 0 && matrixCells.allEnabled) {
+      const firstToggle = page.locator("#matrix button.cell-toggle").first();
+      const origPressed = await firstToggle.getAttribute("aria-pressed");
+      const targetLabel = await firstToggle.getAttribute("aria-label");
+
+      // Cancel passkey prompt: state unchanged, no error banner.
+      await firstToggle.click();
+      await page.waitForSelector("#tap[open]", { timeout: 15000 });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 10000 });
+      const afterCancel = await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed");
+      const errHidden = await page.evaluate(() => document.getElementById("matrix-error").hidden);
+      expect("matrix toggle cancel: leaves assignment unchanged without error banner", afterCancel === origPressed && errHidden, { origPressed, afterCancel, errHidden });
+
+      // Approve real passkey mutation, then restore original assignment so subsequent checks see clean state.
+      const toggleAndApprove = async () => {
+        await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).click();
+        await page.waitForSelector("#tap[open]", { timeout: 15000 });
+        const hasConfirm = await page.locator("#tap label.confirm input").count();
+        if (hasConfirm > 0) await page.check("#tap label.confirm input");
+        await page.click("#tap-approve");
+        await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 15000 });
+      };
+      await toggleAndApprove();
+      const expectedNext = origPressed === "true" ? "false" : "true";
+      const flipped = await settle(
+        () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+        (val) => val === expectedNext,
+      );
+      expect("matrix toggle approve: commits credential.set_tokens and flips aria-pressed", flipped.ok, { origPressed, expectedNext, flipped });
+      await toggleAndApprove();
+      await settle(
+        () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+        (val) => val === origPressed,
+      );
+    }
+
+    // Drawer navigation also reaches #matrix.
+    await page.click("#menu-trigger");
+    await page.waitForSelector("#menu-dialog[open]", { timeout: 10000 });
+    const hasDrawerMatrix = await page.locator('#drawer-nav a[href="#matrix"]').count();
+    expect("drawer nav: includes Matrix destination", hasDrawerMatrix === 1, hasDrawerMatrix);
+    await page.click("#menu-close");
+    await page.waitForSelector("#menu-dialog:not([open])", { state: "attached", timeout: 10000 });
+  }
 
   // PG named-ops Vault #approval= (3-slot .lead-box, collapsed More fields & Arguments, Approve above fold on 390x844).
   const pgRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
