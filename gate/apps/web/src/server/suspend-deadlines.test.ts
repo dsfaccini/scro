@@ -54,8 +54,9 @@ import { WebConfig } from "./config"
 import { githubGate, githubModule } from "./github/gate"
 import { ProxyPgTargets, type ProxyPgTargetSummary } from "./proxy-pg-targets"
 import { ProxyVaultState, type VaultState } from "./proxy-vault-state"
+import { pgGate } from "./pg/gate"
 import { pgStores } from "./pg/pages"
-import { awaitUntilWallClock, sleepUntilWallClock } from "./wall-clock"
+import { awaitUntilWallClock, awaitUntilWallClockDeadline, sleepUntilWallClock } from "./wall-clock"
 
 /** Wraps the active Clock so wall time can jump independently of sleep timers (simulating OS suspend). */
 const makeSuspendClock = Effect.gen(function* () {
@@ -340,6 +341,40 @@ describe("wall-clock deadline waiters", () => {
     }),
   )
 
+  it.effect("returns Option.none when wall clock jumps past deadlineMs before a racing signal resolves", () =>
+    Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const signal = yield* Deferred.make<string>()
+      const startWall = yield* suspend.clock.currentTimeMillis
+      const waiter = yield* Effect.forkChild(
+        awaitUntilWallClockDeadline(startWall + 50_000, Deferred.await(signal)).pipe(
+          Effect.provideService(Clock.Clock, suspend.clock),
+        ),
+      )
+      yield* Effect.yieldNow
+      // Wall clock jumps past the deadline while libuv timers stay frozen, then the signal wins the race.
+      yield* suspend.jumpWallClock(51_000)
+      yield* Deferred.succeed(signal, "late-woken")
+      assert.deepStrictEqual(yield* Fiber.join(waiter), Option.none())
+    }),
+  )
+
+  it.effect("awaitUntilWallClock returns Option.none when wall clock jumps past deadlineMs before a signal resolves", () =>
+    Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const signal = yield* Deferred.make<string>()
+      const waiter = yield* Effect.forkChild(
+        awaitUntilWallClock(50_000, Deferred.await(signal)).pipe(
+          Effect.provideService(Clock.Clock, suspend.clock),
+        ),
+      )
+      yield* Effect.yieldNow
+      yield* suspend.jumpWallClock(51_000)
+      yield* Deferred.succeed(signal, "late-woken")
+      assert.deepStrictEqual(yield* Fiber.join(waiter), Option.none())
+    }),
+  )
+
   it.effect("sleepUntilWallClock exits after one tick when wall clock jumps past deadlineMs", () =>
     Effect.gen(function* () {
       const suspend = yield* makeSuspendClock
@@ -458,6 +493,85 @@ describe("flow.ts suspend/wake deadlines", () => {
           assert.notMatch(retry.outcome.message, /was already used/)
         }
         assert.strictEqual((yield* approvalDetail(browser, id)).status, "expired")
+      })
+      yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("returns waiting (without consuming) when sleep passes holdMillis before approval wakes the hold, then one retry succeeds", () => {
+    const { layer } = githubWorldLayer()
+    return Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const run = Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        const held = yield* Effect.forkChild(brokerCall(merge))
+        const [id = ""] = yield* pendingApprovals(browser)
+        yield* holding(1)
+        // Jump past holdMillis with timers frozen, then approve via phone so the signal wakes first.
+        yield* suspend.jumpWallClock(githubModule.holdMillis + 1_000)
+        assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
+        const reply = yield* Fiber.join(held)
+        assert.strictEqual(reply.decision, "deny")
+        assert.match(denyReason(reply), /is waiting for approval/)
+        assert.strictEqual((yield* approvalDetail(browser, id)).status, "approved")
+
+        // First retry consumes the preserved approval.
+        const retry1 = yield* brokerCall(merge)
+        assert.strictEqual(retry1.decision, "allow")
+
+        // Second retry must NOT get allow; it opens a new pending approval.
+        const retry2Fiber = yield* Effect.forkChild(brokerCall(merge))
+        yield* holding(1)
+        yield* suspend.adjustTimers(githubModule.holdMillis)
+        const retry2 = yield* Fiber.join(retry2Fiber)
+        assert.strictEqual(retry2.decision, "deny")
+        assert.match(denyReason(retry2), /is waiting for approval/)
+      })
+      yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("returns waiting (without consuming) when wall clock passes holdDeadlineMs between wake and consumeApproved tx, then one retry succeeds", () => {
+    const { layer } = githubWorldLayer()
+    return Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const run = Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        let armJump = false
+        let jumped = false
+        const baseFresh = githubGate.withFreshLookups ?? githubGate.withLookups
+        const spyGate: typeof githubGate = {
+          ...githubGate,
+          withFreshLookups: (eff, call, policy) =>
+            baseFresh(
+              Effect.gen(function* () {
+                if (armJump && !jumped) {
+                  jumped = true
+                  yield* suspend.jumpWallClock(githubModule.holdMillis + 1_000)
+                }
+                return yield* eff
+              }),
+              call,
+              policy,
+            ),
+        }
+        const call = Schema.decodeUnknownSync(AuthorizeRequest)(callFor(merge))
+        const held = yield* Effect.forkChild(handlerFor(spyGate).decide(call, new AbortController().signal))
+        const [id = ""] = yield* pendingApprovals(browser)
+        yield* holding(1)
+        armJump = true
+        assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
+        const first = yield* Fiber.join(held)
+        assert.isTrue(jumped)
+        assert.strictEqual(first.outcome._tag, "Deny")
+        if (first.outcome._tag === "Deny") {
+          assert.strictEqual(first.outcome.reason, "waiting")
+          assert.isTrue(first.outcome.pendingApproval)
+        }
+        assert.strictEqual((yield* approvalDetail(browser, id)).status, "approved")
+
+        const retry = yield* brokerCall(merge)
+        assert.strictEqual(retry.decision, "allow")
       })
       yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
     }).pipe(Effect.provide(layer))
@@ -657,6 +771,204 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
         assert.strictEqual(execRows[0]?.n, 0)
         const after = yield* approvals.find(rec.id)
         assert.strictEqual(Option.isSome(after) ? after.value.state._tag : "missing", "Expired")
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
+    }),
+  )
+
+  it.effect("returns pending_approval (0 dispatches) when sleep passes holdMillis before wake, then one retry dispatches", () =>
+    Effect.gen(function* () {
+      const action = yield* Effect.promise(() => makePgAction({ actionId: "act_hold_timeout", requestId: "req_hold_timeout" }))
+      const layer = makePgLayer()
+      const suspend = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const makeReq = () =>
+          new Request("https://gate.example/v1/authorize-action", {
+            method: "POST",
+            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+            body: JSON.stringify(action),
+          })
+
+        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(action.identity.agent_id)
+        assert.notStrictEqual(approvalId, "")
+
+        // Jump past holdMillis with timers frozen, then approve within the 15m TTL and wake the hold.
+        yield* suspend.jumpWallClock(pgGate.module.holdMillis + 1_000)
+        const approvedAt = yield* Clock.currentTimeMillis
+        const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt, grant: null })
+        yield* sql`
+          UPDATE approvals SET status = 'approved', state = ${approvedState}, approved_at = ${approvedAt}, deadline = ${approvedAt + approvedTtlMs}
+          WHERE id = ${approvalId}
+        `
+        yield* signals.wake(approvalId)
+
+        const res = yield* Fiber.join(authFiber)
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({
+            decision: Schema.String,
+            status: Schema.Number,
+            reason: Schema.String,
+            pending_approval: Schema.Boolean,
+          }),
+        )(yield* Effect.promise(() => res.json()))
+        assert.strictEqual(body.decision, "deny")
+        assert.strictEqual(body.status, 403)
+        assert.strictEqual(body.reason, "pending_approval")
+        assert.isTrue(body.pending_approval)
+
+        const execRows0 = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows0[0]?.n, 0)
+        const afterHold = yield* approvals.find(approvalId)
+        assert.strictEqual(Option.isSome(afterHold) ? afterHold.value.state._tag : "missing", "Approved")
+
+        // First retry consumes the preserved approval and inserts exactly 1 dispatch row.
+        const retry1Res = yield* authorizeAction(makeReq())
+        const retry1 = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String }))(
+          yield* Effect.promise(() => retry1Res.json()),
+        )
+        assert.strictEqual(retry1.decision, "allow")
+        const execRows1 = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows1[0]?.n, 1)
+
+        // Second retry is refused as duplicate idempotency key.
+        const retry2Res = yield* authorizeAction(makeReq())
+        const retry2 = Schema.decodeUnknownSync(
+          Schema.Struct({ decision: Schema.String, status: Schema.Number, reason: Schema.String }),
+        )(yield* Effect.promise(() => retry2Res.json()))
+        assert.strictEqual(retry2.decision, "deny")
+        assert.strictEqual(retry2.status, 409)
+        assert.strictEqual(retry2.reason, "duplicate_idempotency_key")
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
+    }),
+  )
+
+  it.effect("returns pending_approval (0 dispatches) when wall clock passes holdDeadlineMs right before consumeAndDispatchInTx, then retry succeeds", () =>
+    Effect.gen(function* () {
+      const action = yield* Effect.promise(() => makePgAction({ actionId: "act_hold_tx_timeout", requestId: "req_hold_tx_timeout" }))
+      let suspendRef: { jumpWallClock: (ms: number) => Effect.Effect<void> } | undefined
+      let targetReads = 0
+      const layer = makePgLayer({
+        targets: () => {
+          targetReads += 1
+          // Jump past holdDeadlineMs (still < 15m approval TTL) strictly after wake and before consumeAndDispatchInTx.
+          if (targetReads === 2 && suspendRef !== undefined) {
+            Effect.runSync(suspendRef.jumpWallClock(pgGate.module.holdMillis + 1_000))
+          }
+          return Option.some(defaultPgTargets)
+        },
+      })
+      const suspend = yield* makeSuspendClock
+      suspendRef = suspend
+
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const makeReq = () =>
+          new Request("https://gate.example/v1/authorize-action", {
+            method: "POST",
+            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+            body: JSON.stringify(action),
+          })
+
+        const authFiber = yield* Effect.forkChild(authorizeAction(makeReq()))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(action.identity.agent_id)
+        assert.notStrictEqual(approvalId, "")
+
+        const approvedState = JSON.stringify({ _tag: "Approved", createdAt: now, approvedAt: now, grant: null })
+        yield* sql`
+          UPDATE approvals SET status = 'approved', state = ${approvedState}, approved_at = ${now}, deadline = ${now + approvedTtlMs}
+          WHERE id = ${approvalId}
+        `
+        yield* signals.wake(approvalId)
+
+        const res = yield* Fiber.join(authFiber)
+        assert.strictEqual(targetReads, 2)
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({
+            decision: Schema.String,
+            status: Schema.Number,
+            reason: Schema.String,
+            pending_approval: Schema.Boolean,
+          }),
+        )(yield* Effect.promise(() => res.json()))
+        assert.strictEqual(body.decision, "deny")
+        assert.strictEqual(body.status, 403)
+        assert.strictEqual(body.reason, "pending_approval")
+        assert.isTrue(body.pending_approval)
+
+        const execRows0 = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows0[0]?.n, 0)
+        const afterHold = yield* approvals.find(approvalId)
+        assert.strictEqual(Option.isSome(afterHold) ? afterHold.value.state._tag : "missing", "Approved")
+
+        // Retry consumes the preserved approval and inserts 1 dispatch row.
+        const retryRes = yield* authorizeAction(makeReq())
+        const retry = Schema.decodeUnknownSync(Schema.Struct({ decision: Schema.String }))(
+          yield* Effect.promise(() => retryRes.json()),
+        )
+        assert.strictEqual(retry.decision, "allow")
+        const execRows1 = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows1[0]?.n, 1)
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
+    }),
+  )
+
+  it.effect("returns denied_by_person (not pending_approval) when a deny wakes after sleep passed holdMillis", () =>
+    Effect.gen(function* () {
+      const action = yield* Effect.promise(() => makePgAction({ actionId: "act_deny_after_sleep", requestId: "req_deny_after_sleep" }))
+      const layer = makePgLayer()
+      const suspend = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const req = new Request("https://gate.example/v1/authorize-action", {
+          method: "POST",
+          headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+          body: JSON.stringify(action),
+        })
+        const authFiber = yield* Effect.forkChild(authorizeAction(req))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(action.identity.agent_id)
+        assert.notStrictEqual(approvalId, "")
+
+        // Sleep past holdMillis with timers frozen, then deny and wake the hold.
+        yield* suspend.jumpWallClock(pgGate.module.holdMillis + 1_000)
+        const deniedAt = yield* Clock.currentTimeMillis
+        yield* approvals.apply(approvalId, { _tag: "Deny", at: deniedAt })
+        yield* signals.wake(approvalId)
+
+        const res = yield* Fiber.join(authFiber)
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({
+            decision: Schema.String,
+            status: Schema.Number,
+            reason: Schema.String,
+            pending_approval: Schema.optional(Schema.Boolean),
+          }),
+        )(yield* Effect.promise(() => res.json()))
+        assert.strictEqual(body.decision, "deny")
+        assert.strictEqual(body.status, 403)
+        assert.strictEqual(body.reason, "denied_by_person")
+        assert.notStrictEqual(body.pending_approval, true)
+
+        const execRows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows[0]?.n, 0)
       }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
     }),
   )

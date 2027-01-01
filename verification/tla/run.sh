@@ -195,7 +195,7 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     done
 
     check SuspendDeadline SuspendDeadlineGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
-        NoOverdueOpenOrWriteOnWake NoExtensionOnBackwardClockStep NoFreshHoldBudgetOnWake NoOverdueApprovalConsume SleepDoesNotTriggerRestartExpiry
+        NoOverdueOpenOrWriteOnWake NoExtensionOnBackwardClockStep NoFreshHoldBudgetOnWake NoOverdueApprovalConsume NoExpiredHoldConsume NoLateHoldWake SleepDoesNotTriggerRestartExpiry
     check SuspendDeadline SuspendDeadline_monoOnlyVault 'Fault = "monoOnlyVault"' 12 \
         'Error: Invariant NoOverdueOpenOrWriteOnWake is violated.' NoOverdueOpenOrWriteOnWake
     check SuspendDeadline SuspendDeadline_wallOnlyVault 'Fault = "wallOnlyVault"' 12 \
@@ -204,6 +204,10 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         'Error: Invariant NoFreshHoldBudgetOnWake is violated.' NoFreshHoldBudgetOnWake
     check SuspendDeadline SuspendDeadline_skipConsumeDeadline 'Fault = "skipConsumeDeadline"' 12 \
         'Error: Invariant NoOverdueApprovalConsume is violated.' NoOverdueApprovalConsume
+    check SuspendDeadline SuspendDeadline_skipHoldDeadlineOnConsume 'Fault = "skipHoldDeadlineOnConsume"' 12 \
+        'Error: Invariant NoExpiredHoldConsume is violated.' NoExpiredHoldConsume
+    check SuspendDeadline SuspendDeadline_signalBeforeClockCheck 'Fault = "signalBeforeClockCheck"' 12 \
+        'Error: Invariant NoLateHoldWake is violated.' NoLateHoldWake
     check SuspendDeadline SuspendDeadline_sleepTriggersRestart 'Fault = "sleepTriggersRestart"' 12 \
         'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
     for predicate in \
@@ -211,7 +215,8 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         WitnessSleepPastVaultExpiryLocksBeforeOpen \
         WitnessBackwardNtpStillExpiresOnCont \
         WitnessSleepWithinPendingTtlSurvivesRestartCheck \
-        WitnessHoldTimeoutAcrossSleep
+        WitnessHoldTimeoutAcrossSleep \
+        WitnessLateApproveTimeoutThenRetryConsume
     do
         witness SuspendDeadline 'Fault = "none"' "$predicate"
     done

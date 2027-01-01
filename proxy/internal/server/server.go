@@ -241,7 +241,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		relay = gate.NewRelay(*cfg.GateProcess, cfg.AdminOrigin, 0, nil)
 	}
 	// The request record of each authorize call, for the vault page (docs/seam.md §5).
-	records := requests.New(o.Clock.Now, cfg.GateTimeout)
+	records := requests.NewWithClocks(o.Clock.Now, func() (time.Duration, bool) {
+		return vault.ContinuousNow(o.Clock)
+	}, cfg.GateTimeout)
 	// The intake lives in memory only and only while the vault is unlocked
 	// (docs/intake.md). scro import reaches it only through the agent host.
 	intakes, err := intake.NewBox(intake.Options{

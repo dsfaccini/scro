@@ -22,6 +22,16 @@ type ContinuousClock interface {
 	ContinuousNow() time.Duration
 }
 
+// ContinuousNow returns clk's suspend-aware monotonic reading when available.
+// A nil clk returns (0, false). For systemClock it honors OS availability so an
+// unavailable continuous clock never yields a bogus zero deadline.
+func ContinuousNow(clk Clock) (time.Duration, bool) {
+	if clk == nil {
+		return 0, false
+	}
+	return readContinuous(clk)
+}
+
 // readContinuous returns clk's continuous reading when available.
 // For systemClock it honors OS availability so an unavailable continuous clock
 // never yields a bogus zero deadline.

@@ -158,14 +158,16 @@ removing selected safeguards produces an invariant violation.
   time (`wallNow`), a suspend-aware monotonic clock (`contNow`,
   `CLOCK_BOOTTIME` on Linux / `wall - kern.boottime` on macOS), and an
   OS-paused monotonic clock (`monoNow`), covering proxy vault unlock windows, in-flight credential open
-  and first-write checks, in-flight holds, approval pending and consume
-  deadlines, NTP forward/backward wall steps, and gate restart reconciliation.
+  and first-write checks, in-flight holds (splitting wakeup signal from
+  transactional consumption), approval pending and consume deadlines, NTP
+  forward/backward wall steps, and gate restart reconciliation.
   Using purely state-derived invariants, it proves `NoOverdueOpenOrWriteOnWake`,
   `NoExtensionOnBackwardClockStep`, `NoFreshHoldBudgetOnWake`,
-  `NoOverdueApprovalConsume`, and `SleepDoesNotTriggerRestartExpiry`, with
-  negative fault controls (`monoOnlyVault`, `wallOnlyVault`,
-  `freshHoldAfterSleep`, `skipConsumeDeadline`, `sleepTriggersRestart`) exiting
-  12 and five witnesses confirming reachability. Paired with
+  `NoOverdueApprovalConsume`, `NoExpiredHoldConsume`, `NoLateHoldWake`, and
+  `SleepDoesNotTriggerRestartExpiry`, with negative fault controls
+  (`monoOnlyVault`, `wallOnlyVault`, `freshHoldAfterSleep`,
+  `skipConsumeDeadline`, `skipHoldDeadlineOnConsume`, `signalBeforeClockCheck`,
+  `sleepTriggersRestart`) exiting 12 and six witnesses confirming reachability. Paired with
   [vault_suspend_test.go](../proxy/internal/vault/vault_suspend_test.go) and
   [suspend-deadlines.test.ts](../gate/apps/web/src/server/suspend-deadlines.test.ts).
 
