@@ -107,7 +107,8 @@ export class PersonSettings extends Context.Service<
                   if (row.grant_durations_json === null) return null
                   const parsed = Schema.decodeUnknownOption(StoredGrantDurations)(row.grant_durations_json)
                   if (Option.isNone(parsed)) return null
-                  return normalizePersonGrantDurations(parsed.value)
+                  const normalized = normalizePersonGrantDurations(parsed.value)
+                  return normalized.length === 0 ? null : normalized
                 },
               }),
             ),
@@ -121,7 +122,8 @@ export class PersonSettings extends Context.Service<
                   if (row.grant_durations_json === null) return defaultPersonGrantDurations
                   const parsed = Schema.decodeUnknownOption(StoredGrantDurations)(row.grant_durations_json)
                   if (Option.isNone(parsed)) return defaultPersonGrantDurations
-                  return normalizePersonGrantDurations(parsed.value)
+                  const normalized = normalizePersonGrantDurations(parsed.value)
+                  return normalized.length === 0 ? defaultPersonGrantDurations : normalized
                 },
               }),
             ),
@@ -173,7 +175,8 @@ export class PersonSettings extends Context.Service<
           setGrantDurations: (values) =>
             Effect.gen(function* () {
               yield* ensureRow
-              const encoded = values === null ? null : JSON.stringify(normalizePersonGrantDurations(values))
+              const normalized = values === null ? null : normalizePersonGrantDurations(values)
+              const encoded = normalized === null || normalized.length === 0 ? null : JSON.stringify(normalized)
               yield* sql`UPDATE person_settings SET grant_durations_json = ${encoded} WHERE principal_id = ${principalId}`.pipe(
                 Effect.asVoid,
                 Effect.orDie,
@@ -234,10 +237,11 @@ export const getSettings = (request: Request) =>
         const root = yield* PersonSettings
         const personal = root.forPrincipal(effectivePrincipalId(session.principalId))
         const vault = root.forPrincipal(defaultPrincipalId)
+        const customGrantDurations = yield* personal.customGrantDurations
         const settings: SettingsResponse = {
           afterDecision: yield* personal.afterDecision,
           skipApprovalDone: yield* personal.skipApprovalDone,
-          grantDurations: [...(yield* personal.grantDurations)],
+          ...(customGrantDurations === null ? {} : { grantDurations: [...customGrantDurations] }),
           agentNoteMaxChars: yield* vault.agentNoteMaxChars,
           defaultReplyTimeoutSeconds: yield* vault.defaultReplyTimeoutSeconds,
           orgMaxReplyTimeoutSeconds: yield* vault.orgMaxReplyTimeoutSeconds,

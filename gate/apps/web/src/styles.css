@@ -7129,11 +7129,6 @@ html:has(.ask) {
   border-color: var(--border);
 }
 
-.lattice-legend-warn {
-  background: var(--ask-soft);
-  border-color: var(--ask-border);
-}
-
 .lattice-stop strong,
 .lattice-legend strong {
   font-size: var(--text-sm);

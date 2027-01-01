@@ -34,7 +34,7 @@ func TestStatusNetworkSubstrateOmittedWhenUnset(t *testing.T) {
 }
 
 func TestStatusNetworkSubstrateRedactsProxyUserinfoAndHidesFromBootstrap(t *testing.T) {
-	proxyURL, err := url.Parse("https://corp-user:supersecretpass@proxy.corp.internal:8443")
+	proxyURL, err := url.Parse("https://corp-user:supersecretpass@proxy.corp.internal:8443?proxy_token=leak#frag")
 	if err != nil {
 		t.Fatalf("parse proxy URL: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestStatusNetworkSubstrateRedactsProxyUserinfoAndHidesFromBootstrap(t *test
 		t.Fatalf("auth status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, secret := range []string{"corp-user", "supersecretpass", "@proxy.corp.internal"} {
+	for _, secret := range []string{"corp-user", "supersecretpass", "@proxy.corp.internal", "proxy_token", "leak", "#frag"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("status JSON leaked proxy userinfo %q: %s", secret, body)
 		}

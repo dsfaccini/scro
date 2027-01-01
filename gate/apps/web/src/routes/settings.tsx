@@ -129,12 +129,19 @@ function PersonSettingsCards() {
 function SessionsSettingsCard() {
   const passkeys = useQuery(reads.passkeys)
   const principalId = passkeys.data?.principalId
+  const current = passkeys.data?.passkeys.find((p) => p.current)
+  const canVaultSignOut =
+    passkeys.data !== undefined &&
+    passkeys.data.available &&
+    (principalId === undefined || principalId === "owner") &&
+    current?.kind === "unlocks" &&
+    (current.roles === undefined || current.roles.length === 0 || current.roles.includes("owner") || current.roles.includes("org_admin"))
   return (
     <Card
       title="Sessions"
       about="A session is a browser signed in with a passkey. Signing out your devices keeps teammates signed in; emergency vault-wide sign-out ends every session on the vault."
     >
-      <SessionSignOutControls principalId={principalId} />
+      <SessionSignOutControls principalId={principalId} canVaultSignOut={canVaultSignOut} />
     </Card>
   )
 }

@@ -276,6 +276,9 @@ describe("enterprise seams UI across Gate and Vault", () => {
         await auditAndCapture(`${origin}/history?section=audit`, "audit-chain", page, {
           setup: async (p) => {
             await p.getByText("Verified · 3 intact").waitFor()
+            // Expand recent links fold so touch targets and axe cover contents inside it.
+            await p.locator(".audit-chain-fold summary").first().click()
+            await p.getByText("grant.use").waitFor()
             // Verify solo default hides principal/workspace badges.
             assert.strictEqual(await p.locator(".badge-principal").count(), 0)
             assert.strictEqual(await p.locator(".badge-ws").count(), 0)
@@ -337,5 +340,47 @@ describe("enterprise seams UI across Gate and Vault", () => {
         assert.isTrue(fits, "substrate command box must not overflow card width")
       },
     })
+  })
+
+  it("keeps Vault Web corporate network substrate card hidden in solo mode", async () => {
+    await withRoute(
+      page,
+      `${vaultUrl}/v1/status`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            vault: "unlocked",
+            window_ends_at: new Date(Date.now() + 3600_000).toISOString(),
+            setup_needed: false,
+            max_window_s: 86400,
+            max_token_ttl_s: 604800,
+            gates: ["github"],
+            passkeys: [],
+            passkeys_verified: true,
+            security_changes: [],
+            state_seq: 1,
+            token_set_credentials: "on",
+            ui_origin: origin,
+            passkey_offers: false,
+            breach_canaries_enabled: false,
+            proxy_port: 8080,
+            ca_hash: "a1b2c3d4",
+            ca_curve: "P-384",
+            ca_sha256: "0".repeat(64),
+            no_proxy: [],
+          }),
+        })
+      },
+      async () => {
+        await page.setViewportSize(phone)
+        await page.goto(`${vaultUrl}/#vault`)
+        await page.reload()
+        await page.waitForLoadState("networkidle")
+        await page.locator("#overview").waitFor()
+        assert.isTrue(await page.locator("#network-substrate-card").isHidden())
+      },
+    )
   })
 })

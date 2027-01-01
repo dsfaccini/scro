@@ -1,6 +1,6 @@
 import { formatInstanceScope, quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import type {
   ApprovalOutcome,
   AuditChainReply,
@@ -511,13 +511,27 @@ const hasNonDefaultAttribution = (chain: AuditChainReply): boolean =>
 export function AuditChainStatus({ chain }: { readonly chain: AuditChainReply }) {
   const showAttribution = hasNonDefaultAttribution(chain)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
   const hostCmd = "SCRO_PROXY_DATA_DIR=/var/lib/scro scro-proxy audit verify"
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
   const copyCommand = () => {
-    void navigator.clipboard?.writeText(hostCmd).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    })
+    void navigator.clipboard
+      ?.writeText(hostCmd)
+      .then(() => {
+        setCopied(true)
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false)
+          copyTimerRef.current = null
+        }, 1800)
+      })
+      .catch(() => {})
   }
 
   return (
@@ -602,6 +616,9 @@ export function AuditChainStatus({ chain }: { readonly chain: AuditChainReply })
 
       <details className="audit-chain-fold" open={!chain.ok}>
         <summary>Verify rotated proxy checkpoints on host</summary>
+        <p className="muted small">
+          Rotated proxy audit segments link through HMAC-authenticated <code>audit.checkpoint</code> headers (no passkey tap required for unattended rotation).
+        </p>
         <div className="cmd-row">
           <code className="cmd-code" translate="no">
             {hostCmd}

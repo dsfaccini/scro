@@ -137,7 +137,9 @@ export const computeAuditEntryHash = (fields: AuditChainFields) =>
 
 export type AuditChainVerification =
   | { readonly ok: true; readonly count: number; readonly tipHash: string | null }
-  | { readonly ok: false; readonly reason: string; readonly seq: number | null; readonly id: number | null }
+  | { readonly ok: false; readonly reason: string; readonly seq: number | null; readonly id: number | null; readonly checked?: number }
+
+const auditChainChunkSize = 500
 
 const AuditChainTipRow = Schema.Struct({
   seq: Schema.Number,
@@ -170,7 +172,8 @@ const AuditChainRow = Schema.Struct({
 })
 
 /**
- * Walks all hash-chained rows in Gate's `audit` table in `seq` order and
+ * Walks all hash-chained rows in Gate's `audit` table in bounded keyset chunks
+ * (`seq > lastSeq`, yielding between chunks for bounded event-loop slices) and
  * detects modified fields (including attribution and signature columns),
  * deleted middle rows, tail nulling, post-genesis unchained insertions,
  * reordered rows, partial chain metadata, or broken `prev_hash` links.
@@ -192,96 +195,126 @@ export const verifyAuditChain = Effect.gen(function* () {
       reason: "partial hash-chain metadata on audit row",
       seq: partialRows[0].seq,
       id: partialRows[0].id,
+      checked: 0,
     } satisfies AuditChainVerification
   }
-  const postGenesisUnchained = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.Number })))(
-    yield* sql`
-      SELECT id FROM audit
-      WHERE seq IS NULL
-        AND id > (SELECT MIN(id) FROM audit WHERE seq IS NOT NULL)
-      ORDER BY id ASC
-      LIMIT 1
-    `,
+  const minRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ min_id: Schema.NullOr(Schema.Number) })))(
+    yield* sql`SELECT MIN(id) AS min_id FROM audit WHERE seq IS NOT NULL`,
   )
-  if (postGenesisUnchained[0] !== undefined) {
-    return {
-      ok: false,
-      reason: "unchained audit row found after hash-chain genesis (possible tail nulling or unchained insert)",
-      seq: null,
-      id: postGenesisUnchained[0].id,
-    } satisfies AuditChainVerification
+  const minChainedId = minRows[0]?.min_id ?? null
+  if (minChainedId !== null) {
+    const postGenesisUnchained = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.Number })))(
+      yield* sql`
+        SELECT id FROM audit
+        WHERE seq IS NULL AND id > ${minChainedId}
+        ORDER BY id ASC
+        LIMIT 1
+      `,
+    )
+    if (postGenesisUnchained[0] !== undefined) {
+      return {
+        ok: false,
+        reason: "unchained audit row found after hash-chain genesis (possible tail nulling or unchained insert)",
+        seq: null,
+        id: postGenesisUnchained[0].id,
+        checked: 0,
+      } satisfies AuditChainVerification
+    }
   }
-  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainRow))(
-    yield* sql`
-      SELECT id, seq, prev_hash, entry_hash, at, kind, gate, agent_id, approval_id, grant_id,
-             passkey_id, data, signature, signer_key, principal_id, workspace_id, actor_json
-      FROM audit
-      WHERE seq IS NOT NULL
-      ORDER BY seq ASC
-    `,
-  )
   let expectedSeq = 1
   let expectedPrevHash = auditChainGenesis
   let prevId = -1
-  for (const row of rows) {
-    if (row.seq !== expectedSeq) {
-      return {
-        ok: false,
-        reason: `expected seq ${expectedSeq} but found ${row.seq} (missing or reordered audit row)`,
+  let lastSeq = 0
+  let checked = 0
+  while (true) {
+    const chunk = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainRow))(
+      yield* sql`
+        SELECT id, seq, prev_hash, entry_hash, at, kind, gate, agent_id, approval_id, grant_id,
+               passkey_id, data, signature, signer_key, principal_id, workspace_id, actor_json
+        FROM audit
+        WHERE seq IS NOT NULL AND seq > ${lastSeq}
+        ORDER BY seq ASC
+        LIMIT ${auditChainChunkSize}
+      `,
+    )
+    if (chunk.length === 0) break
+    for (const row of chunk) {
+      if (row.seq !== expectedSeq) {
+        return {
+          ok: false,
+          reason: `expected seq ${expectedSeq} but found ${row.seq} (missing or reordered audit row)`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      if (row.id <= prevId) {
+        return {
+          ok: false,
+          reason: `audit row id ${row.id} is out of order relative to previous chained row id ${prevId}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      if (row.prev_hash !== expectedPrevHash) {
+        return {
+          ok: false,
+          reason: `broken prev_hash link at seq ${row.seq}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      const recomputed = yield* computeAuditEntryHash({
         seq: row.seq,
-        id: row.id,
-      } satisfies AuditChainVerification
+        prev_hash: row.prev_hash,
+        at: row.at,
+        kind: row.kind,
+        gate: row.gate,
+        agent_id: row.agent_id,
+        approval_id: row.approval_id,
+        grant_id: row.grant_id,
+        passkey_id: row.passkey_id,
+        detail: row.data,
+        signature: row.signature,
+        signer_key: row.signer_key,
+        principal_id: row.principal_id,
+        workspace_id: row.workspace_id,
+        actor_json: row.actor_json,
+      })
+      if (row.entry_hash !== recomputed) {
+        return {
+          ok: false,
+          reason: `entry_hash mismatch at seq ${row.seq}`,
+          seq: row.seq,
+          id: row.id,
+          checked,
+        } satisfies AuditChainVerification
+      }
+      expectedSeq += 1
+      expectedPrevHash = row.entry_hash
+      prevId = row.id
+      lastSeq = row.seq
+      checked += 1
     }
-    if (row.id <= prevId) {
-      return {
-        ok: false,
-        reason: `audit row id ${row.id} is out of order relative to previous chained row id ${prevId}`,
-        seq: row.seq,
-        id: row.id,
-      } satisfies AuditChainVerification
-    }
-    if (row.prev_hash !== expectedPrevHash) {
-      return {
-        ok: false,
-        reason: `broken prev_hash link at seq ${row.seq}`,
-        seq: row.seq,
-        id: row.id,
-      } satisfies AuditChainVerification
-    }
-    const recomputed = yield* computeAuditEntryHash({
-      seq: row.seq,
-      prev_hash: row.prev_hash,
-      at: row.at,
-      kind: row.kind,
-      gate: row.gate,
-      agent_id: row.agent_id,
-      approval_id: row.approval_id,
-      grant_id: row.grant_id,
-      passkey_id: row.passkey_id,
-      detail: row.data,
-      signature: row.signature,
-      signer_key: row.signer_key,
-      principal_id: row.principal_id,
-      workspace_id: row.workspace_id,
-      actor_json: row.actor_json,
-    })
-    if (row.entry_hash !== recomputed) {
-      return {
-        ok: false,
-        reason: `entry_hash mismatch at seq ${row.seq}`,
-        seq: row.seq,
-        id: row.id,
-      } satisfies AuditChainVerification
-    }
-    expectedSeq += 1
-    expectedPrevHash = row.entry_hash
-    prevId = row.id
+    if (chunk.length < auditChainChunkSize) break
+    yield* Effect.yieldNow
   }
   return {
     ok: true,
-    count: rows.length,
-    tipHash: rows.length === 0 ? null : expectedPrevHash,
+    count: checked,
+    tipHash: checked === 0 ? null : expectedPrevHash,
   } satisfies AuditChainVerification
+}).pipe(Effect.orDie)
+
+/** Cheaply reads the current chained audit tip `(seq, entry_hash)` for cache validation. */
+export const readAuditChainTip = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(AuditChainTipRow))(
+    yield* sql`SELECT seq, entry_hash FROM audit WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+  )
+  return rows[0] ?? null
 }).pipe(Effect.orDie)
 
 const AuditChainSummaryRow = Schema.Struct({

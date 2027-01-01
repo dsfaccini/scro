@@ -237,8 +237,38 @@ export const logoutEverywhere = (request: Request) =>
         if (meta.vaultId === null || session.deviceId == null || session.bindingId == null) {
           return yield* new ApiError({ status: 503, message: "Gate fence unavailable." })
         }
+        let allowGlobalSignout = false
         if (principalId === defaultPrincipalId) {
-          // Solo owner preserves cross-origin R21 global sign-out revocation on Proxy.
+          const passkeysOpt = yield* Effect.option((yield* ProxyPasskeys).list)
+          if (Option.isSome(passkeysOpt)) {
+            const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
+            const hasVaultAdmin =
+              matched !== undefined &&
+              hasAuthority(
+                {
+                  principalId: effectivePrincipalId(matched.principal_id),
+                  kind: matched.kind,
+                  roles: matched.roles,
+                },
+                "vault.admin",
+              )
+            const hasOtherPasskeyPrincipal = passkeysOpt.value.some(
+              (p) => effectivePrincipalId(p.principal_id) !== defaultPrincipalId,
+            )
+            if (hasVaultAdmin && !hasOtherPasskeyPrincipal) {
+              const sql = yield* SqlClient.SqlClient
+              const now = yield* Clock.currentTimeMillis
+              const otherActiveSessions = yield* sql`
+                SELECT 1 FROM sessions
+                WHERE principal_id != ${defaultPrincipalId} AND expires_at > ${now}
+                LIMIT 1
+              `.pipe(Effect.orDie)
+              allowGlobalSignout = otherActiveSessions.length === 0
+            }
+          }
+        }
+        if (allowGlobalSignout) {
+          // Single-principal owner with verified live vault.admin authority preserves cross-origin R21 global sign-out revocation on Proxy.
           const res = yield* authority
             .signoutEverywhere({
               vault_id: meta.vaultId,
@@ -254,7 +284,8 @@ export const logoutEverywhere = (request: Request) =>
             globalSignoutEpoch: nextEpoch,
           })
         } else {
-          // Non-owner revokes only their own sessions locally and notifies Proxy per session.
+          // Non-owner, non-admin owner passkey, multi-principal vault, or unavailable passkeys:
+          // revoke only the calling principal's sessions locally and notify Proxy per session.
           const ended = yield* (yield* Sessions).endAll(principalId)
           for (const s of ended) {
             if (s.deviceId !== null) {
@@ -315,25 +346,27 @@ export const logoutEverywhereVaultWide = (request: Request) =>
 
       const auth = yield* authorizeGateRequest(request, "gate.session_action", rawBytes)
       const session = auth.session
-      if (effectivePrincipalId(session.principalId) !== defaultPrincipalId) {
+      const sessionPrincipal = effectivePrincipalId(session.principalId)
+      if (sessionPrincipal !== defaultPrincipalId) {
         return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
       }
       const passkeysOpt = yield* Effect.option((yield* ProxyPasskeys).list)
-      if (Option.isSome(passkeysOpt)) {
-        const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
-        if (
-          matched !== undefined &&
-          !hasAuthority(
-            {
-              principalId: effectivePrincipalId(matched.principal_id),
-              kind: matched.kind,
-              roles: matched.roles,
-            },
-            "vault.admin",
-          )
-        ) {
-          return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
-        }
+      if (Option.isNone(passkeysOpt)) {
+        return yield* new ApiError({ status: 503, message: "Cannot verify owner authority while passkeys are unavailable." })
+      }
+      const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
+      if (
+        matched === undefined ||
+        !hasAuthority(
+          {
+            principalId: effectivePrincipalId(matched.principal_id),
+            kind: matched.kind,
+            roles: matched.roles,
+          },
+          "vault.admin",
+        )
+      ) {
+        return yield* new ApiError({ status: 403, message: "Vault-wide sign-out requires owner authority." })
       }
 
       if (auth.enforced) {
@@ -368,7 +401,12 @@ export const logoutEverywhereVaultWide = (request: Request) =>
       } else {
         yield* (yield* Sessions).endAllVaultWide
       }
-      yield* (yield* Audit).record({ kind: "session.end_all", passkeyId: session.passkeyId, data: { vaultWide: true } })
+      yield* (yield* Audit).record({
+        kind: "session.end_all",
+        passkeyId: session.passkeyId,
+        principalId: sessionPrincipal,
+        data: { vaultWide: true },
+      })
       return Response.json(
         { ok: true },
         {

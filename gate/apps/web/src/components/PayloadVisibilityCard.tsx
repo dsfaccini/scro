@@ -116,7 +116,7 @@ export function PayloadVisibilityOverviewCard() {
       </div>
       <div className="lattice-track lattice-track-static" aria-label="Payload visibility levels">
         {canonicalPayloadVisibilityOptions.map((option) => (
-          <div key={option.value} className={option.warning === true ? "lattice-legend lattice-legend-warn" : "lattice-legend"}>
+          <div key={option.value} className="lattice-legend">
             <strong>{option.label}</strong>
             <span>{option.caption}</span>
           </div>

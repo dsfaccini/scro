@@ -26,7 +26,7 @@ import { forgetGrantRememberedPicksInTx } from "./approvals/remembered-picks"
 import { ApprovalSignals } from "./approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { type AnyGate, everyGate, Gates, type GateServices } from "./gate-registry"
-import { Audit, type AuditQuery, type AuditRecord, recentChainedAuditRows, verifyAuditChain } from "./audit"
+import { Audit, type AuditChainVerification, type AuditQuery, type AuditRecord, readAuditChainTip, recentChainedAuditRows, verifyAuditChain } from "./audit"
 import { ActionExecutions } from "./authorize/action-executions"
 import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
@@ -859,25 +859,105 @@ export const listAudit = (request: Request) =>
     ),
   )
 
-/** GET /api/audit/chain: verifies Gate's SHA-256 audit hash chain and returns safe recent entry summaries. */
+const auditChainCacheTtlMs = 10_000
+
+interface CachedAuditChain {
+  readonly checkedAt: number
+  readonly tipSeq: number | null
+  readonly tipHash: string | null
+  readonly result: AuditChainVerification
+  readonly recent: ReadonlyArray<{
+    readonly id: number
+    readonly seq: number
+    readonly at: number
+    readonly kind: string
+    readonly gate: string | null
+    readonly agentId: string | null
+    readonly prevHash: string
+    readonly entryHash: string
+    readonly principalId?: string
+    readonly workspaceId?: string
+  }>
+}
+
+const auditChainCacheBySql = new WeakMap<SqlClient.SqlClient, CachedAuditChain>()
+const auditChainInFlightBySql = new WeakMap<
+  SqlClient.SqlClient,
+  Effect.Effect<{
+    readonly result: AuditChainVerification
+    readonly recent: CachedAuditChain["recent"]
+  }>
+>()
+
+/** GET /api/audit/chain: verifies Gate's SHA-256 audit hash chain with single-flight coalescing and tip-keyed TTL caching. */
 export const getAuditChain = (request: Request) =>
   respond(
     protectedRead(request, () =>
       Effect.gen(function* () {
-        const [result, recentRows] = yield* Effect.all([verifyAuditChain, recentChainedAuditRows(12)])
-        const latestSeq = recentRows[0]?.seq ?? null
-        const recent = recentRows.map((row) => ({
-          id: row.id,
-          seq: row.seq,
-          at: row.at,
-          kind: row.kind,
-          gate: row.gate,
-          agentId: row.agent_id,
-          prevHash: row.prev_hash === "genesis" ? "genesis" : row.prev_hash.slice(0, 12),
-          entryHash: row.entry_hash.slice(0, 12),
-          ...(row.principal_id === null ? {} : { principalId: row.principal_id }),
-          ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
-        }))
+        const sql = yield* SqlClient.SqlClient
+        const now = yield* Clock.currentTimeMillis
+        const tip = yield* readAuditChainTip
+        const tipSeq = tip?.seq ?? null
+        const tipHash = tip?.entry_hash ?? null
+        const cached = auditChainCacheBySql.get(sql)
+        const computeFresh = Effect.gen(function* () {
+          const [result, recentRows] = yield* Effect.all([verifyAuditChain, recentChainedAuditRows(12)])
+          const recent = recentRows.map((row) => ({
+            id: row.id,
+            seq: row.seq,
+            at: row.at,
+            kind: row.kind,
+            gate: row.gate,
+            agentId: row.agent_id,
+            prevHash: row.prev_hash === "genesis" ? "genesis" : row.prev_hash.slice(0, 12),
+            entryHash: row.entry_hash.slice(0, 12),
+            ...(row.principal_id === null ? {} : { principalId: row.principal_id }),
+            ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
+          }))
+          if (result.ok) {
+            auditChainCacheBySql.set(sql, {
+              checkedAt: yield* Clock.currentTimeMillis,
+              tipSeq,
+              tipHash: result.tipHash,
+              result,
+              recent,
+            })
+          } else {
+            auditChainCacheBySql.delete(sql)
+          }
+          return { result, recent }
+        })
+
+        let loaded: { readonly result: AuditChainVerification; readonly recent: CachedAuditChain["recent"] }
+        if (
+          cached !== undefined &&
+          cached.result.ok &&
+          cached.tipSeq === tipSeq &&
+          cached.tipHash === tipHash &&
+          now - cached.checkedAt < auditChainCacheTtlMs &&
+          now >= cached.checkedAt
+        ) {
+          loaded = { result: cached.result, recent: cached.recent }
+        } else {
+          const existing = auditChainInFlightBySql.get(sql)
+          if (existing !== undefined) {
+            loaded = yield* existing
+          } else {
+            const flight = computeFresh.pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.ensuring(Effect.sync(() => {
+                auditChainInFlightBySql.delete(sql)
+              })),
+              Effect.cached,
+              Effect.flatten,
+            )
+            auditChainInFlightBySql.set(sql, flight)
+            loaded = yield* flight
+          }
+        }
+
+        const { result, recent } = loaded
+        const latestSeq = tipSeq ?? recent[0]?.seq ?? null
         if (result.ok) {
           return Response.json({
             ok: true,
@@ -889,7 +969,7 @@ export const getAuditChain = (request: Request) =>
         }
         return Response.json({
           ok: false,
-          checkedCount: recentRows.length,
+          checkedCount: result.checked ?? 0,
           latestSeq,
           brokenSeq: result.seq,
           brokenId: result.id,

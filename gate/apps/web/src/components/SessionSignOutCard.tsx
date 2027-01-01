@@ -14,11 +14,14 @@ import { Button, ErrorBanner } from "./ui"
  */
 export function SessionSignOutControls({
   principalId,
+  canVaultSignOut,
   showThisBrowser = false,
   onBusyChange,
 }: {
   /** Signed-in principal id when non-default; omitted in solo owner mode. */
   readonly principalId?: string | undefined
+  /** Explicit server-backed authority flag; waits for passkeys load before showing emergency vault-wide sign-out. */
+  readonly canVaultSignOut?: boolean | undefined
   /** Whether to include the single-browser `Sign out` button alongside device sign-out. */
   readonly showThisBrowser?: boolean
   readonly onBusyChange?: (busy: boolean) => void
@@ -29,6 +32,7 @@ export function SessionSignOutControls({
   const [confirmingVault, setConfirmingVault] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const isOwner = principalId === undefined || principalId === "owner"
+  const allowVaultSignOut = isOwner && canVaultSignOut === true
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
@@ -79,18 +83,18 @@ export function SessionSignOutControls({
             Sign out
           </Button>
         )}
-        {isOwner && !confirmingVault && (
+        {allowVaultSignOut && !confirmingVault && (
           <Button variant="ghost" disabled={busy} onClick={() => setConfirmingVault(true)}>
             Emergency vault-wide sign-out
           </Button>
         )}
       </div>
-      {!isOwner && (
+      {!allowVaultSignOut && !isOwner && (
         <p className="muted small">
           Signing out your devices keeps other people signed in. Vault-wide sign-out requires owner authority.
         </p>
       )}
-      {isOwner && confirmingVault && (
+      {allowVaultSignOut && confirmingVault && (
         <div className="confirm stack stack-sm vault-signout-confirm" role="group" aria-label="Emergency vault-wide sign-out">
           <p>
             <strong>Emergency vault-wide sign-out?</strong> Ends active browser sessions for every person on this vault.

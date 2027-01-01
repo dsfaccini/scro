@@ -21,7 +21,7 @@ export const Route = createFileRoute("/passkeys")({
 })
 
 /** Where a failure shows: next to the control that caused it. */
-type Failure = { readonly where: "list" | "devices" | "sessions"; readonly message: string }
+type Failure = { readonly where: "list" | "devices"; readonly message: string }
 
 function Passkeys() {
   const list = useQuery(reads.passkeys)
@@ -30,6 +30,16 @@ function Passkeys() {
   const passkeys = list.data?.passkeys ?? null
   const listed = list.data?.available ?? true
   const sessionPrincipalId = list.data?.principalId
+  const currentPasskey = passkeys?.find((p) => p.current)
+  const canVaultSignOut =
+    list.data !== undefined &&
+    listed &&
+    (sessionPrincipalId === undefined || sessionPrincipalId === "owner") &&
+    currentPasskey?.kind === "unlocks" &&
+    (currentPasskey.roles === undefined ||
+      currentPasskey.roles.length === 0 ||
+      currentPasskey.roles.includes("owner") ||
+      currentPasskey.roles.includes("org_admin"))
   const vaultUrl = session.data?.vaultUrl ?? null
   const devices = deviceList.data?.devices ?? null
   // The first visit waits for all three, so no card moves once the page shows.
@@ -270,8 +280,7 @@ function Passkeys() {
             </>
           }
         >
-          <SessionSignOutControls principalId={sessionPrincipalId} showThisBrowser />
-          {failure("sessions")}
+          <SessionSignOutControls principalId={sessionPrincipalId} canVaultSignOut={canVaultSignOut} showThisBrowser />
         </Card>
           </>
         )}

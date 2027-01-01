@@ -92,6 +92,7 @@ export const SettingsRequest = Schema.Struct({
   grantDurations: Schema.optional(
     Schema.NullOr(
       Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1440))).check(
+        Schema.isMinLength(1),
         Schema.isMaxLength(12),
       ),
     ),
