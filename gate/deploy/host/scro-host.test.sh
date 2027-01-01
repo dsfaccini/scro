@@ -1869,78 +1869,131 @@ EOF
     fail "empty docker volume mountpoint failed open: rc=$rc out=$out"
   echo "ok: rollback_state_check rejects symlink, FIFO, oversized state.json, and empty mountpoints"
 
-  # Clean-process --finish / apply_restart resume check:
-  # Reset tree layout so $SCRO is v0.9.1 and $SCRO.rolled-back is v0.9.2, persist PENDING_ROLLBACK,
-  # then unset SCRO_ROLLBACK_FROM and SCRO_ROLLBACK_SAVED_IMAGES before invoking apply_restart.
-  rm -rf "$SCRO.rolled-back"
-  mv "$SCRO" "$SCRO.rolled-back"
-  mv "$SCRO.old" "$SCRO"
-  install -m 600 "$SCRO.rolled-back/gate/deploy/.env" "$SCRO/gate/deploy/.env"
-  rm -f "$SCRO.rolled-back/gate/deploy/.env"
-  printf '{"version": 4}\n' >"$proxy_dir/state.json"
-  write_pending_rollback "$SCRO.rolled-back" $'scro-proxy:local sha256:compatproxy\nscro-gate:local sha256:compatgate' "$SCRO" ||
-    fail "write_pending_rollback failed"
-  [[ -f $PENDING_ROLLBACK && $(stat -c '%a' "$PENDING_ROLLBACK") == "600" ]] ||
-    fail "PENDING_ROLLBACK missing or not mode 0600"
-  : >"$log_file"
-  rc=0
-  out=$(
-    unset SCRO_ROLLBACK_FROM SCRO_ROLLBACK_SAVED_IMAGES SCRO_ROLLBACK_TARGET_MAX_STATE
-    apply_restart 2>&1
-  ) || rc=$?
-  [[ $rc -ne 0 ]] || fail "clean-process rollback resume unexpectedly succeeded: $out"
-  [[ $out == *"state.json is at version 5"* &&
-     $out == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored v0.9.2"* ]] ||
-    fail "unexpected clean-process rollback resume output: $out"
-  ! grep -q "up-downgraded-proxy" "$log_file" ||
-    fail "downgraded proxy started on clean-process rollback resume: $(cat "$log_file")"
-  grep -qx "up-restored-proxy:v0.9.2" "$log_file" ||
-    fail "compatible proxy not restored on clean-process rollback resume: $(cat "$log_file")"
-  [[ ! -e $PENDING_ROLLBACK ]] || fail "PENDING_ROLLBACK was not cleared after rollback abort restore"
-  echo "ok: clean-process rollback resume loads PENDING_ROLLBACK, aborts on v5 state.json, restores compatible tree, and clears state"
+  # End-to-end --rollback -> interrupted finish_images -> fresh-process --finish resume checks.
+  # Drive both incompatible (state.json bumped to v5 before quiescence) and compatible (stays v4)
+  # scenarios through normal cmd_upgrade --rollback with no pre-arranged swapped trees.
+  run_rollback_finish_resume() {
+    local mode=$1 case_dir=$fixture/e2e-$1 rc2=0 out2=''
+    local c_scro=$case_dir/scro c_proxy=$case_dir/proxy-data c_log=$case_dir/events.log
+    local c_pending=$case_dir/run/pending-rollback.json c_notice=$case_dir/run/upgrade-notice
+    local c_receipt=$case_dir/run/staged-self-upgrade.json c_flag=$case_dir/finish-should-pass
+    mkdir -p "$c_scro/gate/deploy/host" "$c_scro.old/gate/deploy" "$c_proxy" "$case_dir/run" "$case_dir/gates"
+    printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$c_scro/gate/deploy/release.json"
+    printf 'services: {}\n' >"$c_scro/gate/deploy/compose.yml"
+    printf 'SCRO_HOST_NETWORK=public\n' >"$c_scro/gate/deploy/.env"
+    printf 'services: {}\n' >"$c_scro/gate/deploy/compose.local.yml"
+    printf '{"pinned": true}\n' >"$c_scro/gate/deploy/versions.json"
+    printf 'SCRO_PROXY_GATES=none\n' >"$c_scro/gate/deploy/proxy-gate.env.example"
+    printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$c_scro.old/gate/deploy/release.json"
+    printf 'services: {}\n' >"$c_scro.old/gate/deploy/compose.yml"
+    printf 'SCRO_PROXY_GATES=none\n' >"$c_scro.old/gate/deploy/proxy-gate.env.example"
+    printf '{"version": 4}\n' >"$c_proxy/state.json"
+    printf '#!/usr/bin/env python3\n' >"$c_scro/gate/deploy/host/upgrade-notice.py"
 
-  # Verify cmd_upgrade --rollback itself persists target==$SCRO after swapping $old into $SCRO
-  # (so a fresh-process --finish resume matches $SCRO instead of rejecting $SCRO.old).
-  rm -rf "$SCRO.old" "$SCRO.rolled-back"
-  mv "$SCRO" "$SCRO.rolled-back"
-  mkdir -p "$SCRO.old/gate/deploy" "$SCRO/gate/deploy/host"
-  printf '{"version": "v0.9.1", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' >"$SCRO.old/gate/deploy/release.json"
-  printf 'services: {}\n' >"$SCRO.old/gate/deploy/compose.yml"
-  printf '{"version": "v0.9.2", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 5, "proxyBaseStateVersion": 4}\n' >"$SCRO/gate/deploy/release.json"
-  printf 'services: {}\n' >"$SCRO/gate/deploy/compose.yml"
-  printf 'SCRO_HOST_NETWORK=public\n' >"$SCRO/gate/deploy/.env"
-  cat >"$SCRO/gate/deploy/host/scro-host" <<'STUB'
+    # Helper invoked both as the exec'd kit during --rollback and as the fresh-process --finish runner.
+    cat >"$c_scro/gate/deploy/host/scro-host" <<'WRAP'
 #!/usr/bin/env bash
 set -euo pipefail
-# Capture argv + persisted target path without mutating the fixture further.
-printf '%s\n' "$*" >"$CAPTURE_ARGS"
-cp "$PENDING_ROLLBACK" "$CAPTURE_PENDING"
-STUB
-  chmod +x "$SCRO/gate/deploy/host/scro-host"
-  printf '{"version": 4}\n' >"$proxy_dir/state.json"
-  rm -f "$PENDING_ROLLBACK"
-  rc=0
-  out=$(
-    CAPTURE_ARGS="$fixture/capture-args.txt"
-    CAPTURE_PENDING="$fixture/capture-pending.json"
-    export CAPTURE_ARGS CAPTURE_PENDING PENDING_ROLLBACK
-    SELF_UPGRADE_RECEIPT="$fixture/run/staged-self-upgrade.json"
-    require_root() { return 0; }
-    lock_host_transition() { return 0; }
-    rollback_check() { return 0; }
-    build_inputs() { printf 'proxy scro-proxy:local\ngate scro-gate:local\n'; }
-    rollback_image() { printf '%s\n' "$3"; }
-    docker() {
-      case "$1 $2" in
-        "inspect -f") echo "sha256:compatproxy" ;;
-        "image inspect") echo "sha256:compatproxy" ;;
-        *) return 0 ;;
+source "$TEST_REAL_KIT"
+SCRO=$TEST_SCRO
+DEPLOY=$SCRO/gate/deploy
+HOST=$DEPLOY/host
+KIT=$TEST_ROLLED/gate/deploy/host
+PENDING_ROLLBACK=$TEST_PENDING
+SELF_UPGRADE_NOTICE=$TEST_NOTICE
+SELF_UPGRADE_RECEIPT=$TEST_RECEIPT
+GATES_DIR=$TEST_GATES_DIR
+GATES_FILE=$GATES_DIR/proxy-gate.env
+IMAGES=$TEST_CASE_DIR/run/images
+require_root() { return 0; }
+lock_host_transition() { return 0; }
+r21_tree() { return 1; }
+proxy_data_dir_strict() { printf '%s\n' "$TEST_PROXY_DIR"; }
+service_needs_recreate() { echo "its image changed"; return 0; }
+write_planned_restart() { echo "planned-restart:$1" >>"$TEST_LOG"; }
+setup_audit() { echo "setup-audit" >>"$TEST_LOG"; }
+record_images() { echo "record-images:$(tree_version "$1")" >>"$TEST_LOG"; }
+record_proxy_version() { echo "record-proxy-version" >>"$TEST_LOG"; }
+backend_ready() { echo "backend-ready:$1" >>"$TEST_LOG"; }
+restore_agent_route() { echo "restore-agent-route:$1:$2" >>"$TEST_LOG"; }
+start_caddy() { echo "start-caddy" >>"$TEST_LOG"; }
+wait_for_unlock() { echo "wait-for-unlock" >>"$TEST_LOG"; }
+build_inputs() { printf 'proxy scro-proxy:local\ngate scro-gate:local\n'; }
+rollback_image() { printf '%s\n' "$3"; }
+pull_images() { return 0; }
+cmd_status() { return 0; }
+finish_images() {
+  if [[ ! -e $TEST_FINISH_PASS ]]; then
+    echo "finish-images:interrupted" >>"$TEST_LOG"
+    return 1
+  fi
+  echo "finish-images:ok" >>"$TEST_LOG"
+  return 0
+}
+compose() {
+  local tree_ver
+  tree_ver=$(tree_version "$SCRO")
+  case "$*" in
+    "ps -q proxy") echo "cid-proxy" ;;
+    "ps -q gate") echo "cid-gate" ;;
+    "stop gate") echo "stop-gate:$tree_ver" >>"$TEST_LOG" ;;
+    "stop proxy")
+      echo "stop-proxy:$tree_ver" >>"$TEST_LOG"
+      if [[ $TEST_MODE == incompatible ]]; then
+        printf '{"version": 5}\n' >"$TEST_PROXY_DIR/state.json"
+      fi
+      ;;
+    "config --format json")
+      printf '{"services":{"proxy":{"image":"scro-proxy:local"},"gate":{"image":"scro-gate:local"}}}\n'
+      ;;
+    "up -d --no-build --force-recreate --no-deps proxy")
+      echo "up-downgraded-proxy:$tree_ver" >>"$TEST_LOG"
+      ;;
+    "up -d --no-build --no-deps proxy")
+      echo "up-restored-proxy:$tree_ver" >>"$TEST_LOG"
+      ;;
+    "up -d --no-build --no-deps gate")
+      echo "up-restored-gate:$tree_ver" >>"$TEST_LOG"
+      ;;
+    *) echo "compose:$*:$tree_ver" >>"$TEST_LOG" ;;
+  esac
+}
+docker() {
+  case "$1 $2" in
+    "inspect -f") echo "sha256:compatproxy" ;;
+    "tag sha256:compatproxy") echo "docker-tag:$2=$3" >>"$TEST_LOG" ;;
+    "tag sha256:compatgate") echo "docker-tag:$2=$3" >>"$TEST_LOG" ;;
+    "image inspect")
+      case "${5:-}" in
+        scro-proxy:local) echo "sha256:compatproxy" ;;
+        scro-gate:local) echo "sha256:compatgate" ;;
+        *) echo "sha256:compatproxy" ;;
       esac
-    }
-    cmd_upgrade --rollback 2>&1
-  ) || rc=$?
-  [[ $rc -eq 0 ]] || fail "cmd_upgrade --rollback failed in offline check: rc=$rc out=$out"
-  __CAPTURED="$fixture/capture-pending.json" __EXPECT_TARGET="$SCRO" __EXPECT_FROM="$SCRO.rolled-back" python3 -c '
+      ;;
+    *) return 0 ;;
+  esac
+}
+if [[ ${1:-} == upgrade ]]; then
+  shift
+fi
+cmd_upgrade "$@"
+WRAP
+    chmod +x "$c_scro/gate/deploy/host/scro-host"
+    : >"$c_log"
+    rc2=0
+    out2=$(
+      env -i PATH="$PATH" HOME="$HOME" \
+        TEST_REAL_KIT="$kit" TEST_SCRO="$c_scro" TEST_ROLLED="$c_scro.rolled-back" \
+        TEST_PENDING="$c_pending" TEST_NOTICE="$c_notice" TEST_RECEIPT="$c_receipt" \
+        TEST_GATES_DIR="$case_dir/gates" TEST_CASE_DIR="$case_dir" TEST_PROXY_DIR="$c_proxy" \
+        TEST_LOG="$c_log" TEST_FINISH_PASS="$c_flag" TEST_MODE="$mode" \
+        bash "$c_scro/gate/deploy/host/scro-host" --rollback 2>&1
+    ) || rc2=$?
+    [[ $rc2 -ne 0 && $out2 == *"could not get the new images"* ]] ||
+      fail "[$mode] normal --rollback did not stop at interrupted finish_images: rc=$rc2 out=$out2"
+    [[ -f $c_pending && $(stat -c '%a' "$c_pending") == "600" ]] ||
+      fail "[$mode] pending-rollback.json missing or wrong mode after interrupted finish_images"
+    __CAPTURED="$c_pending" __EXPECT_TARGET="$c_scro" __EXPECT_FROM="$c_scro.rolled-back" python3 -c '
 import json, os, sys
 data = json.load(open(os.environ["__CAPTURED"]))
 want_target = os.environ["__EXPECT_TARGET"]
@@ -1949,14 +2002,51 @@ got_target = data.get("target")
 got_from = data.get("from")
 got_max = data.get("target_max_state")
 if got_target != want_target:
-    sys.exit(f"pending-rollback.json target={got_target!r}, want {want_target!r}")
+    sys.exit(f"target={got_target!r}, want {want_target!r}")
 if got_from != want_from:
-    sys.exit(f"pending-rollback.json from={got_from!r}, want {want_from!r}")
+    sys.exit(f"from={got_from!r}, want {want_from!r}")
 if got_max != 4:
-    sys.exit(f"pending-rollback.json target_max_state={got_max!r}, want 4")
-' || fail "cmd_upgrade --rollback persisted wrong pending-rollback.json metadata"
-  rm -f "$PENDING_ROLLBACK"
-  echo "ok: cmd_upgrade --rollback persists pending-rollback.json with target=\$SCRO after tree swap"
+    sys.exit(f"target_max_state={got_max!r}, want 4")
+' || fail "[$mode] pending-rollback.json metadata mismatch after normal --rollback"
+    [[ $(tree_version "$c_scro") == v0.9.1 && $(tree_version "$c_scro.rolled-back") == v0.9.2 ]] ||
+      fail "[$mode] tree swap did not happen cleanly during --rollback"
+
+    # Resume in a completely fresh process with no SCRO_ROLLBACK_* env vars.
+    : >"$c_flag"
+    rc2=0
+    out2=$(
+      env -i PATH="$PATH" HOME="$HOME" \
+        TEST_REAL_KIT="$kit" TEST_SCRO="$c_scro" TEST_ROLLED="$c_scro.rolled-back" \
+        TEST_PENDING="$c_pending" TEST_NOTICE="$c_notice" TEST_RECEIPT="$c_receipt" \
+        TEST_GATES_DIR="$case_dir/gates" TEST_CASE_DIR="$case_dir" TEST_PROXY_DIR="$c_proxy" \
+        TEST_LOG="$c_log" TEST_FINISH_PASS="$c_flag" TEST_MODE="$mode" \
+        bash "$c_scro.rolled-back/gate/deploy/host/scro-host" --finish "" "$c_scro" 2>&1
+    ) || rc2=$?
+    if [[ $mode == incompatible ]]; then
+      [[ $rc2 -ne 0 ]] || fail "[incompatible] fresh-process --finish unexpectedly succeeded: $out2"
+      [[ $out2 == *"state.json is at version 5"* &&
+         $out2 == *"rollback aborted after stopping proxy because state.json is incompatible with the previous tree; restored v0.9.2"* ]] ||
+        fail "[incompatible] unexpected fresh-process --finish output: $out2"
+      ! grep -q "up-downgraded-proxy" "$c_log" ||
+        fail "[incompatible] downgraded proxy started on fresh-process --finish: $(cat "$c_log")"
+      grep -qx "up-restored-proxy:v0.9.2" "$c_log" ||
+        fail "[incompatible] compatible proxy not restored on fresh-process --finish: $(cat "$c_log")"
+      [[ $(tree_version "$c_scro") == v0.9.2 ]] ||
+        fail "[incompatible] tree not restored to v0.9.2 on fresh-process --finish"
+    else
+      [[ $rc2 -eq 0 ]] || fail "[compatible] fresh-process --finish failed: rc=$rc2 out=$out2"
+      grep -qx "stop-proxy:v0.9.1" "$c_log" ||
+        fail "[compatible] proxy not stopped before quiescent check on fresh-process --finish: $(cat "$c_log")"
+      grep -qx "up-downgraded-proxy:v0.9.1" "$c_log" ||
+        fail "[compatible] target v0.9.1 proxy not started on fresh-process --finish: $(cat "$c_log")"
+      [[ $(tree_version "$c_scro") == v0.9.1 ]] ||
+        fail "[compatible] tree did not stay at v0.9.1"
+    fi
+    [[ ! -e $c_pending ]] || fail "[$mode] pending-rollback.json was not cleared after fresh-process --finish"
+    echo "ok: [$mode] normal --rollback -> interrupted finish_images -> fresh-process --finish"
+  }
+  run_rollback_finish_resume incompatible
+  run_rollback_finish_resume compatible
 )
 
 if [[ ${1:-} == --rollback-quiescent-only ]]; then

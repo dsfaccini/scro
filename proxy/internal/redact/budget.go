@@ -270,17 +270,63 @@ func (b *Budget) commit(est, actual int64) {
 	}
 }
 
+// onIdleLocked checks whether the budget has returned to idle
+// (b.free == b.size). If committed peak occupancy exceeded budgetReleaseAfter,
+// returns the scavenge function to run outside b.mu (subject to single-flight
+// and freeOSMemoryCooldown). Resets b.high in either case.
+func (b *Budget) onIdleLocked() func() {
+	if b.free != b.size {
+		return nil
+	}
+	var runScavenge func()
+	if b.high > budgetReleaseAfter && !b.scavenging {
+		nowFn := b.now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		now := nowFn()
+		if b.lastFree.IsZero() || now.Sub(b.lastFree) >= freeOSMemoryCooldown {
+			freeOS := b.freeOS
+			if freeOS == nil {
+				freeOS = debug.FreeOSMemory
+			}
+			b.scavenging = true
+			b.lastFree = now
+			runScavenge = freeOS
+		}
+	}
+	b.high = 0
+	return runScavenge
+}
+
+func (b *Budget) maybeScavenge(runScavenge func()) {
+	if runScavenge == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			b.scavenging = false
+			b.mu.Unlock()
+		}()
+		runScavenge()
+	}()
+}
+
 // abortTake releases an uncommitted transient compile reservation without
-// touching committed occupancy or triggering OS memory scavenging.
+// modifying committed occupancy, while still running idle scavenge checks if
+// this release brings the budget back to idle.
 func (b *Budget) abortTake(n int64) {
 	if n <= 0 {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.free += n
 	close(b.freed)
 	b.freed = make(chan struct{})
+	runScavenge := b.onIdleLocked()
+	b.mu.Unlock()
+	b.maybeScavenge(runScavenge)
 }
 
 func (b *Budget) give(n int64) {
@@ -292,35 +338,7 @@ func (b *Budget) give(n int64) {
 	b.live -= n
 	close(b.freed)
 	b.freed = make(chan struct{})
-	var runScavenge func()
-	if b.free == b.size {
-		if b.high > budgetReleaseAfter && !b.scavenging {
-			nowFn := b.now
-			if nowFn == nil {
-				nowFn = time.Now
-			}
-			now := nowFn()
-			if b.lastFree.IsZero() || now.Sub(b.lastFree) >= freeOSMemoryCooldown {
-				freeOS := b.freeOS
-				if freeOS == nil {
-					freeOS = debug.FreeOSMemory
-				}
-				b.scavenging = true
-				b.lastFree = now
-				runScavenge = freeOS
-			}
-		}
-		b.high = 0
-	}
+	runScavenge := b.onIdleLocked()
 	b.mu.Unlock()
-	if runScavenge != nil {
-		go func() {
-			defer func() {
-				b.mu.Lock()
-				b.scavenging = false
-				b.mu.Unlock()
-			}()
-			runScavenge()
-		}()
-	}
+	b.maybeScavenge(runScavenge)
 }

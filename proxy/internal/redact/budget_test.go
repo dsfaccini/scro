@@ -525,3 +525,44 @@ func TestBudgetFreeOSMemoryTracksCommittedAndThrottles(t *testing.T) {
 		t.Fatalf("expected second scavenge after cooldown, got %d", scavengeCalls.Load())
 	}
 }
+
+func TestBudgetReleaseThenCancelTriggersIdleScavenge(t *testing.T) {
+	t.Parallel()
+	b := NewBudget(DefaultBudgetBytes)
+	now := time.Unix(1_700_001_000, 0)
+	b.now = func() time.Time { return now }
+
+	scavenged := make(chan struct{}, 2)
+	b.freeOS = func() { scavenged <- struct{}{} }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Hold a large committed reservation so b.high > budgetReleaseAfter.
+	relLive, err := b.Reserve(context.Background(), budgetReleaseAfter+1)
+	if err != nil {
+		t.Fatalf("Reserve failed: %v", err)
+	}
+
+	// Start a Compile that pauses inside afterNew while holding its transient estimate.
+	// Release the live reservation while Compile is still active (so give() is not idle),
+	// then cancel ctx so abortTake() transitions the budget to idle and triggers freeOS.
+	b.afterNew = func() {
+		relLive()
+		select {
+		case <-scavenged:
+			t.Error("freeOS fired before canceled compile released its transient estimate")
+		default:
+		}
+		cancel()
+	}
+
+	_, _, err = b.Compile(ctx, Spec{Seeds: [][]byte{[]byte("sk-release-cancel-seed")}}, []byte("[scro:redacted]"))
+	if !errors.Is(err, ErrBudgetExceeded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled ErrBudgetExceeded, got %v", err)
+	}
+	<-scavenged
+	if b.Free() != b.Size() {
+		t.Fatalf("budget leaked: free=%d size=%d", b.Free(), b.Size())
+	}
+}

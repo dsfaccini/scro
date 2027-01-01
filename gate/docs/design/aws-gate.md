@@ -302,7 +302,13 @@ Every reader:
   (`unsupported-protocol`); undeclared `x-amz-*` headers (including bare
   `x-amz-meta-`) are refused (`unknown-member`); `accept` naming
   `application/cbor` or `+cbor` is refused on all AWS rows, and `content-type`
-  naming CBOR is refused off S3 (`unsupported-protocol`);
+  naming CBOR is refused off S3 (`unsupported-protocol`). Media ranges are
+  parsed strictly as RFC 9110 `1*tchar "/" 1*tchar` before optional parameters
+  (rejecting spaces around `/`, comments, and malformed parameters); `accept`
+  permits empty values and comma-separated lists (including empty list
+  elements), while `content-type` off S3 must be a single non-empty media type
+  (malformed `accept` and malformed, empty, or comma-separated `content-type`
+  off S3 fail closed with `unsupported-protocol` and syntax-specific guidance);
 - takes each name once, with the exact case of the model. A repeated form
   parameter, JSON key, XML element that is not a list member, query key or
   header is `Unclassified`; so is a case-folded duplicate or `action=` or

@@ -237,6 +237,7 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
   ["content-type trailing comment on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/cbor (x)" }), "unsupported-protocol"],
   ["content-type comma list on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, application/cbor" }), "unsupported-protocol"],
   ["content-type empty on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "" }), "unsupported-protocol"],
+  ["content-type non-CBOR comma list on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, text/plain" }), "unsupported-protocol"],
   ["content-type application/cbor on query", headers(captured("iam GetRole"), { "content-type": "application/cbor" }), "unsupported-protocol"],
   ["content-type +cbor on json", headers(captured("secretsmanager GetSecretValue"), { "content-type": "application/vnd.aws+cbor" }), "unsupported-protocol"],
   ["content-type application/cbor on rest-json", headers(captured("bedrock-runtime Converse"), { "content-type": "application/cbor" }), "unsupported-protocol"],
@@ -288,6 +289,32 @@ describe("hostile requests are Unclassified with their rule's code", () => {
       }),
     )
     assert.isTrue(Result.isSuccess(ok))
+    const okList = readAwsCall(headers(captured("iam GetRole"), { accept: "application/json, text/plain" }))
+    assert.isTrue(Result.isSuccess(okList))
+  })
+
+  it("distinguishes malformed/multi-value media-type guidance from CBOR refusal messages", () => {
+    const cborAccept = readAwsCall(headers(captured("iam GetRole"), { accept: "application/cbor" }))
+    assert.isTrue(Result.isFailure(cborAccept))
+    if (Result.isFailure(cborAccept)) assert.include(cborAccept.failure.message, "CBOR")
+
+    const badAccept = readAwsCall(headers(captured("iam GetRole"), { accept: "application/json (x)" }))
+    assert.isTrue(Result.isFailure(badAccept))
+    if (Result.isFailure(badAccept)) {
+      assert.include(badAccept.failure.message, "RFC 9110 media-range syntax")
+      assert.notInclude(badAccept.failure.message, "CBOR")
+    }
+
+    const cborCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/cbor" }))
+    assert.isTrue(Result.isFailure(cborCt))
+    if (Result.isFailure(cborCt)) assert.include(cborCt.failure.message, "CBOR")
+
+    const listCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, text/plain" }))
+    assert.isTrue(Result.isFailure(listCt))
+    if (Result.isFailure(listCt)) {
+      assert.include(listCt.failure.message, "single valid RFC 9110 media type")
+      assert.notInclude(listCt.failure.message, "CBOR")
+    }
   })
 
   it("a refusal on a secret member names the member, never its value (spar-12 §5.5)", () => {

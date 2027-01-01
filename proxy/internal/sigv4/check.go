@@ -107,10 +107,10 @@ func Check(row Row, u *url.URL, h http.Header) (r Refusal, name string) {
 			}
 		}
 	}
-	if hasCBORMediaType(headerValues(h, "accept"), true) {
+	if classifyMediaTypes(headerValues(h, "accept"), true) != MediaTypeOK {
 		return RefuseUnsupportedProtocol, "accept"
 	}
-	if !row.IsS3() && hasCBORMediaType(headerValues(h, "content-type"), false) {
+	if !row.IsS3() && classifyMediaTypes(headerValues(h, "content-type"), false) != MediaTypeOK {
 		return RefuseUnsupportedProtocol, "content-type"
 	}
 	for k := range h {
@@ -163,13 +163,32 @@ func isTokenChar(c byte) bool {
 	return false
 }
 
-// mediaTypeValueHasCBOR parses a media-range header value per RFC 9110
-// §8.3.1, §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. Every media range
-// must match strict 1*tchar "/" 1*tchar before parameters or separators. When
+// MediaTypeKind classifies an Accept or Content-Type header under RFC 9110
+// §8.3.1 / §12.5.1 for AWS protocol checks.
+type MediaTypeKind int
+
+const (
+	// MediaTypeOK means every entry is valid and none names CBOR.
+	MediaTypeOK MediaTypeKind = iota
+	// MediaTypeCBOR means an entry names application/cbor or a +cbor subtype.
+	MediaTypeCBOR
+	// MediaTypeInvalid means syntax is malformed, or Content-Type is empty or a comma list.
+	MediaTypeInvalid
+)
+
+// HeaderMediaType classifies the named header (case-insensitive) in h.
+// Accept allows comma-separated lists and empty list elements; Content-Type
+// requires a single valid media type.
+func HeaderMediaType(h http.Header, lowerName string) MediaTypeKind {
+	return classifyMediaTypes(headerValues(h, lowerName), lowerName == "accept")
+}
+
+// classifyMediaType parses a media-range header value per RFC 9110 §8.3.1,
+// §12.5.1, §5.6.6, §5.6.4, and §5.6.2 in one pass. Every media range must
+// match strict 1*tchar "/" 1*tchar before parameters or separators. When
 // allowList is false (Content-Type), empty values and comma-separated lists
-// fail closed. Returns true if any media type equals application/cbor or ends
-// with +cbor (case-insensitive), or if syntax is malformed (fail closed).
-func mediaTypeValueHasCBOR(v string, allowList bool) bool {
+// return MediaTypeInvalid.
+func classifyMediaType(v string, allowList bool) MediaTypeKind {
 	n := len(v)
 	i := 0
 	if !allowList {
@@ -177,7 +196,7 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 			i++
 		}
 		if i == n {
-			return true
+			return MediaTypeInvalid
 		}
 	}
 	for i < n {
@@ -185,11 +204,11 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 			i++
 		}
 		if i == n {
-			return false
+			return MediaTypeOK
 		}
 		if v[i] == ',' {
 			if !allowList {
-				return true
+				return MediaTypeInvalid
 			}
 			i++
 			continue
@@ -199,7 +218,7 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 			i++
 		}
 		if i == typeStart || i == n || v[i] != '/' {
-			return true
+			return MediaTypeInvalid
 		}
 		i++
 		subStart := i
@@ -207,17 +226,17 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 			i++
 		}
 		if i == subStart {
-			return true
+			return MediaTypeInvalid
 		}
 		mt := strings.ToLower(v[typeStart:i])
 		if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
-			return true
+			return MediaTypeCBOR
 		}
 		for i < n && isOWS(v[i]) {
 			i++
 		}
 		if i < n && v[i] != ';' && v[i] != ',' {
-			return true
+			return MediaTypeInvalid
 		}
 		for i < n && v[i] == ';' {
 			i++
@@ -232,11 +251,11 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 				i++
 			}
 			if i == nameStart || i == n || v[i] != '=' {
-				return true
+				return MediaTypeInvalid
 			}
 			i++
 			if i == n {
-				return true
+				return MediaTypeInvalid
 			}
 			if v[i] == '"' {
 				i++
@@ -246,7 +265,7 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 					if c == '\\' {
 						i++
 						if i == n {
-							return true
+							return MediaTypeInvalid
 						}
 						i++
 						continue
@@ -259,7 +278,7 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 					i++
 				}
 				if !closed {
-					return true
+					return MediaTypeInvalid
 				}
 			} else {
 				valStart := i
@@ -267,41 +286,48 @@ func mediaTypeValueHasCBOR(v string, allowList bool) bool {
 					i++
 				}
 				if i == valStart {
-					return true
+					return MediaTypeInvalid
 				}
 			}
 			for i < n && isOWS(v[i]) {
 				i++
 			}
 			if i < n && v[i] != ';' && v[i] != ',' {
-				return true
+				return MediaTypeInvalid
 			}
 		}
 		if i == n {
-			return false
+			return MediaTypeOK
 		}
 		if v[i] == ',' {
 			if !allowList {
-				return true
+				return MediaTypeInvalid
 			}
 			i++
 			continue
 		}
-		return true
+		return MediaTypeInvalid
 	}
-	return false
+	return MediaTypeOK
 }
 
-// hasCBORMediaType reports whether any value in values names application/cbor
-// or a +cbor structured syntax media type (case-insensitive), or is malformed
-// under RFC 9110 §8.3.1 / §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2 (fail closed).
-func hasCBORMediaType(values []string, allowList bool) bool {
+// classifyMediaTypes reports whether any value in values names
+// application/cbor or a +cbor structured syntax media type (case-insensitive),
+// or is malformed under RFC 9110 §8.3.1 / §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2.
+func classifyMediaTypes(values []string, allowList bool) MediaTypeKind {
+	invalid := false
 	for _, v := range values {
-		if mediaTypeValueHasCBOR(v, allowList) {
-			return true
+		switch classifyMediaType(v, allowList) {
+		case MediaTypeCBOR:
+			return MediaTypeCBOR
+		case MediaTypeInvalid:
+			invalid = true
 		}
 	}
-	return false
+	if invalid {
+		return MediaTypeInvalid
+	}
+	return MediaTypeOK
 }
 
 // CheckHeaderValues reports whether Sign can sign each of headers, the

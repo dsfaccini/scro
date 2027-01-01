@@ -2196,7 +2196,7 @@ func TestSkillProxyMessages(t *testing.T) {
 	for _, reason := range sipCallReasons {
 		texts = append(texts, reason)
 	}
-	texts = append(texts, sipCallQuery, sipCallType, denyNoteMessage("GET /v1/x", presets.DenyNote{Why: "why", Instead: "instead"}))
+	texts = append(texts, sipCallQuery, sipCallType, denyNoteMessage("GET /v1/x", presets.DenyNote{Why: "why", Instead: "instead"}), awsInvalidAcceptReason, awsInvalidContentTypeReason)
 	for _, c := range socketCloses {
 		texts = append(texts, c.reason)
 	}

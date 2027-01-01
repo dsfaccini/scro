@@ -614,6 +614,20 @@ func awsProtocolMessage(row sigv4.Row) string {
 	}
 }
 
+const (
+	awsInvalidAcceptReason      = "the Accept header is not valid RFC 9110 media-range syntax (each entry must match type/subtype with optional valid parameters); send valid media ranges without comments or malformed parameters"
+	awsInvalidContentTypeReason = "the Content-Type header must be a single valid RFC 9110 media type (type/subtype with optional valid parameters, not empty or a comma-separated list); send a single valid Content-Type"
+)
+
+// awsInvalidMediaTypeMessage returns guidance specific to malformed, empty, or
+// multi-value Accept / Content-Type headers instead of CBOR removal advice.
+func awsInvalidMediaTypeMessage(lowerName string) string {
+	if lowerName == "content-type" {
+		return "scro: " + awsInvalidContentTypeReason
+	}
+	return "scro: " + awsInvalidAcceptReason
+}
+
 // awsRefusal is the refusal for a sigv4.Check result.
 var awsRefusal = map[sigv4.Refusal]refusal{
 	sigv4.RefuseQueryAuth:           refQueryAuth,

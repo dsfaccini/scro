@@ -1162,6 +1162,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.aws != nil {
 		if r, name := sigv4.Check(*s.aws, u, req.Header); r != 0 {
 			if r == sigv4.RefuseUnsupportedProtocol {
+				if (name == "accept" || name == "content-type") && sigv4.HeaderMediaType(req.Header, name) == sigv4.MediaTypeInvalid {
+					return p.rejectWith(bw, req, s, refAWSProtocol, awsInvalidMediaTypeMessage(name), name, &l)
+				}
 				return p.rejectWith(bw, req, s, refAWSProtocol, awsProtocolMessage(*s.aws), name, &l)
 			}
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)

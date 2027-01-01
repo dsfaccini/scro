@@ -846,6 +846,73 @@ func TestAWSProtocolRefusalMessages(t *testing.T) {
 	}
 }
 
+// TestAWSInvalidMediaTypeRefusalMessages verifies that malformed, empty, or
+// multi-value Accept / Content-Type headers receive syntax-specific guidance
+// instead of CBOR removal advice, while actual CBOR headers keep CBOR advice.
+func TestAWSInvalidMediaTypeRefusalMessages(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		host     string
+		req      string
+		wantText string
+		noCBOR   bool
+	}{
+		"malformed Accept": {
+			host:     awsIAM,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/json (x)\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + awsInvalidAcceptReason,
+			noCBOR:   true,
+		},
+		"multi-value non-CBOR Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json, text/plain\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"empty Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: \r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"CBOR Content-Type keeps CBOR guidance": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			r := h.awsDo(c.host, c.req)
+			if r.status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (%q)", r.status, r.body)
+			}
+			var gotMsg string
+			if c.host == awsIAM {
+				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
+					t.Fatalf("unexpected xml message: %q", r.body)
+				}
+				gotMsg = c.wantText
+			} else {
+				var body struct {
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+					t.Fatalf("decode json body %q: %v", r.body, err)
+				}
+				gotMsg = body.Message
+				if gotMsg != c.wantText {
+					t.Fatalf("message = %q, want %q", gotMsg, c.wantText)
+				}
+			}
+			if c.noCBOR && strings.Contains(gotMsg, "CBOR") {
+				t.Fatalf("syntax refusal unexpectedly mentioned CBOR: %q", gotMsg)
+			}
+		})
+	}
+}
+
 // Every refusal on a table host, the proxy process's existing ones included,
 // takes the protocol's shape: 4xx as AccessDenied, 5xx as ServiceUnavailable.
 func TestAWSRefusalShapes(t *testing.T) {
