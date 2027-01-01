@@ -1425,7 +1425,7 @@ dialog.form-dialog { width: min(38rem, calc(100vw - 2 * var(--space-4))); }
 
 /* Full-screen push views on phone (< 48rem); centered modal cards on desktop (>= 48rem) (V6). */
 @media (max-width: 47.99rem) {
-  dialog:not(.as-sheet) {
+  dialog:not(.as-sheet):not(.menu-drawer) {
     inset: 0;
     width: 100vw;
     max-width: 100vw;
@@ -1438,7 +1438,7 @@ dialog.form-dialog { width: min(38rem, calc(100vw - 2 * var(--space-4))); }
     box-shadow: none;
     background: var(--background);
   }
-  dialog:not(.as-sheet)::backdrop { background: var(--background); }
+  dialog:not(.as-sheet):not(.menu-drawer)::backdrop { background: var(--background); }
 
   dialog.as-sheet {
     width: 100vw;

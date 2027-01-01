@@ -343,7 +343,7 @@ export function Menu() {
             </li>
             {vaultLink !== null && (
               <li className="side-nav-group">
-                <a href={vaultLink} className="side-nav-cross">
+                <a href={vaultLink} rel="noreferrer" className="side-nav-cross">
                   <Icon name="lock" />
                   <span>Vault page</span>
                   <span className="side-nav-trailing">

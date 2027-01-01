@@ -1147,6 +1147,7 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+expect("ceremony: static logo visible and drawer trigger hidden", (await visible("#brand-static")) && !(await visible("#menu-trigger")), null);
 for (const scheme of SCHEMES) {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
@@ -5613,8 +5614,32 @@ expect("vault: drawer opens with animated open brackets and full inventory",
     const labels = [...document.querySelectorAll("#drawer-nav .drawer-item:not([hidden])")].map((el) => el.textContent.trim());
     return open && labels.includes("Vault (Status)") && labels.includes("Proxy CA") && labels.includes("Credentials")
       && labels.includes("Machines") && labels.includes("Cloud jobs") && labels.includes("Passkeys")
-      && labels.includes("Audit") && labels.includes("Settings");
+      && labels.includes("Audit") && labels.includes("Settings") && labels.includes("Approvals");
   }), null);
+{
+  const vaultStatus = await vaultRead("/v1/status");
+  const drawerInfo = await page.evaluate(() => {
+    const approvals = document.getElementById("drawer-approvals");
+    const ver = document.getElementById("drawer-version");
+    return {
+      approvalsHidden: approvals?.hidden ?? true,
+      approvalsHref: approvals?.getAttribute("href") ?? null,
+      versionText: ver?.textContent?.trim() ?? null,
+    };
+  });
+  expect("vault: drawer Approvals link follows status.ui_origin and footer reflects status.version",
+    !drawerInfo.approvalsHidden && drawerInfo.approvalsHref === "https://scro.example/approvals"
+    && drawerInfo.versionText === `scro ${vaultStatus.version || vaultStatus.build || "dev"}`,
+    { drawerInfo, statusVersion: vaultStatus.version });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nextPaint();
+  const phoneBox = await page.locator("#menu-dialog").boundingBox();
+  expect("vault: phone drawer stays an 85vw slide-out panel with scrim",
+    phoneBox !== null && phoneBox.x === 0 && phoneBox.width > 0 && phoneBox.width < 390,
+    phoneBox);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await nextPaint();
+}
 await capture("vault-drawer");
 await page.keyboard.press("Escape");
 await page.waitForSelector("#menu-dialog:not([open])", { state: "attached" });

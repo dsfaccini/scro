@@ -735,7 +735,6 @@ type bootstrapPasskey struct {
 
 type bootstrapView struct {
 	Vault                 string             `json:"vault"`
-	Version               string             `json:"version,omitempty"`
 	SetupNeeded           bool               `json:"setup_needed"`
 	HostedSetup           bool               `json:"hosted_setup,omitempty"`
 	PasskeysVerified      bool               `json:"passkeys_verified"`
@@ -771,7 +770,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		_, verified := h.VerifiedPasskeys()
 		reason := vs.LockedBy()
 		v := bootstrapView{
-			Vault: state.String(), Version: h.o.Version, SetupNeeded: state == vault.Uninitialized,
+			Vault: state.String(), SetupNeeded: state == vault.Uninitialized,
 			HostedSetup:      state == vault.Uninitialized && h.o.HostedClaim != nil,
 			PasskeysVerified: verified, MaxWindowS: h.limits.maxWindowS, UIOrigin: h.o.UIOrigin,
 			PasskeyOfferStatusV1: h.o.RelyingPartyOrigin() != "",
