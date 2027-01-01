@@ -94,12 +94,22 @@ setup path in code, CLI guidance, and docs:
     `~/.config/scro/ca-bundle.pem` (`0644`), strips root secrets and
     multiplexer/agent socket vars, and passes no open fd 3 or `/bin/sh` wrapper
     to the sandboxed child.
+    After `scro setup ssh` it then sets `SSH_AUTH_SOCK` and `SCRO_SSH_AUTH_SOCK`
+    to an SSH agent of that session alone.
     Nested runs inside an active sandbox reuse only the inherited session URL
     and refuse `--confinement=none` and scope-changing flags.
+  - Seatbelt denies `~/.config/scro/ssh`, the folder of the machine's SSH agent,
+    and bwrap hides it. Both keep `~/.config/scro/ssh_config` readable.
   - Boundary statement: confinement hardens individual commands against local
     scro credential reads, accidental lateral session use, and common dotfile
     or hook persistence. It is not mutual hostile-tenant isolation across
     processes sharing one OS login, and Linux v1 shares host loopback.
+
+- Keep scro's SSH agent a carrier, never a holder (C-ssh-keys):
+  - It runs as the agents' own OS user. It holds no private key and no approval;
+    it passes each login to the proxy process, which alone decides and signs.
+  - Everything it reports about the caller, such as `peer_hint` and
+    `dial_host`, is unverified. Use it to refuse or to display, never to allow.
 
 ## Authoritative sources
 

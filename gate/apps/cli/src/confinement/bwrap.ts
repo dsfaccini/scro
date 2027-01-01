@@ -11,7 +11,7 @@
  * 4. Protective `--ro-bind` overlays after all writable binds for
  *    `<gitHooksDir>` and high-value shell/git/ssh/systemd targets.
  * 5. Trailing `--tmpfs <realScroDir>` mask plus `--ro-bind` for public CA
- *    files (`ca.pem`, `ca-bundle.pem`, `certs/`).
+ *    files (`ca.pem`, `ca-bundle.pem`, `certs/`) and scro's `ssh_config`.
  */
 import { lstat, readlink, realpath } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
@@ -22,6 +22,8 @@ export interface BwrapArgsInput {
   readonly home: string
   readonly cwd: string
   readonly command: ReadonlyArray<string>
+  /** Folders under the private `/tmp` that the command still sees, such as the one with its session's SSH agent. */
+  readonly visibleDirs?: ReadonlyArray<string>
   readonly realpathFn?: (path: string) => Promise<string>
 }
 
@@ -204,9 +206,9 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
     args.push("--tmpfs", p, "--remount-ro", p)
   }
 
-  // Trailing scro secret mask + read-only public CA re-binds.
+  // Trailing scro secret mask + read-only re-binds of public files.
   args.push("--tmpfs", realScroDir)
-  for (const name of ["ca.pem", "ca-bundle.pem"]) {
+  for (const name of ["ca.pem", "ca-bundle.pem", "ssh_config"]) {
     const caPath = join(realScroDir, name)
     const caReal = await canonicalExisting(caPath)
     if (caReal !== undefined) {
@@ -235,6 +237,8 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
       }
     }
   }
+
+  for (const dir of input.visibleDirs ?? []) args.push("--ro-bind", dir, dir)
 
   args.push("--", ...input.command)
   return args

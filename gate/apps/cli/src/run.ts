@@ -65,6 +65,7 @@ import { AgentMachine, displayPath } from "./intake/source"
 import { scanUnrewrittenMcpHosts } from "./mcp-adopt/adopt"
 import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
+import { type SessionSshAgent, startSessionAgent } from "./ssh/host"
 import { escapeTerminal } from "./terminal"
 
 /** The env file of the capability token this machine set up first. */
@@ -862,6 +863,8 @@ export const runWithEnvFile = (
           }),
         )
 
+        return yield* withSessionSsh(machine.home, childEnv["HTTPS_PROXY"], (sshAgent) => Effect.gen(function* () {
+        const sessionEnv = { ...childEnv, ...sshAgent?.env }
         if (preflight.backend === "darwin-seatbelt" && minted.lease !== undefined) {
           const leaseInfo = minted.lease
           const profileRes = yield* Effect.result(
@@ -878,7 +881,7 @@ export const runWithEnvFile = (
           if (Result.isFailure(profileRes)) {
             return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
           }
-          const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), childEnv)
+          const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), sessionEnv)
           return { _tag: "Exited", code } satisfies RunOutcome
         }
 
@@ -896,6 +899,7 @@ export const runWithEnvFile = (
                 home: machine.home,
                 cwd: machine.cwd,
                 command,
+                ...(sshAgent === undefined ? {} : { visibleDirs: [sshAgent.directory] }),
               }),
             catch: (error) => (error instanceof Error ? error.message : String(error)),
           }),
@@ -903,8 +907,9 @@ export const runWithEnvFile = (
         if (Result.isFailure(bwrapArgsRes)) {
           return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
         }
-        const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
+        const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, sessionEnv)
         return { _tag: "Exited", code } satisfies RunOutcome
+        }))
       }).pipe(Effect.ensuring(revokeSession))
     }
 
@@ -1064,12 +1069,43 @@ export const runWithEnvFile = (
       sessionProxyOverride === undefined
         ? baseChildEnv
         : { ...baseChildEnv, SCRO_SESSION_PROXY_OVERRIDE: sessionProxyOverride }
-    const { code } = yield* runLoaded(machine.home, path, command, {
-      name: "scro run",
-      env: childEnv,
-      applyLabel: effectiveLabel !== undefined && !wantsNewSession,
-    })
-    return { _tag: "Exited", code } satisfies RunOutcome
+    // The machine's own SSH agent uses the machine's env file, so a new session or another agent's token needs its own.
+    const sshProxy = wantsNewSession
+      ? sessionProxyOverride
+      : lowerAgent !== undefined && !preserveInheritedSession
+        ? fileProxyForOptions
+        : undefined
+    return yield* withSessionSsh(machine.home, sshProxy, (sshAgent) =>
+      runLoaded(machine.home, path, command, {
+        name: "scro run",
+        env: { ...childEnv, ...sshAgent?.env },
+        applyLabel: effectiveLabel !== undefined && !wantsNewSession,
+      }).pipe(Effect.map(({ code }) => ({ _tag: "Exited", code }) satisfies RunOutcome)),
+    )
+  })
+
+/**
+ * Runs `use` with the environment of an SSH agent for the session at `proxyUrl`, which ends with
+ * it. Without `scro setup ssh`, or with no `proxyUrl`, it adds nothing.
+ */
+const withSessionSsh = <E, R>(
+  home: string,
+  proxyUrl: string | undefined,
+  use: (agent: SessionSshAgent | undefined) => Effect.Effect<RunOutcome, E, R>,
+): Effect.Effect<RunOutcome, E, R> =>
+  Effect.gen(function* () {
+    if (proxyUrl === undefined) return yield* use(undefined)
+    const started = yield* Effect.result(
+      Effect.tryPromise({
+        try: () => startSessionAgent(home, proxyUrl),
+        catch: (error) => (error instanceof Error ? error.message : String(error)),
+      }),
+    )
+    if (Result.isFailure(started)) {
+      return { _tag: "Refused", reason: `could not start the session's SSH agent: ${started.failure}` } satisfies RunOutcome
+    }
+    const agent = started.success
+    return yield* use(agent).pipe(Effect.ensuring(Effect.promise(async () => agent?.close().catch(() => undefined))))
   })
 
 /** Whether `path` exists as a regular file on disk. */

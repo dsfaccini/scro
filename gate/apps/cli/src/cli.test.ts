@@ -1250,6 +1250,8 @@ describe("scro --json", () => {
         ["setup hcloud", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup railway", ["--remove"], Schema.Struct({ action: Schema.String, path: Schema.String })],
         ["setup gateway", ["--remove"], Schema.Struct({ action: Schema.String, gatewayFile: Schema.String })],
+        ["setup ssh", ["--remove"], Schema.Struct({ action: Schema.String, changed: Schema.Boolean, lifeline: Schema.Boolean })],
+        ["ssh status", [], Schema.Struct({ set_up: Schema.Boolean, agent: Schema.NullOr(Schema.Unknown) })],
         ["setup skill", [], Schema.Struct({ skills: Schema.Array(Schema.Unknown) })],
         // Hidden top-level aliases kept for one release
         ["actions", [], ActionsReply],
@@ -1340,10 +1342,18 @@ describe("scro --json", () => {
         "setup gcloud",
         "setup google-workspace",
         "skill",
+        "ssh agent",
+        "ssh dial",
+        "ssh key create",
+        "ssh key import",
+        "ssh target add",
+        "ssh target put",
       ]
+      // ssh/commands.test.ts reads these from a fake SSH broker, which this gate server is not.
+      const sshLists = ["ssh key list", "ssh key pubkey", "ssh target list"]
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
       // self upgrade JSON output is tested in self-upgrade.test.ts (it does not call the gate server).
-      assert.deepStrictEqual([...table.map(([name]) => name), "attest", "self upgrade", ...noReply].toSorted(), leafCommands(scro).toSorted())
+      assert.deepStrictEqual([...table.map(([name]) => name), "attest", "self upgrade", ...sshLists, ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
         const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), "--json", ...args)
         const printed = result.out.join("\n")

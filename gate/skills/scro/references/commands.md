@@ -65,6 +65,17 @@
 | `scro gateway [--agent ID] [--watch-mcp]` | Runs the loopback gateway in the foreground. `scro setup gateway` installs it as a service, so you rarely run it. |
 | `scro pg target put --file FILE` | Uploads a `pg.target.v1` manifest of a PostgreSQL target for the person to review and sign: see `references/postgres.md`. |
 | `scro attest --manifest FILE (--vault URL \| --bundle FILE)` | Checks a confidential VM's attestation against a signed release manifest. Exit 0 pass, 1 fail, 2 warning. |
+| `scro ssh status` | Says whether SSH on this machine goes through scro, and why the last logins were refused. |
+| `scro ssh key create ID [--type p384\|mldsa44-ed25519\|p521\|rsa3072] [--label LABEL]` | Asks the person to make a new SSH key in the vault, and prints its public key once they did. Waits up to 15 minutes. |
+| `scro ssh key import ID [--file FILE] [--for AGENT]... [--label LABEL] [--legacy-target TARGET]` | Seals an existing SSH private key for the vault and asks the person to store it. Without `--file` it reads stdin. `--legacy-target` also lets the key sign logins that name no host key, to that one SSH target. |
+| `scro ssh key list` | Lists the vault's SSH keys this machine may use. |
+| `scro ssh key pubkey ID` | Prints one key's public half, as `authorized_keys` takes it. |
+| `scro ssh target add ID --host HOST --user USER... --hostkey-file FILE [--port PORT] [--env production\|staging\|development] [--key ID]... [--approver ios_if_paired\|ios_required\|any_passkey] [--label LABEL]` | Asks the person to store an SSH target, or a change to one. |
+| `scro ssh target put --file FILE` | The same, from an `ssh.target.v1` JSON file. |
+| `scro ssh target list` | Lists the SSH targets with their host key fingerprints. |
+| `scro ssh dial --host HOST [--port PORT]` | Carries one SSH connection, as a `ProxyCommand`. `scro setup ssh --lifeline` configures it. |
+| `scro ssh agent [--ensure]` | Runs scro's SSH agent. `ssh` starts it on demand. |
+| `scro setup ssh [--lifeline] [--remove]` | Sends this machine's SSH logins to the vault's keys: see `references/ssh.md`. `--lifeline` also ends an open connection when the vault locks, the machine is blocked or its session ends. |
 | `scro self upgrade [--check] [--version TAG] [--dry-run] [--yes] [--allow-downgrade]` | Checks for or installs an upgrade of the `scro` CLI for uv-tool, npm-global, or standalone installs (refusing active confined sandboxes, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades). Refreshes installed agent skills and reports a lagging token forwarder or moved loopback gateway without running `sudo`. |
 | `scro skill [REFERENCE]` | Prints this skill's `SKILL.md`, or one reference, such as `scro skill aws`. |
 | `sudo scro setup forwarder [--enroll (--vault URL \| --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] --user NAME [--agent ID] [--new-secret \| --refresh-ca SHA256 \| --upgrade \| --remove] [--confinement none\|sandbox] [--lease-pool START-END] [--stdin]` | For an admin, from a terminal that is not the agents': enrolls a hardware-bound machine key (`--enroll`, 1-tap `machine_offer`) or installs a setup line into the local token forwarder (`scro forwarder`) under its own OS user (`_scro` on macOS, `scro` on Linux) so agents hold only a loopback forwarder secret, never the machine token or machine key. It protects little when `NAME` is an administrator or the person's own login: setup warns, and prints the commands for an OS user of the agents' own. |

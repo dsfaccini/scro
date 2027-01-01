@@ -9,7 +9,7 @@
 import { execFile } from "node:child_process"
 import { X509Certificate } from "node:crypto"
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
-import { access, open, readdir, realpath, stat } from "node:fs/promises"
+import { access, open, readdir, readFile, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { parse as parseYaml } from "yaml"
@@ -34,6 +34,10 @@ import { workspaceTokenNames } from "./setup/google-workspace"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
 import { type ByteSource, tableHasRows, tableTexts } from "./sqlite-rows"
+import { knownSshKeys } from "./ssh/host"
+import { agentSocketOf, sshConfigPath } from "./ssh/paths"
+import { sshFingerprint } from "./ssh/public-key"
+import { includesFirst, sshConfigGaps } from "./ssh/setup"
 import { escapeTerminal } from "./terminal"
 
 /** One bypass found. Never holds a secret value. */
@@ -77,7 +81,8 @@ export const doctorPlaces: ReadonlyArray<string> = [
   "Railway's login",
   "flyctl's config",
   "Session Syncer's broker key file",
-  "~/.ssh/config",
+  "~/.ssh/config and the names of the key files beside it",
+  "the fingerprints of the keys in an SSH agent",
   "the MCP configs of Claude Code and its plugins, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue and Goose",
   "the stored MCP logins of Claude Code, Codex, opencode, Gemini CLI, Antigravity and Pax",
 ]
@@ -1920,6 +1925,87 @@ const fromSshConfig = Effect.gen(function* () {
   yield* scanFile(join(sshDir, "config"), 0)
   flushBlock()
   return out
+})
+
+/** What `ssh-add -l` prints of each key, after the key's size. */
+const agentFingerprint = /^\d+ (SHA256:[A-Za-z0-9+/]{43}) /
+
+/** The keys an SSH agent other than scro's holds. It asks for fingerprints only. */
+const ambientAgentKeys = (machine: { readonly home: string; readonly env: Readonly<Record<string, string>> }): Promise<ReadonlyArray<string>> => {
+  const socket = machine.env["SSH_AUTH_SOCK"]
+  if (socket === undefined || socket === "" || socket === agentSocketOf(machine)) return Promise.resolve([])
+  return new Promise((done) => {
+    execFile("ssh-add", ["-l"], { timeout: 3_000, env: { PATH: machine.env["PATH"] ?? "/usr/bin:/bin", SSH_AUTH_SOCK: socket } }, (_error, stdout) =>
+      done(stdout.split("\n").flatMap((line) => agentFingerprint.exec(line)?.[1] ?? [])),
+    )
+  })
+}
+
+/** The fingerprint of the public key beside a private key file, or `undefined` without one. */
+const publicFingerprint = async (path: string): Promise<string | undefined> => {
+  const blob = (await readFile(path, "utf8").catch(() => "")).trim().split(/\s+/)[1]
+  return blob === undefined ? undefined : sshFingerprint(Buffer.from(blob, "base64"))
+}
+
+const sshSetupFix = "Run scro setup ssh again."
+
+/**
+ * Notes on SSH: keys that log in with no approval, what undoes `scro setup
+ * ssh`, and vault keys to replace. It reads no private key.
+ */
+const fromSshKeys = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  return yield* Effect.promise(async () => {
+    const out: Array<Finding> = []
+    const vaulted = new Map((await knownSshKeys(machine.home)).map((k) => [k.fingerprint, k]))
+    const fix = (fingerprint: string | undefined, drop: string) => {
+      const id = fingerprint === undefined ? undefined : vaulted.get(fingerprint)?.id
+      return id === undefined
+        ? `Move it into the vault with scro ssh key import, then ${drop}.`
+        : `The vault holds it as ${id}: ${drop}.`
+    }
+    for (const fingerprint of await ambientAgentKeys(machine)) {
+      out.push({
+        source: "SSH_AUTH_SOCK",
+        name: fingerprint,
+        what: "an SSH key that logs in with no approval",
+        fix: fix(fingerprint, "remove it from that agent with ssh-add -d"),
+        note: true,
+      })
+    }
+    const sshDir = join(machine.home, ".ssh")
+    const names = await readdir(sshDir).catch((): ReadonlyArray<string> => [])
+    for (const name of names.filter((n) => /^id_[A-Za-z0-9_.-]+$/.test(n) && !n.endsWith(".pub")).sort()) {
+      out.push({
+        source: displayPath(join(sshDir, name), machine.home),
+        what: "an SSH private key file that logs in with no approval",
+        fix: fix(await publicFingerprint(join(sshDir, `${name}.pub`)), "delete the file"),
+        note: true,
+      })
+    }
+    const config = await readFile(sshConfigPath(machine.home), "utf8").catch(() => undefined)
+    if (config !== undefined) {
+      const user = await readFile(join(sshDir, "config"), "utf8").catch(() => "")
+      if (!includesFirst(user)) {
+        out.push({ source: "~/.ssh/config", what: "scro's SSH config is not included first, so SSH can go around scro's SSH agent", fix: sshSetupFix, note: true })
+      }
+      const gaps = sshConfigGaps(config)
+      if (gaps.length > 0) {
+        out.push({ source: "~/.config/scro/ssh_config", what: `it no longer sets ${gaps.join(", ")}`, fix: sshSetupFix, note: true })
+      }
+    }
+    for (const key of vaulted.values()) {
+      if (key.deprecated_after === undefined) continue
+      out.push({
+        source: "the vault",
+        name: key.id,
+        what: `an SSH key of a type to stop using by ${key.deprecated_after}`,
+        fix: "Make a new one with scro ssh key create ID, and add its public key to your servers.",
+        note: true,
+      })
+    }
+    return out
+  })
 })
 
 /** Railway's remote MCP server (railwayapp/cli `src/commands/mcp/install.rs` `REMOTE_MCP_URL`). */
@@ -3914,6 +4000,7 @@ export const runDoctor = Effect.gen(function* () {
     )),
     ...(yield* fromSessionSyncer),
     ...(yield* fromSshConfig),
+    ...(yield* fromSshKeys),
     ...(yield* fromMcpConfigs),
     ...(yield* fromMcpTokenStores),
   ]
