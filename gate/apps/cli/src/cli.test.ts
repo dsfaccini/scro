@@ -1334,7 +1334,8 @@ describe("scro --json", () => {
         "skill",
       ]
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
-      assert.deepStrictEqual([...table.map(([name]) => name), "attest", ...noReply].toSorted(), leafCommands(scro).toSorted())
+      // self upgrade JSON output is tested in self-upgrade.test.ts (it does not call the gate server).
+      assert.deepStrictEqual([...table.map(([name]) => name), "attest", "self upgrade", ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
         const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), "--json", ...args)
         const printed = result.out.join("\n")

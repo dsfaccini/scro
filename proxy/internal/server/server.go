@@ -63,9 +63,11 @@ const (
 	shutdownTimeout = 20 * time.Second
 )
 
-// Options carries process metadata and test hooks. Production sets only Build.
+// Options carries process metadata and test hooks. Production sets only Version and Build.
 // There is deliberately no hook in the binary that redirects an upstream host (D85).
 type Options struct {
+	// Version is the release version baked into the binary (-X main.version=…).
+	Version string
 	// Build is the build id baked into the binary (-X main.build=…).
 	Build string
 	// UpstreamRoots verifies upstream TLS; nil means the system roots.
@@ -500,6 +502,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		},
 		ReadCookieKey: readCookieKey,
 		HintClient:    hintClient(o),
+		Version:       o.Version,
 		Build:         o.Build,
 		StartedAt:     startedAt,
 		Now:           o.Clock.Now,

@@ -105,6 +105,26 @@ const retiredCopy = [
   },
 ]
 
+export function checkNoNumberInputs(rel, text) {
+  const found = []
+  const lines = text.split("\n")
+  const attrRe = /(?<!\[)\btype\s*=\s*(?:\{\s*["']number["']\s*\}|["']number["']|number(?=[\s/>]))/i
+  const propRe = /\btype\s*:\s*["']number["']/i
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*|\*\/|<!--)/.test(line)) continue
+    const code = line.replace(/(^|[^:])\/\/.*$/, "$1").replace(/<!--[\s\S]*?-->/g, "")
+    if (attrRe.test(code) || propRe.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-number-input",
+        detail: "use `type=\"text\" inputMode=\"numeric\" pattern=\"[0-9]*\"` (lowercase `inputmode` in plain HTML) with explicit integer validation instead of `type=\"number\"`",
+      })
+    }
+  }
+  return found
+}
+
 export function checkRetiredCopy(rel, text) {
   const found = []
   const lines = text.split("\n")
@@ -484,6 +504,9 @@ function checkRetired(rel) {
     for (const issue of checkRetiredCopy(normalized, text)) {
       fail(full, issue.line, issue.rule, issue.detail)
     }
+    for (const issue of checkNoNumberInputs(normalized, text)) {
+      fail(full, issue.line, issue.rule, issue.detail)
+    }
   }
 }
 
@@ -562,7 +585,6 @@ if (surface === "all" || surface === "gate") {
     'html[data-text-size="large"]': "the person's text size",
     'html[data-text-size="larger"]': "the person's text size",
     ".nav-count": "a count in a fixed badge",
-    ".side-nav a": "until the redesign of the menu",
     ".decided-line": "until the redesign of Now",
     ".ask-sentence": "the sentence is the approval screen's title",
     ".ask-word select": "the invisible picker over a word; 16px stops iOS from zooming",
@@ -617,7 +639,6 @@ if (surface === "all" || surface === "proxy") {
     'html[data-text-size="small"]': "the person's text size",
     'html[data-text-size="large"]': "the person's text size",
     'html[data-text-size="larger"]': "the person's text size",
-    ".brand-name": "the wordmark",
     "#ceremony-approve, #tap-approve, #key-store, #cc-save, #device-confirm-tap, #device-recover-tap, #device-review-read-tap, #device-stop-tap": "the passkey buttons",
     "#ceremony-unlock, #unlock-button, #setup-form button[type=submit]": "the full-width buttons that open a passkey tap",
     ".same-network-warn": "a warning with a 14px floor",

@@ -26,6 +26,28 @@ export type TelemetrySetting = (typeof telemetrySettings)[number]
 export const telemetrySettingOf = (value: string | undefined): TelemetrySetting =>
   telemetrySettings.find((setting) => setting === value) ?? "off"
 
+/**
+ * Whether `SCRO_UPDATE_CHECK` disables automatic update checks and manual
+ * checks (case-insensitive `off`, `0`, or `false`). Unset keeps the default ON.
+ */
+export const isUpdateCheckDisabledByEnv = (value: string | undefined): boolean => {
+  if (value === undefined) return false
+  const normalized = value.trim().toLowerCase()
+  return normalized === "off" || normalized === "0" || normalized === "false"
+}
+
+const isKnownUpdateCheckValue = (value: string): boolean => {
+  const normalized = value.trim().toLowerCase()
+  return (
+    normalized === "off" ||
+    normalized === "0" ||
+    normalized === "false" ||
+    normalized === "on" ||
+    normalized === "1" ||
+    normalized === "true"
+  )
+}
+
 export type Deployment = (typeof deployments)[number]
 export type HostNetwork = (typeof networks)[number]
 
@@ -95,6 +117,8 @@ export interface WebConfigValues {
   readonly hostNetwork?: HostNetwork
   /** Whether `SCRO_GATE_SEAM_SECRET_FILE` gave the seam secret. */
   readonly seamSecretFromFile?: boolean
+  /** Whether `SCRO_UPDATE_CHECK` disabled update checks (`off`, `0`, or `false`). */
+  readonly updateCheckDisabled?: boolean
 }
 
 /** A session ends this long after the passkey assertion that started it, however busy. */
@@ -194,7 +218,11 @@ const cramNames = (
 
 export class WebConfig extends Context.Service<
   WebConfig,
-  WebConfigValues & { readonly secureCookies: boolean; readonly vault?: VaultSite; readonly sessionIdleMillis: number }
+  WebConfigValues & {
+    readonly secureCookies: boolean
+    readonly vault?: VaultSite
+    readonly sessionIdleMillis: number
+  }
 >()("@scro/web/server/config/WebConfig") {
   static readonly make = (values: WebConfigValues) =>
     Effect.gen(function* () {
@@ -241,6 +269,7 @@ export class WebConfig extends Context.Service<
         origin: url.origin,
         secureCookies: !localhost,
         sessionIdleMillis,
+        updateCheckDisabled: values.updateCheckDisabled === true,
         ...(relay === undefined ? {} : { pushRelayUrl: `${relay.origin}${relay.pathname.replace(/\/+$/, "")}` }),
         ...(vault === undefined ? {} : { vault }),
       })
@@ -289,6 +318,10 @@ export class WebConfig extends Context.Service<
       const deployment = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_GATE_DEPLOYMENT")))
       const hostNetwork = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_HOST_NETWORK")))
       const seamSecretFile = yield* Config.option(Config.String("SCRO_GATE_SEAM_SECRET_FILE"))
+      const updateCheckEnv = Option.getOrUndefined(yield* Config.option(Config.String("SCRO_UPDATE_CHECK")))
+      if (updateCheckEnv !== undefined && updateCheckEnv.trim() !== "" && !isKnownUpdateCheckValue(updateCheckEnv)) {
+        yield* Effect.logWarning("SCRO_UPDATE_CHECK is not one of on, off, true, false, 1, 0; keeping default (on)")
+      }
       return yield* WebConfig.make({
         origin,
         databasePath,
@@ -296,6 +329,7 @@ export class WebConfig extends Context.Service<
         deployment: deployments.find((d) => d === deployment) ?? "other",
         hostNetwork: networks.find((n) => n === hostNetwork) ?? "unknown",
         seamSecretFromFile: Option.isSome(seamSecretFile),
+        updateCheckDisabled: isUpdateCheckDisabledByEnv(updateCheckEnv),
         ...Option.match(seamSecret, { onNone: () => ({}), onSome: (secret) => ({ seamSecret: secret }) }),
         ...Option.match(ntfyUrl, { onNone: () => ({}), onSome: (url) => ({ ntfyUrl: url }) }),
         ...Option.match(ntfyToken, { onNone: () => ({}), onSome: (token) => ({ ntfyToken: token }) }),

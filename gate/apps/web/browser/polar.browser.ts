@@ -116,13 +116,13 @@ describe("the Polar gate on a phone", () => {
 
   it("lists the policy's rules, and reviews a rule for one product", async () => {
     await page.goto(`${origin}/policy?gate=polar`)
-    await page.getByRole("button", { name: "Edit the Polar policy" }).waitFor()
+    await page.getByRole("button", { name: "Advanced JSON" }).waitFor()
     await check("polar-policy-390")
-    await page.getByRole("button", { name: "Edit the Polar policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(PolicyJson)(await json.inputValue())
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, { action: "subscription.cancel", product, mode: "allow" }] }, null, 2))
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("button", { name: "Sign on the vault page" }).waitFor()
     assert.include(await page.locator("main").innerText(), product)
     await check("polar-policy-review-390")

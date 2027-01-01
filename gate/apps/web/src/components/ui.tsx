@@ -434,12 +434,18 @@ const prefersReducedMotion = (): boolean =>
 export function Modal({
   open,
   title,
+  ariaLabel,
+  header,
+  footer,
   side = false,
   onClose,
   children,
 }: {
   readonly open: boolean
   readonly title: ReactNode
+  readonly ariaLabel?: string
+  readonly header?: ReactNode
+  readonly footer?: ReactNode
   /** A panel at the left edge, full height, as the menu is; else centered. */
   readonly side?: boolean
   readonly onClose: () => void
@@ -503,7 +509,8 @@ export function Modal({
     <dialog
       ref={ref}
       className={cx("modal", side && "modal-side", closing && "is-closing")}
-      aria-labelledby={headingId}
+      aria-label={ariaLabel}
+      aria-labelledby={ariaLabel === undefined ? headingId : undefined}
       onCancel={(event) => {
         if (side && !prefersReducedMotion()) {
           event.preventDefault()
@@ -520,16 +527,23 @@ export function Modal({
         backdropDown.current = false
       }}
     >
-      <div className="modal-body">
-        <div className="modal-head">
-          <h2 ref={headingRef} id={headingId} tabIndex={-1}>
-            {title}
-          </h2>
-          <button type="button" className="modal-close" aria-label="Close" onClick={requestClose}>
+      <div className={cx("modal-body", side && "drawer-panel-body")}>
+        <div className={cx("modal-head", side && "drawer-head")}>
+          {header !== undefined ? (
+            <h2 ref={headingRef} id={headingId} tabIndex={-1} className="drawer-title">
+              {header}
+            </h2>
+          ) : (
+            <h2 ref={headingRef} id={headingId} tabIndex={-1}>
+              {title}
+            </h2>
+          )}
+          <button type="button" className="modal-close" aria-label={side ? "Close menu" : "Close"} onClick={requestClose}>
             <Icon name="x" />
           </button>
         </div>
-        {children}
+        <div className={cx(side && "drawer-scroll")}>{children}</div>
+        {footer !== undefined && <div className="drawer-foot">{footer}</div>}
       </div>
     </dialog>
   )

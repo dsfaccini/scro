@@ -1,17 +1,15 @@
 import { Link } from "@tanstack/react-router"
 import type { ReactNode } from "react"
-import { scroVersion } from "../lib/version"
-import { Menu, Nav } from "./Nav"
+import { Menu, Nav, ScroLogoMark } from "./Nav"
 import { NotificationBell } from "./Notifications"
 import { PlaceReport } from "./Telemetry"
 import { Hint } from "./ui"
 
 /**
  * Every page's frame: a skip link, the header, then the page's main landmark.
- * The header (C228): signed in, the burger that opens the menu; the brand;
- * the scro version and the copyright in small type at its top right; signed
- * in, the notifications bell and the primary views as tabs, each its icon
- * and its name (C506).
+ * Signed in, the scro logo button opens the navigation drawer, the
+ * notifications bell sits at the right, and primary views sit as tabs below
+ * when `tabs` is true. Signed out, a static closed logo links home.
  * `lede` is a line the person needs to act; `about` explains the page behind
  * an info hint beside the title. `narrow` fits a phone flow; `wide` fits the
  * policy matrix on a laptop.
@@ -31,7 +29,7 @@ export function Page({
   readonly about?: ReactNode
   readonly eyebrow?: ReactNode
   readonly nav?: boolean
-  /** Whether the header shows the primary tab row (Now | Policy | Proposals); secondary menu views like Settings omit it. */
+  /** Whether the header shows the primary tab row (Now | Policy | Proposals); approval and secondary menu views omit it. */
   readonly tabs?: boolean
   readonly width?: "narrow" | "wide"
   readonly children?: ReactNode
@@ -43,14 +41,16 @@ export function Page({
       </a>
       <header className="app-header">
         <div className={`app-header-inner page-${width}`}>
-          {nav && <Menu />}
-          <Link to="/" replace className="brand" translate="no">
-            scro
-          </Link>
-          <p className="app-version">
-            <span translate="no">{scroVersion}</span>
-            <span>© 2026 David Sanchez</span>
-          </p>
+          {nav ? (
+            <Menu />
+          ) : (
+            <Link to="/" replace className="logo-menu-btn static-mark" aria-label="scro.dev">
+              <ScroLogoMark />
+              <span className="brand-domain" translate="no">
+                scro.dev
+              </span>
+            </Link>
+          )}
           {nav && <NotificationBell />}
           {nav && <PlaceReport />}
           {nav && tabs && <Nav />}

@@ -135,15 +135,15 @@ describe("the Slack gate on a phone", () => {
 
   it("lists the policy's rules, and reviews a rule for one channel", async () => {
     await page.goto(`${origin}/policy?gate=slack`)
-    await page.getByRole("button", { name: "Edit the Slack policy" }).waitFor()
+    await page.getByRole("button", { name: "Advanced JSON" }).waitFor()
     await check("slack-policy-390")
-    await page.getByRole("button", { name: "Edit the Slack policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = page.locator("textarea.policy-json")
     const policy = Schema.decodeUnknownSync(PolicyJson)(await json.inputValue())
     const rule = { action: "message.post", workspace: "T0EXAMPLE", conversation: "C0RELEASE1", when: { audience: "public", broadcast: false }, mode: "allow" }
     await json.fill(JSON.stringify({ ...policy, rules: [...policy.rules, rule] }, null, 2))
     await check("slack-policy-draft-390")
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("button", { name: "Sign on the vault page" }).waitFor()
     assert.include(await page.locator("main").innerText(), "C0RELEASE1")
     await check("slack-policy-review-390")

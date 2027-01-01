@@ -1,22 +1,39 @@
 import type { GrantCap, Mode } from "@scro/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GateReview, type PolicyInForce, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
+import { gateName } from "../lib/gate-name"
 import { type ActionLoophole, capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
+import {
+  buildRuleObject,
+  ceilingForAction,
+  fieldsForRuleAction,
+  type PolicyPromotePrefill,
+  readRuleValues,
+  type RuleBuilderSaveResult,
+  type RuleBuilderSchema,
+  type RuleDraftInput,
+  ruleTargetEntries,
+  unrepresentablePromoteBounds,
+  upsertGrantCapOverride,
+  valuesFromGrantTargets,
+} from "../lib/rule-builder-schema"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
 import { CopyPolicyButton } from "./CopyPolicyButton"
-import { Icon } from "./icons"
-import { LoopholeWarnings } from "./LoopholeWarnings"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
-import { ChangesAndSign, SignerName } from "./ReviewAndSign"
+import { LoopholeWarnings } from "./LoopholeWarnings"
 import { Loading } from "./Loader"
+import { formatOptionalCapChip, PolicyRuleCard } from "./PolicyRuleCard"
+import { PolicyToolbar } from "./PolicyToolbar"
+import { ChangesAndSign, SignerName } from "./ReviewAndSign"
+import { RuleBuilderSheet } from "./RuleBuilderSheet"
 import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 /** Strips the duplicate leading mode verb when rendering beside `<ModeBadge>`. */
@@ -30,7 +47,7 @@ export interface JsonPolicy<R> {
   readonly grantDurations?: ReadonlyArray<number>
 }
 
-/** One gate whose policy the panel edits as JSON: its id, its name on the page, its policy schema and how a rule reads. */
+/** One gate whose policy the panel edits as structured rules or JSON. */
 export interface JsonPolicyGate<R extends { readonly action: string; readonly mode: Mode }, P extends JsonPolicy<R>> {
   readonly gate: string
   readonly name: string
@@ -38,35 +55,25 @@ export interface JsonPolicyGate<R extends { readonly action: string; readonly mo
   readonly ruleText: (rule: R) => string
   /** A rule's loophole warnings: an `allow`'s, per action. */
   readonly ruleLoopholes: (rule: R) => ReadonlyArray<ActionLoophole>
+  /** Optional schema driving the 3-step RuleBuilderSheet and rigid 2-row rule cards. */
+  readonly builder?: RuleBuilderSchema
 }
 
-// Viewing → editing the policy's JSON → reviewing its diff → signing on the
-// vault page (docs/design/ui-states.md §4.5), learnt from reads of the policy.
 interface Review<P> {
   readonly text: string
   readonly policy: P
   readonly review: GateReview
-  /** The version the draft was made against. */
   readonly base: number | null
-  /** One choice on the policy page made it, so the way out leads back there, not to a draft nobody opened. */
   readonly fromPage: boolean
 }
 const jsonPolicyFlow = policySignFlow<string, Review<unknown>>("policy-sign")
 
 const pretty = (policy: unknown) => JSON.stringify(policy, null, 2)
 
-/**
- * A gate's policy on the policy page (C74), edited as its JSON: its rules
- * with their loophole warnings and its grant caps; the draft is the
- * policy's JSON, which scro reviews against the version in force and the
- * vault page signs. Nothing changes until the passkey signs.
- */
 /** What a gate's own card on the policy page gets. */
 interface PolicyCardContext<P> {
   readonly policy: P
-  /** What the server suggests for this policy; empty for a gate that suggests nothing. */
   readonly suggestions: ReadonlyArray<string>
-  /** The names the person endorsed before (C-observed-values); empty for a gate that keeps none. */
   readonly observed: NonNullable<PolicyInForce["observed"]>
   readonly busy: boolean
   readonly review: (text: string) => void
@@ -75,38 +82,49 @@ interface PolicyCardContext<P> {
 export function JsonPolicyPanel<R extends { readonly action: string; readonly mode: Mode }, P extends JsonPolicy<R>>({
   of,
   gatePick,
+  gates,
+  onSelectGate,
+  promotePrefill,
+  onPromoteConsumed,
   beforeRules,
   afterRules,
 }: {
   readonly of: JsonPolicyGate<R, P>
   readonly gatePick?: ReactNode
-  /** The card a person edits without JSON, above the rules; it shows a review's `failure` itself. */
+  readonly gates?: ReadonlyArray<string>
+  readonly onSelectGate?: (id: string) => void
+  readonly promotePrefill?: PolicyPromotePrefill | null
+  readonly onPromoteConsumed?: () => void
   readonly beforeRules?: (ctx: PolicyCardContext<P> & { readonly failure: ReactNode }) => ReactNode
   readonly afterRules?: (ctx: PolicyCardContext<P>) => ReactNode
 }) {
-  const { gate, name } = of
+  const { gate, name, builder } = of
   const queries = useQueryClient()
   const policyQuery = useMemo(() => reads.gatePolicy(gate, policyInForceOf(of.policy)), [gate, of.policy])
   const read = useQuery(policyQuery)
   const inForce = read.data ?? null
-  /** The draft's text as the gate's policy, or what is wrong with it. */
-  const readDraft = (text: string): Result.Result<P, string> =>
-    Result.flatMap(
-      Result.try({ try: (): unknown => JSON.parse(text), catch: () => "The draft is not JSON." }),
-      (json) => Result.mapError(Schema.decodeUnknownResult(of.policy)(json), (error) => `Invalid policy: ${error.message}`),
-    )
+
+  const readDraft = useCallback(
+    (text: string): Result.Result<P, string> =>
+      Result.flatMap(
+        Result.try({ try: (): unknown => JSON.parse(text), catch: () => "The draft is not JSON." }),
+        (json) => Result.mapError(Schema.decodeUnknownResult(of.policy)(json), (error) => `Invalid policy: ${error.message}`),
+      ),
+    [of.policy],
+  )
+
   const { state: step, send, peek, root } = useUiFlow(jsonPolicyFlow, { _tag: "Viewing" })
+  const [viewMode, setViewMode] = useState<"builder" | "json">(builder !== undefined ? "builder" : "json")
+  const [sheetDraft, setSheetDraft] = useState<RuleDraftInput | null>(null)
   const [busy, setBusy] = useState(false)
-  /** What is wrong with the draft's JSON: the JSON field's error. */
   const [error, setError] = useState<string | null>(null)
-  /** A review that failed for another reason: the draft bar's. */
   const [failure, setFailure] = useState<DraftFailure | null>(null)
   const [filter, setFilter] = useState("")
   const jsonRef = useRef<HTMLTextAreaElement>(null)
+  const consumedPromote = useRef<string | null>(null)
 
   const load = useCallback(() => queries.fetchQuery(policyQuery), [queries, policyQuery])
 
-  /** After the hand-off: the policy again, signed once a version past the draft's base is in force. */
   const readSigned = useCallback(async () => {
     const before = peek()
     if (before._tag !== "HandedOff") return
@@ -118,12 +136,36 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     const tag = peek()._tag
     if (tag === "Viewing" || tag === "Signed") await read.refetch()
   })
-  // Between the tap and the page leaving for the vault page, the screen stays as it was (C218).
   const { opening, handOff } = useHandOff(jsonPolicyFlow, peek, send, readSigned)
   const dirty = step._tag === "Editing" && inForce !== null && step.draft !== pretty(inForce.policy)
   useUnsavedGuard(dirty, {
     samePathBlocks: (cur, next) => (cur["gate"] ?? "github") !== (next["gate"] ?? "github"),
   })
+
+  // Open the Rule Builder sheet on Step 2 (Scope review) with mode "ask" when promoted from Active Grants.
+  useEffect(() => {
+    if (inForce === null || builder === undefined || promotePrefill === undefined || promotePrefill === null) return
+    if (promotePrefill.gate !== gate) return
+    const key = `${promotePrefill.gate}:${promotePrefill.action}:${JSON.stringify(promotePrefill.targets)}`
+    if (consumedPromote.current === key) return
+    consumedPromote.current = key
+    const fields = fieldsForRuleAction(builder, promotePrefill.action)
+    const values = valuesFromGrantTargets(fields, promotePrefill.targets)
+    const promoteWarnings = unrepresentablePromoteBounds(fields, promotePrefill.targets)
+    const existingCap = inForce.policy.grantCaps.find((c) => c.action === promotePrefill.action)?.cap
+    setViewMode("builder")
+    setSheetDraft({
+      index: null,
+      initialStep: 2,
+      action: promotePrefill.action,
+      mode: "ask",
+      values,
+      cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
+      capConfigured: existingCap !== undefined,
+      ...(promoteWarnings.length === 0 ? {} : { promoteWarnings }),
+    })
+    onPromoteConsumed?.()
+  }, [inForce, builder, gate, promotePrefill, onPromoteConsumed])
 
   const shownError = error ?? (inForce === null && read.error !== null ? errorMessage(read.error) : null)
   if (inForce === null) {
@@ -162,14 +204,17 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     })
   }
 
-  const sign = (review: Review<unknown>) =>
+  const sign = (reviewItem: Review<unknown>) =>
     handOff(async () => {
-      await signOnVault("/api/policy/drafts", { gate, base: review.base, policy: review.policy })
+      await signOnVault("/api/policy/drafts", { gate, base: reviewItem.base, policy: reviewItem.policy })
       return true
     })
 
-  const { policy } = inForce
+  // Effective policy shown in structured builder: the decoded draft while editing, else in-force.
+  const decodedDraft = step._tag === "Editing" ? readDraft(step.draft) : null
+  const policy: P = decodedDraft !== null && Result.isSuccess(decodedDraft) ? decodedDraft.success : inForce.policy
   const viewing = step._tag === "Viewing" || step._tag === "Signed"
+  const editing = step._tag === "Editing"
   const reviewing = step._tag === "Reviewing" || step._tag === "HandedOff" ? step : null
   const signed =
     inForce.version === null ? undefined : (
@@ -179,23 +224,151 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
         {inForce.signedAt === null ? "" : ` on ${formatTime(inForce.signedAt)}`}.
       </>
     )
+
   const filteredRules = policy.rules
     .map((rule, i) => ({ rule, i, text: of.ruleText(rule) }))
     .filter(({ rule, text }) => filterMatches(filter, rule.action, rule.mode, text))
   const filteredCaps = policy.grantCaps.filter((c) => filterMatches(filter, c.action, capText(c.cap)))
   const searching = filter.trim() !== ""
-  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], observed: inForce.observed ?? [], busy, review: (text) => { void review(text, true) } }
+  const capByAction = new Map<string, GrantCap>(policy.grantCaps.map((c) => [c.action, c.cap]))
+  const card: PolicyCardContext<P> = {
+    policy,
+    suggestions: inForce.suggestions ?? [],
+    observed: inForce.observed ?? [],
+    busy,
+    review: (text) => {
+      void review(text, true)
+    },
+  }
   const pageFailure = (
     <>
-      {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}
-      {failure && viewing && <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />}
+      {error && !editing && <ErrorBanner>{error}</ErrorBanner>}
+      {failure && viewing && (
+        <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />
+      )}
     </>
   )
 
+  const openNewRule = () => {
+    if (builder === undefined) return
+    const firstAction = builder.actions[0]?.id ?? ""
+    setError(null)
+    setFailure(null)
+    setSheetDraft({
+      index: null,
+      initialStep: 1,
+      action: firstAction,
+      mode: "ask",
+      values: {},
+      cap: null,
+      capConfigured: false,
+    })
+  }
+
+  const openEditRule = (index: number) => {
+    if (builder === undefined) return
+    const rule = policy.rules[index]
+    if (rule === undefined) return
+    const fields = fieldsForRuleAction(builder, rule.action)
+    const existingCap = capByAction.get(rule.action)
+    setError(null)
+    setFailure(null)
+    setSheetDraft({
+      index,
+      initialStep: 3,
+      action: rule.action,
+      mode: rule.mode,
+      values: readRuleValues(rule, fields),
+      cap: existingCap !== undefined && existingCap !== "none" ? existingCap : null,
+      capConfigured: existingCap !== undefined,
+    })
+  }
+
+  const commitPolicyDraft = (next: P) => {
+    setError(null)
+    setFailure(null)
+    send({ _tag: "Edit", draft: pretty(next) })
+  }
+
+  const handleSaveRule = (result: RuleBuilderSaveResult): string | null => {
+    if (builder === undefined) return "Rule builder is unavailable for this gate."
+    const baseRule = result.index === null ? undefined : policy.rules[result.index]
+    const fields = fieldsForRuleAction(builder, result.action)
+    const candidateRule = buildRuleObject({
+      baseRule,
+      fields,
+      action: result.action,
+      mode: result.mode,
+      values: result.values,
+    })
+    const nextRules =
+      result.index === null
+        ? [candidateRule, ...policy.rules]
+        : policy.rules.map((r, i) => (i === result.index ? candidateRule : r))
+    const ceiling = ceilingForAction(builder, result.action)
+    const nextGrantCaps =
+      result.capExplicit && result.capUpdate !== undefined
+        ? upsertGrantCapOverride(policy.grantCaps, result.action, ceiling, result.capUpdate)
+        : policy.grantCaps
+    const decoded = Schema.decodeUnknownResult(of.policy)({
+      ...policy,
+      rules: nextRules,
+      grantCaps: nextGrantCaps,
+    })
+    if (Result.isFailure(decoded)) {
+      return `Invalid rule: ${decoded.failure.message}`
+    }
+    commitPolicyDraft(decoded.success)
+    setSheetDraft(null)
+    return null
+  }
+
+  const handleRemoveRule = (index: number) => {
+    const nextRules = policy.rules.filter((_, i) => i !== index)
+    const decoded = Schema.decodeUnknownResult(of.policy)({ ...policy, rules: nextRules })
+    if (Result.isFailure(decoded)) {
+      setError(`Could not remove rule: ${decoded.failure.message}`)
+      return
+    }
+    commitPolicyDraft(decoded.success)
+  }
+
+  const versionTag = inForce.version === null ? "defaults" : `v${inForce.version}`
+  const gateSummaryLabel = `${name} · ${versionTag}`
+  const servedGates = gates ?? [gate]
+
   return (
     <div {...root} className="stack policy-view">
-      <div className="policy-bar">
-        {reviewing === null && (
+      {reviewing === null && (
+        <PolicyToolbar
+          gate={gate}
+          gates={servedGates}
+          gateLabel={gateSummaryLabel}
+          optionLabel={(id) => (id === gate ? gateSummaryLabel : gateName(id))}
+          viewMode={viewMode}
+          onSelectGate={onSelectGate}
+          onViewMode={(nextMode) => {
+            if (nextMode === "builder" && step._tag === "Editing") {
+              const check = readDraft(step.draft)
+              if (Result.isFailure(check)) {
+                setError(check.failure)
+                return
+              }
+            }
+            setViewMode(nextMode)
+            if (nextMode === "json" && step._tag !== "Editing") {
+              setError(null)
+              send({ _tag: "Edit", draft: pretty(policy) })
+            }
+          }}
+          onAddRule={builder !== undefined ? openNewRule : undefined}
+          showAdd={builder !== undefined}
+          addLabel={`Add ${name} rule`}
+        />
+      )}
+
+      <div className="policy-subbar">
+        {reviewing === null && viewMode === "builder" && (
           <label className="policy-filter">
             <span className="visually-hidden">Find in the policy</span>
             <input
@@ -211,12 +384,12 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
             />
           </label>
         )}
-        {gatePick}
         <Hint label={`About ${name} policy`}>
           What every agent may do with your {name} credentials. {signed}
         </Hint>
         <CopyPolicyButton inForce={inForce} />
       </div>
+
       {step._tag === "Signed" && (
         <OutcomeBanner>
           <p role="status">Signed. {name} policy version {step.version} is in force.</p>
@@ -229,111 +402,140 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
       )}
       {beforeRules === undefined && pageFailure}
 
-      {viewing && (
+      {(viewing || editing) && viewMode === "builder" && (
         <>
           {beforeRules?.({ ...card, failure: pageFailure })}
-          <Card title="Rules" about="The more specific rule wins; a tie goes to the stricter mode.">
-            {filteredRules.length === 0 ? (
-              <p className="muted">No rule matches “{filter.trim()}”.</p>
-            ) : (
-              <ul className="list">
-                {filteredRules.map(({ rule, i, text }) => (
-                  <li key={`${i}:${rule.action}`} className="list-row">
-                    <span className="list-main">
-                      <span className="gate-rule-line">
-                        <ModeBadge mode={rule.mode} />
-                        <code translate="no">{stripLeadingMode(text, rule.mode)}</code>
-                      </span>
-                      <LoopholeWarnings loopholes={of.ruleLoopholes(rule)} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-          {afterRules?.(card)}
-          {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
-              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
-              {filteredCaps.length === 0 ? (
-                <p className="muted">Built-in caps.</p>
+          {builder !== undefined ? (
+            <div className="stack stack-sm">
+              {filteredRules.length === 0 ? (
+                <p className="muted">
+                  {searching ? `No rule matches “${filter.trim()}”.` : "No rules configured yet."}
+                </p>
+              ) : (
+                <ul className="rule-cards-list" aria-label={`${name} rules`}>
+                  {filteredRules.map(({ rule, i }) => {
+                    const fields = fieldsForRuleAction(builder, rule.action)
+                    const capOverride = rule.mode === "ask" ? capByAction.get(rule.action) : undefined
+                    return (
+                      <PolicyRuleCard
+                        key={`${i}:${rule.action}`}
+                        mode={rule.mode}
+                        action={rule.action}
+                        targets={ruleTargetEntries(rule, fields)}
+                        capText={formatOptionalCapChip(capOverride)}
+                        loopholes={of.ruleLoopholes(rule)}
+                        onEdit={() => openEditRule(i)}
+                        onRemove={() => handleRemoveRule(i)}
+                      />
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <Card title="Rules" about="The more specific rule wins; a tie goes to the stricter mode.">
+              {filteredRules.length === 0 ? (
+                <p className="muted">No rule matches “{filter.trim()}”.</p>
               ) : (
                 <ul className="list">
-                  {filteredCaps.map((c) => (
-                    <li key={c.action} className="list-row">
-                      <code translate="no">{c.action}</code> {capText(c.cap)}
+                  {filteredRules.map(({ rule, i, text }) => (
+                    <li key={`${i}:${rule.action}`} className="list-row">
+                      <span className="list-main">
+                        <span className="gate-rule-line">
+                          <ModeBadge mode={rule.mode} />
+                          <code translate="no">{stripLeadingMode(text, rule.mode)}</code>
+                        </span>
+                        <LoopholeWarnings loopholes={of.ruleLoopholes(rule)} />
+                      </span>
                     </li>
                   ))}
                 </ul>
               )}
             </Card>
           )}
-          <button
-            type="button"
-            className="policy-fab"
-            aria-label={`Edit the ${name} policy`}
-            title={`Edit the ${name} policy`}
-            onClick={() => {
-              setError(null)
-              send({ _tag: "Edit", draft: pretty(policy) })
-            }}
-          >
-            <Icon name="pencil" />
-          </button>
+          {afterRules?.(card)}
+          {(!searching || filteredCaps.length > 0) && (
+            <details className="about-end">
+              <summary>
+                Grant caps{filteredCaps.length === 0 ? "" : ` (${filteredCaps.length} custom)`}
+              </summary>
+              <div className="stack stack-sm">
+                <p className="muted small">
+                  Overrides that tighten an action's built-in grant cap. Edit an Ask rule to adjust its cap.
+                </p>
+                {policy.grantDurations !== undefined && (
+                  <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>
+                )}
+                {filteredCaps.length === 0 ? (
+                  <p className="muted small">Built-in caps.</p>
+                ) : (
+                  <ul className="list">
+                    {filteredCaps.map((c) => (
+                      <li key={c.action} className="list-row">
+                        <code translate="no">{c.action}</code> {capText(c.cap)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </details>
+          )}
         </>
       )}
 
-      {step._tag === "Editing" && (
-        <>
-          <Banner tone="info" title="Editing a draft.">
-            <p>Nothing changes until you review the changes and sign them with a passkey.</p>
-          </Banner>
-          <Field
-            label={`The ${name} policy as JSON`}
-            hint="Rules and grant caps, as scro stores them."
-            error={error ?? undefined}
-          >
-            {(control) => (
-              <textarea
-                {...control}
-                ref={jsonRef}
-                className="policy-json"
-                rows={24}
-                autoCapitalize="none"
-                autoCorrect="off"
-                autoComplete="off"
-                spellCheck={false}
-                value={step.draft}
-                onChange={(event) => {
-                  if (error !== null) setError(null)
-                  if (failure !== null) setFailure(null)
-                  send({ _tag: "Edit", draft: event.target.value })
+      {(viewing || editing) && viewMode === "json" && (
+        <Field
+          label={`The ${name} policy as JSON`}
+          hint="Rules and grant caps, as scro stores them."
+          error={error ?? undefined}
+        >
+          {(control) => (
+            <textarea
+              {...control}
+              ref={jsonRef}
+              className="policy-json"
+              rows={20}
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              value={editing ? step.draft : pretty(policy)}
+              onChange={(event) => {
+                if (error !== null) setError(null)
+                if (failure !== null) setFailure(null)
+                send({ _tag: "Edit", draft: event.target.value })
+              }}
+            />
+          )}
+        </Field>
+      )}
+
+      {editing && dirty && (
+        <div className="draft-bar stack stack-sm">
+          {failure && (
+            <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />
+          )}
+          <div className="row row-between">
+            <span className="muted small">
+              <strong>Unsaved draft</strong> · {name}
+            </span>
+            <div className="actions">
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setError(null)
+                  setFailure(null)
+                  send({ _tag: "Discard" })
                 }}
-              />
-            )}
-          </Field>
-          <div className="draft-bar stack stack-sm">
-            {failure && <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />}
-            <div className="row row-between">
-              <span className="muted small">Draft, not signed</span>
-              <div className="actions">
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    setError(null)
-                    setFailure(null)
-                    send({ _tag: "Discard" })
-                  }}
-                >
-                  Discard draft
-                </Button>
-                <Button variant="primary" disabled={busy} onClick={() => review(step.draft)}>
-                  Review changes
-                </Button>
-              </div>
+              >
+                Discard
+              </Button>
+              <Button variant="primary" disabled={busy} onClick={() => review(step.draft)}>
+                Review &amp; sign
+              </Button>
             </div>
           </div>
-        </>
+        </div>
       )}
 
       {reviewing !== null && (
@@ -374,6 +576,17 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
             }
           />
         </Card>
+      )}
+
+      {builder !== undefined && (
+        <RuleBuilderSheet
+          open={sheetDraft !== null}
+          schema={builder}
+          observed={inForce.observed ?? []}
+          initial={sheetDraft}
+          onSave={handleSaveRule}
+          onClose={() => setSheetDraft(null)}
+        />
       )}
     </div>
   )
