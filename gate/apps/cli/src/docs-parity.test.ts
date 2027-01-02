@@ -321,7 +321,7 @@ describe("docs parity guards", () => {
     assert.isNotNull(holdSentence, "could not find hold-timeout sentence in SKILL.md")
     const sentence = (holdSentence[1] ?? "").replace(/\s+/g, " ")
 
-    const expectedBuckets: Array<[number, ReadonlyArray<string>]> = [
+    const expectedBuckets: ReadonlyArray<readonly [number, ReadonlyArray<string>]> = [
       [90, ["GitHub", "Azure", "Google Cloud", "Google Workspace", "Fly.io", "Hetzner Cloud", "Polar", "Session Syncer broker", "LLM", "generic gate"]],
       [88, ["SSH"]],
       [50, ["Cloudflare", "Railway", "MCP", "pg"]],
@@ -346,24 +346,66 @@ describe("docs parity guards", () => {
       Slack: "slack",
     }
 
+    assert.deepStrictEqual(
+      [...Object.values(labelToGate), "aws"].sort(),
+      servedGates.map((g) => g.id).sort(),
+      "SKILL.md hold-timeout map must cover every served gate",
+    )
     assert.strictEqual(holdSecondsByGate.get("aws"), 0)
+
+    const clauseBySecs = new Map<number, string>()
+    for (const m of sentence.matchAll(/(\d+)\s+seconds\s+on\s+([\s\S]*?)(?=,\s*(?:and\s+)?\d+\s+seconds\s+on\b|$)/gi)) {
+      const secs = Number(m[1])
+      assert.isFalse(clauseBySecs.has(secs), `duplicate hold clause for ${secs}s in SKILL.md`)
+      clauseBySecs.set(secs, m[2] ?? "")
+    }
+    assert.deepStrictEqual(
+      [...clauseBySecs.keys()].sort((a, b) => a - b),
+      expectedBuckets.map(([secs]) => secs).sort((a, b) => a - b),
+      "SKILL.md hold duration buckets must match expected set",
+    )
+
     for (const [secs, labels] of expectedBuckets) {
-      assert.include(sentence, `${secs} seconds`, `SKILL.md hold summary must mention ${secs} seconds`)
+      const clause = clauseBySecs.get(secs)
+      assert.isDefined(clause, `SKILL.md hold summary must have a ${secs}s clause`)
       for (const label of labels) {
         const gateId = labelToGate[label]
         assert.isDefined(gateId)
         assert.strictEqual(holdSecondsByGate.get(gateId), secs, `${label} (${gateId}) holdMillis mismatch`)
-        assert.include(sentence, label, `SKILL.md hold summary must name ${label}`)
+        assert.include(clause, label, `SKILL.md ${secs}s clause must name ${label}`)
+      }
+      for (const [otherSecs, otherLabels] of expectedBuckets) {
+        if (otherSecs === secs) continue
+        for (const otherLabel of otherLabels) {
+          assert.notInclude(clause, otherLabel, `SKILL.md ${secs}s clause must not name ${otherLabel} (expected ${otherSecs}s)`)
+        }
       }
     }
+
+    const referencesWithHoldDuration = new Set([
+      "cloudflare.md",
+      "fly.md",
+      "google-cloud.md",
+      "hetzner.md",
+      "mcp.md",
+      "postgres.md",
+      "railway.md",
+      "slack.md",
+      "ssh.md",
+    ])
+    const holdPattern =
+      /(?:\bholds? (?:a |the |an )?(?:request|login|call|command)s? for (?:up to )?(\d+)\s+seconds?\b|\b(\d+)-second\s+hold\b|\bapprove within\s+(\d+)\s+seconds?\b|\btimed out[^.]{0,40}?\b(\d+)\s+seconds?\b)/gi
 
     for (const [file, gateId] of Object.entries(referenceHoldGates)) {
       const expectedSecs = holdSecondsByGate.get(gateId)
       assert.isDefined(expectedSecs, `missing holdMillis for ${gateId}`)
-      const text = readRepo(`gate/skills/scro/references/${file}`)
-      const mentions = [...text.matchAll(/(?:holds?|wait|approve within|timed out)[^.\n]{0,40}?\b(\d+)\s+seconds?\b/gi)]
+      const collapsed = readRepo(`gate/skills/scro/references/${file}`).replace(/\s+/g, " ")
+      const mentions = [...collapsed.matchAll(holdPattern)]
+      if (referencesWithHoldDuration.has(file)) {
+        assert.isAbove(mentions.length, 0, `expected at least one hold-duration mention in references/${file}`)
+      }
       for (const m of mentions) {
-        const found = Number(m[1])
+        const found = Number(m[1] ?? m[2] ?? m[3] ?? m[4])
         assert.strictEqual(found, expectedSecs, `references/${file} says "${m[0]}" (${found}s), but ${gateId} holdMillis is ${expectedSecs}s`)
       }
     }

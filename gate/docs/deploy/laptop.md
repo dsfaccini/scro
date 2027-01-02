@@ -101,15 +101,26 @@ address.
 Download, verify, and stage the release tarball as root before installing:
 
 ```sh
-# v0.15.1 is the first release publishing SHA256SUMS.sigstore.json beside SHA256SUMS.
-SCRO_VERSION=v0.15.1
+SCRO_VERSION=v0.15.0
 PLATFORM=<darwin-arm64|darwin-x64|linux-x64|linux-arm64>
 TAR="scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz"
 BASE="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION"
-curl -fL --remote-name-all "$BASE/$TAR" "$BASE/SHA256SUMS" "$BASE/SHA256SUMS.sigstore.json"
+curl -fL --remote-name-all "$BASE/$TAR" "$BASE/SHA256SUMS"
 grep -F "  $TAR" SHA256SUMS | shasum -a 256 -c -
 sudo install -d -o 0 -g 0 -m 0755 "/usr/local/lib/scro-releases/$SCRO_VERSION"
 sudo tar -xzf "$TAR" -C "/usr/local/lib/scro-releases/$SCRO_VERSION"
+```
+
+Releases from `v0.15.1` onward also publish `SHA256SUMS.sigstore.json` beside
+`SHA256SUMS`. On those releases, download it alongside `SHA256SUMS` and verify
+before running `shasum -c`:
+
+```sh
+curl -fL --remote-name "$BASE/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/cli-release.yml@refs/tags/$SCRO_VERSION" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS
 ```
 
 ## Option A (Recommended): Two owned HTTPS names

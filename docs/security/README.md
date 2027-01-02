@@ -31,7 +31,7 @@ token forwarder (_scro / scro)               │ seam secret + signed identity
 - **scro VM (or dedicated OS user in laptop mode):** runs the proxy process (vault + `CONNECT` proxy), the gate
   process (classifiers + policy + approvals + SQLite), and, in the host-kit
   deployment, `scro-ingress-fence` and Caddy on `:443`. In single-machine
-  [laptop deployment](../gate/docs/deploy/laptop.md), both processes share
+  [laptop deployment](../../gate/docs/deploy/laptop.md), both processes share
   `scro`/`_scro` over private `0600` Unix sockets while agents run under
   `--confinement=whole-agent`.
 - **Approver device:** your phone or your own laptop. Every WebAuthn tap runs

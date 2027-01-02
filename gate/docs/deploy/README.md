@@ -69,7 +69,8 @@ Other ways to run it:
 
 ## What every dedicated server model needs
 
-- A VM with 2 vCPU and 4 GB, from a provider whose console you alone can
+- A VM with 2 vCPU and 4 GB (for VM and tailnet installs; Fly.io and Railway
+  provision their own containers), from a provider whose console you alone can
   reach. Whoever has root on it can read the credentials while the vault is
   unlocked (`proxy/PRODUCT.md`, "Custodian").
 - Two DNS names for the VM: the UI origin, such as `scro.example.com`, and the
@@ -77,9 +78,10 @@ Other ways to run it:
   ID. They differ, and the UI host is not below the vault host.
 - A release's deploy bundle, `scro-deploy-<tag>.tar.gz` on its
   [GitHub release](https://github.com/dsfaccini/scro/releases), from v0.14.0
-  on. Each guide downloads it and checks its SHA-256 (`vm.md`, step 3). You
-  need neither git nor a checkout, except on Railway without the template or
-  to build from source (`vm.md`, "Build from source").
+  on (for VM, tailnet, and Fly.io deploys; Railway uses its template). Each
+  guide downloads it and checks its SHA-256 (`vm.md`, step 3). You need neither
+  git nor a checkout, except on Railway without the template or to build from
+  source (`vm.md`, "Build from source").
 - The approver device: a phone, or one of your own machines ("Where the
   passkeys live"), with passkeys that support PRF. Never an agent factory.
 - A GitHub fine-grained token per owner (`docs/getting-started.md`, "The
