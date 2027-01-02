@@ -772,6 +772,90 @@ describe("the intent and the approval view", () => {
     }),
   )
 
+  const ratelimit = { characteristics: ["ip.src", "cf.colo.id", 'http.request.headers["x-key"]'], period: 60, requests_per_period: 100, mitigation_timeout: 600, requests_to_origin: true }
+  const execute = {
+    id: "efb7b8c949ac4650a09736fc376e9aee",
+    overrides: { enabled: true, categories: [{ category: "wordpress", action: "log", enabled: false }], rules: [{ id: "r1", score_threshold: 60 }] },
+  }
+  const ratelimitText = '{characteristics: [ip.src, cf.colo.id, "http.request.headers[\\"x-key\\"]"], period: 60, requests_per_period: 100, mitigation_timeout: 600, requests_to_origin: true}'
+  const executeText = "{id: efb7b8c949ac4650a09736fc376e9aee, overrides: {enabled: true, categories: [{category: wordpress, action: log, enabled: false}], rules: [{id: r1, score_threshold: 60}]}}"
+  const factsOf = (sent: Parameters<typeof authorize>[0]) =>
+    Effect.map(intentOf(authorize(sent)), (intent) => (key: string) => intent.facts.find((f) => f.key === key || f.key === `cloudflare:preview:${key}`)?.value)
+
+  it.effect("previews a whole WAF or rate limiting ruleset with nothing sent unseen", () =>
+    Effect.gen(function* () {
+      const limited = { action: "block", expression: "true", ref: "limit-login", ratelimit, action_parameters: { response: { status_code: 429, content_type: "text/plain", content: "slow down" } } }
+      const typed = { kind: "zone", phase: "http_ratelimit" }
+      for (const { members, ...sent } of [
+        { method: "POST", url: `${Z}/rulesets`, members: typed },
+        { method: "PUT", url: `${Z}/rulesets/rs_1`, members: typed },
+        // The entrypoint's path names the phase, and its body takes neither.
+        { method: "PUT", url: `${Z}/rulesets/phases/http_ratelimit/entrypoint`, members: {} },
+      ]) {
+        const fact = yield* factsOf({ ...sent, body: { name: "edge", ...members, rules: [limited, { action: "execute", expression: "true", action_parameters: execute }] } })
+        assert.deepStrictEqual([fact("kind"), fact("phase")], "kind" in members ? ["zone", "http_ratelimit"] : [undefined, undefined])
+        assert.strictEqual(
+          fact("rules"),
+          [
+            "1. block: true",
+            '   action_parameters: {response: {status_code: 429, content_type: text/plain, content: "slow down"}}',
+            `   ratelimit: ${ratelimitText}`,
+            "   ref: limit-login",
+            "2. execute: true",
+            `   action_parameters: ${executeText}`,
+          ].join("\n"),
+        )
+        assert.isUndefined(fact(unshownKey))
+        assert.isUndefined(fact(truncatedKey))
+      }
+    }),
+  )
+
+  it.effect("previews one rule's reference, rate limit and action parameters", () =>
+    Effect.gen(function* () {
+      for (const sent of [{ method: "POST", url: `${Z}/rulesets/rs_1/rules` }, { method: "PATCH", url: `${Z}/rulesets/rs_1/rules/r_1` }]) {
+        const limit = yield* factsOf({ ...sent, body: { action: "block", expression: "true", ref: "limit-login", ratelimit } })
+        assert.deepStrictEqual([limit("ref"), limit("ratelimit"), limit(unshownKey)], ["limit-login", ratelimitText, undefined])
+        const waf = yield* factsOf({ ...sent, body: { action: "execute", expression: "true", action_parameters: execute } })
+        assert.deepStrictEqual([waf("action-parameters"), waf(unshownKey)], [executeText, undefined])
+        const odd = yield* factsOf({ ...sent, body: { ref: 7, position: { index: 1 }, ratelimit: { period: "60", requests_per_period: 5 }, action_parameters: "all" } })
+        assert.deepStrictEqual([odd("ref"), odd("ratelimit"), odd("action-parameters"), odd(unshownKey)], [undefined, "{requests_per_period: 5}", undefined, "action_parameters, position, ratelimit.period, ref"])
+        const long = yield* factsOf({ ...sent, body: { action_parameters: { response: { content: "x".repeat(maxCloudflarePreviewText) } } } })
+        assert.strictEqual(long("action-parameters")?.length, maxCloudflarePreviewText)
+        assert.strictEqual(long(truncatedKey), "action_parameters")
+      }
+    }),
+  )
+
+  it.effect("names what a ruleset's preview leaves out, and never more names than one per member of a rule", () =>
+    Effect.gen(function* () {
+      const put = (body: object) => factsOf({ method: "PUT", url: `${Z}/rulesets/rs_1`, body })
+      const nested = yield* put({
+        kind: 1,
+        phase: "",
+        rules: [
+          { action: "execute", action_parameters: { overrides: { categories: [{ category: "a", surprise: 1 }] } } },
+          { action: "block", ratelimit: { characteristics: ["ip.src", 5] } },
+          { action: "block", ref: null, ratelimit: ["ip.src"] },
+        ],
+      })
+      assert.deepStrictEqual(nested(unshownKey)?.split(", "), ["kind", "phase", "rules[1].action_parameters.overrides.categories[1].surprise", "rules[2].ratelimit.characteristics[2]", "rules[3].ratelimit", "rules[3].ref"])
+      assert.include(nested("rules") ?? "", "ratelimit: {characteristics: [ip.src, (not shown)]}")
+      // A cache rule's parameters fit no WAF shape: each rule names the member once, so the request can still be asked about.
+      const cache = { action: "set_cache_settings", action_parameters: { cache: true, edge_ttl: {}, browser_ttl: {}, [`k${"x".repeat(80)}`]: 1 } }
+      const cached = yield* put({ rules: Array.from({ length: 10 }, () => cache) })
+      assert.deepStrictEqual(cached(unshownKey)?.split(", ").length, 10)
+      assert.include(cached(unshownKey) ?? "", "rules[1].action_parameters")
+      // Structure inside a supplied string stays quoted.
+      const forged = yield* put({ rules: [{ action: "block", ref: "a\n2. allow: true" }] })
+      assert.strictEqual(forged("rules"), '1. block\n   ref: "a\\n2. allow: true"')
+      // A rule past the tenth is counted, and what it hides is still named.
+      const many = yield* put({ rules: Array.from({ length: 11 }, (_, i) => ({ action: "block", ref: `r${i + 1}`, ...(i === 10 ? { ratelimit: { odd: 1 } } : {}) })) })
+      assert.isTrue(many("rules")?.endsWith("(+1 more)"))
+      assert.deepStrictEqual([many(truncatedKey), many(unshownKey)], ["rules", "rules[11].ratelimit.odd"])
+    }),
+  )
+
   it.effect("#224: surfaces bounded untrusted previews for D1 SQL, WAF rulesets, Gateway rules, and Access apps, handles KV bulk array roots, and shortens Resource label", () =>
     Effect.gen(function* () {
       // D1 query: SQL surfaced as agent-styled preview, params stays unshown, long SQL marks truncated.
@@ -809,10 +893,11 @@ describe("the intent and the approval view", () => {
         method: "PUT",
         url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`,
         body: {
-          rules: [{ action: "skip", expression: "true", action_parameters: { ruleset: "current" } }],
+          rules: [{ action: "skip", expression: "true", action_parameters: { ruleset: "current", surprise: 1 }, logging: { enabled: false } }],
         },
       }))
-      assert.strictEqual(wafWithExtra.facts.find((f) => f.key === unshownKey)?.value, "rules[1].action_parameters")
+      assert.strictEqual(wafWithExtra.facts.find((f) => f.key === "cloudflare:preview:rules")?.value, "1. skip: true\n   action_parameters: {ruleset: current}")
+      assert.strictEqual(wafWithExtra.facts.find((f) => f.key === unshownKey)?.value, "rules[1].action_parameters.surprise, rules[1].logging")
 
       const wafEmpty = yield* intentOf(authorize({
         method: "PUT",

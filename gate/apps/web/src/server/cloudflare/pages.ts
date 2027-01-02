@@ -68,6 +68,7 @@ import {
   cloudflareZoneReachChip,
   cloudflareZoneReachPhrase,
   isCloudflareZoneWidth,
+  zoneScopeOf,
   zoneWidthTarget,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
@@ -140,7 +141,8 @@ export const cloudflareStores = {
 const isShown = (value: string | undefined): value is string => value !== undefined && value !== "(none)" && value !== "(unknown)"
 
 /** What a Cloudflare grant covers in one line: `worker.deploy (any operation) on worker/api`. */
-export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
+export const cloudflareGrantText = (signed: CloudflareGrantScope): string => {
+  const scope = zoneScopeOf(signed)
   const { zone, account, object, key } = scope.targets
   const resource = scope.resources === undefined ? scope.targets.resource : scope.resources.join(", ")
   if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the D1 database its create makes in account ${account ?? "(unknown)"}`
@@ -201,11 +203,13 @@ const isModelTarget = (action: Pick<CloudflareCallAction, "action" | "resource">
 const zoneWidthWords = (action: CloudflareCallAction, scope: CloudflareGrantScope, sentenced: boolean) => {
   const { resource = "", recordType = "" } = scope.targets
   const chip =
-    resource === "setting/*"
-      ? "Any security setting"
-      : resource === "ruleset*"
-        ? "Any ruleset"
-        : resource === "record/*"
+    action.action === "security.write"
+      ? "All security settings and rulesets"
+      : action.action === "zone.settings_write"
+        ? "Any zone setting"
+        : action.action === "dns.settings_write"
+          ? "Any DNS setting"
+          : resource === "record/*"
           ? `Any ${recordType} record`
           : resource.slice("record/".length)
   const { parts, scopeDetail } = shortAnySentence(action.action, cloudflareZoneReachPhrase(action.action, resource), cloudflareZoneReachChip(action.action, resource), zoneWidthTarget(scope))
@@ -524,6 +528,7 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
   firstTargets: () => Effect.succeed([]),
   grantText: cloudflareGrantText,
   grantContains: cloudflareGrantContains,
+  bundleReach: (scope) => (zoneScopeOf(scope).width === "anyInZone" ? cloudflareGrantText(scope) : undefined),
   grantReach: (scope) => `do ${cloudflareGrantText(scope)}`,
   requestSentence,
   requestReach: (intent) => `do ${cloudflareIntentSummary(intent)}`,

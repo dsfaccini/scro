@@ -581,9 +581,11 @@ export const cloudflareZoneReachPhrase = (action: CloudflareActionName, wildcard
     ? "create or change"
     : action === "dns.record_delete"
       ? "delete"
-      : wildcard === "setting/*"
-        ? "change"
-        : "create, change or delete"
+      : action === "dns.settings_write"
+        ? "change or delete"
+        : action === "zone.settings_write" || wildcard === "setting/*"
+          ? "change"
+          : "create, change or delete"
 
 /** The short chip and scope subtitle paired with `cloudflareZoneReachPhrase`. */
 export const cloudflareZoneReachChip = (action: CloudflareActionName, wildcard: string | undefined): ReachChip =>
@@ -591,6 +593,12 @@ export const cloudflareZoneReachChip = (action: CloudflareActionName, wildcard: 
     ? { chip: "write", joins: "", scopeDetail: "Covers creating or changing DNS records, but not renaming one or changing its type." }
     : action === "dns.record_delete"
       ? { chip: "delete", joins: "" }
-      : wildcard === "setting/*"
-        ? { chip: "change", joins: "", scopeDetail: "Covers SSL mode, minimum TLS version, security level and the zone's other protection settings." }
-        : { chip: "manage", joins: "", scopeDetail: "Covers creating, changing or deleting any ruleset, phase or rule." }
+      : action === "dns.settings_write"
+        ? { chip: "change", joins: "", scopeDetail: "Covers changing or deleting DNSSEC, DNS settings, secondary DNS and the zone's nameservers." }
+        : action === "zone.settings_write"
+          ? { chip: "change", joins: "", scopeDetail: "Covers caching, performance and the zone's other settings that are not security settings." }
+          : wildcard === "*"
+            ? { chip: "manage", joins: "", scopeDetail: "Covers SSL mode, minimum TLS version, security level and the zone's other protection settings, and creating, changing or deleting any ruleset, phase or rule." }
+            : wildcard === "setting/*"
+              ? { chip: "change", joins: "", scopeDetail: "Covers SSL mode, minimum TLS version, security level and the zone's other protection settings." }
+              : { chip: "manage", joins: "", scopeDetail: "Covers creating, changing or deleting any ruleset, phase or rule." }

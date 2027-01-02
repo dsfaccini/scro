@@ -278,6 +278,11 @@ export interface ApprovalPages<T extends GateTypes, R> {
    */
   readonly grantContains: (outer: T["grantScope"], inner: T["grantScope"]) => boolean
   /**
+   * What a grant bundle member covers, when its scope alone could read as
+   * less than it reaches: the vault page says it above the tap.
+   */
+  readonly bundleReach?: (scope: T["grantScope"]) => string | undefined
+  /**
    * Completes a grant bundle member's scope for `agentId` with what a signed
    * template cannot name because it moves, such as the key pair an AWS grant
    * keeps, or fails with why it cannot. A gate whose scopes a template

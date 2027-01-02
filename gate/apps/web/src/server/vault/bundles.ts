@@ -104,6 +104,24 @@ const ActivateCeremony = Schema.fromJsonString(
   }),
 )
 
+/** A warning line for each member whose gate says it covers more than its scope names. */
+const reachLines = (
+  gates: ReadonlyArray<AnyGate>,
+  agentId: string,
+  members: ReadonlyArray<{ readonly gate: string; readonly scope: Readonly<Record<string, unknown>>; readonly limit: BundleTemplateMember["maxLimit"] }>,
+): ReadonlyArray<ContextLine> =>
+  members.flatMap((m) =>
+    gates
+      .filter((g) => g.id === m.gate)
+      .flatMap((g) =>
+        g.use((served) => {
+          const scope = decodeFullScopeFor(served, m.scope, agentId, undefined, m.limit)
+          const reach = Result.isSuccess(scope) ? served.pages.bundleReach?.(scope.success) : undefined
+          return reach === undefined ? [] : [contextLine("Wide reach", `A grant covers ${reach}.`, "warning")]
+        }),
+      ),
+  )
+
 const mapFenceError = (err: FenceError) =>
   vaultError(
     err.code === "stale_bundle" ||
@@ -231,6 +249,7 @@ export const bundleTemplateBegin = vaultCall(
       if (prop.displayHint !== null) {
         context.push(contextLine("Session label (untrusted)", revealInvisible(prop.displayHint), "info"))
       }
+      context.push(...reachLines(gates, prop.allowedAgents[0] ?? prop.agentId, validatedMembers.map((m) => ({ gate: m.gate, scope: m.scope, limit: m.maxLimit }))))
       if (baseRecord === null) {
         context.push(contextLine("New template", `Signs ${validatedMembers.length} member action(s) for ${prop.allowedAgents.join(", ")}.`, "info"))
       } else {
@@ -763,6 +782,7 @@ export const bundleActivateBegin = vaultCall(
       if (act.displayHint !== null) {
         context.push(contextLine("Session label (untrusted)", revealInvisible(act.displayHint), "info"))
       }
+      context.push(...reachLines(gates, act.agentId, members.flatMap((m) => (m.disposition === "mint" && m.scope !== null ? [{ gate: m.gate, scope: m.scope, limit: m.limit }] : []))))
       const replacesDelta =
         sortedReplacesIds.length === 0
           ? null

@@ -200,7 +200,13 @@ are rejected with `400 bad_request`.
      takes the strictest answer for the Workers the prefix covers, and for the
      targets a `recordPrefix` or `anyInZone` member covers, so a `deny`
      rule for one of them refuses the member (C-cloudflare-worker-prefix-grants,
-     C-cloudflare-zone-widths).
+     C-cloudflare-zone-widths). On `security.write`, `zone.settings_write` and
+     `dns.settings_write`, an `anyOperation` member that names `account` and
+     `zone` and leaves `resource` out covers what `anyInZone` covers, under
+     that width's cap and the same policy check, and the vault page says so in
+     a "Wide reach" line. On any other action, a member that leaves out a
+     resource its requests name covers none of them
+     (C-cloudflare-zone-settings-width).
    - `hetzner`: `scope.width` must equal `"server"` (never `"namePrefix"`).
    - `github`: `scope.targets` must include all fixed exclusions required by
      `grantExclusions` (`forced: false` for `git.push`, `fork: false` for

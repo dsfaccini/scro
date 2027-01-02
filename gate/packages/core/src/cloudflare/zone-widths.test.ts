@@ -190,20 +190,150 @@ describe("DNS records of one zone", () => {
 describe("the security settings and rulesets of one zone", () => {
   it.effect("each cover their kind in the zone, at the action's cap", () =>
     Effect.gen(function* () {
-      const settings = grantOf(yield* setting("ssl"), "anyInZone")
-      assert.deepStrictEqual(settings.scope.targets, { account, zoneId: zone, zone: "example.com", resource: "setting/*" })
+      const both = grantOf(yield* setting("ssl"), "anyInZone")
+      assert.deepStrictEqual(both.scope.targets, { account, zoneId: zone, zone: "example.com", resource: "*" })
+      // A grant of one kind, as a bundle member may still name.
+      const ofKind = (resource: string): CloudflareGrant => ({ ...both, scope: { ...both.scope, targets: { ...both.scope.targets, resource } } })
+      const settings = ofKind("setting/*")
       const phase = yield* actionOf({ method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: { rules: [] } })
       const rule = yield* actionOf({ method: "PATCH", url: `${Z}/rulesets/rs_1/rules/r_1`, body: { enabled: false } })
       const firewall = yield* actionOf({ method: "DELETE", url: `${Z}/firewall/access_rules/rules/r_1` })
       assert.isTrue(covers(settings, yield* setting("min_tls_version")))
       assert.isFalse(covers(settings, yield* setting("ssl", `${api}/zones/${otherZone}`)))
       assert.isFalse(covers(settings, yield* setting("brotli")), "a setting that protects nothing is another action")
-      const rulesets = grantOf(phase, "anyInZone")
+      const rulesets = ofKind("ruleset*")
+      for (const request of [phase, rule, yield* setting("ssl"), yield* setting("min_tls_version")]) assert.isTrue(covers(both, request), request.resource)
+      for (const request of [
+        firewall,
+        yield* setting("brotli"),
+        yield* setting("ssl", `${api}/zones/${otherZone}`),
+        yield* actionOf({ method: "PUT", url: `${Z}/bot_management`, body: { fight_mode: false } }),
+        yield* actionOf({ method: "PUT", url: `${A}/rulesets/rs_1`, body: { rules: [] } }),
+        { ...phase, unknown: ["resource" as const] },
+        { ...phase, unknown: ["zone" as const] },
+        { ...phase, resource: undefined },
+        { ...phase, zoneId: undefined },
+      ]) assert.isFalse(covers(both, request), request.resource)
+      const kinds = [settings.scope, rulesets.scope, both.scope]
+      kinds.forEach((outer, i) => kinds.forEach((inner, j) => assert.strictEqual(cloudflareGrantContains(outer, inner), i === j || i === 2, `${outer.targets.resource} ⊇ ${inner.targets.resource}`)))
       assert.deepStrictEqual([covers(settings, phase), covers(rulesets, rule), covers(rulesets, yield* setting("ssl")), covers(rulesets, firewall)], [false, true, false, false])
       assert.deepStrictEqual(cloudflareGrantWidthsFor(firewall), ["exact", "anyOperation"])
       assert.deepStrictEqual(cloudflareGrantWidthsFor(yield* actionOf({ method: "DELETE", url: `${A}/rulesets/rs_1` })), ["exact", "anyOperation"], "an account's ruleset")
       const over = cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: phase, width: "anyInZone", limit: { minutes: 16, uses: 5 } })
       assert.isTrue(Result.isFailure(over))
+    }),
+  )
+})
+
+describe("the other settings and the DNS settings of one zone", () => {
+  it.effect("each cover their action in the zone, under their own cap", () =>
+    Effect.gen(function* () {
+      const dnssec = yield* actionOf({ method: "PATCH", url: `${Z}/dnssec`, body: { status: "disabled" } })
+      const dnsSettings = yield* actionOf({ method: "PATCH", url: `${Z}/dns_settings`, body: { nameservers: { type: "cloudflare.standard" } } })
+      const brotli = yield* setting("brotli")
+      assert.deepStrictEqual(cloudflareGrantWidthsFor(dnssec), ["exact", "anyInZone"])
+      assert.deepStrictEqual(cloudflareGrantWidthsFor(brotli), ["exact", "anyOperation", "anyInZone"])
+      assert.deepStrictEqual(cloudflareGrantWidthsFor(yield* actionOf({ method: "PATCH", url: `${A}/dns_settings`, body: {} })), ["exact"], "an account's DNS settings")
+      const dns = grantOf(dnssec, "anyInZone")
+      const other = grantOf(brotli, "anyInZone")
+      assert.deepStrictEqual([dns.scope.targets.resource, other.scope.targets.resource], ["*", "setting/*"])
+      assert.isTrue(covers(dns, dnsSettings))
+      assert.isTrue(covers(other, yield* setting("polish")))
+      assert.isTrue(cloudflareGrantContains(dns.scope, grantOf(dnsSettings, "exact").scope))
+      for (const request of [
+        brotli,
+        yield* actionOf({ method: "PATCH", url: `${api}/zones/${otherZone}/dnssec`, body: { status: "disabled" } }),
+        { ...dnsSettings, resource: undefined },
+        { ...dnsSettings, unknown: ["resource" as const] },
+        { ...dnsSettings, unknown: ["zone" as const] },
+        { ...dnsSettings, zone: undefined },
+      ]) assert.isFalse(covers(dns, request))
+      for (const request of [dnssec, yield* setting("ssl"), yield* setting("polish", `${api}/zones/${otherZone}`), { ...brotli, resource: "" }]) assert.isFalse(covers(other, request))
+    }),
+  )
+
+  it.effect("no policy raises a cap past the width's own", () =>
+    Effect.gen(function* () {
+      const capOf = (policy: Pick<CloudflarePolicy, "grantCaps">, action: CloudflareCallAction) => cloudflareWidthCapFor(policy, action, "anyInZone")
+      const dnssec = yield* actionOf({ method: "PATCH", url: `${Z}/dnssec`, body: { status: "disabled" } })
+      const [ssl, brotli] = [yield* setting("ssl"), yield* setting("brotli")]
+      const caps = (cap: { readonly minutes: number; readonly uses: number }) => ({ grantCaps: [ssl, brotli, dnssec].map(({ action }) => ({ action, cap })) })
+      const built = [{ minutes: 15, uses: 5 }, { minutes: 15, uses: 20 }, { minutes: 15, uses: 5 }]
+      assert.deepStrictEqual([ssl, brotli, dnssec].map((a) => capOf({ grantCaps: [] }, a)), built)
+      assert.deepStrictEqual([ssl, brotli, dnssec].map((a) => capOf(caps({ minutes: 120, uses: 100 }), a)), built)
+      assert.deepStrictEqual([ssl, brotli, dnssec].map((a) => capOf(caps({ minutes: 5, uses: 2 }), a)), built.map(() => ({ minutes: 5, uses: 2 })))
+    }),
+  )
+})
+
+describe("a bundle member that leaves the resource out (#410)", () => {
+  const member = (action: string, targets: Record<string, string>, uses = 5): CloudflareGrant => ({
+    id: "g",
+    scope: Schema.decodeUnknownSync(CloudflareGrantScope)({ agentId: "laptop", action, width: "anyOperation", targets, limit: { minutes: 15, uses } }),
+    createdAt: now,
+    used: 0,
+  })
+  const named = { account, zone: "example.com" }
+
+  it.effect("covers the settings and rulesets of the zone it names, by name or by id", () =>
+    Effect.gen(function* () {
+      const ruleset = yield* actionOf({ method: "PUT", url: `${Z}/rulesets/rs_1`, body: { rules: [] } })
+      const header = yield* setting("security_header")
+      const dnssec = yield* actionOf({ method: "PATCH", url: `${Z}/dnssec`, body: { status: "disabled" } })
+      for (const targets of [named, { ...named, zoneId: zone }]) {
+        assert.deepStrictEqual([ruleset, header].map((a) => covers(member("security.write", targets), a)), [true, true])
+        assert.isTrue(covers(member("zone.settings_write", targets), yield* setting("brotli")))
+        assert.isTrue(covers(member("dns.settings_write", targets), dnssec))
+      }
+      const grant = member("security.write", named)
+      for (const request of [
+        { ...header, zone: "example.org", zoneId: otherZone },
+        { ...header, account: "f".repeat(32) },
+        { ...header, resource: undefined },
+        { ...header, resource: "" },
+        { ...header, unknown: ["resource" as const] },
+        { ...header, unknown: ["zone" as const] },
+        { ...header, unknown: ["account" as const] },
+        { ...header, zoneId: undefined },
+        { ...header, resource: "firewall-rule/r_1" },
+        yield* setting("brotli"),
+      ]) assert.isFalse(covers(grant, request), JSON.stringify(request))
+      assert.isFalse(covers(member("security.write", { ...named, zoneId: zone }), yield* setting("ssl", `${api}/zones/${otherZone}`)), "another zone id of the same name")
+    }),
+  )
+
+  it.effect("needs an account and a zone, and its action on the list", () =>
+    Effect.gen(function* () {
+      const header = yield* setting("security_header")
+      for (const targets of [{ account }, { zone: "example.com" }, { account, zoneId: zone }, { ...named, zone: "(unknown)" }, { ...named, account: "(unknown)" }, { ...named, zoneId: "(unknown)" }, { ...named, object: "x" }]) {
+        assert.isFalse(covers(member("security.write", targets), header), JSON.stringify(targets))
+      }
+      for (const targets of [{ ...named, zone: "*.example.com" }, { ...named, account: "*" }]) assert.throws(() => member("security.write", targets))
+      // A resource it does name still needs the zone id.
+      assert.isFalse(covers(member("security.write", { ...named, resource: "setting/security_header" }), header))
+      const wide = new Set(["security.write", "zone.settings_write", "dns.settings_write"])
+      for (const [action, sent] of realRequests) {
+        if (cloudflareActions[action].locked || wide.has(action) || action === "ai.invoke") continue
+        const asked = cloudflareAskedAction(yield* intentOf(sent))
+        if (asked === undefined) continue
+        const targets = { account: asked.account ?? account, zone: asked.zone ?? "example.com", ...(asked.zoneId === undefined ? {} : { zoneId: asked.zoneId }) }
+        const scope = { agentId: "laptop", action: asked.action, width: "anyOperation", targets, limit: { minutes: 1, uses: 1 } }
+        if (decodes(scope)) assert.isFalse(covers({ id: "g", scope: Schema.decodeUnknownSync(CloudflareGrantScope)(scope), createdAt: now, used: 0 }, asked), action)
+      }
+    }),
+  )
+
+  it.effect("takes the cap of anyInZone, and contains what that width does", () =>
+    Effect.gen(function* () {
+      const brotli = yield* setting("brotli")
+      assert.isTrue(covers(member("zone.settings_write", named, 20), brotli))
+      assert.isFalse(covers(member("zone.settings_write", named, 21), brotli))
+      assert.isFalse(covers(member("security.write", named, 6), yield* setting("ssl")))
+      const [byName, byId] = [member("security.write", named).scope, member("security.write", { ...named, zoneId: zone }).scope]
+      const all = grantOf(yield* setting("ssl"), "anyInZone").scope
+      const one = grantOf(yield* setting("ssl"), "anyOperation").scope
+      assert.deepStrictEqual([cloudflareGrantContains(byName, byId), cloudflareGrantContains(byId, all), cloudflareGrantContains(all, byId), cloudflareGrantContains(byName, one)], [true, true, true, true])
+      assert.deepStrictEqual([cloudflareGrantContains(byId, byName), cloudflareGrantContains(one, byName), cloudflareGrantContains(one, all)], [false, false, false])
     }),
   )
 })
@@ -217,6 +347,9 @@ describe("a scope at a zone width", () => {
       scope("dns.record_write", "anyInZone", { resource: "record/*", recordType: "A" }),
       scope("security.write", "anyInZone", { resource: "setting/*" }),
       scope("security.write", "anyInZone", { resource: "ruleset*" }),
+      scope("security.write", "anyInZone", { resource: "*" }),
+      scope("zone.settings_write", "anyInZone", { resource: "setting/*" }),
+      scope("dns.settings_write", "anyInZone", { resource: "*" }),
     ]
     for (const s of good) {
       assert.isTrue(decodes(s), JSON.stringify(s))
@@ -234,11 +367,14 @@ describe("a scope at a zone width", () => {
       scope("dns.record_delete", "recordPrefix", { resource: "record/*", recordType: "A" }),
       scope("dns.record_delete", "recordPrefix", { resource: "record/*.pr-*", recordType: "A" }),
       scope("dns.record_delete", "anyInZone", { resource: "setting/*", recordType: "A" }),
-      scope("security.write", "anyInZone", { resource: "*" }),
+      scope("security.write", "anyInZone", {}),
       scope("security.write", "anyInZone", { resource: "setting/ssl" }),
       scope("security.write", "anyInZone", { resource: "setting/*", recordType: "A" }),
       scope("security.write", "recordPrefix", { resource: "record/pr-*", recordType: "A" }),
-      scope("zone.settings_write", "anyInZone", { resource: "setting/*" }),
+      scope("zone.settings_write", "anyInZone", { resource: "*" }),
+      scope("dns.settings_write", "anyInZone", { resource: "setting/*" }),
+      scope("zone.write", "anyInZone", { resource: "*" }),
+      scope("security.write", "anyOperation", { resource: "*" }),
     ]) assert.isFalse(decodes(s), JSON.stringify(s))
   })
 
@@ -277,6 +413,16 @@ describe("a scope at a zone width", () => {
       { action: "security.write", targets: { account, zoneId: zone, zone: "example.com", resource: "setting/*" } },
     ) ?? assert.fail("no settings samples")
     assert.include(settingsSamples, "setting/ssl")
+    const unified = { action: "security.write", targets: { account, zoneId: zone, zone: "example.com", resource: "*" } } as const
+    const bothSamples = cloudflareZoneWidthSamples(
+      { rules: ["setting/ssl", "ruleset/waf", "ruleset-phase/*", "firewall-rule/x", "*"].map((resource) => ({ action: "security.*", resource, mode: "deny" })) },
+      unified,
+    ) ?? assert.fail("no samples of both kinds")
+    assert.includeMembers([...bothSamples], ["setting/ssl", "ruleset/waf"])
+    assert.isTrue(bothSamples.some((s) => s.startsWith("ruleset-phase/")))
+    assert.notInclude(bothSamples, "firewall-rule/x")
+    assert.isTrue((cloudflareZoneWidthSamples({ rules: [] }, unified) ?? []).some((s) => s.startsWith("setting/")))
+    assert.isTrue((cloudflareZoneWidthSamples({ rules: [] }, unified) ?? []).some((s) => s.startsWith("ruleset")))
     assert.notInclude(settingsSamples, "setting/brotli")
   })
 })
