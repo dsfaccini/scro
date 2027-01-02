@@ -238,7 +238,14 @@ export const sshSetupState = async (home: string): Promise<SshSetupState> => {
   const user = await readFile(join(home, ".ssh", "config"), "utf8").catch(() => "")
   const lifelineIncluded = directives(user).some((line) => lifelinePattern.test(line))
   const lifeline = lifelineText !== undefined || lifelineIncluded
-  if (config === undefined) return { installed: false, lifeline, gaps: [] }
+  if (config === undefined) {
+    const named = lifeline || directives(user).some((line) => includePattern.test(line))
+    return {
+      installed: false,
+      lifeline,
+      gaps: named ? [{ source: "~/.config/scro/ssh_config", what: "scro's SSH config is missing, so SSH goes around scro's SSH agent" }] : [],
+    }
+  }
   const missing = sshConfigGaps(config)
   const lifelineMissing = lifelineText === undefined ? [] : sshLifelineConfigGaps(lifelineText)
   return {

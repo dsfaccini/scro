@@ -268,6 +268,15 @@ describe("scro setup ssh", () => {
     assert.strictEqual(readFileSync(userConfig(), "utf8"), `${sshIncludeLine}\n\nHost *\n    IdentityAgent none\n`)
   })
 
+  it("reports its file as missing while ~/.ssh/config still includes it", async () => {
+    assert.deepStrictEqual(await sshSetupState(home), { installed: false, lifeline: false, gaps: [] })
+    await setUpSsh(setup())
+    rmSync(scroConfig())
+    const state = await sshSetupState(home)
+    assert.include(state.gaps.map((g) => g.what).join(), "missing")
+    assert.strictEqual(sshSetupFix(state), "Run scro setup ssh again.")
+  })
+
   it("names what an edit of its file undid", async () => {
     await setUpSsh(setup())
     const text = readFileSync(scroConfig(), "utf8")
@@ -303,7 +312,17 @@ describe("scro setup ssh", () => {
     assert.strictEqual(read().get("identityagent"), machineSocketPath(home))
     assert.isUndefined(read().get("proxycommand"))
 
-    // 3. Re-running setup repairs both cleanly.
+    // 3. scro's main file is gone while the lifeline stays: SSH goes around the SSH agent.
+    assert.isTrue(await setUpSsh(setup(true)))
+    rmSync(scroConfig())
+    const headless = await sshSetupState(home)
+    assert.isFalse(headless.installed)
+    assert.isTrue(headless.lifeline)
+    assert.deepStrictEqual(headless.gaps.map((g) => g.source), ["~/.config/scro/ssh_config"])
+    assert.strictEqual(sshSetupFix(headless), "Run scro setup ssh --lifeline again.")
+    assert.isUndefined(read().get("identityagent"))
+
+    // 4. Re-running setup repairs it.
     assert.isTrue(await setUpSsh(setup(true)))
     assert.deepStrictEqual(await sshSetupState(home), { installed: true, lifeline: true, gaps: [] })
     assert.match(read().get("proxycommand") ?? "", lifelineCommand)
