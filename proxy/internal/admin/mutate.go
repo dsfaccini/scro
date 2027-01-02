@@ -1286,6 +1286,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	if err == nil && deleted.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(body.ID)
 	}
+	if err == nil && h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(body.ID)
+	}
 	if err == nil && h.o.Keys != nil {
 		h.o.Keys.DecideDeleteRequests(body.ID)
 	}
@@ -1428,6 +1431,9 @@ func (h *Handler) credentialSetRules(a parsedAction, body *credentialSetRulesAct
 		return nil
 	}); err != nil {
 		return err
+	}
+	if h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(cred.ID)
 	}
 	if h.o.Keys != nil {
 		h.o.Keys.DecideRulesRequests(cred.ID, cred.Allow, cred.Ask, cred.Deny, cred.Inject)

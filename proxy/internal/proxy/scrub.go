@@ -47,6 +47,12 @@ func newScrubReader(r io.Reader, red *redact.Redactor) *redact.Reader {
 	return red.NewReader(r)
 }
 
+// acquireScrubReader wraps r with a pooled streaming Redactor. Callers must
+// call Release on the returned Reader when finished.
+func acquireScrubReader(r io.Reader, red *redact.Redactor) *redact.Reader {
+	return red.AcquireReader(r)
+}
+
 // longestFirst returns the non-empty secrets, longest first, so a wire form
 // such as "token {secret}" is replaced whole before the bare secret inside it.
 func longestFirst(secrets [][]byte) [][]byte {

@@ -256,6 +256,7 @@ func New(cfg Config) (*Handler, error) {
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 				MaxIdleConnsPerHost: 4,
+				ForceAttemptHTTP2:   true,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},

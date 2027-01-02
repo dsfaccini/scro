@@ -803,6 +803,9 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 	if stored.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(cred.ID)
 	}
+	if h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(cred.ID)
+	}
 	return resp, nil
 }
 

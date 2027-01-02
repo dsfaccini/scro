@@ -865,22 +865,103 @@ func (l *Log) Append(e Entry) error {
 	return nil
 }
 
+// tailChunkSize bounds each backward read chunk in Log.Tail so small tails
+// never load the entire audit.jsonl into memory.
+const tailChunkSize = 64 << 10
+
 // Tail returns the last n records, oldest first, as the exact bytes on disk so
-// a reader can re-check the chain.
+// a reader can re-check the chain. It pins the active inode and snapshots its
+// committed size under l.mu, then reads backwards from the end in bounded
+// chunks without blocking concurrent Append calls.
 func (l *Log) Tail(n int) ([]json.RawMessage, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	data, err := os.ReadFile(l.path)
+	rf, err := os.Open(l.path)
 	if err != nil {
+		l.mu.Unlock()
 		return nil, err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	if len(data) == 0 {
-		lines = nil
+	info, err := rf.Stat()
+	l.mu.Unlock()
+	if err != nil {
+		rf.Close()
+		return nil, err
 	}
-	if n >= 0 && len(lines) > n {
-		lines = lines[len(lines)-n:]
+	defer rf.Close()
+
+	size := info.Size()
+	if n == 0 || size == 0 {
+		return []json.RawMessage{}, nil
 	}
+	if n < 0 {
+		data := make([]byte, size)
+		if _, err := io.ReadFull(io.NewSectionReader(rf, 0, size), data); err != nil {
+			return nil, err
+		}
+		trimmed := bytes.TrimSuffix(data, []byte{'\n'})
+		if len(trimmed) == 0 {
+			return []json.RawMessage{}, nil
+		}
+		lines := bytes.Split(trimmed, []byte{'\n'})
+		out := make([]json.RawMessage, len(lines))
+		for i, line := range lines {
+			out[i] = line
+		}
+		return out, nil
+	}
+
+	end := size
+	var lastByte [1]byte
+	if _, err := rf.ReadAt(lastByte[:], end-1); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if lastByte[0] == '\n' {
+		end--
+	}
+	if end == 0 {
+		return []json.RawMessage{}, nil
+	}
+
+	var chunks [][]byte
+	pos := end
+	found := 0
+	for pos > 0 {
+		start := max(int64(0), pos-tailChunkSize)
+		chunk := make([]byte, pos-start)
+		if _, err := rf.ReadAt(chunk, start); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		cut := -1
+		for i := len(chunk) - 1; i >= 0; i-- {
+			if chunk[i] == '\n' {
+				found++
+				if found == n {
+					cut = i + 1
+					break
+				}
+			}
+		}
+		if cut >= 0 {
+			chunks = append(chunks, chunk[cut:])
+			break
+		}
+		chunks = append(chunks, chunk)
+		pos = start
+	}
+
+	var data []byte
+	if len(chunks) == 1 {
+		data = chunks[0]
+	} else {
+		total := 0
+		for _, ch := range chunks {
+			total += len(ch)
+		}
+		data = make([]byte, 0, total)
+		for i := len(chunks) - 1; i >= 0; i-- {
+			data = append(data, chunks[i]...)
+		}
+	}
+	lines := bytes.Split(data, []byte{'\n'})
 	out := make([]json.RawMessage, len(lines))
 	for i, line := range lines {
 		out[i] = line

@@ -283,8 +283,8 @@ func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, red *
 	} else {
 		var body io.Reader = up.Body
 		if !red.Empty() {
-			sr := newScrubReader(up.Body, red)
-			defer sr.Clear()
+			sr := acquireScrubReader(up.Body, red)
+			defer sr.Release()
 			body = sr
 		}
 		out.Body = io.NopCloser(flushBeforeRead{bw, body})
@@ -1501,8 +1501,31 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		defer clearAll(secrets)
 		sent, rootSecrets = token, secrets
 	}
-	forms, spec, err := attach(out, cred, inj, sent, p.cfg.Now())
+	var windowEnd <-chan struct{}
+	if s.window != nil {
+		windowEnd = s.window.closed
+	}
+	var (
+		forms        [][]byte
+		spec         redact.Spec
+		red          *redact.Redactor
+		releaseRed   func()
+		cached       bool
+		cacheKey     redactorCacheKey
+		cacheGen     uint64
+		cacheCredGen uint64
+	)
+	cacheable := len(rootSecrets) == 0 && isCacheableRedactorScheme(inj.Scheme)
+	if cacheable {
+		cacheGen, cacheCredGen = p.redactorCache.generation(cred.ID)
+		cacheKey = redactorKeyFor(cred, inj)
+		red, releaseRed, cached = p.redactorCache.get(p.redactors, cacheKey, cacheGen, cacheCredGen)
+	}
+	forms, spec, err = attachWithOptions(out, cred, inj, sent, p.cfg.Now(), cached)
 	if err != nil {
+		if releaseRed != nil {
+			releaseRed()
+		}
 		return p.reject(bw, req, s, refInjectionFailed, err.Error(), &l)
 	}
 	if len(rootSecrets) > 0 {
@@ -1510,23 +1533,28 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		forms = append(forms, rootSecrets...)
 	}
 	defer clearAll(forms)
-	var windowEnd <-chan struct{}
-	if s.window != nil {
-		windowEnd = s.window.closed
-	}
-	red, releaseRed, err := p.compileRedactor(ctx, spec, windowEnd)
-	if err != nil {
-		if clientGone(ctx) {
-			p.logRequest(l, "abandoned", 0, errClientGone.Error())
-			return false
+	if !cached {
+		red, releaseRed, err = p.compileRedactor(ctx, spec, windowEnd)
+		if err != nil {
+			if clientGone(ctx) {
+				p.logRequest(l, "abandoned", 0, errClientGone.Error())
+				return false
+			}
+			if p.isStopping() {
+				return p.reject(bw, req, s, refRestarting, "", &l)
+			}
+			if s.window != nil && s.window.isClosed() {
+				return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+			}
+			return p.rejectWith(bw, req, s, refBodyBudget, redactorBudgetMessage, err.Error(), &l)
 		}
-		if p.isStopping() {
-			return p.reject(bw, req, s, refRestarting, "", &l)
+		if cacheable {
+			if s.window != nil && s.window.isClosed() {
+				releaseRed()
+				return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+			}
+			red, releaseRed = p.redactorCache.store(p.redactors, cacheKey, cacheGen, cacheCredGen, red, releaseRed)
 		}
-		if s.window != nil && s.window.isClosed() {
-			return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
-		}
-		return p.rejectWith(bw, req, s, refBodyBudget, redactorBudgetMessage, err.Error(), &l)
 	}
 	defer releaseRed()
 	client := p.upstream

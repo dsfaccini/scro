@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime/debug"
 	"sync"
+	"time"
 )
 
 // bodyHeadroom is the room of the body budget beyond MaxBodyBytes by default:
@@ -19,6 +20,10 @@ const bodyFirstRead = 64 << 10
 // which an empty budget returns the freed memory to the system.
 const bodyReleaseAfter = 1 << 20
 
+// bodyFreeOSMemoryCooldown bounds how often draining the budget to empty
+// triggers debug.FreeOSMemory, matching redact.Budget's cooldown.
+const bodyFreeOSMemoryCooldown = 10 * time.Second
+
 // bodyBudget bounds the request body bytes the proxy process holds at once
 // (C303). A request takes room before it reads and gives it back when its
 // response is written. When the budget is empty again after a large body, it
@@ -33,12 +38,24 @@ type bodyBudget struct {
 	waiting int64
 	// high is the most room held since the budget was last empty.
 	high int64
+	// scavenging guards single-flight FreeOSMemory calls; lastFree records
+	// when the last call began.
+	scavenging bool
+	lastFree   time.Time
 	// freed is closed, and replaced, when room is given back.
-	freed chan struct{}
+	freed  chan struct{}
+	now    func() time.Time
+	freeOS func()
 }
 
 func newBodyBudget(size int64) *bodyBudget {
-	return &bodyBudget{size: size, free: size, freed: make(chan struct{})}
+	return &bodyBudget{
+		size:   size,
+		free:   size,
+		freed:  make(chan struct{}),
+		now:    time.Now,
+		freeOS: debug.FreeOSMemory,
+	}
 }
 
 // take takes n bytes of room, waiting until they are free or ctx ends. held is
@@ -77,14 +94,38 @@ func (b *bodyBudget) give(n int64) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.free += n
 	close(b.freed)
 	b.freed = make(chan struct{})
+	var runScavenge func()
 	if b.free == b.size {
-		if b.high > bodyReleaseAfter {
-			go debug.FreeOSMemory()
+		if b.high > bodyReleaseAfter && !b.scavenging {
+			nowFn := b.now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			now := nowFn()
+			if b.lastFree.IsZero() || now.Sub(b.lastFree) >= bodyFreeOSMemoryCooldown {
+				freeOS := b.freeOS
+				if freeOS == nil {
+					freeOS = debug.FreeOSMemory
+				}
+				b.scavenging = true
+				b.lastFree = now
+				runScavenge = freeOS
+			}
 		}
 		b.high = 0
+	}
+	b.mu.Unlock()
+	if runScavenge != nil {
+		go func() {
+			defer func() {
+				b.mu.Lock()
+				b.scavenging = false
+				b.mu.Unlock()
+			}()
+			runScavenge()
+		}()
 	}
 }

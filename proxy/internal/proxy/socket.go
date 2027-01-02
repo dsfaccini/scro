@@ -196,6 +196,9 @@ func (r *socketRegistry) count(tokenID string) (int, int) {
 func (p *Proxy) WindowClosed() {
 	close(p.window.Swap(newWindow()).closed)
 	p.sockets.endAll(causeVault)
+	if p.redactorCache != nil {
+		p.redactorCache.clear()
+	}
 }
 
 // socketEnd is how a carried socket ended: which side ended it, why, the
@@ -404,20 +407,43 @@ func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s
 	if s.window != nil {
 		windowEnd = s.window.closed
 	}
-	red, releaseRed, err := p.compileRedactor(ctx, spec, windowEnd)
-	if err != nil {
-		if clientGone(ctx) {
-			return nil, forms, nil, nil, errClientGone
-		}
-		if p.isStopping() {
-			return nil, forms, nil, nil, socketDialError{kind: refRestarting}
-		}
-		if s.window != nil && s.window.isClosed() {
-			return nil, forms, nil, nil, socketDialError{kind: p.lockedRefusal()}
-		}
-		return nil, forms, nil, nil, socketDialError{kind: refBodyBudget, detail: err.Error()}
+	var (
+		red          *redact.Redactor
+		releaseRed   func()
+		cached       bool
+		cacheKey     redactorCacheKey
+		cacheGen     uint64
+		cacheCredGen uint64
+	)
+	cacheable := isCacheableRedactorScheme(inj.Scheme)
+	if cacheable {
+		cacheGen, cacheCredGen = p.redactorCache.generation(cred.ID)
+		cacheKey = redactorKeyFor(cred, inj)
+		red, releaseRed, cached = p.redactorCache.get(p.redactors, cacheKey, cacheGen, cacheCredGen)
 	}
-	resp, err := p.upstream.Do(out)
+	if !cached {
+		red, releaseRed, err = p.compileRedactor(ctx, spec, windowEnd)
+		if err != nil {
+			if clientGone(ctx) {
+				return nil, forms, nil, nil, errClientGone
+			}
+			if p.isStopping() {
+				return nil, forms, nil, nil, socketDialError{kind: refRestarting}
+			}
+			if s.window != nil && s.window.isClosed() {
+				return nil, forms, nil, nil, socketDialError{kind: p.lockedRefusal()}
+			}
+			return nil, forms, nil, nil, socketDialError{kind: refBodyBudget, detail: err.Error()}
+		}
+		if cacheable {
+			if s.window != nil && s.window.isClosed() {
+				releaseRed()
+				return nil, forms, nil, nil, socketDialError{kind: p.lockedRefusal()}
+			}
+			red, releaseRed = p.redactorCache.store(p.redactors, cacheKey, cacheGen, cacheCredGen, red, releaseRed)
+		}
+	}
+	resp, err := p.wsUpstream.Do(out)
 	clear(secret)
 	if clientGone(ctx) {
 		if err == nil {
@@ -730,7 +756,7 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 		<-pumpDone
 	}
 	<-drained
-	sr.Clear()
+	sr.Release()
 	if releaseRed != nil {
 		releaseRed()
 	} else {
@@ -757,7 +783,7 @@ func socketPump(red *redact.Redactor, activity func()) *wsframe.Pump {
 }
 
 func socketPumpWithReader(red *redact.Redactor, activity func()) (*wsframe.Pump, *redact.Reader) {
-	sr := newScrubReader(nil, red)
+	sr := acquireScrubReader(nil, red)
 	return &wsframe.Pump{
 		Scrub: func(r io.Reader) io.Reader {
 			sr.Reset(r)
