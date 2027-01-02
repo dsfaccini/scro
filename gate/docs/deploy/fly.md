@@ -4,42 +4,6 @@ The same three services as `deploy/compose.yml`, as three Fly apps in one
 organization. Fly forwards raw TCP when a service has no handlers, which the
 proxy listener needs (`proxy/PRODUCT.md`, Proxy).
 
-<details id="how-this-guide-was-checked">
-<summary>How this guide was checked</summary>
-
-On 2026-12-10 `gate/deploy/fly/deploy.sh` ran twice from a checkout of
-`main`, in region `iad`, with flyctl 0.5.30:
-
-- The first run created the three apps, their volumes and addresses and the
-  seam secret, and deployed each app. The proxy process logged its setup
-  code, and the gate process reached it once it started.
-- The second run, with both hosts on `sslip.io`, created nothing, kept the
-  seam secret and deployed each app again. Caddy got both certificates by
-  ACME, and both hosts answered over HTTPS.
-- Both runs went through scro, which denies Fly's remote builders, so a
-  local BuildKit built the two images (`-- --buildkit-addr`), and used scro's
-  `FLY_API_TOKEN` placeholder. Without `--buildkit-addr`, Fly builds on its
-  remote builder.
-- Both runs built from a checkout of `main` rather than pulling release images
-  from `ghcr.io` via a deploy bundle.
-
-On 2026-12-07 the same configurations, deployed by hand with flyctl 0.5.26
-and both hosts in a Cloudflare zone, were checked further:
-
-- `scro-proxy-testkit bootstrap` set up the vault, stored a GitHub token and
-  added a machine through `https://vault.example.com`. Its
-  software passkey stood in for the phone.
-- The canary (`gate/agent_docs/canary.md`) ran with `CANARY_GATE_ORIGIN` at
-  the UI origin and the proxy at `you-proxy.fly.dev:8080`: 116 items
-  agreed. The 10 others were refused because the gate's fetch budget ran
-  out, and all 10 agreed when run again. The canary never runs
-  `workflow.approve`.
-
-Outside this check: a phone's passkey on the vault page, the setup lines on a
-real machine, "Operate", and "Start over".
-
-</details>
-
 ## Topology
 
 ```
@@ -56,7 +20,7 @@ you-gate        ──private network─▶ you-proxy :8082   /v1/fetch
   no service and no address at all. Each is reached on the private network
   at `<app>.internal`, which resolves to the app's Machines.
 - Both processes send the seam secret over plain http only to a private
-  address, a single-label name or a name under `.internal` (C294).
+  address, a single-label name or a name under `.internal`.
 - Caddy and the proxy listener get raw TCP services, so Fly's edge forwards
   bytes and never sees the unlock request or a machine token in clear.
 - Raw TCP needs a dedicated IPv4 (Fly "Public network services"), billed
@@ -72,7 +36,7 @@ you-gate        ──private network─▶ you-proxy :8082   /v1/fetch
   of Fly's, such as `172.16.12.218` (seen on the Caddy app). So the proxy
   process sees Fly's address for every machine agents work on. Fly's
   `proxy_proto` handler would carry the client's address, but the proxy process
-  does not read PROXY protocol (proxy D50).
+  does not read PROXY protocol.
   **Use the token forwarder with `--enroll` (recommended):** enrolling with
   `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`
   binds the token to the machine's P-256 key (`source_cidrs: []`), so every TLS
@@ -189,8 +153,7 @@ Follow `docs/deploy/vm.md` steps 6 and 7. The setup line names the proxy as
 `you-proxy.fly.dev:8080`.
 
 The first approval is the same: creating a repo label waits for your
-passkey, and so does deleting it. A phone and a machine with real agents were not
-part of the check: the canary's runner played both.
+passkey, and so does deleting it.
 
 ## Operate
 
@@ -236,9 +199,9 @@ part of the check: the canary's runner played both.
   ```
 
   The two processes are one version, and nothing checks that they run the
-  same one (C484), so a gate process and a proxy process from different
-  commits can fail each other's calls. When the agent signature changed
-  (C480), such a pair answered every agent API call, such as
+  same one, so a gate process and a proxy process from different
+  commits can fail each other's calls. When the agent signature changed,
+  such a pair answered every agent API call, such as
   `scro whoami`, with "scro answered 401: Call scro through the proxy
   process's agent host".
 - Backups: Fly snapshots each volume daily and keeps snapshots 5 days unless

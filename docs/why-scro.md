@@ -29,9 +29,10 @@ For each request, scro's gate decides:
 - **A call that would mint the agent a new token** fails, every time.
 
 That's how it works for GitHub. AWS, Azure, Google Cloud, Google Workspace,
-Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's
-message broker and Polar get gates of their own, and
-any other API key can sit in the vault with rules of its own.
+Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message
+broker, Polar, MCP servers (`mcp`), named PostgreSQL (`pg`), SSH (`ssh`),
+opt-in LLM controls (`llm`), and ask-rule routes on custom or API-key presets
+(`route`) get gates of their own.
 
 ## Two walls on the agent's machine
 
@@ -39,7 +40,8 @@ Keeping real keys on the scro server still leaves one question: what stops an
 agent — or an attacker who copies your disk — from taking the machine token
 that authenticates to the proxy?
 
-On macOS and Linux, the default install (`sudo scro setup forwarder --enroll`)
+On macOS and Linux, the default install
+(`sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`)
 enrolls with one passkey tap via an 8-digit offer — no token pasted in a
 terminal — and puts two walls in the way (`scro setup env --connect` remains
 the fallback for containers and machines without admin):
@@ -89,7 +91,9 @@ allow. It takes effect only if you sign it.
 - SSH goes around it: use HTTPS remotes, and make sure GitHub accepts no SSH
   key from the agent's machine. `scro doctor` lists the GitHub SSH remotes and
   real tokens it finds there.
-- It runs on its own server, never on the agent's machine. That's the point.
+- By default it runs on its own server, not on the agent's machine. For
+  single-machine hosting under a dedicated OS user and whole-agent confinement,
+  see [Laptop deployment](../gate/docs/deploy/laptop.md).
 - It never copies a key into the services you deploy. A deployed service
   either sends its requests through scro, with a machine token and a
   placeholder of its own, or gets an API key of its own, never the one your

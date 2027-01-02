@@ -24,20 +24,6 @@ to your agents, which Google bills by the gigabyte
      billing account you link in "The project, the network and the VM", with
      **Always use this billing account**.
 
-<details id="how-this-guide-was-checked">
-<summary>How this guide was checked</summary>
-
-On 2026-12-10 an `e2-medium` made by step 1 in Cloud Shell, on a Free Trial
-account, ran scro from `main` plus this guide's host kit change. `install`
-removed Google's guest environment, and the VM came back from a reboot.
-`scro-proxy-testkit bootstrap` set up the vault and made a token bound to
-the `/32` of the machine the agents work on, its software passkey standing in for the phone.
-The canary (`gate/agent_docs/canary.md`) agreed on 118 items; the 8 the
-gate's fetch budget refused agreed when run again. Not run: an Ultra credit, a
-phone's passkey, a machine with real agents, and "Operate".
-
-</details>
-
 ## What Google Cloud changes
 
 - **Addresses.** The external address reaches the VM through NAT, so

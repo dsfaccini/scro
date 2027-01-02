@@ -26,9 +26,9 @@ Know these before you store a token in GitHub:
   larger runners on GitHub Enterprise Cloud get static addresses
   ([GitHub-hosted runners, IP addresses](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#ip-addresses),
   [larger runners](https://docs.github.com/en/actions/reference/runners/larger-runners)).
-  A token bound at its first use (C159) would refuse every job after the
-  first, so the token must name `0.0.0.0/0` and `::/0`, the unbound default
-  (C46). The form for adding a machine shows its red unbound warning.
+  A token bound at its first use would refuse every job after the
+  first, so the token must name `0.0.0.0/0` and `::/0`, the unbound default.
+  The form for adding a machine shows its red unbound warning.
 - **Jobs need the vault unlocked.** While the vault is locked, every request
   the job sends through scro fails with `scro: vault locked`. Lock alerts
   tell you before the window ends
@@ -243,8 +243,12 @@ An expired token's refusal says when it expired.
   until someone approves, but private repositories get them only on GitHub
   Enterprise
   ([deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)).
-- **Publishing to PyPI and npm** has no gate yet: scro holds no PyPI or npm
-  preset, and a credential with no gate is attached without asking.
+- **Publishing to PyPI, TestPyPI, npm, and crates.io:** scro ships `npm`,
+  `pypi`, `testpypi`, and `crates-io` presets (`proxy/internal/presets/registries.go`).
+  `npm`, `pypi`, and `crates-io` route ask rules (such as uploads and yanks)
+  through the generic `route` gate, while `testpypi` allows uploads directly
+  (denying `/_/oidc/**`). GitHub OIDC trusted publishing exchanges a job's own
+  OIDC token directly with the registry and bypasses scro.
 - **CI runs what a push brings.** An agent's push to a branch can change the
   tests a job runs, and those tests can use every credential the token holds
   without asking, as with Actions secrets

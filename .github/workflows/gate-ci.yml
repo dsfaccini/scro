@@ -21,6 +21,9 @@ on:
       - docs/design/tokens.json
       # apps/web/src/server/telemetry/report.test.ts reads its counter list.
       - docs/design/telemetry.md
+      # apps/cli/src/docs-parity.test.ts reads README.md, docs/why-scro.md, and gate/docs/deploy/vm.md.
+      - README.md
+      - docs/why-scro.md
       # apps/web/src/lib/version.test.ts reads its export-subst line.
       - .gitattributes
       - proxy/docs/testdata/render-model.json
@@ -85,6 +88,7 @@ on:
       - '!gate/docs/research/**'
       - '!gate/docs/screenshots/**'
       - gate/docs/deploy/railway.md
+      - gate/docs/deploy/vm.md
   push:
     branches: [main]
     paths: *gate

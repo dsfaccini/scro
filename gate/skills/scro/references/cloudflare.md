@@ -54,8 +54,8 @@
   opened, if it opened one.
 - A Wrangler call that fails with `Authentication failed` `[code: 9106]` and
   no `scro:` line went around the proxy, so Cloudflare got the placeholder.
-  Run the command again with Wrangler 4.169.0, the version scro's e2e pins:
-  `npx -y wrangler@4.169.0 <command>`.
+  Run the command again with Wrangler 4.169.0 (a verified version that routes
+  through `HTTPS_PROXY`): `npx -y wrangler@4.169.0 <command>`.
 - scro looks up some targets on Cloudflare before it decides, such as a
   zone's name or a DNS record before a change by id. A request whose lookup
   failed is denied, or matches only rules for any target.

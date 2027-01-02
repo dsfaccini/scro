@@ -7,51 +7,6 @@ a fresh Ubuntu 24.04 VM. `README.md` compares this model
 with the tailnet one and lists what every model needs. `docs/getting-started.md`
 explains what each piece is for.
 
-<details id="how-this-guide-was-checked">
-<summary>How this guide was checked</summary>
-
-A rehearsal on 2026-11-25 ran it in a KVM VM with Ubuntu 24.04, 2 vCPU and
-4 GB, behind NAT, from scro `12276ab` plus the host kit. Steps 3 to 6 ran,
-once with the kit and once by hand ("By hand on another Linux"), with a
-source archive of that commit, whose images the VM built, in place of step
-3's deploy bundle, and with that day's setup command in place of step 6's `scro setup env --connect`.
-Not in the rehearsal: the skill's archive in step 6, and step 7's repo
-label; step 7 ran with a push to `main` instead.
-What stood in for the real thing:
-
-- Let's Encrypt: pebble, a local ACME server. Caddy got both certificates
-  from it over 80 and 443.
-- GitHub: the gate e2e's fake GitHub (`e2e/src/fake-github/`), reached
-  through the proxy process's test build (`SCRO_PROXY_TEST_UPSTREAM`). Every
-  other piece ran its production build.
-- The phone: headless Chromium at phone size with two CDP virtual
-  authenticators that support PRF, one as the phone, one as a security key.
-- The machine the agents work on: an Ubuntu 24.04 container with `gh` 2.105 and git 2.43.
-
-Provider-console and DNS steps happened outside the local KVM rehearsal.
-
-</details>
-
-<details id="first-deployment-2026-11-25">
-<summary>First deployment, 2026-11-25</summary>
-
-The tailnet model (`tailnet.md`) on a rebuilt Hetzner VM, set up by an agent
-as root, then steps 4 to 7 with a real iPhone and a Mac:
-
-- `install` finished; Caddy got both certificates by DNS-01 in 24 s.
-- The vault's setup, a credential and a machine, in iPhone Safari.
-- The setup command on macOS with `gh` 2.105.0: `gh api user` answered
-  through the proxy process. The `scro` CLI, built with bun on that Mac
-  (91 MB), printed the agent and the policy in `scro whoami`.
-- The first policy version, signed on the phone.
-- Two writes held for approval: a `gh repo create` and a push to `main`. Web
-  Push reached the iPhone's home-screen app, the person approved with Face
-  ID, and both retries went through.
-
-Not seen there: Tailnet Lock, a security key, `claude mcp add`.
-
-</details>
-
 ## 1. The VM and its firewall
 
 In your provider's console, on Hetzner
@@ -182,9 +137,9 @@ labels in screen order. Every tap that changes the vault asks for a passkey.
 
 1. **The setup code.** On the VM, `sudo scro-host setup-code --qr` prints a
    QR code of the vault page's link with the code, then the code and how many
-   minutes it stays valid, 15 at most. Run it again for a fresh one. The code
-   works once, before the vault has a passkey, so an agent that runs the
-   install may read it out to you.
+   minutes it stays valid, 15 at most. Run it again for a fresh one. Read the
+   code directly over SSH as an admin; never ask an agent to read it out, and
+   keep proxy logs secret until the vault has a passkey.
 2. **Set up the vault.** Scan the QR code from 1 with the approver device's
    camera: `https://vault.example.com` opens with the code filled in, and
    clears it from the address bar. Or open that page and type the code.
@@ -291,8 +246,7 @@ Each ⓘ next to a line opens its explanation on a tap.
       you read the whole version.
 3. On an iPhone, first add the UI origin to the home screen from its
    Approvals page, `/approvals`: iOS sends Web Push only to home-screen apps,
-   and on the [first deployment](#first-deployment-2026-11-25) the app opened
-   at the page it was added from.
+   and the app opens at the page it was added from.
    Then tap the bell at the top of any page and, in "Notifications", tap
    **Turn on**.
 
@@ -505,9 +459,9 @@ To give the agent the same operations as tools, register the MCP server with
 the harness through `scro run`, which loads the setup lines above. `scro mcp`
 speaks MCP on stdin and stdout and lists `whoami`, `actions`, `policy`,
 `can`, `can_request`, `propose_policy_change`, `proposals`,
-`withdraw_proposal`, `approvals`, `wait_for_approval`, `withdraw_approval`,
-`grants`, `blocks`, `request_audit_export`, `collect_audit_export` and
-`withdraw_audit_export`. It also serves the skill as the resource
+`withdraw_proposal`, `approvals`, `wait_for_approval`, `reply_to_approval`,
+`withdraw_approval`, `grants`, `blocks`, `request_audit_export`,
+`collect_audit_export` and `withdraw_audit_export`. It also serves the skill as the resource
 `skill://scro/SKILL.md`, with each reference beside it, under the MCP Skills extension, and its
 instructions point the agent there.
 
@@ -539,7 +493,7 @@ the first approval cover it. If you deny the delete, remove the label on
 GitHub.
 
 Once this approval worked, add a second passkey, since the proxy process has
-no recovery code (proxy D124). While only one passkey unlocks, the gate's
+no recovery code. While only one passkey unlocks, the gate's
 home page asks for it. The **Passkeys**
 tab, **Add passkey**. In "Add a passkey":
 
@@ -555,8 +509,7 @@ Delete only the new passkey if your password manager saved it.
 `sudo scro-host compose …` runs `docker compose` on scro's files, the
 overlays included.
 
-- Never set `SCRO_PROXY_PASSKEY_OFFERS=on` here. Passkey offers exist for the
-  canary box only (`agent_docs/canary.md`, "The runner's passkey").
+- Never set `SCRO_PROXY_PASSKEY_OFFERS=on` on a production deployment.
 - Logs: `sudo scro-host compose logs -f gate proxy`.
 - Lock the vault now: `sudo scro-host compose exec proxy /scro-proxy lock`.
 - Check the audit log: `sudo scro-host compose exec proxy /scro-proxy audit verify`.
@@ -608,12 +561,12 @@ overlays included.
   your machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
-  SCRO_VERSION=v0.15.0
+  # v0.15.1 is the first release publishing .sha256.sigstore.json beside .sha256.
+  SCRO_VERSION=v0.15.1
   VM_IP=203.0.113.10
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
   URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
-  # Releases from v0.15.1 onward publish .sha256.sigstore.json beside .sha256.
   curl -fL --remote-name-all "$URL" "$URL.sha256" "$URL.sha256.sigstore.json"
   cosign verify-blob --bundle "$BUNDLE.sha256.sigstore.json" \
     --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/$SCRO_VERSION" \
@@ -638,14 +591,14 @@ overlays included.
   newer tree, without its `.env`, to `/opt/scro.rolled-back`, and restarts
   what changed, as an upgrade does. Run it when you can tap: it nearly
   always restarts the proxy process, which locks the vault. It refuses
-  (C484) when the newer tree added a gate migration or raised the proxy
+  when the newer tree added a gate migration or raised the proxy
   process's state version (`stateVersion` in its message) past what the
   older tree can read, since the older tree does not know what those wrote:
   fix forward with a new upgrade instead. When a newer tree raises
   `stateVersion` conditionally (`baseStateVersion <= old.stateVersion < cur.stateVersion`),
   rollback inspects the live `state.json` version pre-flight and refuses if
-  `state.json` exceeds the older tree's `stateVersion` or cannot be read. The first release after v0.6.0 raised the state version to 2
-  (C472, C492), so a rollback from it, or from a later release, to a release
+  `state.json` exceeds the older tree's `stateVersion` or cannot be read. The first release after v0.6.0 raised the state version to 2,
+  so a rollback from it, or from a later release, to a release
   before it refuses. It goes back one tree only, and going forward again is
   a new upgrade. Never start a gate older than v0.10.0 on a database a later
   gate migrated: an older gate does not refuse it, and serves what that
@@ -653,8 +606,11 @@ overlays included.
   every pending approval and every Fly and AWS grant and unused Fly and AWS
   approval so they ask again with the newer review.
 - To restore a pre-R21 release across migration `0042` or Proxy state version
-  `5`, follow the [cold-restore procedure](../../deploy/admission-fence/README.md)
-  before restoring either predecessor snapshot.
+  `5`, stop host Caddy, `scro-ingress-fence`, and both backends with
+  `sudo systemctl disable --now caddy scro-ingress-fence && sudo scro-host compose stop proxy gate`,
+  then run `sudo scro-host cold-restore-cleanup` before restoring either
+  predecessor snapshot (see the
+  [cold-restore procedure](../../deploy/admission-fence/README.md)).
 - Local settings, such as `SCRO_PROXY_MAX_WINDOW`: put them in
   `deploy/compose.local.yml`, which the kit layers last.
 - Keep every client's idle keep-alive timeout below its server's. A POST sent
@@ -679,7 +635,7 @@ overlays included.
 - Rotate `SCRO_GATE_SEAM_SECRET` when it may have leaked: a backup of
   `deploy/.env`, `docker inspect`, a pasted env file. With it alone, anyone who
   reaches the proxy process's fetch listener reads code from every repo the
-  vaulted tokens see (gate D229), within the proxy process's fetch budget.
+  vaulted tokens see, within the proxy process's fetch budget.
   These lines write a new one into `deploy/.env` without printing it, and
   restart both processes with it, which locks the vault. The agent signature
   key derives from the same secret, so it rotates too.
@@ -712,7 +668,7 @@ overlays included.
     gateway watches `ca.pem` and exits to reload.
 - `sudo scro-host rotate` also makes a new proxy CA while keeping machine
   tokens valid; refresh machines as above. Pre-v0.8.0 installs keep their P-256
-  CA across upgrades while minting P-384 leaves (C501); **Replace proxy CA** or
+  CA across upgrades while minting P-384 leaves; **Replace proxy CA** or
   `rotate` moves to P-384. Pre-v0.8.0 proxy processes cannot start with P-384
   and `upgrade --rollback` skips that check: fix forward instead.
 
@@ -723,7 +679,7 @@ is on by default: each setting trades speed, or a crash at its cap, for
 memory. Each setting below was measured on compose.
 
 1. **The body budget**, already on: the proxy process holds at most 80 MiB of
-   request bodies at once (C303). A request past it waits for room, then
+   request bodies at once. A request past it waits for room, then
    gets `503`.
 2. **`GOMEMLIMIT=96MiB`** for the proxy process. Go's collector then runs
    more often as the process nears 96 MiB, instead of letting its heap reach
@@ -784,9 +740,7 @@ after it. You can go from a bundle to a source tree, or back, with any upgrade.
 
 Without the kit, on any Linux VM with Docker Engine and the compose plugin
 (Docker's install guide: https://docs.docker.com/engine/install/). You
-harden the VM yourself. This path ran in the rehearsal, from the source of
-scro `12276ab` in place of the deploy bundle, with Docker 29.10 and Compose
-5.8 from Docker's repository.
+harden the VM yourself.
 
 On the VM, download the deploy bundle and check it as in step 3, with
 `sha256sum` in place of `shasum -a 256` when the VM lacks `shasum`. Then:
@@ -851,6 +805,10 @@ checkout is not an archive, so the gate app's header names the version `dev`.
 
 ## The strictest vault listener setup
 
+This section applies only to **unfenced manual Compose installs** (not
+`scro-host` or `deploy/admission-fence/compose.r21.yml`, where host ingress
+reaches the unpublished Vault backend over the Compose bridge).
+
 Caddy sees the unlock request, which carries the vault key, before it forwards
 it over the compose network (`proxy/docs/deploy.md`). To keep every
 other process out of that path, let the proxy process terminate TLS itself
@@ -859,11 +817,12 @@ with these changes in `deploy/compose.local.yml`:
 1. Get a certificate for `vault.example.com` with an ACME client such as
    certbot, and mount the certificate and key into the proxy process.
 2. Set `SCRO_PROXY_VAULT_TLS_CERT` and `SCRO_PROXY_VAULT_TLS_KEY` to their paths and
-   drop `SCRO_PROXY_VAULT_PLAINTEXT`.
+   override `SCRO_PROXY_VAULT_PLAINTEXT: ""` on `proxy` so the base file's
+   `private-network` value is cleared.
 3. Remove the `vault.example.com` site from Caddy, and publish
    `8443:8081` on `proxy`. Caddy keeps 443 for the gate process, so set
-   `SCRO_PROXY_VAULT_ORIGIN` to `https://vault.example.com:8443`. With a second
-   public IP you can publish `<second IP>:443:8081` instead and keep the
-   origin on 443.
+   `SCRO_PROXY_VAULT_ORIGIN` on `proxy` and override `SCRO_GATE_VAULT_URL` on
+   `gate` to `https://vault.example.com:8443`. With a second public IP you can
+   publish `<second IP>:443:8081` instead and keep both origins on 443.
 4. The proxy process has no ACME client: renew the certificate and restart it
    before it expires.

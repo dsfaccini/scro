@@ -39,7 +39,7 @@ Claude Code specifically, including its browser login and setup token, see
 
 | Harness | Command | Notes |
 | --- | --- | --- |
-| Codex CLI | `scro run -- codex` | Set `timeout_ms` at least `100000` for GitHub, Azure, Google Cloud, Google Workspace, Fly.io, Hetzner Cloud, Session Syncer broker, Polar, and generic gate calls (`60000` for Cloudflare and Slack; `120000` for Railway and Fly.io commands that can ask twice). |
+| Codex CLI | `scro run -- codex` | Set `timeout_ms` at least `100000` for GitHub, Azure, Google Cloud, Google Workspace, single-ask Fly.io, Hetzner Cloud, Session Syncer broker, Polar, LLM, SSH, and generic gate calls (`60000` for Cloudflare, Slack, MCP, and pg; `120000` for Railway and Fly.io commands that can ask twice). |
 | opencode | `scro run -- opencode` | Its shell tool waits 2 minutes unless a call sets less. |
 | Gemini CLI | `scro run -- gemini` | Reads the skill from `~/.agents/skills/scro/`. |
 | Any other CLI harness | `scro run -- <command>` | Loads and updates the env file before starting `<command>`. |

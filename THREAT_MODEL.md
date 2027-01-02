@@ -14,7 +14,7 @@ releases; see [CHANGELOG.md](CHANGELOG.md).
 
 | Asset | Where it lives | Security property |
 |---|---|---|
-| Upstream credentials and Google roots | Encrypted inside `state.json` in the proxy process; plaintext in RAM only while the vault is unlocked and a request is matched/attached | Never stored plaintext on disk; never returned to the agent machine or gate process |
+| Upstream credentials, Google roots, and Azure roots | Encrypted inside `state.json` in the proxy process; plaintext in RAM only while the vault is unlocked and a request is matched/attached | Never stored plaintext on disk; never returned to the agent machine or gate process |
 | SSH private keys | Encrypted like every credential; plaintext in proxy process RAM only while it signs one approved login | Never leaves the proxy process; each signature rests on a passkey assertion the proxy process verified |
 | Vault key | Derived/unwrapped on the approver device from WebAuthn PRF; held in proxy process RAM only during an open unlock window | Never written to disk in plaintext; zeroed when the window ends or the process stops |
 | Machine tokens (`scro_…`) and enrolled P-256 machine keys | Token forwarder store (`0700` dir, `0600` files) under `_scro`/`scro` (or `env` file in non-forwarder fallback); hardware keys live in Secure Enclave or TPM 2.0 when available | Authorizes allowlisted proxy calls only; key-bound tokens require a per-`CONNECT` `Scro-Key-Proof` |
@@ -86,14 +86,15 @@ Reports demonstrating any of the following on the latest release are in scope:
 
 - **Credential or vault-key disclosure.** An agent process, unauthenticated
   caller, or log/error/response path exposes a vaulted plaintext credential,
-  Google root, `mcp_oauth` refresh/access token, `seal_key` private half, seam
-  secret, admission key, or vault key without host root access on the scro VM.
+  Google root, Azure root, `mcp_oauth` refresh/access token,
+  `seal_key` private half, seam secret, admission key, or vault key without host
+  root access on the scro VM.
 - **Policy, allowlist, or gate bypass.** A request reaches an upstream host or
   executes an action that violates the credential's allow/deny rules, locked
   actions, signed policy version, `request_hash`, or re-check before attach.
   This includes:
-  - bypassing the mint guard on IAM, STS, SSM, or GCP credential-returning
-    responses;
+  - bypassing the mint guard on IAM, STS, SSM, GCP, or Azure
+    (`refAzureMintGuard`) credential-returning responses;
   - bypassing the network guard SSRF checks (blind tunnels or `mcp_oauth`
     metadata/token fetches reaching non-public or self addresses);
   - bypassing the 600 s lifetime cap, SIP call check, E2B sandbox-create check,
@@ -237,8 +238,10 @@ vulnerabilities:
     [`gate/docs/deploy/unsupported.md`](gate/docs/deploy/unsupported.md)
     (Cloudflare Workers/Containers, third-party TLS-terminating proxies or
     tunnels in front of the vault or proxy host, scale-to-zero, multiple gate
-    instances, or running gate/proxy on a machine agents work on).
-20. **Older unsupported releases and pure availability issues.** Reports on
+    instances, or running gate/proxy on an unconfined machine agents work on;
+    supported single-machine hosting uses a dedicated OS user and whole-agent
+    confinement — see [`gate/docs/deploy/laptop.md`](gate/docs/deploy/laptop.md)).
+21. **Older unsupported releases and pure availability issues.** Reports on
     releases older than the latest release, or denial-of-service / brute-force
     traffic directed at an already exposed port without a boundary bypass.
 

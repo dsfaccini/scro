@@ -18,7 +18,9 @@ This template deploys three services, each with its state on a volume at
   proxy. Caddy gets its certificates by DNS-01, with your Cloudflare token.
 
 After the deploy, point both names at the caddy service's TCP proxy domain
-with a CNAME each, and keep both records DNS only at Cloudflare. Then set up
+with a CNAME each, and keep both records DNS only at Cloudflare. Railway picks
+a five-digit public port for each TCP proxy, so the pages and proxy URLs always
+include `:PORT` (for example `https://vault.example.com:PORT`). Then set up
 the vault with the setup code from the proxy service's deploy logs. The guide
 covers each step:
 https://github.com/dsfaccini/scro/blob/main/gate/docs/deploy/railway.md

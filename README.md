@@ -13,15 +13,20 @@ widens access needs your passkey.
 
 1. **See it work.** [The demo](https://scro.dev/) plays an agent storing an
    OpenAI key, pushing to `main` and waiting for your tap, in your browser.
-2. **Read [Getting started](gate/docs/getting-started.md).** You need a server
-   for the vault and the gate, two DNS names, and a phone or computer that holds
-   a passkey. The setup takes seven steps.
-3. **Deploy.** [Deploy scro](gate/docs/deploy/README.md) picks a VM, a tailnet,
-   Fly.io or Railway. On Fly.io one command deploys it:
-   [`gate/deploy/fly/deploy.sh`](gate/docs/deploy/fly.md). On Railway:
-   [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/scro?utm_medium=integration&utm_source=button&utm_campaign=scro),
-   or follow [`gate/docs/deploy/railway.md`](gate/docs/deploy/railway.md).
-4. **Connect a machine.** Install the CLI on macOS or Linux:
+2. **Pick a deployment model.**
+   - **Dedicated server (recommended):** [Getting started](gate/docs/getting-started.md)
+     sets up a separate server (or PaaS) for the vault and gate, two DNS names,
+     and a phone or computer that holds a passkey. [Deploy scro](gate/docs/deploy/README.md)
+     covers a VM, a tailnet, Google Cloud, Fly.io, and Railway. On Fly.io one
+     command deploys it: [`gate/deploy/fly/deploy.sh`](gate/docs/deploy/fly.md).
+     On Railway:
+     [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/scro?utm_medium=integration&utm_source=button&utm_campaign=scro),
+     or follow [`gate/docs/deploy/railway.md`](gate/docs/deploy/railway.md).
+   - **Single-machine laptop mode:** run the proxy and gate locally under a
+     dedicated OS user (`_scro` on macOS, `scro` on Linux) with whole-agent
+     confinement — no separate VM required. Follow
+     [Laptop deployment](gate/docs/deploy/laptop.md).
+3. **Connect a machine.** Install the CLI on macOS or Linux:
 
    ```sh
    npm install -g @scro/cli
@@ -33,8 +38,13 @@ widens access needs your passkey.
    uv tool install scro
    ```
 
-   Then run `sudo scro setup forwarder --enroll` (one passkey tap via an 8-digit
-   code, zero pasted secrets) or follow
+   Then run:
+
+   ```sh
+   sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com
+   ```
+
+   (one passkey tap via an 8-digit code, zero pasted secrets) or follow
    [Connect a machine](gate/docs/agent-machine.md) for the container/non-admin
    fallback (`scro setup env --connect`).
 
@@ -92,9 +102,9 @@ scro covers today:
 - **Azure** (`azure`), for Resource Manager and Key Vault. The service
   principal stays in the vault and every access token in the proxy process;
   the machine holds only a placeholder.
-- **Google Cloud** (`gcp`), for Vertex AI, Cloud Storage, IAM, and Resource
-  Manager. The Google root stays in the vault and every access token in the
-  proxy process; the machine holds only a placeholder.
+- **Google Cloud** (`gcp`), for Vertex AI, Cloud Storage, IAM, Resource
+  Manager, and Cloud Speech-to-Text. The Google root stays in the vault and
+  every access token in the proxy process; the machine holds only a placeholder.
 - **Google Workspace** (`googleworkspace`), for Gmail, Drive and Calendar.
   Reading and drafting go through; sending, sharing and inviting ask you, and
   the approval names who receives what

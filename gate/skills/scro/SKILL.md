@@ -1,6 +1,6 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), Session Syncer broker admin calls, SSH (ssh, scp, rsync), or npm, PyPI, TestPyPI or crates.io on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), e2b, Session Syncer broker admin calls, SSH (ssh, scp, rsync), LLM APIs, MCP servers, PostgreSQL (pg.scro.agent), or npm, PyPI, TestPyPI or crates.io under scro (HTTPS_PROXY points at a scro proxy, or scro CLI/MCP is installed). Load on "scro:", ScroApprovalPending (AWS/Azure/Polar), SCRO_APPROVAL_PENDING (Google/Railway/Fly), SCRO_PENDING_APPROVAL (pg), Cloudflare 9428, or scro_approval_pending (Hetzner/Slack/Session Syncer broker), when installing scro, moving keys, asking for a missing key, or reading/changing policy. Skip without scro.
 ---
 
 # Working under scro
@@ -17,9 +17,10 @@ gate, which asks the person. The gate gives one of three answers:
   or another device. scro holds the request while they
   decide; approved in time, your command completes as usual. It holds for up
   to 90 seconds on GitHub, Azure, Google Cloud, Google Workspace, Fly.io,
-  Hetzner Cloud, Polar, a Session Syncer broker and the generic gate, 50 seconds on Cloudflare and Railway,
-  and 25 seconds on Slack. On AWS, scro never holds: the request fails at
-  once, and you send it again once the person approved it.
+  Hetzner Cloud, Polar, a Session Syncer broker, LLM and the generic gate, 88
+  seconds on SSH, 50 seconds on Cloudflare, Railway, MCP and pg, and 25 seconds
+  on Slack. On AWS, scro never holds: the request fails at once, and you send it
+  again once the person approved it.
 - **deny**: the request fails with a message that says why.
 
 ## Read the reference for your task
@@ -196,7 +197,8 @@ minutes and uses.
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm`, `mcp` or `ssh`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm`, `mcp`, `pg` or `ssh`.
+The MCP tools take it as `gate`.
 
 When one kind of request keeps asking outside GitHub, tell the person they
 can pick "from now on" on its approval page. It stops asking for that target,
