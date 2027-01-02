@@ -93,7 +93,7 @@ Download the release's deploy bundle and check its SHA-256. The bundle holds
 the deployment files, and names the release's two images by digest:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
 URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
 curl -fL --remote-name-all "$URL" "$URL.sha256"
@@ -107,7 +107,7 @@ flyctl, and a Fly token for the organization in `FLY_API_TOKEN` (under
 `scro run`, that is scro's placeholder). Replace `you`, `fra` and both hosts throughout:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 SCRO_DIR="$HOME/scro-$SCRO_VERSION"
 mkdir "$SCRO_DIR"
 tar -xzf "scro-deploy-$SCRO_VERSION.tar.gz" -C "$SCRO_DIR" --strip-components=1
@@ -220,7 +220,7 @@ Unverified on a live app.
   and `<prefix>-caddy`; the script overwrites their configuration files:
 
   ```sh
-  SCRO_VERSION=v0.14.0
+  SCRO_VERSION=v0.15.0
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
   URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
   curl -fL --remote-name-all "$URL" "$URL.sha256"
@@ -290,7 +290,7 @@ fly volumes list -a you-proxy       # the id of proxy_data
 Set `MACHINE_ID` and `VOLUME_ID` to the two ids they printed:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 SCRO_DIR="$HOME/scro-$SCRO_VERSION"
 MACHINE_ID=148e21ea7d4589
 VOLUME_ID=vol_4y5p6v8w2r1q3x7z
@@ -314,7 +314,7 @@ fly volumes list -a you-gate        # the id of gate_data
 Set `MACHINE_ID` and `VOLUME_ID` to the two ids they printed:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 SCRO_DIR="$HOME/scro-$SCRO_VERSION"
 MACHINE_ID=148e21ea7d4589
 VOLUME_ID=vol_4y5p6v8w2r1q3x7z
