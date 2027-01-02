@@ -225,6 +225,82 @@ describe("Policy builder & Active Grants bridge UI", () => {
     assert.isTrue(Result.isFailure(rule("allow")))
   })
 
+  it("reveals invisible characters in every schema, rule and grant string it shows", async () => {
+    const bidi = "\u202e"
+    const shown = "⟨U+202E⟩"
+    const schema = {
+      ...cfSchema,
+      name: `Cloud${bidi}flare`,
+      actions: cfSchema.actions.map((a) => ({
+        ...a,
+        description: `${a.description}${bidi}`,
+        ...(a.loophole === undefined ? {} : { loophole: { risk: `risk${bidi}`, narrower: `narrower${bidi}` } }),
+      })),
+      fields: cfSchema.fields.map((f) => ({ ...f, label: `${f.label}${bidi}`, placeholder: `${f.placeholder}${bidi}` })),
+    }
+    const action = schema.actions.find((a) => a.loophole !== undefined)?.id ?? ""
+    assert.notStrictEqual(action, "")
+    const sheet = (initialStep: 1 | 2 | 3, mode: "ask" | "allow", ruleAction: string) =>
+      renderToStaticMarkup(
+        <RuleBuilderSheet
+          open={true}
+          schema={schema}
+          observed={[]}
+          initial={{
+            index: null,
+            initialStep,
+            action: ruleAction,
+            mode,
+            values: {},
+            cap: null,
+            capConfigured: false,
+            promoteWarnings: [`bound${bidi}`],
+          }}
+          onSave={() => null}
+          onClose={noop}
+        />,
+      )
+    const pages = [sheet(1, "ask", `worker${bidi}.x`), sheet(2, "ask", action), sheet(3, "allow", action)]
+    for (const html of pages) assert.notInclude(html, bidi)
+    assert.include(pages[0] ?? "", `worker${shown}.x`)
+    assert.include(pages[0] ?? "", `Cloud${shown}flare`)
+    assert.include(pages[1] ?? "", `bound${shown}`)
+    assert.include(pages[1] ?? "", `Account${shown}`)
+    assert.include(pages[2] ?? "", `risk${shown} narrower${shown}`)
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <AllowedSection
+          allowed={[
+            {
+              kind: "until",
+              id: "gr_bidi",
+              gate: "cloudflare",
+              agentId: `dev${bidi}box`,
+              reach: `deploy${bidi} worker`,
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_bidi",
+              action: `worker${bidi}.deploy`,
+              stillAsks: [`secret${bidi}`],
+              used: 0,
+              uses: 5,
+              loopholes: [],
+              onHold: `paused${bidi}`,
+              targets: {},
+            },
+          ]}
+          count={1}
+          onEnded={noop}
+        />
+      ),
+    })
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) })
+    await router.load()
+    const card = renderToStaticMarkup(<RouterProvider router={router} />)
+    assert.notInclude(card, bidi)
+    for (const text of [`deploy${shown} worker`, `secret${shown}`, `paused${shown}`]) assert.include(card, text)
+  })
+
   it("extracts gate-aware structured grant targets preserving agent, place, ARNs, pins, and booleans", () => {
     assert.deepStrictEqual(extractGrantTargets(null), {})
 

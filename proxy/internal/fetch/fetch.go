@@ -48,6 +48,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -196,6 +197,9 @@ type Handler struct {
 	upstream  *http.Client
 	budget    *budget
 	redactors *redact.Budget
+	// clock bounds round trips across machine sleep; nil means the system
+	// clock. Only tests set it.
+	clock vault.Clock
 
 	gatesMu sync.RWMutex
 	gates   map[string]config.Gate
@@ -1060,7 +1064,7 @@ func graphQLQuery(body []byte) (string, error) {
 // (docs/design/aws-proxy.md §8). rootSecrets, the members of the root an
 // access token was exchanged from, are scrubbed too.
 func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *sigv4.Row, inj store.Injection, secret []byte, rootSecrets [][]byte) (response, int, string, string) {
-	ctx, cancel := context.WithTimeout(ctx, h.cfg.Timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, h.clock, h.cfg.Timeout)
 	defer cancel()
 	var body io.Reader
 	if len(req.body) > 0 {

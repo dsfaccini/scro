@@ -53,6 +53,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/sshbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -209,6 +210,9 @@ type Config struct {
 	Resolver Resolver
 	// Dial dials resolved addresses; nil means a net.Dialer with a 10 s timeout.
 	Dial DialFunc
+	// RemoteDNS hands a name local DNS cannot answer to the upstream proxy;
+	// nil, the default, refuses it.
+	RemoteDNS *RemoteDNS
 	// IsPublic decides which addresses a blind tunnel may reach; nil means PublicAddr.
 	IsPublic func(netip.Addr) bool
 	// InterfaceAddrs lists this machine's addresses, which a blind tunnel never
@@ -315,6 +319,9 @@ type Proxy struct {
 	bodies *bodyBudget
 	// redactors bounds concurrent compiled Redactor memory.
 	redactors *redact.Budget
+	// clock bounds body and redactor budget waits across machine sleep; nil
+	// means the system clock. Only tests set it.
+	clock vault.Clock
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
 	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,

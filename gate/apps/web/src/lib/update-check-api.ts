@@ -222,8 +222,9 @@ export const manifestToNotice = (manifest: ReleaseManifest): UpdateNotice => ({
 /**
  * Exact upgrade command sequence for target bare stable version `version`
  * (e.g. `0.14.1`): laptop staged-bundle flow from `gate/docs/deploy/laptop.md`
- * when `deployment === "laptop"`, otherwise the VM `scro-host` flow from
- * `gate/docs/deploy/vm.md`.
+ * when `deployment === "laptop"`, otherwise the VM `scro-host self-upgrade` flow
+ * from `gate/docs/deploy/vm.md`, which finds and checks the latest stable release
+ * itself: a pinned `--version` would skip the release manifest and its `noRollback`.
  */
 export const upgradeCommandFor = (version: string, deployment?: UpdateDeployment): string => {
   if (parseStableSemver(version) === null) {
@@ -258,16 +259,7 @@ export const upgradeCommandFor = (version: string, deployment?: UpdateDeployment
       `)`,
     ].join("\n")
   }
-  return [
-    `SCRO_VERSION=${tag}`,
-    `H="scroadmin@<your-vm-ip>"`,
-    `BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"`,
-    `URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"`,
-    `curl -fL --remote-name-all "$URL" "$URL.sha256"`,
-    `shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"`,
-    `gzip -dc "$BUNDLE" | ssh "$H" sudo scro-host upgrade`,
-    `ssh -t "$H" sudo scro-host upgrade --apply`,
-  ].join("\n")
+  return [`H="scroadmin@<your-vm-ip>"`, `ssh -t "$H" sudo scro-host self-upgrade`, `ssh -t "$H" sudo scro-host self-upgrade --apply`].join("\n")
 }
 
 /** Exact rollback command for the given deployment (`vm.md` or `laptop.md`). */

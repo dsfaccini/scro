@@ -252,7 +252,7 @@ export function RuleBuilderSheet({
             className={`sent-word code${step === 1 ? " is-active" : ""}`}
             onClick={() => setStep(1)}
           >
-            {action || "action"}
+            {revealInvisible(action || "action")}
           </button>
           {" on "}
           <button
@@ -279,7 +279,7 @@ export function RuleBuilderSheet({
             <>
               <p className="step-prompt">
                 <span>1. Pick an action</span>
-                <span className="muted small">{schema.name}</span>
+                <span className="muted small">{revealInvisible(schema.name)}</span>
               </p>
               {schema.actions.length > 5 && (
                 <label className="sheet-search">
@@ -308,9 +308,9 @@ export function RuleBuilderSheet({
                   >
                     <span className="action-pick-main">
                       <code className="rule-action-code" translate="no">
-                        {a.id}
+                        {revealInvisible(a.id)}
                       </code>
-                      <span className="action-pick-desc">{a.description}</span>
+                      <span className="action-pick-desc">{revealInvisible(a.description)}</span>
                     </span>
                     <span className="action-pick-chevron" aria-hidden="true">
                       <Icon name="chevron" />
@@ -318,7 +318,7 @@ export function RuleBuilderSheet({
                   </button>
                 ))}
                 {filteredActions.length === 0 && (
-                  <p className="muted small">No action matches “{actionQuery.trim()}”.</p>
+                  <p className="muted small">No action matches “{revealInvisible(actionQuery.trim())}”.</p>
                 )}
               </div>
             </>
@@ -333,7 +333,7 @@ export function RuleBuilderSheet({
                 <div className="rule-loophole-box" role="note">
                   <Icon name="alert" />
                   <span>
-                    This grant has bounds this rule form cannot encode ({promoteWarnings.join(", ")}). Review carefully or stay on Ask.
+                    This grant has bounds this rule form cannot encode ({promoteWarnings.map(revealInvisible).join(", ")}). Review carefully or stay on Ask.
                   </span>
                 </div>
               )}
@@ -343,7 +343,7 @@ export function RuleBuilderSheet({
                 return (
                   <div key={f.key} className="scope-group">
                     <label className="scope-label" htmlFor={`rb-field-${f.key}`}>
-                      {f.label}
+                      {revealInvisible(f.label)}
                     </label>
                     {suggestions.length > 0 && (
                       <div className="pick-chips">
@@ -373,7 +373,7 @@ export function RuleBuilderSheet({
                       type="text"
                       className="rule-input-box"
                       value={values[f.key] ?? ""}
-                      placeholder={`Or type ${f.placeholder}…`}
+                      placeholder={`Or type ${revealInvisible(f.placeholder)}…`}
                       autoCapitalize="none"
                       autoCorrect="off"
                       autoComplete="off"
@@ -418,7 +418,7 @@ export function RuleBuilderSheet({
                 <div className="rule-loophole-box" role="note">
                   <Icon name="alert" />
                   <span>
-                    Unrepresentable grant bounds ({promoteWarnings.join(", ")}) are not copied into this rule.
+                    Unrepresentable grant bounds ({promoteWarnings.map(revealInvisible).join(", ")}) are not copied into this rule.
                     {mode === "allow" ? " Allowing here is broader than the grant." : ""}
                   </span>
                 </div>
@@ -481,7 +481,7 @@ export function RuleBuilderSheet({
                     </button>
                   </div>
                   {!customOpen && !capExplicit && (
-                    <p className="cap-hint">Built-in cap for {action}: max {formatGrantCapShort(ceiling)}</p>
+                    <p className="cap-hint">Built-in cap for {revealInvisible(action)}: max {formatGrantCapShort(ceiling)}</p>
                   )}
                   {customOpen && (
                     <>
@@ -547,7 +547,7 @@ export function RuleBuilderSheet({
                         </div>
                       </div>
                       {customHint !== null && (
-                        <p className={customHint.clamped ? "cap-hint clamped" : "cap-hint"}>{customHint.hint}</p>
+                        <p className={customHint.clamped ? "cap-hint clamped" : "cap-hint"}>{revealInvisible(customHint.hint)}</p>
                       )}
                     </>
                   )}
@@ -555,15 +555,15 @@ export function RuleBuilderSheet({
               )}
 
               {mode === "ask" && actionSpec !== undefined && ceiling === "none" && (
-                <p className="muted small">Grants are disabled for {action}: every request asks once.</p>
+                <p className="muted small">Grants are disabled for {revealInvisible(action)}: every request asks once.</p>
               )}
 
               {mode === "allow" && loophole !== undefined && (
                 <div className="rule-loophole-box" role="note">
                   <Icon name="alert" />
                   <span>
-                    {loophole.risk}
-                    {loophole.narrower !== undefined ? ` ${loophole.narrower}` : ""}
+                    {revealInvisible(loophole.risk)}
+                    {loophole.narrower !== undefined ? ` ${revealInvisible(loophole.narrower)}` : ""}
                   </span>
                 </div>
               )}
@@ -571,7 +571,7 @@ export function RuleBuilderSheet({
           )}
           {saveError !== null && (
             <p className="rule-sheet-error" role="alert">
-              {saveError}
+              {revealInvisible(saveError)}
             </p>
           )}
         </div>

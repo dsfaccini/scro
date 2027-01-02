@@ -162,6 +162,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err := cfg.CheckAdminTransport(); err != nil {
 		return err
 	}
+	if err := cfg.CheckUpstreamRemoteDNS(); err != nil {
+		return err
+	}
 	if err := config.ValidateTrustedRouters(cfg.RequireProxyProtocolV2, cfg.TrustedRouters); err != nil {
 		return err
 	}
@@ -191,11 +194,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		return fmt.Errorf("SCRO_PROXY_UPSTREAM_CA_FILE: %w", err)
 	}
 	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
-	upstreamDial := o.Dial
-	jwksUpstreamDial := o.Dial
-	if o.Dial == nil && cfg.UpstreamProxyURL != nil {
-		upstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, nil), blockedEndpoints, o.Resolver, nil)
-		jwksUpstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), blockedEndpoints, o.Resolver, nil)
+	upstreamDial, jwksUpstreamDial, remoteDNS, err := upstreamDials(ctx, cfg, o, upstreamRoots, blockedEndpoints, nil)
+	if err != nil {
+		return err
 	}
 
 	var dataDir *os.File
@@ -511,7 +512,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	keycheckDial := upstreamDial
 	if keycheckDial == nil {
-		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil)
+		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil, nil)
 	}
 	adminHandler, err := admin.New(admin.Options{
 		Counters:             counts,
@@ -546,17 +547,18 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 				sshBroker.ClearCredential(credentialID)
 			}
 		},
-		ProxyHost:         primaryProxyHost,
-		ProxyPort:         cfg.ProxyPort(),
-		NoProxy:           proxy.NoProxy(),
-		UpstreamCA:        upstreamCAInfo,
-		UpstreamProxyURL:  cfg.UpstreamProxyURL,
-		JWKSAllowCIDRs:    cfg.JWKSAllowCIDRs,
-		Intakes:           adminIntakes,
-		Keys:              adminKeys,
-		KeyChecker:        keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
-		JWTTrustChecker:   jwtVerifier,
-		OnJWTTrustChanged: func(trustID string) { ephemeral.RevokeTrust(trustID) },
+		ProxyHost:              primaryProxyHost,
+		ProxyPort:              cfg.ProxyPort(),
+		NoProxy:                proxy.NoProxy(),
+		EgressIPs:              cfg.VaultEgressIPs,
+		UpstreamCA:             upstreamCAInfo,
+		UpstreamProxyURL:       cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
+		Intakes:                adminIntakes,
+		Keys:                   adminKeys,
+		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
+		JWTTrustChecker:        jwtVerifier,
+		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
 			if px == nil {
 				return "", errors.New("proxy not ready")
@@ -657,7 +659,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			AllowLoopbackTest: o.TestMappedHost != nil,
 			BlockedPrefixes:   blockedPrefixes,
 			Resolver:          o.Resolver,
-			Dial:              o.Dial,
+			IsBlocked:         blockedEndpoints.IsBlocked,
+			Dial:              upstreamDial,
 		})
 		proxyPGBroker = pgBrokerInstance
 	}
@@ -756,6 +759,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		UpstreamRoots:    upstreamRoots,
 		Resolver:         o.Resolver,
 		Dial:             upstreamDial,
+		RemoteDNS:        remoteDNS,
 	})
 	if err != nil {
 		return err
@@ -778,6 +782,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		},
 	}
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
+	fetchBlocked := blockedEndpoints
+	if upstreamDial != nil && o.Dial == nil {
+		// upstreamDial is newBlockedUpstreamProxyDialer, which already checks
+		// blockedEndpoints and owns hostname resolution (including RemoteDNS).
+		fetchBlocked = nil
+	}
 	fetchHandler, err := fetch.New(fetch.Config{
 		Counters:         counterReads,
 		RedactorBudget:   redactorBudget,
@@ -800,7 +810,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		UpstreamRoots:    upstreamRoots,
 		Dial:             upstreamDial,
 		Resolver:         o.Resolver,
-		BlockedEndpoints: blockedEndpoints,
+		BlockedEndpoints: fetchBlocked,
 		OnUpstream:       px.RecordUpstream,
 		DevicesSeam:      adminHandler,
 		GoogleTokens:     px,

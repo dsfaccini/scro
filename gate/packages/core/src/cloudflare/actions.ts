@@ -117,6 +117,16 @@ export const cloudflareAnyResourceWidthCaps = {
   "r2.object_write": { anyResource: quarter25 },
 } as const satisfies Partial<Readonly<Record<CloudflareActionName, Readonly<Record<string, GrantLimit>>>>>
 
+/**
+ * Explicit caps for `anyInZone` on the zone's settings: an override may
+ * tighten one and never raises it past this.
+ */
+export const cloudflareZoneWideWidthCaps = {
+  "dns.settings_write": { anyInZone: quarter5 },
+  "security.write": { anyInZone: quarter5 },
+  "zone.settings_write": { anyInZone: quarter20 },
+} as const satisfies Partial<Readonly<Record<CloudflareActionName, Readonly<Record<string, GrantLimit>>>>>
+
 /** An `r2.upload_part` grant covers one upload id: no width reaches past it (§7.8). */
 export const r2UploadPartWidthCaps = {
   exact: hour1k,
@@ -255,14 +265,23 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
   ), "Zone code executes on every visitor request, so grants stay capped at 15 min and 5 uses."),
   "dns.record_write": withCapReason(loophole(ask("Create or change DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower), "DNS writes can redirect domain traffic or mail, so grants stay capped at 1 h and 20 uses."),
   "dns.record_delete": withCapReason(loophole(ask("Delete DNS records", hour20, ["recordType"]), dnsRisk, dnsNarrower), "Deleting DNS records can break routing or verification, so grants stay capped at 1 h and 20 uses."),
-  "dns.settings_write": withCapReason(ask("Change who answers for a zone: DNSSEC, DNS settings, secondary DNS, nameservers", quarter5), "Zone DNS setting changes alter authority for the whole domain, so grants stay capped at 15 min and 5 uses."),
+  "dns.settings_write": {
+    ...withCapReason(ask("Change who answers for a zone: DNSSEC, DNS settings, secondary DNS, nameservers", quarter5), "Zone DNS setting changes alter authority for the whole domain, so grants stay capped at 15 min and 5 uses."),
+    widthCaps: cloudflareZoneWideWidthCaps["dns.settings_write"],
+  },
   "zone.write": withCapReason(ask("Add a zone, or pause it, change its type or its vanity nameservers", quarter5), "Zone-level changes affect routing or availability, so grants stay capped at 15 min and 5 uses."),
-  "zone.settings_write": withCapReason(ask("Change a zone's caching, performance or other settings", hour20), "Zone settings affect caching and delivery across the domain, so grants stay capped at 1 h and 20 uses."),
-  "security.write": withCapReason(loophole(
-    ask("Change a protection: rulesets, firewall, WAF, rate limits, bots, SSL mode and the other security settings", quarter5),
-    "A change can turn a protection off for every visitor.",
-    "Scope the rule to one zone.",
-  ), "Security setting changes can disable protections for every visitor, so grants stay capped at 15 min and 5 uses."),
+  "zone.settings_write": {
+    ...withCapReason(ask("Change a zone's caching, performance or other settings", hour20), "Zone settings affect caching and delivery across the domain, so grants stay capped at 1 h and 20 uses (15 min and 20 uses across any setting of the zone)."),
+    widthCaps: cloudflareZoneWideWidthCaps["zone.settings_write"],
+  },
+  "security.write": {
+    ...withCapReason(loophole(
+      ask("Change a protection: rulesets, firewall, WAF, rate limits, bots, SSL mode and the other security settings", quarter5),
+      "A change can turn a protection off for every visitor.",
+      "Scope the rule to one zone.",
+    ), "Security setting changes can disable protections for every visitor, so grants stay capped at 15 min and 5 uses."),
+    widthCaps: cloudflareZoneWideWidthCaps["security.write"],
+  },
   "ssl.write": withCapReason(ask("Change certificates: custom, packs, keyless, custom hostnames, mTLS, Origin CA", hour20), "Certificate changes affect TLS trust and uptime, so grants stay capped at 1 h and 20 uses."),
   "traffic.write": withCapReason(ask("Send a zone's traffic elsewhere: load balancers, Spectrum, page rules, redirects, origin rules", quarter5), "Traffic routing changes redirect live requests immediately, so grants stay capped at 15 min and 5 uses."),
   "email.routing_write": withCapReason(loophole(

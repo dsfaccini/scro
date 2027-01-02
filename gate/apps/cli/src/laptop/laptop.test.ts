@@ -34,6 +34,7 @@ import {
   parseSystemdShowExit,
   restoreTlsPairSymlink,
   setupLaptop,
+  tailscaleCertArgv,
   type ServiceReadinessResult,
   validateTlsPairPem,
   writeTlsPairAtomically,
@@ -512,10 +513,22 @@ describe("laptop deployment validation", () => {
       "https://vault.example.com?x=1",
       "https://vault.example.com?",
       "https://vault.example.com#frag",
+      "https://-vault.example.com",
+      "https://--force.example.com",
+      "https://vault.-example.com",
+      "https://.example.com",
+      "https://vault..example.com",
     ]) {
       const res = validateVaultOrigin(bad)
       assert.isFalse(res.ok, `expected vault origin rejected: ${bad}`)
     }
+  })
+
+  it("ends the flags before the host in the tailscale cert command line", () => {
+    assert.deepStrictEqual(
+      tailscaleCertArgv({ bin: "/usr/bin/tailscale", certFile: "/t/vault.crt", keyFile: "/t/vault.key", host: "box.example-tailnet.ts.net" }),
+      ["/usr/bin/tailscale", "cert", "--cert-file", "/t/vault.crt", "--key-file", "/t/vault.key", "--", "box.example-tailnet.ts.net"],
+    )
   })
 
   it("validates UI origins matching C3 and rejects trailing dots", () => {
@@ -722,6 +735,9 @@ describe("laptop deployment unit renderers", () => {
     assert.include(gatePlist, "<string>127.0.0.1</string>")
     assert.include(gatePlist, "<key>PORT</key>")
     assert.include(gatePlist, "<string>8444</string>")
+    for (const plist of [proxyPlist, gatePlist]) {
+      assert.match(plist, /<key>Umask<\/key>\s*<integer>63<\/integer>/)
+    }
   })
 })
 

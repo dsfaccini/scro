@@ -339,6 +339,14 @@ const sentenceText = () => page.evaluate(() => {
   for (const x of el.querySelectorAll("select, .time-word-caret")) x.remove();
   return el.textContent.replace(/\s+/g, " ").trim();
 });
+// egressBox reads the egress IPs box in the element sel names: null for none.
+const EGRESS_IPS = ["8.8.4.4", "2001:4860:4860::8844"];
+const egressBox = (sel) => page.evaluate((s) => {
+  const box = document.querySelector(`${s} .egress-box`);
+  return box && { shown: box.checkVisibility(), ips: [...box.querySelectorAll("li .mono")].map((x) => x.textContent), copies: [...box.querySelectorAll("li button")].map((x) => x.getAttribute("aria-label")),
+    about: box.querySelector(".about-body").textContent, guide: box.querySelector(".about-body a")?.href ?? null, hint: box.querySelector(":scope > .hint")?.textContent ?? null };
+}, sel);
+const showsEgress = (box) => Boolean(box && box.shown && box.hint === null && JSON.stringify(box.ips) === JSON.stringify(EGRESS_IPS) && JSON.stringify(box.copies) === JSON.stringify(EGRESS_IPS.map((ip) => `Copy ${ip}`)));
 const visible = (sel) => page.evaluate((s) => { const e = document.querySelector(s); return Boolean(e && !e.hidden && (e.offsetParent !== null || (getComputedStyle(e).position === "fixed" && e.checkVisibility()))); }, sel);
 const enabled = (sel) => page.evaluate((s) => { const e = document.querySelector(s); return Boolean(e && !e.disabled); }, sel);
 async function approve() {
@@ -1738,6 +1746,8 @@ await page.waitForSelector("#credential-form:not([hidden])");
 checks.beforeGateForm = { gate: (await text("#cred-gate"))[0], group: (await text("#cred-group"))[0], allow: await page.inputValue("#cred-allow"), deny: await page.inputValue("#cred-deny") };
 expect("before the gate: Replace fills the preset's rules, the gate and its group", checks.beforeGateForm.gate === "cloudflare" && checks.beforeGateForm.group === "cloudflare"
   && checks.beforeGateForm.allow === cfPreset.allow.map(ruleLine).join("\n") && checks.beforeGateForm.deny === cfPreset.deny.map(ruleLine).join("\n"), checks.beforeGateForm);
+checks.egressReplace = await egressBox("#credential-form");
+expect("egress IPs: Edit secret shows them, with the stored credential's provider", showsEgress(checks.egressReplace) && /Client IP Address Filtering/.test(checks.egressReplace.about), checks.egressReplace);
 await page.fill("#cred-secret", "cf-before-gate-rotated");
 await page.click("#credential-form button[type=submit]");
 await tapApprove("Passkey tap 1 of 2");
@@ -2285,12 +2295,40 @@ expect("GitHub preset: links GitHub's prefilled token page in a new tab, asking 
   && JSON.stringify(githubAsks) === JSON.stringify([["contents", "write"], ["issues", "write"], ["pull_requests", "write"]]) && checks.secretPage.shown && checks.secretPage.href === githubPage
   && checks.secretPage.target === "_blank" && checks.secretPage.rel === "noopener noreferrer" && /Pick the resource owner and the repositories there/.test(checks.secretPage.text)
   && /cred-secret-page/.test(checks.secretPage.describes), [checks.secretPage, githubPage]);
+checks.egressGithub = await egressBox("#credential-form");
+expect("egress IPs: the GitHub form shows each address with its own Copy button, and its hint says GitHub has no filter for one token",
+  showsEgress(checks.egressGithub) && /GitHub has no IP filter for one token/.test(checks.egressGithub.about) && checks.egressGithub.guide === null, checks.egressGithub);
+await page.click(`#credential-form .egress-box button[aria-label="Copy ${EGRESS_IPS[1]}"]`);
+checks.egressCopied = await settle(async () => ({ clip: await clipboard(), state: (await text("#credential-form .egress-box p[role=status]"))[1] }), (x) => x.state === "Copied");
+expect("egress IPs: Copy copies that address alone", checks.egressCopied.last.clip === EGRESS_IPS[1], checks.egressCopied);
 await capture("credential-github");
 await page.click("#credential-back");
 await page.waitForSelector("#credential-choices [data-choice=custom]");
 await page.click("#credential-choices [data-choice=custom]");
+checks.egressCustom = await egressBox("#credential-form");
+expect("egress IPs: the custom form shows them too", showsEgress(checks.egressCustom) && /If the service can limit a key by IP address/.test(checks.egressCustom.about), checks.egressCustom);
 expect("Custom: no secret page", !(await visible("#cred-secret-page")), await text("#cred-secret-page"));
 await page.click("#credential-back");
+checks.egressGuides = {};
+for (const preset of ["cloudflare", "cloudflare-r2", "aws", "vultr", "npm"]) {
+  await page.fill("#credential-search", preset);
+  await page.click(`#credential-choices [data-choice=${preset}]`);
+  const box = await egressBox("#credential-form");
+  checks.egressGuides[preset] = showsEgress(box) && box.guide;
+  if (preset === "cloudflare") {
+    await page.click("#credential-form .egress-box summary");
+    await capture("credential-egress-hint");
+    await page.click("#credential-form .egress-box summary");
+  }
+  await page.click("#credential-back");
+}
+expect("egress IPs: each provider with an IP filter links its guide", JSON.stringify(checks.egressGuides) === JSON.stringify({
+  cloudflare: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/",
+  "cloudflare-r2": "https://developers.cloudflare.com/r2/api/tokens/",
+  aws: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+  vultr: "https://docs.vultr.com/platform/iam/organizations/manage-user-api-access/how-to-manage-vultr-api-access-control-for-users",
+  npm: "https://docs.npmjs.com/creating-and-viewing-access-tokens/",
+}), checks.egressGuides);
 await page.fill("#credential-search", "slack");
 await page.click("#credential-choices [data-choice=slack-user]");
 checks.slackForm = await page.evaluate(() => ({ warning: document.querySelector("#cred-secret-page .warn-text")?.textContent, text: document.getElementById("cred-secret-page").textContent }));
@@ -3656,6 +3694,8 @@ expect("Add credential: a ticked agent gets the new credential from the same one
 const askKey = (preset) => agentJSON("/v1/credential-requests", { preset });
 const dsAsk = await askKey("deepseek");
 expect("request-key: the agent host takes the request", dsAsk.status === 201 && /^[A-Za-z0-9_-]{22}$/.test(dsAsk.body.request_id), dsAsk);
+const agentReads = [JSON.stringify(dsAsk), ...await Promise.all(["/v1/token", "/v1/setup-lines", "/v1/status"].map((path) => agent("GET", `https://scro.agent${path}`, "")))];
+expect("egress IPs: no agent host read holds them", agentReads.every((r) => !r.includes("egress") && EGRESS_IPS.every((ip) => !r.includes(ip))), agentReads);
 await openLink("#credentials");
 await page.waitForSelector("#keys-waiting:not([hidden]) li", { timeout: 15000 });
 checks.requestWaiting = await text("#keys-waiting-list li");
@@ -3666,6 +3706,8 @@ checks.requestScreen = { title: (await text("#key-dialog-title"))[0], main: awai
 expect("request: #request= shows who asked, the command for the computer, a paste field and no store button", checks.requestScreen.title === "Add a DeepSeek key"
   && checks.requestScreen.main[0].startsWith("laptop-claude asked at ") && checks.requestScreen.command === "scro key add deepseek --label LABEL" && checks.requestScreen.hash === "#credentials"
   && (await visible("#key-paste")) && !(await page.locator("#key-store").count()), checks.requestScreen);
+checks.egressRequest = await egressBox("#key-main");
+expect("egress IPs: a preset's key request shows them", showsEgress(checks.egressRequest) && /If DeepSeek can limit a key by IP address/.test(checks.egressRequest.about), checks.egressRequest);
 await capture("key-request");
 // The key arrives from the computer: the screen fills in, laptop-claude proposed by the request.
 const dsOffer = await sendOffer("deepseek", "sk-browser-check-deepseek-offer-0000", { for: [] });
@@ -3788,7 +3830,7 @@ expect("request: Let it use this opens Edit credentials of the asking token with
 const cfAsk = await agentJSON("/v1/credential-requests", { preset: "cloudflare", secret_page: { permissions: [{ key: "dns", type: "edit" }] } });
 await openLink(`#request=${cfAsk.body.request_id}`);
 await keyAt("waitingForKey");
-checks.cfRequest = await page.evaluate(() => { const a = document.querySelector("#key-main a.dashboard-link"); return a && { href: a.getAttribute("href"), target: a.target, text: a.textContent }; });
+checks.cfRequest = await page.evaluate(() => { const a = document.querySelector("#key-main > p a.dashboard-link"); return a && { href: a.getAttribute("href"), target: a.target, text: a.textContent }; });
 expect("request: a Cloudflare request links the token page with the permissions it names", cfAsk.status === 201
   && checks.cfRequest?.href === "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro"
   && checks.cfRequest.target === "_blank" && checks.cfRequest.text.startsWith("Cloudflare's key page with laptop-claude's permissions"), [cfAsk, checks.cfRequest]);
@@ -6520,6 +6562,8 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   expect("custom: the label is marked as the agent's, and hosts, rules, how the key is sent and names show in red before the paste field",
     checks.customScreen.label === "First try" && ["api.browser-custom.example", "/v1/**", "/v1/secrets/**", "x-api-key", "BROWSER_CUSTOM_API_KEY"].every((want) => checks.customScreen.red.some((t) => t.includes(want)))
     && (await visible("#key-paste")) && !(await page.locator("#key-store").count()), checks.customScreen);
+  checks.egressCustomRequest = await egressBox("#key-main");
+  expect("egress IPs: a custom key request shows them", showsEgress(checks.egressCustomRequest), checks.egressCustomRequest);
   await capture("custom-request");
   await page.click("#key-request-reject");
   await keyAt("rejected");
@@ -7612,6 +7656,58 @@ await page.click('#nav a[href="#vault"]');
       () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
       (val) => val === origPressed,
     );
+
+    // A refused toggle reads the vault again, so the grid shows what the vault holds now. The stand-in
+    // vault refuses the change for a fence and, from then on, lists the cell's machine without its credential or with it.
+    {
+      const label = targetLabel.split(" on ")[0];
+      const cell = () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed");
+      const real = (await vaultRead("/v1/tokens")).tokens;
+      const target = real.find((t) => targetLabel.endsWith(` on ${t.label || t.agent_id}`)) || real[0];
+      const moved = { tokens: real.map((t) => (t.id !== target.id ? t
+        : { ...t, credentials: t.credentials.includes(label) ? t.credentials.filter((id) => id !== label) : [...t.credentials, label] })) };
+      const before = await cell();
+      let refused = false;
+      await setRoute("https://broker.test/v1/actions", (route) => {
+        refused = true;
+        return route.fulfill({ status: 409, json: { error: "fence_mismatch", message: "the vault's fence moved" } });
+      });
+      await setRoute("https://broker.test/v1/tokens", (route) => (refused ? route.fulfill({ json: moved }) : route.continue()));
+      await toggleAndApprove();
+      const reconciled = await settle(cell, (val) => val !== before);
+      const shown = (await text("#matrix-error"))[0];
+      expect("matrix toggle refused: the page reads the vault again, the cell shows its state, and the error stays", refused && reconciled.ok && /fence moved/.test(shown || ""), { before, reconciled, shown });
+      await clearRoute("https://broker.test/v1/actions");
+      await clearRoute("https://broker.test/v1/tokens");
+    }
+
+    // The back button names the tab alone, without the count on its badge.
+    await page.click('#nav a[href="#credentials"]');
+    await page.evaluate(() => { const b = document.getElementById("nav-cred-badge"); b.textContent = "3"; b.hidden = false; });
+    await page.click("#credential-add");
+    await page.waitForSelector("#credential-dialog[open]");
+    const backText = await page.evaluate(() => { const b = document.querySelector("#credential-dialog .view-back"); return [b.textContent, b.getAttribute("aria-label")]; });
+    expect("dialog back button: names the tab without its badge count", JSON.stringify(backText) === '["Credentials","Back to Credentials"]', backText);
+    await back("#credential-dialog");
+    await page.evaluate(() => { const b = document.getElementById("nav-cred-badge"); b.textContent = ""; b.hidden = true; });
+
+    // Behind NAT with SCRO_EGRESS_IPS unset, the status holds no egress_ips.
+    const { egress_ips: _, ...withoutIPs } = await vaultRead("/v1/status");
+    await setRoute("https://broker.test/v1/status", (route) => route.fulfill({ json: withoutIPs }));
+    await page.reload();
+    await page.waitForSelector("#credential-add", { state: "visible" });
+    await page.click("#credential-add");
+    await page.waitForSelector("#credential-choices [data-choice=custom]");
+    await page.click("#credential-choices [data-choice=custom]");
+    const unknown = await egressBox("#credential-form");
+    expect("egress IPs: when scro knows none, the box says what to set", Boolean(unknown && unknown.shown) && unknown.ips.length === 0
+      && unknown.hint === "Unknown. Set SCRO_EGRESS_IPS on the scro VM to show them.", unknown);
+    await capture("credential-egress-unknown");
+    await clearRoute("https://broker.test/v1/status");
+    await page.reload();
+    await page.waitForSelector("#credential-add", { state: "visible" });
+    if (await visible("#credential-drafts")) await page.click("#credential-drafts button:has-text('Discard')");
+    await page.click('#nav a[href="#matrix"]');
 
     // Drawer navigation also reaches #matrix.
     await page.click("#menu-trigger");

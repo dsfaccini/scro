@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { Ok } from "../lib/api"
 import { errorMessage, postJson } from "../lib/client"
-import { Button, ErrorBanner, Field } from "./ui"
+import { Button, ErrorBanner, Fact, FactList, Field } from "./ui"
 
 function parseIntInRange(raw: string, min: number, max: number): number | null {
   if (!/^\d+$/.test(raw.trim())) return null
@@ -11,15 +11,25 @@ function parseIntInRange(raw: string, min: number, max: number): number | null {
 }
 
 /**
+ * The text a field shows after the server's value moves from `previous` to
+ * `next`: the new value, unless the person has typed a different number.
+ */
+export const syncedDraft = (draft: string, previous: number, next: number): string =>
+  draft.trim() !== "" && Number(draft) === previous ? String(next) : draft
+
+/**
  * Settings card for creation-time `Agent note` limit and `Ask agent` reply
  * timeouts. Uses `type="text" inputMode="numeric"` (zero `<input type="number">`).
+ * The limits hold for the whole vault, so anyone but its owner reads them only.
  */
 export function ApprovalCommsSettings({
+  isOwner,
   agentNoteMaxChars,
   defaultReplyTimeoutSeconds,
   orgMaxReplyTimeoutSeconds,
   onSaved,
 }: {
+  readonly isOwner: boolean
   readonly agentNoteMaxChars: number
   readonly defaultReplyTimeoutSeconds: number
   readonly orgMaxReplyTimeoutSeconds: number
@@ -32,9 +42,32 @@ export function ApprovalCommsSettings({
   const [noteMax, setNoteMax] = useState(String(agentNoteMaxChars))
   const [replyDef, setReplyDef] = useState(String(defaultReplyTimeoutSeconds))
   const [replyMax, setReplyMax] = useState(String(orgMaxReplyTimeoutSeconds))
+  const [server, setServer] = useState({ agentNoteMaxChars, defaultReplyTimeoutSeconds, orgMaxReplyTimeoutSeconds })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+
+  if (
+    server.agentNoteMaxChars !== agentNoteMaxChars ||
+    server.defaultReplyTimeoutSeconds !== defaultReplyTimeoutSeconds ||
+    server.orgMaxReplyTimeoutSeconds !== orgMaxReplyTimeoutSeconds
+  ) {
+    setServer({ agentNoteMaxChars, defaultReplyTimeoutSeconds, orgMaxReplyTimeoutSeconds })
+    setNoteMax(syncedDraft(noteMax, server.agentNoteMaxChars, agentNoteMaxChars))
+    setReplyDef(syncedDraft(replyDef, server.defaultReplyTimeoutSeconds, defaultReplyTimeoutSeconds))
+    setReplyMax(syncedDraft(replyMax, server.orgMaxReplyTimeoutSeconds, orgMaxReplyTimeoutSeconds))
+  }
+
+  if (!isOwner) {
+    return (
+      <FactList>
+        <Fact label="Agent note max characters">{agentNoteMaxChars}</Fact>
+        <Fact label="Default reply timeout">{defaultReplyTimeoutSeconds} seconds</Fact>
+        <Fact label="Max reply timeout">{orgMaxReplyTimeoutSeconds} seconds</Fact>
+        <Fact label="Changed by">Vault owner</Fact>
+      </FactList>
+    )
+  }
 
   const parsedNoteMax = parseIntInRange(noteMax, 0, 2000)
   const parsedReplyMax = parseIntInRange(replyMax, 0, 900)

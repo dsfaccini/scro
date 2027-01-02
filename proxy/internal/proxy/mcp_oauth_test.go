@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -531,6 +532,42 @@ func TestMCPPendingApprovalHeadersAuthenticatedAndStripped(t *testing.T) {
 		}
 		if got, want := resp2.Header.Get("Scro-Approval-Url"), "https://real-gate.example/approvals/"+tc.id; got != want {
 			t.Errorf("%q: Scro-Approval-Url = %q, want %q", tc.text, got, want)
+		}
+	}
+}
+
+func TestAgentMcpAuthorizeForwardsRequestOptions(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var got map[string]any
+	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		got = body
+		allowAuthorize(w, nil, body)
+	})
+	const payload = `{"serverName":"demo-stdio","rawJsonRpcBody":"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"}`
+	call := func(user string) map[string]any {
+		t.Helper()
+		tc, br := h.terminatedAs(agentHostName+":443", user)
+		defer tc.Close()
+		res := raw(t, tc, br, "POST "+agentMcpAuthorizePath+" HTTP/1.1\r\nHost: "+agentHostName+
+			"\r\nContent-Type: application/json\r\nContent-Length: "+strconv.Itoa(len(payload))+"\r\n\r\n"+payload)
+		if res.status != http.StatusOK {
+			t.Fatalf("authorize as %q = %d %s", user, res.status, res.body)
+		}
+		return got
+	}
+
+	const note = "ntk_0123456789abcdefABCD"
+	body := call(agentID + "~h=0,r=30000,n=" + note)
+	for name, want := range map[string]any{"hold_millis": 0.0, "reply_timeout_millis": 30000.0, "agent_note": note} {
+		if body[name] != want {
+			t.Errorf("%s = %v, want %v", name, body[name], want)
+		}
+	}
+	body = call(agentID)
+	for _, name := range []string{"hold_millis", "reply_timeout_millis", "agent_note"} {
+		if v, ok := body[name]; ok {
+			t.Errorf("%s = %v without request options, want it absent", name, v)
 		}
 	}
 }

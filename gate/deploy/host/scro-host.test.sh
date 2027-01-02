@@ -2503,6 +2503,82 @@ RTWRAP
     fail "retag-replay left stale configs, inconsistent files, or parked secrets"
   echo "ok: pre-retag interruption replays target_images, configs, and cleanup on --finish"
 
+  # R21 stop check: --rollback to a tree from before R21 stops R21 just before the first mv. A run cut
+  # short before that mv is resumed by --finish, which must stop R21 first, and swap nothing when the
+  # stop fails. A resume after the first mv must not stop it again.
+  (
+    local rs_dir=$fixture/r21-stop rs_scro=$fixture/r21-stop/scro rs_log=$fixture/r21-stop/events.log rs_stop_rc=0
+    local rs_marker=gate/deploy/admission-fence/compose.r21.yml
+    rs_tree() {
+      mkdir -p "$1/gate/deploy"
+      printf '{"version": "%s"}\n' "$2" >"$1/gate/deploy/release.json"
+      printf 'SCRO_HOST_NETWORK=public\n' >"$1/gate/deploy/.env"
+      if [[ $3 == r21 ]]; then
+        mkdir -p "$1/gate/deploy/admission-fence"
+        printf 'services: {}\n' >"$1/$rs_marker"
+      fi
+    }
+    rs_reset() {
+      rm -rf "$rs_dir"
+      mkdir -p "$rs_dir"
+      rs_tree "$rs_scro" v0.9.2 r21
+      rs_tree "$rs_scro.old" v0.9.1 "$1"
+      : >"$rs_log"
+    }
+    SCRO=$rs_scro
+    DEPLOY=$SCRO/gate/deploy
+    KIT=$SCRO/gate/deploy/host
+    SELF_UPGRADE_RECEIPT=$rs_dir/receipt.json
+    SCRO_ROLLBACK_FROM=$SCRO.rolled-back
+    SCRO_ROLLBACK_PRE_SWAP_OLD=$SCRO.old
+    SCRO_ROLLBACK_TARGET_IMAGES=""
+    r21_tree() { [[ -f ${1:-$DEPLOY}/admission-fence/compose.r21.yml ]]; }
+    sync_deploy_configs() { return 0; }
+    record_images() { return 0; }
+    r21_stop_for_rollback() {
+      echo "r21-stop:$(tree_version "$SCRO")" >>"$rs_log"
+      return "$rs_stop_rc"
+    }
+
+    rs_reset pre-r21
+    rs_stop_rc=1
+    ! advance_pending_rollback_swap || fail "a failed R21 stop did not fail the resumed rollback"
+    [[ $(tree_version "$SCRO") == v0.9.2 && -d $SCRO.old && ! -e $SCRO.rolled-back ]] ||
+      fail "a failed R21 stop still swapped the trees"
+    rs_stop_rc=0
+    advance_pending_rollback_swap || fail "the resumed rollback failed after R21 stopped"
+    [[ $(cat "$rs_log") == $'r21-stop:v0.9.2\nr21-stop:v0.9.2' ]] ||
+      fail "the resumed rollback did not stop R21 before the swap: $(cat "$rs_log")"
+    [[ $(tree_version "$SCRO") == v0.9.1 && $(tree_version "$SCRO.rolled-back") == v0.9.2 ]] ||
+      fail "the resumed rollback did not swap the trees"
+
+    rs_reset pre-r21
+    mv "$SCRO" "$SCRO.rolled-back"
+    advance_pending_rollback_swap || fail "the rollback did not resume between the two mvs"
+    [[ ! -s $rs_log && $(tree_version "$SCRO") == v0.9.1 ]] || fail "a resume after the first mv stopped R21 again"
+
+    rs_reset r21
+    advance_pending_rollback_swap || fail "the rollback between two R21 trees did not resume"
+    [[ ! -s $rs_log && $(tree_version "$SCRO") == v0.9.1 ]] || fail "a rollback between two R21 trees stopped R21"
+  ) || fail "resumed R21 rollback control failed"
+  (
+    # Each step of the real stop must end it, also where the caller turned set -e off.
+    local st_log=$fixture/r21-stop/steps.log st_fail=""
+    CADDY_UNIT=$fixture/r21-stop/no-caddy
+    r21_stop_ingress() { echo ingress >>"$st_log"; [[ $st_fail != ingress ]]; }
+    compose() { echo "compose $1" >>"$st_log"; [[ $st_fail != "compose $1" ]]; }
+    r21_reconcile_web_firewall() { echo firewall >>"$st_log"; [[ $st_fail != firewall ]]; }
+    r21_remove_policy() { echo policy >>"$st_log"; [[ $st_fail != policy ]]; }
+    for st_fail in ingress "compose stop" "compose ps" firewall policy; do
+      : >"$st_log"
+      ! r21_stop_for_rollback || fail "the R21 stop passed although $st_fail failed"
+      [[ $(tail -n 1 "$st_log") == "$st_fail" ]] || fail "the R21 stop went on after $st_fail failed: $(cat "$st_log")"
+    done
+    st_fail=""
+    r21_stop_for_rollback || fail "the R21 stop failed with every step passing"
+  ) || fail "R21 stop step control failed"
+  echo "ok: a rollback resumed by --finish stops R21 before the swap, once, and swaps nothing when that fails"
+
   # Aborting-phase resume check: if rollback_abort_restore failed mid-way, --finish must resume
   # aborting and restore v0.9.2 without ever re-swapping or starting v0.9.1.
   local ab_dir=$fixture/abort-resume ab_scro=$fixture/abort-resume/scro ab_proxy=$fixture/abort-resume/proxy-data ab_log=$fixture/abort-resume/events.log

@@ -59,6 +59,7 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_DATA_DIR_MOUNT_POINT` | `SCRO_PROXY_DATA_DIR` | Absolute mount point for the startup wait. Set it when the data directory is below the mount point. Requires a positive wait timeout. |
 | `SCRO_PROXY_PROXY_ADDR` / `SCRO_PROXY_VAULT_ADDR` / `SCRO_PROXY_FETCH_ADDR` | `:8080` / `:8081` / `127.0.0.1:8082` | listen addresses; a compose file sets `SCRO_PROXY_FETCH_ADDR=:8082` |
 | `SCRO_PROXY_SELF_ADDRS` | empty | this VM's public addresses, comma-separated IPs or CIDR prefixes (`203.0.113.7,2001:db8::/64`); blind tunnels never reach them |
+| `SCRO_EGRESS_IPS` | the public addresses of this VM's interfaces | the vault egress IPs, which the vault page shows for a provider's IP filter: 1 to 16 public IP addresses or CIDR prefixes, comma-separated without spaces, in canonical form. Any other value stops `serve`. Set it behind NAT, in a container on a bridge network, or with `SCRO_PROXY_UPSTREAM_PROXY_URL`, where scro cannot know them and asks no outside host. `gate/deploy/compose.yml` does not pass it yet (#425): on a Compose install, set it under `services.proxy.environment` in `deploy/compose.local.yml`. `GET /v1/status` serves them as `egress_ips`, only with a read cookie (C-vault-egress-ips) |
 | `SCRO_PROXY_PROXY_TLS` | `true` | `false` only behind a private network or tunnel |
 | `SCRO_PROXY_PROXY_HOSTS` | the vault origin's host | the proxy hosts, the names machines give the proxy in `HTTPS_PROXY`, such as `you-proxy.fly.dev`: the certificate for a client that sends no server name names each, besides the listener's address. 1 to 8 host names, comma-separated, lower case, a single label allowed; it replaces the default. An IP address, a port, a wildcard, a trailing dot, an empty value or `SCRO_PROXY_PROXY_TLS=false` stops `serve` |
 | `SCRO_PROXY_PROXY_PORT` | the port of `SCRO_PROXY_PROXY_ADDR` | the port machines give the proxy in `HTTPS_PROXY`, where a platform maps another public port to the proxy listener, such as Railway's TCP proxy. `GET /v1/status` serves it as `proxy_port`, and the vault page's setup lines name it. A value outside 1 to 65535 stops `serve` |
@@ -86,6 +87,7 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE` | `60` | fetch budget: fetch `GET`s, and for `aws` operation fetches too, the gate `{ID}` may make in a burst, refilled at this many a minute; integer ≥ 1. Past it, fetch answers `429` |
 | `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` (C-configurable-body-preview-cap) |
 | `SCRO_PROXY_UPSTREAM_PROXY_URL` | unset | optional outbound corporate HTTP or HTTPS proxy URL for upstream requests (credentials in userinfo are redacted from logs and errors). See [Corporate upstream proxy requirements](#corporate-upstream-proxy-requirements). |
+| `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS` | unset (off) | `1` sends a name that local DNS cannot answer to the corporate proxy, which then resolves it. Needs `SCRO_PROXY_UPSTREAM_PROXY_URL`, and cannot be combined with `SCRO_PROXY_BLOCKED_ENDPOINTS`. Any value other than `1`, `0` or empty stops `serve`. See [Let the corporate proxy resolve names](#let-the-corporate-proxy-resolve-names). |
 
 `{ID}` is a gate id in uppercase, e.g. `GITHUB` or `LLM`, and must be a gate some
 preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
@@ -151,8 +153,56 @@ original target hostname.
 
 An outbound corporate HTTP or HTTPS proxy must therefore permit IP-literal
 `CONNECT` requests, and the host running the proxy process must have local DNS
-resolution for allowed upstream targets. Lookup failures and empty DNS answers
-fail closed; the proxy process does not fall back to hostname-based `CONNECT`.
+resolution for allowed upstream targets. By default, lookup failures and empty
+DNS answers fail closed; the proxy process does not fall back to hostname-based
+`CONNECT`.
+
+Connections of named PostgreSQL operations use the same route, including
+those to a private database address. The corporate proxy must therefore also
+permit `CONNECT` to each database's address and port.
+
+#### Let the corporate proxy resolve names
+
+Set `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS=1` only when the host cannot resolve
+public names and the corporate proxy can. The proxy process still asks local
+DNS first. When local DNS reports that the name does not exist, answers with a
+server failure or does not respond, the proxy process sends
+`CONNECT <name>:<port>` to the corporate proxy. A local DNS blocklist therefore
+no longer stops a name: block it at the corporate proxy.
+
+The proxy process cannot check an address that only the corporate proxy
+resolves. Configure the corporate proxy to refuse loopback, link-local, cloud
+metadata and internal addresses before you turn this on.
+
+`serve` stops at startup when:
+
+- `SCRO_PROXY_UPSTREAM_PROXY_URL` is unset, or `SCRO_PROXY_BLOCKED_ENDPOINTS`
+  is set, as it always is in a laptop deployment.
+- The corporate proxy's host does not resolve locally, is the gate process, or
+  has a loopback, link-local, unspecified, multicast or cloud metadata address,
+  or one in `SCRO_PROXY_SELF_ADDRS`. Private addresses are allowed.
+
+With remote DNS on, these rules hold for every upstream request but OIDC
+discovery, JWKS fetches and PostgreSQL connections:
+
+- A name is refused when any address local DNS returns is not public, belongs
+  to this machine, is in `SCRO_PROXY_SELF_ADDRS`, or is a blocked endpoint. This
+  includes a credentialed host, such as a GitHub Enterprise server on a private
+  address.
+- `localhost`, `instance-data`, `metadata.goog`, names under `.localhost`,
+  `.local`, `.localdomain`, `.internal` and `.home.arpa`, the gate process's
+  host, and the vault, gate app, proxy and agent hosts (including `pg.` under
+  the agent host) are always refused.
+- The corporate proxy never gets `release-assets.githubusercontent.com` or its
+  subdomains by name, even when a credential covers it. That host works only
+  when local DNS resolves it.
+- The corporate proxy gets only DNS names of two or more labels whose last
+  label is at least two characters and is alphabetic or starts with `xn--`. It
+  never gets an IP address as a name, in any notation.
+
+TLS certificate verification and SNI still use the original name. OIDC
+discovery, JWKS fetches and PostgreSQL connections never use remote DNS: they
+always need local DNS and keep their own address checks.
 
 ### Read the seam secret from a file
 
@@ -477,8 +527,9 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
   reads an `s3Location` that way. If it uses a service role, the statement
   denies nothing, and the gate's `object.read` is the only control.
 - **`DenyOffTheVM`: the key works only from the VM.** Put the VM's public
-  egress address in `aws:SourceIp`; on the VM,
-  `curl https://checkip.amazonaws.com` prints it. A copy of the key used
+  egress address in `aws:SourceIp`, and its IPv6 address too when it has one.
+  The vault page shows them as Vault egress IPs when you add the key; on the VM,
+  `curl https://checkip.amazonaws.com` prints the one it uses. A copy of the key used
   anywhere else is denied. `aws:ViaAWSService` `false` leaves out the calls
   AWS services make on the key's behalf, such as Bedrock's, and both conditions must
   hold. It does not bound a compromised gate, whose calls leave from the VM.

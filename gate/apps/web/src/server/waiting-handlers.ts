@@ -18,6 +18,7 @@ import { respond } from "./http"
 import { listedNotices, ProxyReads } from "./proxy-reads"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
 import { UpdateCheck } from "./update-check"
+import { awaitUntilWallClock } from "./wall-clock"
 import { isViewedKindId, openProposals, proposalItem, proxyItems, seenIds, seenKeptMillis } from "./waiting"
 
 /** The list for the pages: every source read now, the proxy process's too. */
@@ -158,8 +159,8 @@ export const seeWaiting = (request: Request) =>
       const { body: { ids } } = yield* readAuthenticatedJson(SeenRequest, request)
       const sql = yield* SqlClient.SqlClient
       const now = yield* Clock.currentTimeMillis
-  yield* expireTimedOutTurns(now)
-  yield* purgeExpiredComms(now)
+      yield* expireTimedOutTurns(now)
+      yield* purgeExpiredComms(now)
       yield* Effect.forEach(
         ids.filter((id) => isViewedKindId(id) && id.length <= 256),
         (id) => sql`INSERT INTO waiting_seen (id, seen_at) VALUES (${id}, ${now}) ON CONFLICT (id) DO NOTHING`,
@@ -182,7 +183,8 @@ const sessionWaitingPollers = new Map<string, number>()
  *
  * Uses `touchSession: false` so passive polling never slides idle session
  * expiry, enforces atomic per-session (`4`) and global (`64`) waiter caps
- * inside `Effect.acquireRelease`, and runs inside `protectedRead` so R21
+ * inside `Effect.acquireRelease`, waits against a wall-clock deadline so the
+ * host's sleep never stretches it, and runs inside `protectedRead` so R21
  * `snapshotSha256`, `globalSignoutEpoch`, and device revocation hold on every poll.
  */
 export const getWaitingEvents = (request: Request) =>
@@ -205,7 +207,7 @@ export const getWaitingEvents = (request: Request) =>
               { headers: { "cache-control": "no-store" } },
             )
           }
-          const changed = yield* Effect.scoped(
+          yield* Effect.scoped(
             Effect.gen(function* () {
               const admitted = yield* Effect.acquireRelease(
                 Effect.sync(() => {
@@ -226,30 +228,28 @@ export const getWaitingEvents = (request: Request) =>
                     else sessionWaitingPollers.set(session.tokenHash, next)
                   }),
               )
-              if (!admitted) return false
-              const woken = yield* Effect.sync(() => Deferred.makeUnsafe<boolean>())
+              if (!admitted) return
+              const woken = yield* Effect.sync(() => Deferred.makeUnsafe<void>())
               yield* signals.subscribeWaiting((seq) => {
-                if (seq !== since) Deferred.doneUnsafe(woken, Effect.succeed(true))
+                if (seq !== since) Deferred.doneUnsafe(woken, Effect.void)
               })
               const afterSub = yield* signals.waitingSeq
-              if (afterSub !== since) return true
-              const aborted = Effect.callback<boolean>((resume) => {
+              if (afterSub !== since) return
+              const aborted = Effect.callback<void>((resume) => {
                 if (request.signal.aborted) {
-                  resume(Effect.succeed(false))
+                  resume(Effect.void)
                   return
                 }
-                const onAbort = () => resume(Effect.succeed(false))
+                const onAbort = () => resume(Effect.void)
                 request.signal.addEventListener("abort", onAbort, { once: true })
                 return Effect.sync(() => request.signal.removeEventListener("abort", onAbort))
               })
-              const waited = yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(
-                Effect.timeoutOption(waitSeconds * 1000),
-              )
-              return Option.isSome(waited) && waited.value
+              yield* awaitUntilWallClock(waitSeconds * 1000, Effect.raceFirst(Deferred.await(woken), aborted))
             }),
           )
+          // `changed` follows the returned `seq`, so a wake that lands as the deadline passes is never lost.
           const latestSeq = yield* signals.waitingSeq
-          return Response.json({ seq: latestSeq, changed }, { headers: { "cache-control": "no-store" } })
+          return Response.json({ seq: latestSeq, changed: latestSeq !== since }, { headers: { "cache-control": "no-store" } })
         }),
       { touchSession: false },
     ),

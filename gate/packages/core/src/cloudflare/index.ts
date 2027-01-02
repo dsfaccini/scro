@@ -53,6 +53,7 @@ export {
   cloudflareTeardownCreate,
   cloudflareTeardownMode,
   cloudflareTeardownTarget,
+  cloudflareScopeCapFor,
   cloudflareWidthCapFor,
   coveringCloudflareGrants,
   isCloudflareAnyResourceAction,
@@ -220,4 +221,4 @@ export {
   withCloudflareWorkerRules,
 } from "./workers"
 export { isR2S3Url, r2S3Actions } from "./r2-s3"
-export { type CloudflareZoneWidth, cloudflareZoneWidths, cloudflareZoneWidthSamples, isCloudflareZoneWidth, zoneWidthTarget } from "./zone-widths"
+export { type CloudflareZoneWidth, cloudflareZoneWidths, cloudflareZoneWidthSamples, isCloudflareZoneWidth, zoneScopeOf, zoneWidthTarget } from "./zone-widths"

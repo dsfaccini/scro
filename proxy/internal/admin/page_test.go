@@ -366,6 +366,11 @@ var providerKeyPages = map[string]bool{
 	"https://pypi.org":                 true,
 	"https://test.pypi.org":            true,
 	"https://crates.io":                true,
+	// How each provider limits a key to the vault egress IPs.
+	"https://developers.cloudflare.com": true,
+	"https://docs.aws.amazon.com":       true,
+	"https://docs.npmjs.com":            true,
+	"https://docs.vultr.com":            true,
 }
 
 // docsOrigin is the one other origin index.html names: the help's link, opened

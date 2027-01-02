@@ -29,6 +29,10 @@ export const sentence = (message: string) => {
 export const reviewLink = (url: string | undefined) =>
   url === undefined || url === "" ? "They review it under Waiting on the vault page." : `Give them this link: ${e(url)}`
 
+/** What the agent passes on about the key's IP filter. It never holds the addresses: scro shows them to the person alone (C-vault-egress-ips). */
+export const ipFilterStep =
+  "If the provider can limit the key by IP address, tell the person to allow every vault egress IP the vault page shows on this request."
+
 /** The token uses a credential of the preset now: `scro setup env`, then what the agent does next. */
 export const answered = (result: typeof RequestResult.Type) =>
   Effect.gen(function* () {
@@ -113,6 +117,8 @@ export const requestKey = (preset: string, timeoutMillis: number, ask: RequestAs
     yield* say(`Asked the person for ${withArticle(e(title))} key${under}. Waiting up to ${Math.round(timeoutMillis / 1000)} s.`)
     if (preset === "google-workspace") {
       yield* say("It is a Google sign-in the person makes on their own computer: tell them to run scro key add google-workspace --client FILE there, with their OAuth client's JSON file.")
+    } else {
+      yield* say(ipFilterStep)
     }
     const result = yield* waitAnswered(asked.success, timeoutMillis, (until) =>
       `Not stored yet. The request stays open until ${until}. Run scro key request ${[preset, ...ask.flags].map(e).join(" ")} again to keep waiting.`,

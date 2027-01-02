@@ -12,6 +12,7 @@ import { Effect } from "effect"
 import { driven } from "./driven-clock"
 import { runCli } from "./run-cli"
 import { type Answer, expiresAt, serveFakeKeyHost } from "./keys/fake-key-host"
+import { ipFilterStep } from "./keys/request-key"
 import { githubLines, keyMachine } from "./keys/test-machine"
 
 const demoCredentialId = "openai-demo0000"
@@ -31,10 +32,11 @@ describe("the demo's CLI lines", () => {
       const machine = keyMachine()
       const run = yield* driven(runCli({ url: fake.url, machine: machine.layer }, "key", "request", "openai"))
       assert.strictEqual(run.code, 0, [...run.out, ...run.err].join("\n"))
-      const [askedLine, ...storedLines] = run.out
+      const [askedLine, ipLine, ...storedLines] = run.out
       assert.match(askedLine ?? "", /^Asked the person for an OpenAI key\. /)
+      assert.strictEqual(ipLine, ipFilterStep)
       const path = process.env.SCRO_DEMO_CLI_LINES
-      if (path !== undefined) writeFileSync(path, `${JSON.stringify({ demoCredentialId, requestKey: { asked: [askedLine], stored: storedLines } })}\n`)
+      if (path !== undefined) writeFileSync(path, `${JSON.stringify({ demoCredentialId, requestKey: { asked: [askedLine, ipLine], stored: storedLines } })}\n`)
     }).pipe(Effect.scoped),
   )
 })

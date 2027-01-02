@@ -37,7 +37,6 @@ function Passkeys() {
     (sessionPrincipalId === undefined || sessionPrincipalId === "owner") &&
     currentPasskey?.kind === "unlocks" &&
     (currentPasskey.roles === undefined ||
-      currentPasskey.roles.length === 0 ||
       currentPasskey.roles.includes("owner") ||
       currentPasskey.roles.includes("org_admin"))
   const vaultUrl = session.data?.vaultUrl ?? null

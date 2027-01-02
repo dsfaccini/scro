@@ -35,11 +35,13 @@ import {
   CloudflareGrantScope,
   CloudflarePolicy,
   cloudflareFactsRules,
+  cloudflareScopeCapFor,
   cloudflareUnknownText,
   cloudflareWorkerPrefixSamples,
   cloudflareZoneWidthSamples,
   isCloudflareWorkerPrefix,
   isCloudflareZoneWidth,
+  zoneScopeOf,
 } from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
 import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
@@ -206,7 +208,7 @@ export const evaluateScopeMode = (
       const p = decodeWith(CloudflarePolicy, policy)
       const s = decodeWith(CloudflareGrantScope, full)
       if (Option.isNone(p) || Option.isNone(s)) return null
-      const scope = s.value
+      const scope = zoneScopeOf(s.value)
       const targets = scope.targets
       const knownTarget = (value: string | undefined): ReadonlyArray<string> =>
         value === undefined || value === cloudflareUnknownText || value === "(none)" ? [] : [value]
@@ -451,6 +453,11 @@ export const memberGrantCap = <T extends GateTypes, R>(
   scopeObj: Record<string, unknown>,
 ): GrantCap => {
   const width = widthOfScope(scopeObj)
+  if (gate.module.id === "cloudflare") {
+    const p = decodeWith(CloudflarePolicy, policy)
+    const s = decodeWith(CloudflareGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })
+    if (Option.isSome(p) && Option.isSome(s)) return cloudflareScopeCapFor(p.value, s.value)
+  }
   if (gate.module.id === "hetzner") {
     const p = decodeWith(HetznerPolicy, policy)
     const s = decodeWith(HetznerGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })

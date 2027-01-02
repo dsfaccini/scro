@@ -109,6 +109,9 @@ export const cloudflareTokenUrl = (permissions: ReadonlyArray<CloudflarePermissi
     : `https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=${keys}&name=${name}`
 }
 
-/** What the person sets on the page itself, since no URL parameter sets it. */
+/**
+ * What the person sets on the page itself, since no URL parameter sets it. It
+ * never holds the addresses: agents run this command (C-vault-egress-ips).
+ */
 export const cloudflarePageSteps =
-  "Open it where you are signed in to Cloudflare. On the page, pick the zones and set Client IP Address Filtering to the scro VM's egress address, then create the token and store it on the vault page from the Cloudflare preset."
+  "Open it where you are signed in to Cloudflare. On the page, pick the zones and under Client IP Address Filtering allow every vault egress IP, IPv4 and IPv6, that the vault page shows on its Cloudflare preset. Then create the token and store it there."

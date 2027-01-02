@@ -15,7 +15,7 @@ import { Button, ErrorBanner } from "./ui"
 const bundleNamePattern = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
 const remainingTimeLabel = (until: number, used: number | null, uses: number | null, onHold: string | null): string => {
-  if (onHold !== null) return onHold
+  if (onHold !== null) return revealInvisible(onHold)
   const mins = Math.max(1, Math.ceil((until - Date.now()) / 60_000))
   const span = mins < 120 ? `${mins}m` : mins < 48 * 60 ? `${Math.round(mins / 60)}h` : `${Math.round(mins / (60 * 24))}d`
   if (used !== null && uses !== null) {
@@ -107,7 +107,7 @@ export function AllowedGrantCard({
             <Button
               size="sm"
               disabled={state._tag === "Ending"}
-              aria-label={`End: ${revealInvisible(yes.agentId)} may ${yes.reach}`}
+              aria-label={`End: ${revealInvisible(yes.agentId)} may ${revealInvisible(yes.reach)}`}
               onClick={end}
             >
               End
@@ -126,7 +126,7 @@ export function AllowedGrantCard({
           </span>
         ))}
         {displayedTargets.length === 0 && (
-          <span className="muted small">{yes.reach}</span>
+          <span className="muted small">{revealInvisible(yes.reach)}</span>
         )}
         {!ended && (
           <span className="rule-chip cap">
@@ -144,15 +144,15 @@ export function AllowedGrantCard({
         </div>
       )}
 
-      {state._tag === "Failed" && <ErrorBanner>{state.message}</ErrorBanner>}
+      {state._tag === "Failed" && <ErrorBanner>{revealInvisible(state.message)}</ErrorBanner>}
 
       {yes.stillAsks.length > 0 && (
         <details className="now-details allowed-grant-details">
           <summary className="small muted">Details</summary>
           <div className="now-more small">
-            <p>Still asks: {yes.stillAsks.join(", ")}.</p>
+            <p>Still asks: {yes.stillAsks.map(revealInvisible).join(", ")}.</p>
             <p>
-              <code>{yes.action}</code> ·{" "}
+              <code>{revealInvisible(yes.action)}</code> ·{" "}
               <Link to="/approvals/$id" params={{ id: yes.approvalId }}>
                 the approval it came from
               </Link>
@@ -262,7 +262,7 @@ export function BundleDraftModal({
         {created !== null ? (
           <div className="stack stack-sm">
             <div className="bundle-ok-box" role="status">
-              Bundle template proposal <code>{revealInvisible(created.name)}</code> created (<code>{created.proposalId}</code>).
+              Bundle template proposal <code>{revealInvisible(created.name)}</code> created (<code>{revealInvisible(created.proposalId)}</code>).
             </div>
             {created.vaultUrl === null && (
               <p className="muted small">Set SCRO_GATE_VAULT_URL to sign this bundle template on the Vault page.</p>
@@ -330,7 +330,7 @@ export function BundleDraftModal({
               ))}
             </ul>
 
-            {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+            {error !== null && <ErrorBanner>{revealInvisible(error)}</ErrorBanner>}
 
             <div className="step-foot">
               <Button disabled={busy} onClick={onClose}>

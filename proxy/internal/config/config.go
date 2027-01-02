@@ -104,6 +104,10 @@ type Config struct {
 	// corporate HTTP/HTTPS proxy URL for upstream requests. Credentials inside
 	// userinfo are stripped from every String/log/error output.
 	UpstreamProxyURL *url.URL
+	// UpstreamProxyRemoteDNS is SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS=1: a name
+	// local DNS cannot answer goes to the upstream proxy as a hostname CONNECT.
+	// Off by default.
+	UpstreamProxyRemoteDNS bool
 	// JWKSAllowCIDRs is SCRO_PROXY_JWKS_ALLOW_CIDRS: explicit IPv4/IPv6 CIDRs
 	// permitted strictly for OIDC discovery and JWKS fetches. Never widens
 	// general upstream, webhook, or MCP OAuth SSRF checks.
@@ -135,6 +139,9 @@ type Config struct {
 	// blind tunnel never reaches them, on any port (D100). Behind NAT they are
 	// not interface addresses.
 	SelfAddrs []netip.Prefix
+	// EgressIPs are the public addresses and CIDR prefixes SCRO_EGRESS_IPS
+	// names, in its order; nil when unset. Read them through VaultEgressIPs.
+	EgressIPs []string
 	// AdminOrigin is the vault page origin WebAuthn checks, e.g. https://vault.example.com.
 	AdminOrigin string
 	// RPID is the WebAuthn relying party id: exactly the admin origin's host (D41).
@@ -372,6 +379,9 @@ func (c Config) String() string {
 	if c.UpstreamProxyURL != nil {
 		fmt.Fprintf(&b, " upstream_proxy_url=%s", c.RedactedUpstreamProxyURL())
 	}
+	if c.UpstreamProxyRemoteDNS {
+		b.WriteString(" upstream_proxy_remote_dns=true")
+	}
 	if len(c.JWKSAllowCIDRs) > 0 {
 		cidrs := make([]string, len(c.JWKSAllowCIDRs))
 		for i, p := range c.JWKSAllowCIDRs {
@@ -449,7 +459,7 @@ func Parse(environ []string) (Config, error) {
 			errs = append(errs, fmt.Errorf("%s: an old name, refused since cram became scro; set SCRO_%s instead", k, strings.TrimPrefix(k, oldPrefix)))
 			continue
 		}
-		if !ok || !strings.HasPrefix(k, prefix) {
+		if !ok || (!strings.HasPrefix(k, prefix) && k != egressIPsVar) {
 			continue
 		}
 		if _, dup := env[k]; dup {
@@ -593,6 +603,9 @@ func Parse(environ []string) (Config, error) {
 	}
 	if c.SelfAddrs, err = parseSelfAddrs(get("SCRO_PROXY_SELF_ADDRS", "")); err != nil {
 		fail("SCRO_PROXY_SELF_ADDRS", err)
+	}
+	if c.EgressIPs, err = parseEgressIPs(get(egressIPsVar, "")); err != nil {
+		fail(egressIPsVar, err)
 	}
 	if c.AdminOrigin, c.RPID, err = parseOrigin(get("SCRO_PROXY_VAULT_ORIGIN", "")); err != nil {
 		fail("SCRO_PROXY_VAULT_ORIGIN", err)
@@ -775,6 +788,16 @@ func Parse(environ []string) (Config, error) {
 		if c.UpstreamProxyURL, err = parseUpstreamProxyURL(v); err != nil {
 			fail("SCRO_PROXY_UPSTREAM_PROXY_URL", err)
 		}
+	}
+	switch get("SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS", "") {
+	case "", "0":
+	case "1":
+		c.UpstreamProxyRemoteDNS = true
+		if err := c.CheckUpstreamRemoteDNS(); err != nil {
+			errs = append(errs, err)
+		}
+	default:
+		fail("SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS", errors.New("must be 1, 0 or unset"))
 	}
 	if v, ok := lookup("SCRO_PROXY_JWKS_ALLOW_CIDRS"); ok {
 		if c.JWKSAllowCIDRs, err = parseJWKSAllowCIDRs(v); err != nil {
@@ -1063,6 +1086,22 @@ func validateTrustedRouterPrefix(p netip.Prefix, i int) error {
 	}
 	if p.Addr().IsMulticast() {
 		return fmt.Errorf("item %d must not be a multicast address or prefix", i)
+	}
+	return nil
+}
+
+// CheckUpstreamRemoteDNS returns an error when remote DNS is on without an
+// upstream proxy, or beside SCRO_PROXY_BLOCKED_ENDPOINTS: an endpoint check
+// needs the address, which only the upstream proxy knows.
+func (c Config) CheckUpstreamRemoteDNS() error {
+	if !c.UpstreamProxyRemoteDNS {
+		return nil
+	}
+	if c.UpstreamProxyURL == nil {
+		return errors.New("SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS: requires SCRO_PROXY_UPSTREAM_PROXY_URL")
+	}
+	if len(c.BlockedEndpoints) > 0 {
+		return errors.New("SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS: cannot be combined with SCRO_PROXY_BLOCKED_ENDPOINTS")
 	}
 	return nil
 }

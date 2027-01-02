@@ -1,10 +1,10 @@
 {
   "v": 1,
-  "version": "0.14.0",
-  "publishedAt": "2026-12-31T19:56:37Z",
-  "changelogUrl": "https://scro.dev/docs/reference/changelog/#v0140--2026-12-31",
-  "summary": "Approval UX, policy durations & caller clarity.",
+  "version": "0.15.0",
+  "publishedAt": "2027-01-02T03:28:37Z",
+  "changelogUrl": "https://scro.dev/docs/reference/changelog/#v0150--2027-01-02",
+  "summary": "Laptop deployment mode, whole-agent confinement & suspend-aware deadlines.",
   "security": false,
   "estimatedDuration": "~2–3 min",
-  "noRollback": false
+  "noRollback": true
 }

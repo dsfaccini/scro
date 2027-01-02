@@ -4032,12 +4032,14 @@ function setChosenText(choice) {
 
 // What the credential form says beside a preset's secret page, by preset.
 // `warning` and `steps` also show on the page of a scro key request, so they
-// name no place on the form.
+// name no place on the form. `ip` says how the provider limits a key to the
+// vault egress IPs, for egressBox: `text`, and a `guide` where it has a filter.
 // AWS's steps are those of docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html.
 const SECRET_PAGE_COPY = {
   github: {
     label: "Create a fine-grained token on GitHub",
     how: "GitHub's page opens with the name, description and permissions filled in. Pick the resource owner and the repositories there, generate the token, and paste it above.",
+    ip: { text: "GitHub has no IP filter for one token. An Enterprise Cloud organization can add these addresses to its IP allow list." },
   },
   gcp: {
     label: "Create a service account key in the Cloud console",
@@ -4046,6 +4048,7 @@ const SECRET_PAGE_COPY = {
   "google-workspace": {
     label: "Create an OAuth client in the Cloud console",
     how: "scro key add google-workspace on your computer signs in with that client and sends the sign-in here.",
+    ip: { text: "Google has no IP filter for an OAuth client." },
   },
   "google-search-console": {
     label: "Create a service account key in the Cloud console",
@@ -4066,6 +4069,7 @@ const SECRET_PAGE_COPY = {
   npm: {
     label: "Create a granular access token on npm",
     how: "Scope the token to the packages the agent publishes, and paste it above. Approvals of staged publishes on npmjs.com are outside scro's audit log, and a trusted publisher lets CI publish without scro.",
+    ip: { text: "Add each address under Allowed IP Ranges: IPv4 as /32, IPv6 as /128.", guide: "https://docs.npmjs.com/creating-and-viewing-access-tokens/" },
   },
   pypi: {
     label: "Create an API token on PyPI",
@@ -4085,11 +4089,13 @@ const SECRET_PAGE_COPY = {
   },
   cloudflare: {
     label: "Create an account API token on Cloudflare",
-    how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, set Client IP Address Filtering to the scro VM's egress address, create the token, and paste it above.",
+    how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, allow the vault egress IPs under Client IP Address Filtering, create the token, and paste it above.",
+    ip: { text: "Under Client IP Address Filtering, allow each address with Is in: IPv4 as /32, IPv6 as /128 or its /64. Then check it with a real API call: for a user token, /user/tokens/verify ignores the filter.", guide: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" },
   },
   "cloudflare-r2": {
     label: "Create an R2 API token on Cloudflare",
-    how: "Give it Object Read & Write on only the buckets the agent uploads to. Copy the access key ID and the secret access key shown for S3 clients.",
+    how: "Give it Object Read & Write on only the buckets the agent uploads to, and allow the vault egress IPs under Client IP Address Filtering. Copy the access key ID and the secret access key shown for S3 clients.",
+    ip: { text: "Under Client IP Address Filtering on the R2 token page, allow each address. Then check it with an S3 call.", guide: "https://developers.cloudflare.com/r2/api/tokens/" },
   },
   railway: {
     label: "Create a workspace token on Railway",
@@ -4106,10 +4112,12 @@ const SECRET_PAGE_COPY = {
   polar: {
     label: "Create an organization access token on Polar",
     how: "Paste an organization access token (polar_oat_), not a personal or OAuth token. Leave out refunds:write, disputes:write, customer_sessions:write and webhooks:write unless the agent needs them. events:write can raise what customers owe.",
+    ip: { text: "Polar has no IP filter for a token." },
   },
   "polar-sandbox": {
     label: "Create a sandbox organization access token on Polar",
     how: "Paste an organization access token (polar_oat_) of the sandbox, which has its own accounts and data.",
+    ip: { text: "Polar has no IP filter for a token." },
   },
   slack: {
     label: "Open your Slack apps",
@@ -4124,8 +4132,33 @@ const SECRET_PAGE_COPY = {
   aws: {
     label: "Create an access key in the IAM console",
     how: "Choose Users, then the IAM user scro signs as, and on its Security credentials tab choose Create access key, with Other as the use case. Give scro a user of its own with a narrow policy, never the root user.",
+    ip: { text: "Access keys have no IP field. In the IAM user's policy, deny every call whose aws:SourceIp is not one of these addresses and whose aws:ViaAWSService is false, as the DenyOffTheVM statement in scro's proxy deploy guide does.", guide: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html" },
+  },
+  vultr: {
+    ip: { text: "In the API user's access control list, add each address, IPv4 and IPv6. Then disable the default entries 0.0.0.0/0 and ::/0.", guide: "https://docs.vultr.com/platform/iam/organizations/manage-user-api-access/how-to-manage-vultr-api-access-control-for-users" },
   },
 };
+
+// egressBox shows the vault egress IPs, each with its Copy button, and behind
+// its hint how the provider of p limits a key to them; p is undefined for a
+// custom key. The CLI sends the person here, so the box also shows when scro
+// knows no address, with what to set (C-vault-egress-ips).
+function egressBox(p) {
+  const ips = status?.egress_ips || [];
+  const ip = p && Object.hasOwn(SECRET_PAGE_COPY, p.name) ? SECRET_PAGE_COPY[p.name].ip : undefined;
+  const row = (addr) => {
+    const [copy, copied] = copyButton(`Copy ${addr}`, () => addr, { tip: "Copy address", failed: "Not copied: select the address." });
+    return h("li", null, h("span", { class: "mono", translate: "no" }, addr), copy, copied);
+  };
+  return h("div", { class: "egress-box", role: "group", "aria-label": "Vault egress IPs" },
+    h("div", { class: "choice-about" }, h("span", { class: "egress-title" }, "Vault egress IPs"),
+      aboutHint("About the vault egress IPs",
+        h("p", null, "Providers see scro's requests come from these addresses. A key limited to them fails anywhere else. Allow every one. If the scro VM is behind NAT, set ", mono("SCRO_EGRESS_IPS"), " there, or the list may lack an address."),
+        h("p", null, ip ? ip.text : `If ${p ? presetTitle(p) : "the service"} can limit a key by IP address, allow each address there.`),
+        ip && ip.guide ? h("p", null, externalLink(ip.guide, "How to set the IP filter")) : null)),
+    ips.length ? h("ul", { class: "egress-list" }, ips.map(row))
+      : h("p", { class: "hint" }, "Unknown. Set ", mono("SCRO_EGRESS_IPS"), " on the scro VM to show them."));
+}
 
 // setSecretPage links the chosen preset's secret page, in a new tab, from the
 // secret field, or from the key pair's fields for a preset with a key pair;
@@ -4142,10 +4175,12 @@ function setSecretPage(p) {
       fill(el);
       continue;
     }
-    const copy = SECRET_PAGE_COPY[p.name] || { label: `Create the secret at ${presetTitle(p)}`, how: "" };
-    const how = copy.how || copy.steps;
-    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, copy.label), how ? ` ${how}` : "");
+    const copy = Object.hasOwn(SECRET_PAGE_COPY, p.name) ? SECRET_PAGE_COPY[p.name] : {};
+    const label = copy.label || `Create the secret at ${presetTitle(p)}`;
+    const how = copy.how || copy.steps || "";
+    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, label), how ? ` ${how}` : "");
   }
+  fill($("cred-egress"), egressBox(p));
 }
 
 // fillCredentialDialog fills the dialog for adding, or for replacing c, and
@@ -4210,6 +4245,7 @@ function fillCredentialDialog(c) {
   showStoreChoice(c ? "" : presetGate(credentialChoice), null, credentialChoice);
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
+  if (c) fill($("cred-egress"), egressBox(presetsOf(c)[0]));
   $("rules-details").open = credentialChoice === "custom";
   syncJwtPlaceholderOptin();
   if (!c && draft && typeof draft.fields.jwt_placeholder === "boolean" && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
@@ -11360,6 +11396,7 @@ function renderCustomWaiting(k) {
       h("div", { class: "control-row" },
         h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
         h("button", { type: "button", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
+    egressBox(),
     h("footer", { class: "tap-foot key-foot" }, h("div", { class: "row" }, keyRequestReject(k))));
 }
 
@@ -11427,6 +11464,7 @@ function renderKeyWaiting(k) {
     r.placeholder_format === "jwt" ? factList([["Placeholder format", mono("jwt")]]) : null,
     h("div", { class: "field" }, h("label", { for: "key-request-label" }, "Label"), label),
     copy.warning ? h("div", { class: "banner warn", id: "key-request-warning" }, h("p", null, copy.warning), h("p", null, copy.instead.request)) : null,
+    egressBox(p),
     h("p", null, "On your computer, make a key at ", page, ", then run"),
     command,
     copy.steps ? h("details", { class: "help", id: "key-steps" }, h("summary", null, "How to make the key"), h("p", { class: "hint" }, copy.steps)) : null,
@@ -15734,6 +15772,7 @@ function renderStatus() {
     clearSyncToast();
     lastSyncSnapshot = null;
     for (const id of ["state-warning", "security-changes", "pending-devices"]) fill($(id)).hidden = true;
+    if ($("cred-egress")) fill($("cred-egress"));
     showView();
     return;
   }
@@ -16105,13 +16144,9 @@ async function toggleMatrixCell(c, t) {
       // User dismissed or timed out the passkey prompt; leave state unchanged without an error banner.
       return;
     }
-    if (err instanceof PageError && err.code === "vault_locked") {
-      needStatusRefresh = true;
-    }
-    if (err instanceof PageError && err.code === "token_changed") {
-      const read = await readList("/v1/tokens").catch(() => null);
-      if (read) renderTokens(read.tokens);
-    }
+    // The refusal may mean the page is behind the vault: a lock, an ended
+    // session, a fence or a changed token.
+    needStatusRefresh = true;
     showMatrixError(err);
   } finally {
     busy = false;
@@ -16982,12 +17017,13 @@ function cancelDialog(d) {
 }
 
 // viewLabel names the view behind the dialogs: its open sub-tab, unless that
-// is the one it opens on, else its tab.
+// is the one it opens on, else its tab, without the count beside either.
 function viewLabel() {
   const tab = document.querySelector('#nav a[aria-current="page"]');
   if (tab && !$("nav").hidden) {
     const open = document.querySelector('.subtabs:not([hidden]) a[aria-current="page"]');
-    const name = open && open.hash !== tab.hash ? open.firstChild : tab;
+    const name = (open && open.hash !== tab.hash ? open : tab).cloneNode(true);
+    for (const counter of name.querySelectorAll(".tab-badge, .subtab-count")) counter.remove();
     return name.textContent.trim();
   }
   const h1 = document.querySelector(".view:not([hidden]) h1");

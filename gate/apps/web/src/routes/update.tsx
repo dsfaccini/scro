@@ -8,6 +8,7 @@ import { Banner, Button, Card, ErrorBanner, Fact, FactList } from "../components
 import { errorMessage, postJson } from "../lib/client"
 import { reads } from "../lib/reads"
 import { changelogUrlRe, rollbackCommandFor, UpdateStatusResponse, upgradeCommandFor } from "../lib/update-check-api"
+import { useIsVaultOwner } from "../lib/vault-owner"
 import { onReturn, useReads } from "../ui-flows/flow"
 
 export const Route = createFileRoute("/update")({
@@ -65,6 +66,7 @@ function UpdatePage() {
   const navigate = useNavigate()
   const queries = useQueryClient()
   const statusQuery = useQuery(reads.update)
+  const isOwner = useIsVaultOwner()
   useReads(onReturn, () => statusQuery.refetch())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -162,9 +164,11 @@ function UpdatePage() {
                   )}
                 </FactList>
                 <div className="row">
-                  <Button size="sm" disabled={!data.autoCheck || busy} onClick={checkNow}>
-                    Check now
-                  </Button>
+                  {isOwner !== false && (
+                    <Button size="sm" disabled={!data.autoCheck || busy || isOwner !== true} onClick={checkNow}>
+                      Check now
+                    </Button>
+                  )}
                   <Link to="/settings" className="btn btn-secondary btn-sm">
                     Update settings
                   </Link>
@@ -238,8 +242,8 @@ function UpdatePage() {
             </details>
 
             <div className="row update-actions">
-              {canDismiss && (
-                <Button disabled={busy} onClick={() => remindLater(latest.version)}>
+              {canDismiss && isOwner !== false && (
+                <Button disabled={busy || isOwner !== true} onClick={() => remindLater(latest.version)}>
                   Remind me later
                 </Button>
               )}

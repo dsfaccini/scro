@@ -334,7 +334,7 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 	}
 	var directCalls []string
 	var proxyBaseCalls int
-	dial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), blocked, resolver, func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), blocked, resolver, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr == proxyLn.Addr().String() {
 			proxyBaseCalls++
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
@@ -419,7 +419,7 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 	if len(directCalls) != 3 || directCalls[2] != "unix:/tmp/test.sock" {
 		t.Fatalf("unexpected direct calls after unix: %v", directCalls)
 	}
-	directOnly := newBlockedUpstreamProxyDialer(nil, nil, nil, blocked, resolver, func(_ context.Context, network, addr string) (net.Conn, error) {
+	directOnly := newBlockedUpstreamProxyDialer(nil, nil, nil, blocked, resolver, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
 		directCalls = append(directCalls, network+":"+addr)
 		c1, c2 := net.Pipe()
 		_ = c2.Close()
@@ -443,7 +443,7 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 
 	// Bypassed hostname failing local DNS fails closed (never falls back to proxy).
 	failResolver := staticServerResolver{}
-	failDial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), blocked, failResolver, nil)
+	failDial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), blocked, failResolver, nil, nil)
 	if _, err := failDial(context.Background(), "tcp", "gate.internal:3000"); err == nil {
 		t.Fatal("expected unresolvable bypassed hostname to fail closed")
 	}
@@ -451,7 +451,7 @@ func TestBlockedUpstreamProxyDialer(t *testing.T) {
 	// Proxy endpoint itself in blocked set is refused.
 	proxyAddrPort := netip.MustParseAddrPort(proxyLn.Addr().String())
 	selfBlocked := proxy.NewEndpointBlocker([]netip.AddrPort{proxyAddrPort}, nil)
-	selfDial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), selfBlocked, resolver, nil)
+	selfDial := newBlockedUpstreamProxyDialer(proxyURL, nil, upstreamBypassFn(cfg, nil), selfBlocked, resolver, nil, nil)
 	if _, err := selfDial(context.Background(), "tcp", "api.example:443"); err == nil {
 		t.Fatal("expected dial through blocked proxy endpoint to be refused")
 	}

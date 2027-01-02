@@ -45,7 +45,7 @@ What a Cloudflare token restricts ([create token][cf-create]):
   operations with the groups that reach them (`x-api-token-group`,
   [`cloudflare/api-schemas`][cf-schemas] `openapi.json` at `904c5434`).
 - **Resources.** Specific accounts or zones.
-- **Client IP address filtering.** Set to the scro VM's egress address, the
+- **Client IP address filtering.** Set to the vault egress IPs, the
   token works only through the proxy process. A copy that leaks off the VM
   fails elsewhere: the backstop C67 gives AWS keys with an IAM policy.
 - **Expiry.**
@@ -94,7 +94,7 @@ sides build the page alike, pinned to `proxy/docs/testdata/cloudflare_token.json
 1. **The preset's secret page** (`cloudflareTokenPage` in
    `proxy/internal/presets/cloudflare.go`): the account token page, named
    `scro`, with `permissionGroupKeys=[]`. The credential form's hint asks
-   for the zones and for the IP filter set to the scro VM's egress address.
+   for the zones and for the IP filter set to the vault egress IPs.
 2. **`scro cloudflare token-url`** (`gate/apps/cli/src/setup/cloudflare-token.ts`):
    repeated `--permission KEY:TYPE` or `--permission ID`, `--user`,
    `--name` (default `scro`). It refuses a bad type, a malformed entry,
@@ -866,11 +866,20 @@ the action names a resource. A bundle member of the same Worker actions, but
 name `worker/<prefix>*` instead, every Worker of the pinned account whose name
 starts with the prefix, and a `worker.route_write` member may name its zone without the zone id
 (C-cloudflare-worker-prefix-grants). Two widths reach the siblings of a target
-in its one verified zone, at the action's cap: `recordPrefix`, DNS records of
+in its one verified zone: `recordPrefix`, DNS records of
 the approved type whose name starts with a prefix (`record/<prefix>*`, never
 the zone's own name), and `anyInZone`, every DNS record of that type
-(`record/*`), every security setting (`setting/*`) or every ruleset, phase,
-rule and version (`ruleset*`) (C-cloudflare-zone-widths). `anyResource` is offered on the four v1 data-plane
+(`record/*`) (C-cloudflare-zone-widths), every security setting and every
+ruleset, phase, rule and version (`*`, or one kind as `setting/*` or
+`ruleset*`), every other zone setting (`setting/*`) or every DNS setting
+(`*`). On DNS records both take the action's cap; `anyInZone` is capped at
+15 min and 5 uses on `security.write` and `dns.settings_write`, and at 15 min
+and 20 uses on `zone.settings_write`. A bundle member of those three at
+`anyOperation` that names an account and a zone and leaves the resource out
+covers the same, at the same cap, and without the zone id it covers every zone
+of that name in the account. On `security.write` neither covers firewall
+rules, rate limits, bot management or the create of a new ruleset
+(C-cloudflare-zone-settings-width). `anyResource` is offered on the four v1 data-plane
 actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
 pinned account and a kind- and jurisdiction-pinned wildcard resource
 (`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
@@ -952,7 +961,7 @@ the floor denies says so.
 | `dns.record_delete` | ask, H | 1 h, 20 | `dns_records/{dns_record_id}` `DELETE`; the batch's deletes; `scan/review` rejects | zone, record |
 | `dns.settings_write` | ask, H | 15 min, 5 | `dnssec` `PATCH` and `DELETE`, zone and account `dns_settings`, secondary DNS, custom nameservers: they change who answers for the zone | zone |
 | `zone.write` | ask, H | 15 min, 5 | `/zones` `POST`, zone `PATCH` (pause, type, vanity nameservers; one that names a `plan` also asks as `spend.commit`), activation check | zone |
-| `zone.settings_write` | ask | 1 h, 20 | `settings/**` items §8.3 does not send to `security.write` | zone |
+| `zone.settings_write` | ask | 1 h, 20 (`anyInZone`: 15 min, 20) | `settings/**` items §8.3 does not send to `security.write` | zone |
 | `security.write` | ask, H | 15 min, 5 | Rulesets, firewall, WAF, rate limits, bot management, Page Shield, API Shield, and the protection settings of §8.3: each can turn a protection off | zone, account |
 | `ssl.write` | ask | 1 h, 20 | Custom certificates (their body holds a private key), certificate packs, keyless, custom hostnames, mTLS certificates, Origin CA certificates (`/certificates` `POST`: it serves only someone who controls the origin or the DNS, which the gate already asks for, R§11 c) | zone |
 | `traffic.write` | ask, H | 15 min, 5 | Load balancers, pools and monitors, Spectrum, page rules, redirect lists, origin rules: they send a zone's traffic elsewhere | zone, account |

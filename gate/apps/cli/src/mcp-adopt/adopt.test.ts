@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { formatGatewayBaseUrl, gatewayFilePath, newGatewaySecret } from "../gateway/config"
+import { jwtPlaceholderPrefix, samplePlaceholderDecoy } from "../forwarder/canaries"
 import { adoptMcpConfigs, adoptStatePath, scanUnrewrittenMcpHosts } from "./adopt"
 
 const dirs: Array<string> = []
@@ -119,6 +120,46 @@ describe("scro mcp adopt", () => {
     expect(codexRestored).toContain('url = "https://search.example/mcp"')
     expect(codexRestored).toContain('TAVILY_API_KEY = "scro-mcp-offer123"')
     expect(codexRestored).not.toContain(rawKey)
+  })
+
+  it("leaves a JWT-shaped placeholder alone and seals every other JWT", async () => {
+    const { home, cwd, codexHome } = setupFixture()
+    const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+    const placeholder = samplePlaceholderDecoy("linear", "jwt")
+    const secrets = {
+      signed: `${segment({ alg: "HS256", typ: "JWT" })}.${segment({ sub: "scro" })}.scro-signature`,
+      unmarked: `${jwtPlaceholderPrefix}real-tail`,
+      extraSegment: `${jwtPlaceholderPrefix}scro-linear.tail`,
+      emptyTail: jwtPlaceholderPrefix,
+    }
+    const remote = (token: string, host: string) => ({
+      serverUrl: `https://${host}.example/mcp`,
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const path = join(home, ".gemini", "config", "mcp_config.json")
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+    writeFileSync(
+      path,
+      JSON.stringify({
+        mcpServers: {
+          placeholder: remote(placeholder, "placeholder"),
+          ...Object.fromEntries(Object.entries(secrets).map(([name, token]) => [name, remote(token, name.toLowerCase())])),
+        },
+      }),
+    )
+    const sealed: Array<string> = []
+    await adoptMcpConfigs({
+      home,
+      cwd,
+      codexHome,
+      agent: "box1",
+      sealSecret: async (input) => {
+        sealed.push(input.serverName)
+        return { ok: true, value: { placeholder: "scro-mcp-sealed", code: "1234 5678", offerId: "sealed" } }
+      },
+    })
+    expect(sealed.sort()).toEqual(Object.keys(secrets).sort())
+    expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.placeholder.headers.Authorization).toBe(`Bearer ${placeholder}`)
   })
 
   it("never modifies git-tracked repo .mcp.json without --in-place and writes local Claude override instead", async () => {

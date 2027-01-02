@@ -10,7 +10,7 @@ import { UsageError } from "../operations"
 import { escapeTerminal as e } from "../terminal"
 import { isOlderProxyStrictBody, olderProxyMessage } from "./add-key"
 import { type HostRules, validateHostForm, validateHostRules, validateHosts } from "./propose-rules"
-import { answered, reviewLink, sentence, waitAnswered } from "./request-key"
+import { answered, ipFilterStep, reviewLink, sentence, waitAnswered } from "./request-key"
 import { keyPaths, listed, RequestReply } from "./wire"
 
 const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
@@ -111,7 +111,7 @@ export const requestCustom = (request: CustomRequest, timeoutMillis: number) =>
     }
     yield* say(
       `Asked the person for a key for ${listed(request.hosts.map(e))} under ${request.env.map(e).join(", ")}. ${reviewLink(asked.success.url)}`,
-      `They review the hosts and rules, then paste the key there. Waiting up to ${Math.round(timeoutMillis / 1000)} s.`,
+      `They review the hosts and rules, then paste the key there. ${ipFilterStep} Waiting up to ${Math.round(timeoutMillis / 1000)} s.`,
     )
     const result = yield* waitAnswered(
       asked.success,

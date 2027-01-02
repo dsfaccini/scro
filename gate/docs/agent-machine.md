@@ -455,6 +455,12 @@ cwd and exit status. Setup never edits shell rc files: put the shim dir before
 the real CLI on `PATH`. Install and `--remove` preserve wrappers, unrelated
 executables, symlinks and user edits.
 
+An upgrade with `scro self upgrade` from v0.15.1 or later refreshes the
+unmodified shims in `~/.local/bin`. For `aws` and `gcloud`, whose setup also
+rewrites provider files, it prints the command to run instead. After an
+upgrade from an older scro or through a package manager, run
+`scro setup <cli> --shim` again, with `--dir DIR` for a shim kept elsewhere.
+
 Provider caveats:
 
 - **Fly.io (`fly` and `flyctl`):** `scro setup fly` installs both `fly` and

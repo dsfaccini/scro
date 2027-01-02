@@ -43,6 +43,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/streamroute"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -914,7 +915,8 @@ func exactURL(scheme, authority, target string) (*url.URL, error) {
 // ends. It takes room for at most bodyFirstRead bytes, answers Expect:
 // 100-continue, and reads them; a longer body then takes room for the rest of
 // its length, or of MaxBodyBytes when it is chunked, which it gives back once
-// read. Each take waits at most GateTimeout. When a take fails, the client
+// read. Both takes together wait at most GateTimeout, counting time the
+// machine sleeps. When a take fails, the client
 // may be sending its body; readBody reads the rest into nothing, so the
 // client reads the refusal instead of a reset connection.
 func (p *Proxy) readBody(bw *bufio.Writer, req *http.Request) ([]byte, int64, refusal, error) {
@@ -930,7 +932,7 @@ func (p *Proxy) readBody(bw *bufio.Writer, req *http.Request) ([]byte, int64, re
 		_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, limit))
 		return nil, 0, refBodyBudget, errors.New("no room in the body budget")
 	}
-	ctx, cancel := context.WithTimeout(p.closeCtx, p.cfg.GateTimeout)
+	ctx, cancel := vault.WithSuspendTimeout(p.closeCtx, p.clock, p.cfg.GateTimeout)
 	defer cancel()
 	stopCtx, cancelStop := p.stopContext(ctx, nil)
 	defer cancelStop()

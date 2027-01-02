@@ -4707,7 +4707,7 @@ const selfUpgradeCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Never runs sudo.",
+    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Warns when the release does not support rollback. After an upgrade it refreshes the agent skill and the unmodified managed shims in ~/.local/bin, and prints the upgrade command of an older token forwarder or laptop deployment. Never runs sudo.",
   ),
 )
 
