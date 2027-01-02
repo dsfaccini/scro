@@ -42,7 +42,7 @@ func TestCounterLists(t *testing.T) {
 		"presets":               append(presets.Names(), counters.Custom),
 		"gates":                 gates,
 		"credential_gates":      append(slices.Clone(gates), counters.NoGate),
-		"preview_overrides":     append([]string{"default", route.Gate}, gates...),
+		"preview_overrides":     append([]string{"default", route.Gate}, admin.PresetGates()...),
 		"vault_changes":         admin.CounterChanges(),
 		"refusals":              counters.RefusalKinds,
 		"windows":               counters.Windows,

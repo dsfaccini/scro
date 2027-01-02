@@ -395,6 +395,12 @@ func (h *Handler) apply(r *http.Request, a parsedAction, req *actionRequest, rea
 		resp, err = h.pgTargetPut(a, body, req, signer)
 	case *pgTargetRemoveAction:
 		err = h.pgTargetRemove(a, body, req, signer)
+	case *sshKeyGenerateAction:
+		resp, err = h.sshKeyGenerate(a, body, req, signer)
+	case *sshTargetPutAction:
+		resp, err = h.sshTargetPut(a, body, req, signer)
+	case *sshTargetDeleteAction:
+		err = h.sshTargetDelete(a, body, req, signer)
 	case *blockLiftAction:
 		err = h.blockLift(a, body, req, signer)
 	default:
@@ -572,6 +578,8 @@ func checkSignerKind(kind string, signer store.Passkey) error {
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing cloud jobs needs a passkey that unlocks"}
 	case KindPGTargetPut, KindPGTargetRemove:
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing PostgreSQL targets needs a passkey that unlocks"}
+	case KindSSHTargetPut, KindSSHTargetDelete:
+		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; managing SSH targets needs a passkey that unlocks"}
 	case KindBlockLift:
 		return &apiError{http.StatusForbidden, "approves_only", "this passkey approves only; lifting a block needs a passkey that unlocks"}
 	case KindTokenSetCanaryPolicy:
@@ -605,6 +613,9 @@ var widening = map[string]string{
 	KindCredentialSetTokens: "giving a credential to a machine",
 	KindPGTargetPut:         "adding or changing a PostgreSQL target",
 	KindPGTargetRemove:      "removing a PostgreSQL target",
+	KindSSHKeyGenerate:      "making an SSH key",
+	KindSSHTargetPut:        "adding or changing an SSH target",
+	KindSSHTargetDelete:     "deleting an SSH target",
 }
 
 // checkPasskeyMAC refuses a signer whose record MAC fails (D76).
@@ -1171,6 +1182,8 @@ func checkReplaces(st store.State, id string, replaces bool) error {
 		return conflict("credential_exists", "a credential with this id is stored; replaces must be true to replace it")
 	case retired:
 		return conflict("credential_id_retired", "a deleted credential had this id, and an id is never used again; store the credential under a new id")
+	case stored:
+		return checkNotSSH(st, id, "no put replaces")
 	}
 	return nil
 }
@@ -1236,6 +1249,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 			return conflict("credential_in_use", fmt.Sprintf("credential is used by PostgreSQL target %s; remove or update the target first", t.TargetID))
 		}
 	}
+	if err := checkSSHTargetCreds(st.SSHTargets, body.ID); err != nil {
+		return err
+	}
 	deleted := st.Credentials[idx]
 	var toks []store.Token
 	for _, tok := range st.Tokens {
@@ -1288,6 +1304,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	}
 	if err == nil && h.o.OnCredentialEvict != nil {
 		h.o.OnCredentialEvict(body.ID)
+	}
+	if err == nil && deleted.SSH != nil && h.o.OnSSHCredentialChanged != nil {
+		h.o.OnSSHCredentialChanged(body.ID)
 	}
 	if err == nil && h.o.Keys != nil {
 		h.o.Keys.DecideDeleteRequests(body.ID)
@@ -1343,6 +1362,9 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 		return store.Credential{}, &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
 	}
 	c := st.Credentials[i]
+	if err := checkNotSSH(st, body.ID, "has no rules"); err != nil {
+		return store.Credential{}, err
+	}
 	if body.Gate != "" {
 		if c.Gate != "" {
 			return store.Credential{}, badRequest(fmt.Sprintf("the credential carries gate %s, which credential.set_rules never changes; leave gate out to keep it (C366)", c.Gate))
@@ -1449,6 +1471,9 @@ func setEnv(st store.State, body *credentialSetEnvAction) (store.Credential, err
 		return store.Credential{}, &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
 	}
 	c := st.Credentials[i]
+	if err := checkNotSSH(st, body.ID, "has no placeholder names"); err != nil {
+		return store.Credential{}, err
+	}
 	if len(c.Fields) > 0 {
 		return store.Credential{}, badRequest("each placeholder name of this credential belongs to one of its fields; store the credential again to change them")
 	}
@@ -1572,11 +1597,13 @@ func (h *Handler) credentialSetTokens(a parsedAction, body *credentialSetTokensA
 	if err := h.requireUnlocked(); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	var isSSH bool
+	err := h.commit(func(st *store.State) error {
 		toks, err := setTokens(*st, body, h.o.Now())
 		if err != nil {
 			return err
 		}
+		isSSH = slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID && c.SSH != nil })
 		for i := range toks {
 			if err := h.seal(&toks[i].MAC, toks[i].MACMessage); err != nil {
 				return err
@@ -1592,6 +1619,10 @@ func (h *Handler) credentialSetTokens(a parsedAction, body *credentialSetTokensA
 		}
 		return nil
 	})
+	if err == nil && isSSH && len(body.Remove) > 0 && h.o.OnSSHCredentialChanged != nil {
+		h.o.OnSSHCredentialChanged(body.ID)
+	}
+	return err
 }
 
 type mintResponse struct {
@@ -1827,6 +1858,7 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return nil, err
 	}
+	var removedSSH []string
 	err := h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
 		i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == tok.ID })
@@ -1836,9 +1868,21 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 		if !signer.Unlocks() && !isSubset(body.Credentials, st.Tokens[i].Credentials) {
 			return checkSignerKind(KindTokenSetCredentials, signer)
 		}
+		removedSSH = nil
+		for _, prevID := range st.Tokens[i].Credentials {
+			if !slices.Contains(body.Credentials, prevID) &&
+				slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == prevID && c.SSH != nil }) {
+				removedSSH = append(removedSSH, prevID)
+			}
+		}
 		st.Tokens[i] = tok
 		return nil
 	})
+	if err == nil && h.o.OnSSHCredentialChanged != nil {
+		for _, id := range removedSSH {
+			h.o.OnSSHCredentialChanged(id)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

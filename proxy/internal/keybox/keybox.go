@@ -52,7 +52,7 @@ var (
 //	               │                 │
 //	               └───── close ─────┴──▶ closed
 //
-// Only a batch offer is rejected. close is 10 minutes since the send, a vault
+// A batch offer and an SSH key offer can be rejected. close is 10 minutes since the send, a vault
 // lock, or a restart, which drops every offer since they live in memory only.
 // A stored or rejected offer stays readable until it closes, so a result lost
 // in transit can be read again.
@@ -87,7 +87,8 @@ const (
 	// EventStore is a credential.add or credential.add_many naming the offer
 	// committing.
 	EventStore OfferEvent = iota
-	// EventReject is the person rejecting a batch offer on the vault page.
+	// EventReject is the person rejecting a batch offer or an SSH offer on the
+	// vault page.
 	EventReject
 	// EventClose is expiry, a vault lock or a restart.
 	EventClose
@@ -160,6 +161,9 @@ type Offer struct {
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer
+	// SSH names the SSH key an offer of the preset ssh seals, nil for any
+	// other offer.
+	SSH *SSHOffer
 	// Replaces is the stored credential id this offer rotates in place
 	// (scro key replace), "" for a new credential.
 	Replaces string
@@ -284,6 +288,53 @@ type MCPOAuthOffer struct {
 	ClientID               string   `json:"client_id"`
 	Scopes                 []string `json:"scopes,omitempty"`
 	CrossSiteTokenEndpoint bool     `json:"cross_site_token_endpoint,omitempty"`
+}
+
+// SSHPreset is the preset name of an offer that seals an SSH key.
+const SSHPreset = "ssh"
+
+// SSHOffer is what a credential offer names of the SSH private key it seals,
+// for the vault page to show before the tap. credential.add stores the
+// offer's key only when it is the private half of PublicKey.
+type SSHOffer struct {
+	// CredentialID is the id the offer proposes.
+	CredentialID string `json:"credential_id"`
+	// PublicKey is the key's authorized_keys line without a comment.
+	PublicKey          string `json:"public_key"`
+	AllowLegacyUnbound bool   `json:"allow_legacy_unbound,omitempty"`
+	PinnedTargetID     string `json:"pinned_target_id,omitempty"`
+}
+
+var (
+	// ErrSSHOffersFull is the answer to an offer past MaxSSHOffers.
+	ErrSSHOffersFull = errors.New("16 SSH offers of this kind wait already; store or dismiss them on the vault page, or wait 15 minutes")
+	// ErrNoSSHOffer is the answer to a read of an offer that is not there.
+	ErrNoSSHOffer = errors.New("this offer no longer waits: 15 minutes passed, the vault locked, or the proxy process restarted")
+	// ErrSSHBrokerDisabled is the answer to an SSH offer with SCRO_PROXY_SSH_BROKER=off.
+	ErrSSHBrokerDisabled = errors.New("the SSH broker is off on this proxy process (SCRO_PROXY_SSH_BROKER=off)")
+)
+
+// SSHKeyRequest is what scro ssh key create asks for: a key scro makes, which
+// no machine ever holds.
+type SSHKeyRequest struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Label string `json:"label,omitempty"`
+}
+
+// SSHOfferReply answers a machine's SSH offer, and its later reads of it.
+type SSHOfferReply struct {
+	OfferID   string    `json:"offer_id"`
+	State     string    `json:"state"`
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// ReviewURL opens the offer on the vault page.
+	ReviewURL string `json:"review_url,omitempty"`
+	// Stored is the id the person stored it under, with its public key for
+	// an SSH key.
+	Stored            string `json:"stored,omitempty"`
+	PublicKey         string `json:"public_key,omitempty"`
+	FingerprintSHA256 string `json:"fingerprint_sha256,omitempty"`
 }
 
 // StoredResult is what credential.add stored from an offer.
@@ -415,6 +466,10 @@ func copyOffer(o *Offer) Offer {
 	if o.AzureRoot != nil {
 		r := *o.AzureRoot
 		c.AzureRoot = &r
+	}
+	if o.SSH != nil {
+		s := *o.SSH
+		c.SSH = &s
 	}
 	if o.MCPOAuth != nil {
 		m := *o.MCPOAuth

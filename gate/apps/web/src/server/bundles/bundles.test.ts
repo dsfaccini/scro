@@ -59,7 +59,9 @@ import { createPolicyDraft } from "../policy/handlers"
 import type { ProxyCredential } from "../proxy-credentials"
 import { expectedCommitPurposeForOpKind } from "../proxy-devices"
 import { createGateStartupCallbacks } from "../session-routes"
-import { evaluateScopeMode } from "./floor"
+import { evaluateScopeMode, revalidateActivationMember } from "./floor"
+import { sshDefaultPolicy } from "@scro/core/ssh"
+import { sshGate } from "../ssh/gate"
 import { getWaiting } from "../waiting-handlers"
 import { WaitingReply } from "../../lib/waiting-api"
 import {
@@ -1652,4 +1654,54 @@ describe("an AWS member's key pair", () => {
       assert.include(JSON.stringify(both.body), "holds several mapped AWS credentials")
     }).pipe(Effect.provide(worldLayer(world, undefined, withAwsGate)))
   })
+})
+
+describe("callerNonce gates (ssh) in grant bundles", () => {
+  it.effect("rejects ssh.connect explicitly with unsupported_gate at proposal and activation validation", () =>
+    Effect.gen(function* () {
+      const { agent } = yield* setupWorld
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "ssh-bundle",
+        members: [
+          {
+            gate: "ssh",
+            scope: {
+              action: "ssh.connect",
+              targetId: "build-box",
+              remoteUser: "deploy",
+              credentialId: "deploy-key",
+            },
+            defaultLimit: { minutes: 15, uses: 2 },
+            maxLimit: { minutes: 60, uses: 5 },
+          },
+        ],
+      })
+      assert.strictEqual(propRes.status, 409, JSON.stringify(propRes.body))
+      const bodyText = JSON.stringify(propRes.body)
+      assert.include(bodyText, "unsupported_gate")
+      assert.include(bodyText, "per-login passkey verification")
+
+      const reval = yield* revalidateActivationMember(sshGate, {
+        member: {
+          memberKey: "ssh:ssh.connect:build-box",
+          gate: "ssh",
+          action: "ssh.connect",
+          scope: { action: "ssh.connect", targetId: "build-box", remoteUser: "deploy", credentialId: "deploy-key" },
+          defaultLimit: { minutes: 15, uses: 2 },
+          maxLimit: { minutes: 60, uses: 5 },
+          highImpact: true,
+        },
+        policy: sshDefaultPolicy,
+        agentId: "laptop",
+        groupId: undefined,
+        limit: { minutes: 15, uses: 2 },
+        now: yield* Clock.currentTimeMillis,
+      })
+      assert.isTrue(Result.isFailure(reval))
+      if (Result.isFailure(reval)) {
+        assert.strictEqual(reval.failure.code, "policy_floor_failed")
+        assert.strictEqual(reval.failure.violation.code, "unsupported_gate")
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
 })

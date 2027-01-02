@@ -16,6 +16,8 @@ export const CONFINEMENT_PROFILE_ENV = "SCRO_CONFINEMENT_PROFILE"
 export const CONFINEMENT_AGENT_ID_ENV = "SCRO_CONFINEMENT_AGENT_ID"
 export const CONFINEMENT_RO_BINDS_ENV = "SCRO_CONFINEMENT_RO_BINDS"
 export const SANDBOX_TEMP_DIR_ENV = "SCRO_SANDBOX_TEMP_DIR"
+/** Names the SSH agent of a `scro run` session, which goes before the machine's own. */
+export const SESSION_SSH_SOCKET_ENV = "SCRO_SSH_AUTH_SOCK"
 
 /**
  * Parses `SCRO_CONFINEMENT_RO_BINDS` (JSON array of absolute runtime read-only
@@ -108,6 +110,7 @@ export const STRIPPED_CHILD_ENV_NAMES: ReadonlySet<string> = new Set([
   "NO_PROXY",
   "no_proxy",
   "SSH_AUTH_SOCK",
+  SESSION_SSH_SOCKET_ENV,
   "GPG_AGENT_INFO",
   "TMUX",
   "TMUX_PANE",
@@ -642,6 +645,8 @@ export interface WholeAgentChildEnvInput {
   readonly sandboxTmpDir?: string
   readonly xcrunCachePath?: string
   readonly extraPathPrefix?: ReadonlyArray<string>
+  /** The socket of the session's SSH agent, where the sandbox sees it. */
+  readonly sshAuthSock?: string
 }
 
 const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
@@ -766,6 +771,10 @@ export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<
   }
   child[CONFINEMENT_ACTIVE_ENV] = "1"
   child[CONFINEMENT_PROFILE_ENV] = "whole-agent"
+  if (input.sshAuthSock !== undefined) {
+    child["SSH_AUTH_SOCK"] = input.sshAuthSock
+    child[SESSION_SSH_SOCKET_ENV] = input.sshAuthSock
+  }
   if (input.agentId !== undefined && input.agentId !== "") {
     child[CONFINEMENT_AGENT_ID_ENV] = input.agentId
   }

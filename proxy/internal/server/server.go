@@ -46,6 +46,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
+	"github.com/dsfaccini/scro/proxy/internal/sshbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/uds"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -504,6 +505,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		attestService = awsSvc
 	}
 	var px *proxy.Proxy
+	var sshBroker *sshbroker.Broker
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
 		primaryProxyHost = cfg.ProxyHosts[0]
@@ -534,18 +536,29 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		TokenSetCredentialsOff: !cfg.TokenSetCredentials,
 		PasskeyOffers:          cfg.PasskeyOffers,
 		DisablePGTargetOffers:  !cfg.PGBroker,
-		ProxyHost:              primaryProxyHost,
-		ProxyPort:              cfg.ProxyPort(),
-		NoProxy:                proxy.NoProxy(),
-		EgressIPs:              cfg.VaultEgressIPs,
-		UpstreamCA:             upstreamCAInfo,
-		UpstreamProxyURL:       cfg.UpstreamProxyURL,
-		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
-		Intakes:                adminIntakes,
-		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
-		JWTTrustChecker:        jwtVerifier,
-		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
+		DisableSSHOffers:       !cfg.SSHBroker,
+		OnSSHTargetChanged: func(targetID string) {
+			if sshBroker != nil {
+				sshBroker.ClearTarget(targetID)
+			}
+		},
+		OnSSHCredentialChanged: func(credentialID string) {
+			if sshBroker != nil {
+				sshBroker.ClearCredential(credentialID)
+			}
+		},
+		ProxyHost:         primaryProxyHost,
+		ProxyPort:         cfg.ProxyPort(),
+		NoProxy:           proxy.NoProxy(),
+		EgressIPs:         cfg.VaultEgressIPs,
+		UpstreamCA:        upstreamCAInfo,
+		UpstreamProxyURL:  cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:    cfg.JWKSAllowCIDRs,
+		Intakes:           adminIntakes,
+		Keys:              adminKeys,
+		KeyChecker:        keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
+		JWTTrustChecker:   jwtVerifier,
+		OnJWTTrustChanged: func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
 			if px == nil {
 				return "", errors.New("proxy not ready")
@@ -657,6 +670,37 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		})
 		proxyPGBroker = pgBrokerInstance
 	}
+	// Interface fields stay untyped nil while the broker is off.
+	var proxySSHBroker proxy.SSHBroker
+	var proxySSHOffers proxy.SSHOffers
+	if cfg.SSHBroker {
+		proxySSHOffers = adminHandler
+	}
+	if cfg.SSHBroker && cfg.GateProcess != nil {
+		resolver := o.Resolver
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		sshBroker = sshbroker.New(sshbroker.Options{
+			Store:         sshStore{st, adapter},
+			Vault:         sshVault{adapter},
+			Authorizer:    gate.NewActionClient(*cfg.GateProcess, sshbroker.HoldTimeout, nil, records),
+			Approvers:     adminHandler,
+			SeamSecret:    cfg.GateProcess.SeamSecret.Reveal(),
+			Now:           o.Clock.Now,
+			WindowEndsAt:  func() time.Time { return v.Status().WindowEndsAt },
+			Resolver:      resolver,
+			IsLocal:       localAddr(cfg.SelfAddrs),
+			AllowLoopback: o.TestMappedHost != nil,
+			LocalHostKeys: func() [][]byte { return sshbroker.ReadLocalHostKeys("/etc/ssh/ssh_host_*_key.pub") },
+			ApproverFloor: cfg.SSHApproverFloor,
+			Logger:        logger,
+		})
+		proxySSHBroker = sshBroker
+		v.OnClose(sshBroker.Clear)
+		blockList.OnStart(sshBroker.ClearBlock)
+	}
+	v.OnClose(adminHandler.ClearSSHOffers)
 	redactorBudget := redact.NewBudget(redact.DefaultBudgetBytes)
 	px, err = proxy.New(proxy.Config{
 		Counters:               counts,
@@ -693,6 +737,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		OAuthSendOffer:    func(o keybox.Offer) (keybox.Offer, error) { return box.Send(o, vault.OfferCode) },
 		OAuthAllowHost:    o.TestMappedHost,
 		PGBroker:          proxyPGBroker,
+		SSHBroker:         proxySSHBroker,
+		SSHOffers:         proxySSHOffers,
+		BlockBlindSSH:     cfg.BlockBlindSSH,
 		PGTargetOffer: func(target store.PGTarget) (proxy.PGTargetOfferReply, error) {
 			offer, err := adminHandler.OfferPGTarget(target)
 			if err != nil {
@@ -752,6 +799,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		RedactorBudget:   redactorBudget,
 		Credentials:      adapter,
 		PGTargets:        st,
+		SSHTargets:       st,
 		Tokens:           adapter,
 		Notices:          notices,
 		PasskeyOffers:    adminHandler,
@@ -1236,6 +1284,42 @@ func loadAdmissionKey(path string) ([]byte, error) {
 		return dec, nil
 	}
 	return nil, errors.New("admission key must be 32 raw bytes or B32 base64url")
+}
+
+// sshStore reads the stored keys and targets for the SSH broker.
+type sshStore struct {
+	st *store.Store
+	a  *adapter
+}
+
+func (s sshStore) SSHTargets() []store.SSHTarget   { return s.st.SSHTargets() }
+func (s sshStore) Credentials() []store.Credential { return s.a.Credentials() }
+
+// sshVault opens SSH keys for the SSH broker, and nothing else.
+type sshVault struct{ a *adapter }
+
+func (v sshVault) Unlocked() bool { return v.a.Unlocked() }
+
+func (v sshVault) OpenSecret(c store.Credential) ([]byte, error) {
+	if c.SSH == nil {
+		return nil, errors.New("not an SSH key")
+	}
+	return v.a.OpenSecret(c)
+}
+
+// localAddr reports whether an address is this machine's own: one of its
+// interfaces' or a self address. It answers yes when it cannot list them.
+func localAddr(selfAddrs []netip.Prefix) func(netip.Addr) bool {
+	return func(a netip.Addr) bool {
+		if slices.ContainsFunc(selfAddrs, func(p netip.Prefix) bool { return p.Contains(a) }) {
+			return true
+		}
+		addrs, err := net.InterfaceAddrs()
+		return err != nil || slices.ContainsFunc(addrs, func(i net.Addr) bool {
+			p, err := netip.ParsePrefix(i.String())
+			return err == nil && p.Addr().Unmap() == a
+		})
+	}
 }
 
 // OpenSecret implements proxy.Vault and fetch.Vault.

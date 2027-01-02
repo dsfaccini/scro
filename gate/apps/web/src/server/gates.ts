@@ -25,6 +25,7 @@ import { railwayGate } from "./railway/gate"
 import { routeGate } from "./route/gate"
 import { slackGate } from "./slack/gate"
 import { ssbrokerGate } from "./ssbroker/gate"
+import { sshGate } from "./ssh/gate"
 
 /** Each gate's flow, by gate id. */
 export const gates = new Map([
@@ -43,6 +44,7 @@ export const gates = new Map([
   [llmGate.module.id, handlerFor(llmGate)],
   [mcpGate.module.id, handlerFor(mcpGate)],
   [pgGate.module.id, handlerFor(pgGate)],
+  [sshGate.module.id, handlerFor(sshGate)],
   [routeGate.module.id, handlerFor(routeGate)],
 ])
 
@@ -66,6 +68,7 @@ export const servedGates = [
   anyGate(llmGate),
   anyGate(mcpGate),
   anyGate(pgGate),
+  anyGate(sshGate),
   anyGate(routeGate),
 ]
 

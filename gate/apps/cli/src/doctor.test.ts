@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -367,6 +368,30 @@ describe("scro doctor (A2)", () => {
         const printed = [...output.out, ...output.err].join("\n")
         for (const [name, value] of Object.entries(rw)) assert.notInclude(printed, value, name)
       }
+    }),
+  )
+
+  it.effect("notes SSH keys that need no approval, a config that goes around scro's SSH agent, and old key types in the vault", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      f.gh(undefined)
+      const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from("ssh-ed25519"), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 5)])
+      const fingerprint = `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`
+      f.write("home/.ssh/id_ed25519", "PRIVATE-KEY-BYTES\n")
+      f.write("home/.ssh/id_ed25519.pub", `ssh-ed25519 ${blob.toString("base64")} me\n`)
+      f.write("home/.ssh/id_work", "PRIVATE-KEY-BYTES\n")
+      f.write("home/.ssh/config", "Host *\n    ForwardAgent yes\nInclude ~/.config/scro/ssh_config\n")
+      f.write("home/.config/scro/ssh_config", "Match all\n    ForwardAgent no\n")
+      f.write("home/.config/scro/ssh/keys.json", JSON.stringify({ keys: [{ id: "old-key", fingerprint, deprecated_after: "2027-12-31" }] }))
+      const result = yield* run({}, f)
+      assert.strictEqual(result.code, 0)
+      const printed = result.out.join("\n")
+      assert.include(printed, "~/.ssh/id_ed25519: an SSH private key file that logs in with no approval. The vault holds it as old-key: delete the file.")
+      assert.include(printed, "~/.ssh/id_work: an SSH private key file that logs in with no approval. Move it into the vault with scro ssh key import, then delete the file.")
+      assert.include(printed, "~/.ssh/config: scro's SSH config is not included first")
+      assert.include(printed, "~/.config/scro/ssh_config: it no longer sets IdentityAgent, ControlMaster no, ControlPath none.")
+      assert.include(printed, "the vault: old-key: an SSH key of a type to stop using by 2027-12-31.")
+      assert.notInclude(printed, "PRIVATE-KEY-BYTES")
     }),
   )
 

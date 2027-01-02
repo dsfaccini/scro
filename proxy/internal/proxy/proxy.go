@@ -51,6 +51,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
+	"github.com/dsfaccini/scro/proxy/internal/sshbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
@@ -264,6 +265,12 @@ type Config struct {
 	PGTargetOffer func(target store.PGTarget) (PGTargetOfferReply, error)
 	// PGBroker serves Streamable HTTP MCP calls on pg.scro.agent when enabled.
 	PGBroker PGBroker
+	// SSHBroker signs SSH logins on ssh.scro.agent; nil answers 503.
+	SSHBroker SSHBroker
+	// SSHOffers holds the SSH keys and targets a machine proposes; nil answers 503.
+	SSHOffers SSHOffers
+	// BlockBlindSSH refuses SSH through a blind tunnel for every machine.
+	BlockBlindSSH bool
 }
 
 // PGTargetOfferReply is the non-secret offer receipt returned to the CLI.
@@ -779,6 +786,7 @@ const (
 	routeCredentialed
 	routeAgent
 	routePG
+	routeSSH
 	routeExchange
 	routeEnroll
 	routeMCPEnroll
@@ -792,6 +800,8 @@ func (r route) String() string {
 		return "agent"
 	case routePG:
 		return "pg"
+	case routeSSH:
+		return "ssh"
 	case routeExchange:
 		return "exchange"
 	case routeEnroll:
@@ -1300,6 +1310,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var upstream net.Conn
+	blockSSH := s.route == routeTunnel && p.blocksBlindSSH(effTok)
+	if blockSSH && strings.HasSuffix(s.host, ":22") {
+		p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", "blind_ssh")
+		p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
+		http.Error(w, blindSSHRefusal, http.StatusForbidden)
+		return
+	}
 	if s.route == routeTunnel {
 		upstream, err = p.dialTunnel(r.Context(), s.name, s.host)
 		if err != nil {
@@ -1361,6 +1378,9 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "allow", "status", http.StatusOK)
 	if s.route == routeTunnel {
+		if blockSSH {
+			upstream = &noSSHConn{Conn: upstream}
+		}
 		if client, s = p.pipe(client, upstream, s, effTok); s == nil {
 			return
 		}
@@ -1750,6 +1770,10 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	s.host = canonical
 	if s.urlHost == pgbroker.VirtualHost {
 		s.route = routePG
+		return s, nil
+	}
+	if s.urlHost == sshbroker.VirtualHost {
+		s.route = routeSSH
 		return s, nil
 	}
 	if p.agentHost != "" && canonical == p.agentHost {

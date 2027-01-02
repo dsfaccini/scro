@@ -23,6 +23,8 @@ export type ConfinementNetworkBoundary =
 
 export const DARWIN_TOKENS_DIR = "/Library/Application Support/scro/tokens"
 export const WHOLE_AGENT_BRIDGE_MOUNT_DIR = "/run/scro-bridge"
+/** The files `/etc/ssh/ssh_config` includes. In a user namespace nobody known owns them, and OpenSSH then refuses to run. */
+export const SYSTEM_SSH_CONFIG_DIR = "/etc/ssh/ssh_config.d"
 export const defaultDarwinLeasePoolStart = 49_100
 export const defaultDarwinLeasePoolEnd = 49_199
 
@@ -191,6 +193,7 @@ export type ConfinementPolicyCategory =
   | "bridge-socket"
   | "scro-secrets"
   | "scro-ca"
+  | "ssh-config"
   | "tokens-store"
   | "system-ro"
   | "tmp"
@@ -273,6 +276,8 @@ export interface BuildConfinementPolicyInput {
   readonly bridgeSocketPath?: string
   readonly sandboxTempDir?: string
   readonly extraRoBinds?: ReadonlyArray<string>
+  /** The session has an SSH agent, so the Linux whole-agent HOME holds an SSH config for it. */
+  readonly sessionSsh?: boolean
   readonly leasePool?: { readonly start: number; readonly end: number }
   readonly extraDeniedPorts?: ReadonlyArray<number>
   readonly tokensDir?: string
@@ -942,6 +947,28 @@ export const buildConfinementPolicy = async (
         "verified script package directory is re-bound read-only inside isolated HOME",
         "executable file is re-bound read-only inside isolated HOME",
       )
+      if (input.sessionSsh === true) {
+        filesystem.push({
+          path: join(realHome, ".ssh", "config"),
+          match: "literal",
+          read: "allow",
+          write: "deny",
+          category: "ssh-config",
+          reason: "the session's own SSH config, which names its SSH agent and scro ssh dial, is mounted read-only",
+          exists: true,
+          isDir: false,
+        })
+        filesystem.push({
+          path: SYSTEM_SSH_CONFIG_DIR,
+          match: "subpath",
+          read: "deny",
+          write: "deny",
+          category: "ssh-config",
+          reason: "system SSH config snippets are hidden, because OpenSSH refuses their owner inside a user namespace",
+          exists: true,
+          isDir: true,
+        })
+      }
     } else if (realHome.startsWith("/tmp/")) {
       filesystem.push({
         path: realHome,
@@ -1577,6 +1604,23 @@ export const buildConfinementPolicy = async (
         isDir: caEntry.isDir,
       })
     }
+  }
+
+  // 8b. scro's SSH configs, which name sockets and commands and hold no secret. A whole-agent sandbox has its own.
+  for (const name of isWholeAgent ? [] : ["ssh_config", "ssh_lifeline_config"]) {
+    const entry = await canonicalIfExists(join(caBaseDir, name), realpathFn)
+    if (entry === undefined) continue
+    filesystem.push({
+      path: entry.path,
+      sourcePath: join(realScroDir, name),
+      match: "literal",
+      read: "allow",
+      write: "deny",
+      category: "ssh-config",
+      reason: "scro's SSH config remains readable (read-only) inside the sandbox",
+      exists: true,
+      isDir: entry.isDir,
+    })
   }
 
   let certsLink: PolicyCertsLink | undefined

@@ -59,11 +59,16 @@ Do not treat planned design items as active defenses:
   `backup_eligible` checks, 24-hour security delay on passkey add/remove and
   recovery-role changes, cancel-while-locked, push-subscription protections,
   `state_seq` and audit-count rollback witness, restart check, `audit.jsonl`
-  verification, frozen-snapshot `audit export`, and R21 known-device
+  verification, frozen-snapshot `audit export`, SSH logins with vaulted keys
+  (`SCRO_PROXY_SSH_BROKER`, default `on`; nothing to sign until the person stores
+  an SSH key), and R21 known-device
   confirmation with `scro-ingress-fence`.
 - **Built, opt-in / default off:** the shared `llm` gate (direct LLM presets
   stay ungated by default), breach canaries (`SCRO_PROXY_BREACH_CANARIES=on`,
   default `off`), named PostgreSQL (`SCRO_PROXY_PG_BROKER=on`, default `off`),
+  the SSH refusal in every blind tunnel (`SCRO_PROXY_BLOCK_BLIND_SSH=on`, default
+  `off`), the SSH lifeline outside a whole-agent sandbox
+  (`scro setup ssh --lifeline`),
   per-command confinement (`--confinement=sandbox`, default
   `none`), and `SCRO_PROXY_PASSKEY_OFFERS=on` (for non-release/test workflows).
 - **Planned, not built:** `scro-proxy lockdown`, `scro-proxy suspend`, recovery

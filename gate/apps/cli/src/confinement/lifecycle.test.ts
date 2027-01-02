@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdtemp, rm } from "node:fs/promises"
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
@@ -9,6 +9,7 @@ import {
   acquireHostUdsBridge,
   acquireSandboxSkillDir,
   acquireSandboxTempDir,
+  acquireSessionSsh,
   type SandboxTempDirs,
 } from "../run"
 import { type HostUdsToTcpBridge, startHostUdsToTcpBridge } from "./linux-bridge"
@@ -29,6 +30,47 @@ const testEndpoint: ForwarderEndpoint = {
   secret: "scrofw_root",
   isSession: false,
 }
+
+describe("the SSH agent of a whole-agent session", () => {
+  const proxyUrl = "http://box1:scrofw_s_ssh@localhost:49101"
+  const setUpHome = async () => {
+    const home = await mkdtemp(join("/tmp", "scro-life-ssh-"))
+    tempDirs.push(home)
+    await mkdir(join(home, ".config", "scro"), { recursive: true })
+    return home
+  }
+
+  it("serves from the sandbox's folder, and leaves no socket there once interrupted", async () => {
+    const home = await setUpHome()
+    await writeFile(join(home, ".config", "scro", "ssh_config"), "")
+    const folder = join(home, "sandbox")
+    await mkdir(folder, { mode: 0o700 })
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const fiber = yield* Effect.scoped(
+          Effect.gen(function* () {
+            expect((yield* acquireSessionSsh(home, proxyUrl, folder))?.directory).toBe(folder)
+            expect((yield* Effect.promise(() => lstat(join(folder, "agent.sock")))).isSocket()).toBe(true)
+            yield* Deferred.succeed(started, undefined)
+            yield* Effect.never
+          }),
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(fiber)
+      }),
+    )
+    expect(await readdir(folder)).toEqual([])
+  })
+
+  it("starts none without scro setup ssh, and says when it cannot start one", async () => {
+    const home = await setUpHome()
+    expect(await Effect.runPromise(Effect.scoped(acquireSessionSsh(home, proxyUrl)))).toBeUndefined()
+    await writeFile(join(home, ".config", "scro", "ssh_config"), "")
+    const failed = await Effect.runPromise(Effect.flip(Effect.scoped(acquireSessionSsh(home, proxyUrl, join(home, ".config", "scro", "ssh_config")))))
+    expect(failed.message).toContain("could not start the session's SSH agent")
+  })
+})
 
 describe("whole-agent Effect.acquireRelease interruption safety", () => {
   it("revokes the forwarder lease when interrupted mid-mint", async () => {

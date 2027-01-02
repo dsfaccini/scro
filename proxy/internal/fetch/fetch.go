@@ -172,6 +172,8 @@ type Config struct {
 	Counters CounterSource
 	// PGTargets serves GET /v1/pg-targets with seam bearer auth.
 	PGTargets PGTargets
+	// SSHTargets serves GET /v1/ssh-targets with seam bearer auth.
+	SSHTargets SSHTargets
 	// RedactorBudget bounds concurrent compiled Redactor memory; nil defaults
 	// to redact.DefaultBudgetBytes.
 	RedactorBudget *redact.Budget
@@ -368,6 +370,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case PGTargetsPath:
 		h.servePGTargets(w, r)
+		return
+	case SSHTargetsPath:
+		h.serveSSHTargets(w, r)
 		return
 	case TokenExpiriesPath:
 		h.serveTokenExpiries(w, r)

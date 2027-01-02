@@ -259,6 +259,22 @@ export interface ApprovalPages<T extends GateTypes, R> {
    * a grant would allow, and what else the gate says about the intent.
    */
   readonly approvalContext: (policy: T["policy"], intent: T["intent"], offer: GrantOffer | null) => ReadonlyArray<ContextLine>
+  /**
+   * For a gate whose caller mints the nonce each approval signs
+   * (`../approvals/caller-nonces.ts`); absent for one whose ceremony mints
+   * it. Each such approval belongs to one waiting caller, so it is signed on
+   * its own, never in a group or a batch.
+   */
+  readonly callerNonce?: {
+    /** Why this passkey may not approve the intent; `undefined` when it may. */
+    readonly approverIssue: (
+      policy: T["policy"],
+      intent: T["intent"],
+      signer: { readonly phone: boolean; readonly phonePaired: boolean },
+    ) => string | undefined
+    /** The unsigned context of what the caller's machine says about itself. */
+    readonly hintContext: (policy: T["policy"], hint: string | undefined) => ReadonlyArray<ContextLine>
+  }
   /** Why the intent's action gets no grant, when the action and not the cap rules it out; `null` otherwise. */
   readonly noGrantReason: (policy: T["policy"], intent: T["intent"]) => string | null
   /**

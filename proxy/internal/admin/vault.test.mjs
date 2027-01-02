@@ -250,6 +250,16 @@ test("link fragments: each link of link_fragments.json reads back, and each refu
   for (const other of ["", "#", "#tokens", "#approval=apr_once000000000000", "#setupx=1", "#minted", "#renewx=AbC-12_xyz0", undefined]) assert.equal(v.parseLinkFragment(other), null, String(other));
 });
 
+test("SSH offer links read back, and refuse a bad id or a second member", () => {
+  const offerId = "AAECAwQFBgcICQoLDA0ODw";
+  for (const kind of ["ssh-key", "ssh-target"]) {
+    assert.deepEqual(v.parseLinkFragment(`#${kind}=${offerId}`), { kind, offerId });
+    for (const bad of [`#${kind}=short`, `#${kind}=${offerId}&cidr=100.64.0.7%2F32`]) {
+      assert.match(v.parseLinkFragment(bad).refused, /^an (SSH|id is 22)/, bad);
+    }
+  }
+});
+
 test("a hosted claim link preserves its exact secret", () => {
   const code = "0123456789ABCDEF0123456789";
   assert.deepEqual(v.parseLinkFragment(`#setup=${code}`), { kind: "setup", code });

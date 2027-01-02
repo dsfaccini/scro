@@ -32,6 +32,14 @@ const executionStateLabels: Readonly<Record<string, string>> = {
   dispatched: "In flight",
 }
 
+/** What became of an SSH login: scro sees its signature, never whether the server took it. */
+const sshStateLabels: Readonly<Record<string, string>> = {
+  succeeded: "Login signed",
+  refused_pre_exec: "Login not signed",
+  outcome_unknown: "Unknown whether signed",
+  dispatched: "In flight",
+}
+
 /** History's sub-tabs (C239), Requests first. */
 const historyTabs = [
   { id: "requests", name: "Requests" },
@@ -355,11 +363,11 @@ function History() {
                     <p className="item-title">
                       <code translate="no">{item.targetId}/{item.operationId}</code>
                       {" · "}
-                      <span>{executionStateLabels[item.state] ?? item.state}</span>
+                      <span>{(item.gate === "ssh" ? sshStateLabels : executionStateLabels)[item.state] ?? item.state}</span>
                     </p>
                     <p className="meta" translate="no">
                       {item.agentId} · role {item.requestedRole} · {item.resourceRef} · policy v{item.policyVersion}
-                      {` · op ${item.opSha256.slice(0, 12)} · sql ${item.sqlRevision}`}
+                      {` · op ${item.opSha256.slice(0, 12)} · ${item.gate === "ssh" ? "signature" : "sql"} ${item.sqlRevision}`}
                       {item.rowCount !== null ? ` · ${item.rowCount} ${item.rowCount === 1 ? "row" : "rows"}` : ""}
                       {item.durationMs !== null ? ` · ${item.durationMs} ms` : ""}
                       {item.refusalReason !== null ? ` · reason ${item.refusalReason}` : ""}

@@ -160,6 +160,30 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         witness CanaryResponse 'Fault = "none"' "$predicate"
     done
 
+    check SshHostboundSign SshHostboundSignGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        NoCrossHostOrUnboundSignature NoSignatureWithoutVerifiedPhoneProof NoForwardedHopWhenDenied \
+        NoSignOrActiveLifelineAfterLockOrBlock NoSignatureAfterDeadline NoGrantAfterLockOrBlock \
+        NoGrantResurrectionAfterTargetDelete
+    witness SshHostboundSign 'Fault = "skipBind"' NoCrossHostOrUnboundSignature
+    for fault in trustGate anyNonce anyTarget endlessGrant allowBrowserWhenPhoneRequired; do
+        check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant NoSignatureWithoutVerifiedPhoneProof is violated.' NoSignatureWithoutVerifiedPhoneProof
+    done
+    witness SshHostboundSign 'Fault = "ignoreForward"' NoForwardedHopWhenDenied
+    for fault in skipRecheck skipEpoch keepOpen; do
+        check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant NoSignOrActiveLifelineAfterLockOrBlock is violated.' NoSignOrActiveLifelineAfterLockOrBlock
+    done
+    for fault in timerOnly grantTimerOnly grantAfterDeadline; do
+        check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
+            'Error: Invariant NoSignatureAfterDeadline is violated.' NoSignatureAfterDeadline
+    done
+    witness SshHostboundSign 'Fault = "grantAfterBlock"' NoGrantAfterLockOrBlock
+    witness SshHostboundSign 'Fault = "resurrectGrant"' NoGrantResurrectionAfterTargetDelete
+    for predicate in NoTapSigns NoGrantSigns NoForwardSigns NoOtherMachineSignsAcrossBlock NoSignAfterUnlock NoLifelineEnds NoBrowserSignsWhenAllowed NoSignAfterTargetReAdd; do
+        witness SshHostboundSign 'Fault = "none"' "$predicate"
+    done
+
     check NamedActionCommit NamedActionCommitGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
         AtMostOneMutationPerApproval TenantAndBindingIsolation NoAuthorityAfterRevokeOrPolicyChange NoDBConnectionDuringHold TruthfulOutcomeUnderCrash
     for fault in nonAtomicConsume autoRetryOnDrop; do

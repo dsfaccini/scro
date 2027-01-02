@@ -214,7 +214,7 @@ func TestRelayApprovalBeginCapabilities(t *testing.T) {
 	for _, tt := range []struct{ name, body, answer string }{
 		{
 			"grant_durations_v1",
-			`{"approval_id":"apr_AbCdEfGhIjKlMnOp","supports_choice_cap":true,"client_capabilities":["choice_cap_v1","teardown_v1","grant_durations_v1"]}`,
+			`{"approval_id":"apr_AbCdEfGhIjKlMnOp","supports_choice_cap":true,"client_capabilities":["choice_cap_v1","teardown_v1","grant_durations_v1","grant_group_v1"]}`,
 			`{"ceremony_id":"AAAAAAAAAAAAAAAAAAAAAA","model":{"grant":{"durations":[30,120,600]}}}`,
 		},
 		{

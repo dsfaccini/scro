@@ -661,6 +661,12 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 	toUp := &countingWriter{w: up, activity: activity}
 	toClient := wsframe.NewWriter(conn)
 	pump, sr := socketPumpWithReader(red, activity)
+	// Arm the check ticker and expiry timer before starting the forwarding
+	// goroutines so any message exchanged over the socket observes an armed timer.
+	tick := time.NewTicker(p.socketTick)
+	defer tick.Stop()
+	expiry, stopExpiry := p.socketTimer(sessionExpiryDeadline(tok.ExpiresAt, s.sessionExpiresAt))
+	defer func() { stopExpiry() }()
 	copied := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(toUp, br)
@@ -677,10 +683,6 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 			io.Copy(io.Discard, up)
 		}
 	}()
-	tick := time.NewTicker(p.socketTick)
-	defer tick.Stop()
-	expiry, stopExpiry := p.socketTimer(sessionExpiryDeadline(tok.ExpiresAt, s.sessionExpiresAt))
-	defer func() { stopExpiry() }()
 	copyDone, pumpFinished := false, false
 	var pumpResult pumped
 	var end socketEnd

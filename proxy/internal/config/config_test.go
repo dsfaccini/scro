@@ -907,6 +907,39 @@ func TestPGBrokerFlag(t *testing.T) {
 	}
 }
 
+func TestSSHSettings(t *testing.T) {
+	for setting, want := range map[string][2]bool{
+		"":                               {true, false},
+		"SCRO_PROXY_SSH_BROKER=off":      {false, false},
+		"SCRO_PROXY_SSH_BROKER=on":       {true, false},
+		"SCRO_PROXY_BLOCK_BLIND_SSH=on":  {true, true},
+		"SCRO_PROXY_BLOCK_BLIND_SSH=off": {true, false},
+	} {
+		env := base()
+		if setting != "" {
+			env = base(setting)
+		}
+		c, err := Parse(env)
+		if err != nil || c.SSHBroker != want[0] || c.BlockBlindSSH != want[1] {
+			t.Errorf("%q: broker %t, block blind ssh %t, %v", setting, c.SSHBroker, c.BlockBlindSSH, err)
+		}
+	}
+	for _, name := range []string{"SCRO_PROXY_SSH_BROKER", "SCRO_PROXY_BLOCK_BLIND_SSH"} {
+		if _, err := Parse(base(name + "=yes")); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=yes: %v", name, err)
+		}
+	}
+	for _, floor := range []string{"any_passkey", "ios_if_paired", "ios_required"} {
+		c, err := Parse(base("SCRO_PROXY_SSH_APPROVER_FLOOR=" + floor))
+		if err != nil || c.SSHApproverFloor != floor {
+			t.Errorf("SCRO_PROXY_SSH_APPROVER_FLOOR=%s: %q, %v", floor, c.SSHApproverFloor, err)
+		}
+	}
+	if _, err := Parse(base("SCRO_PROXY_SSH_APPROVER_FLOOR=phone")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_SSH_APPROVER_FLOOR") {
+		t.Errorf("SCRO_PROXY_SSH_APPROVER_FLOOR=phone: %v", err)
+	}
+}
+
 func TestUnixSocketConfig(t *testing.T) {
 	c, err := Parse(base(
 		"SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock",

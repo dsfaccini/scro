@@ -45,6 +45,7 @@ import { ProxyRequestRecords } from "../src/server/proxy-request-records"
 import { ProxyCounters } from "../src/server/telemetry/proxy-counters"
 import { TelemetryEndpoint } from "../src/server/telemetry/service"
 import type { ProxyCounterRead } from "@scro/core/telemetry"
+import { type ProxySshTarget, ProxySshTargets } from "../src/server/proxy-ssh-targets"
 import { ProxyVaultState, type VaultState } from "../src/server/proxy-vault-state"
 import type { AppServices } from "../src/server/runtime"
 import { finishSignIn, startSignIn } from "../src/server/signin"
@@ -103,6 +104,8 @@ export class TestWorld {
   readonly failing = new Map<"pullRequestAutoMerge" | "pullRequestInMergeQueue", ResolverError>()
   /** What the proxy process's credential read answers; `None` fails it, as a locked vault does. */
   proxyCredentials: Option.Option<ReadonlyArray<ProxyCredential>> = Option.none()
+  /** What the proxy process's SSH target read answers; `None` fails it. */
+  sshTargets: () => Option.Option<ReadonlyArray<ProxySshTarget>> = () => Option.some([])
   /** `SCRO_GATE_TELEMETRY`; unset unless a test sets it, as on a fresh deployment. */
   telemetry: TelemetrySetting | undefined = undefined
   /** Where telemetry sends; nowhere unless a test names an address, as in every build. */
@@ -307,6 +310,7 @@ export const worldLayer = (world: TestWorld, brokerFetchUrl?: string, gates?: La
           tokenExpiries: ProxyTokenExpiries.layerFixed(() => state.tokens),
           requestRecords: ProxyRequestRecords.layerFixed((requestId) => Option.map(state.recordsGone, (gone) => !gone.has(requestId))),
           proxyCredentials: ProxyCredentials.layerFixed(() => world.proxyCredentials),
+          proxySshTargets: ProxySshTargets.layerFixed(() => world.sshTargets()),
           proxyCounters: ProxyCounters.layerFixed((since, until) => {
             world.counterReads.push([since, until])
             return world.counters
@@ -823,7 +827,7 @@ export const approve = (
   _browser: TestBrowser,
   authenticator: SoftwareAuthenticator,
   approvalId: string,
-  grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string },
+  grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string; readonly groupId?: string },
   options?: { readonly supportsChoiceCap?: boolean; readonly clientCapabilities?: ReadonlyArray<string> },
 ) =>
   Effect.gen(function* () {
@@ -842,7 +846,13 @@ export const approve = (
         const scope = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
           Result.getOrThrow(parseCanonicalJson(choice.scope)),
         )
-        grantText = Result.getOrThrow(canonicalJson({ ...scope, limit: { minutes: grant.minutes, uses: grant.uses } }))
+        grantText = Result.getOrThrow(
+          canonicalJson({
+            ...scope,
+            ...(grant.groupId === undefined ? {} : { groupId: grant.groupId }),
+            limit: { minutes: grant.minutes, uses: grant.uses },
+          }),
+        )
       } else {
         // A grant the model does not offer: the page would not build it, a test may still send one.
         const intent = Result.getOrThrow(parseIntent(model.signed.change))

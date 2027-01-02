@@ -8,7 +8,7 @@ import { clockTime } from "../lib/time"
 
 /** What the person decided, as one sentence. */
 export function DecidedText({ detail }: { readonly detail: ApprovalDetail }) {
-  const verb = decidedVerb(detail.status)
+  const verb = decidedVerb(detail)
   if (verb === null) return null
   return (
     <>
@@ -28,7 +28,7 @@ export function DecidedText({ detail }: { readonly detail: ApprovalDetail }) {
  */
 export function DecidedLine({ id }: { readonly id: string }) {
   const { data } = useQuery(reads.approval(id))
-  const verb = data === undefined ? null : decidedVerb(data.status)
+  const verb = data === undefined ? null : decidedVerb(data)
   return (
     <p role="status" className="decided-line">
       {data !== undefined && verb !== null && (

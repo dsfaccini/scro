@@ -93,6 +93,127 @@ const LONG_MCP_ARGS_JSON = JSON.stringify({
   extra_notes: "Includes a very-long-unbroken-identifier-segment-that-must-wrap-cleanly-at-390px-viewport-without-causing-horizontal-overflow-0123456789abcdef",
 })
 
+const SSH_PREVIEW_HOST_KEY = `SHA256:${"Zk3w".repeat(10)}Zk3`
+
+/** An SSH login's intent with the lines the proxy process writes for it. */
+const sshLoginIntent = (input: {
+  readonly action: "ssh.connect" | "ssh.connect_unknown_host"
+  readonly targetId: string
+  readonly targetLabel: string
+  readonly environment: string
+}) => {
+  const enrolled = input.action === "ssh.connect"
+  const fact = (key: string, label: string, value: string, code: boolean) => ({ key: `ssh:${key}`, label, value, code })
+  const hostKey = SSH_PREVIEW_HOST_KEY
+  return {
+    version: 3,
+    gate: "ssh",
+    agentId: "laptop-claude",
+    credential: { id: "deploy-key" },
+    request: { method: "POST", url: "https://ssh.scro.agent/v1/sign", sentUrl: "https://ssh.scro.agent/v1/sign", bodyHmac: HMAC_A, bodyTruncated: false },
+    actions: [
+      {
+        ...input,
+        mode: "ask",
+        remoteUser: "deploy",
+        hostKeyFingerprint: hostKey,
+        keyAlgorithm: "ecdsa-sha2-nistp384",
+        approverRequirement: "ios_if_paired",
+        phonePaired: enrolled,
+        dataSha256: DIGEST_C,
+        requestCommitment: DIGEST_D,
+      },
+    ],
+    facts: [
+      ...(enrolled
+        ? [
+            fact("target", "Target", input.targetLabel, false),
+            fact("target_id", "Target id", input.targetId, true),
+            fact("environment", "Environment", input.environment, false),
+            fact("address", "Address", "build.example.com:22", true),
+          ]
+        : [fact("target", "Target", "Not enrolled", false), fact("address", "Address, as the machine says", "203.0.113.24", true)]),
+      fact("host_key", "Host key", hostKey, true),
+      fact("user", "Remote user", "deploy", true),
+      fact("key", "SSH key", "deploy-key (ecdsa-sha2-nistp384)", true),
+      fact("authority", "Authority", "Full SSH connection", false),
+    ],
+    agentText: [],
+  }
+}
+
+/** Matching `POST /v1/authorize-action` payload so SSH previews hold a live CallerNonces entry in Gate RAM. */
+const sshLoginActionV1 = (input: {
+  readonly action: "ssh.connect" | "ssh.connect_unknown_host"
+  readonly targetId: string
+  readonly targetLabel: string
+  readonly environment: string
+}) => {
+  const enrolled = input.action === "ssh.connect"
+  const intent = sshLoginIntent(input)
+  return {
+    schema: "action.v1",
+    gate: "ssh",
+    identity: {
+      tenant_id: "owner",
+      tenant_label: "owner",
+      agent_id: "laptop-claude",
+      token_id: "tok_preview_laptop01",
+      session_generation: 1,
+      agent_addr: "192.0.2.10",
+      origin_tool: "ssh",
+      target_id: input.targetId,
+      target_revision: enrolled ? 1 : 0,
+      environment: input.environment,
+      endpoint_host_port_db: enrolled ? "build.example.com:22" : "unknown",
+      protocol: "ssh",
+      dialect_version: "2.0",
+      adapter_revision: "sshbroker.v1",
+    },
+    operation: {
+      request_id: "req_AAAAAAAAAAAAAAAAAAAAAA",
+      action_id: "act_AAAAAAAAAAAAAAAAAAAAAA",
+      sequence: 1,
+      kind: "mutation",
+      operation_id: input.action,
+      mcp_tool_name: "sign",
+      resource_type: "ssh_target",
+      resource_id: input.targetId,
+      arg_types: {},
+      display_args: {
+        facts: intent.facts,
+        target_label: input.targetLabel,
+        remote_user: "deploy",
+        key_algorithm: "ecdsa-sha2-nistp384",
+        host_key_fingerprint: SSH_PREVIEW_HOST_KEY,
+        approver_requirement: "ios_if_paired",
+        phone_paired: enrolled,
+      },
+      display_effect: `SSH login · deploy@${input.targetLabel}`,
+      requested_role: "exec",
+      credential_id: "deploy-key",
+      credential_stamp: "a".repeat(32),
+      output_schema_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      limits: { max_rows: 0, max_bytes: 0, timeout_ms: 92_000 },
+    },
+    state: {
+      connection_epoch: 1,
+      contract_sha256: DIGEST_E,
+      op_sha256: DIGEST_C,
+      sql_revision: "ecdsa-sha2-nistp384",
+      expected_object_sha256: DIGEST_F,
+      tls_ca_sha256: DIGEST_F,
+      request_commitment: "0".repeat(64),
+    },
+    authority: {
+      issued_at_ms: 1_800_000_000_000,
+      deadline_at_ms: 1_800_000_092_000,
+      grant_mode: enrolled ? "policy_or_grant" : "single_use_only",
+    },
+    ssh_nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  }
+}
+
 export const SMOKE_FIXTURES: ReadonlyArray<PreviewFixture> = [
   {
     kind: "approval",
@@ -433,6 +554,63 @@ export const SMOKE_FIXTURES: ReadonlyArray<PreviewFixture> = [
       ],
       agentText: [],
     },
+  },
+  {
+    kind: "approval",
+    id: "ssh-login",
+    title: "SSH login to an enrolled target",
+    gate: "ssh",
+    agentId: "laptop-claude",
+    authorizeEndpoint: "/v1/authorize-action",
+    authorize: sshLoginActionV1({
+      action: "ssh.connect",
+      targetId: "build-box",
+      targetLabel: "Build box",
+      environment: "production",
+    }),
+    sshTargets: [
+      {
+        id: "build-box",
+        label: "Build box",
+        env: "production",
+        dial_host: "build.example.com",
+        port: 22,
+        host_keys: [{ algorithm: "ecdsa-sha2-nistp384", public_key_b64: "AAAA", fingerprint_sha256: SSH_PREVIEW_HOST_KEY }],
+        allowed_users: ["deploy"],
+        allowed_credential_ids: ["deploy-key"],
+        approver_requirement: "ios_if_paired",
+        revision: 1,
+        contract_sha256: DIGEST_E,
+        updated_at: "2026-11-26T09:00:00Z",
+      },
+    ],
+    intent: sshLoginIntent({
+      action: "ssh.connect",
+      targetId: "build-box",
+      targetLabel: "Build box",
+      environment: "production",
+    }),
+  },
+  {
+    kind: "approval",
+    id: "ssh-login-unknown-host",
+    title: "SSH login to an unenrolled host key",
+    gate: "ssh",
+    agentId: "laptop-claude",
+    authorizeEndpoint: "/v1/authorize-action",
+    authorize: sshLoginActionV1({
+      action: "ssh.connect_unknown_host",
+      targetId: "unknown",
+      targetLabel: "Unenrolled host",
+      environment: "unknown",
+    }),
+    sshTargets: [],
+    intent: sshLoginIntent({
+      action: "ssh.connect_unknown_host",
+      targetId: "unknown",
+      targetLabel: "Unenrolled host",
+      environment: "unknown",
+    }),
   },
   {
     kind: "credential-offer",

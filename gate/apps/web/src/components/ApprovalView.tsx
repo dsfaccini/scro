@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef } from "react"
 import type { ApprovalDetail, ApprovalSummary, AskContext } from "../lib/approval-api"
 import { stillAsksInNotice } from "../lib/approval-form"
-import { approvalStatus } from "../lib/approval-status"
+import { approvalStatus, endsWhenCovered } from "../lib/approval-status"
 import { botCommandOf } from "../lib/draft"
 import { githubLink } from "../lib/github-link"
 import { clockTime, formatTime } from "../lib/time"
@@ -299,7 +299,7 @@ export function ApprovalDecided({
           </p>
         )}
         {endGrantError !== null && <ErrorBanner>{endGrantError}</ErrorBanner>}
-        {detail.settledBy !== null && <p>Went through: {revealInvisible(detail.settledBy)}.</p>}
+        {detail.settledBy !== null && <p>{endsWhenCovered(detail.gate) ? "Covered by" : "Went through"}: {revealInvisible(detail.settledBy)}.</p>}
       </header>
       {blockedUntil !== null && (
         <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={opening} onLift={() => onLiftBlock(blockedUntil)} />

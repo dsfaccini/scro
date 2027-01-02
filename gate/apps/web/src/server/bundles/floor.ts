@@ -516,6 +516,12 @@ export const validateTemplateMember = (input: {
       if (served.hasPolicy === false) {
         return fail("unsupported_gate", `Gate ${served.module.id} has no policy and cannot join a grant bundle.`)
       }
+      if (served.pages.callerNonce !== undefined) {
+        return fail(
+          "unsupported_gate",
+          `Gate ${served.module.id} requires per-login passkey verification in the proxy process and cannot join a grant bundle.`,
+        )
+      }
       if (!served.module.rules.actionNames.includes(action)) {
         return fail("unknown_action", `Unknown ${served.module.id} action: ${action || "(missing)"}.`)
       }
@@ -721,6 +727,12 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
       })
     if (served.hasPolicy === false) {
       return failFloor("unsupported_gate", `Gate ${member.gate} has no policy.`)
+    }
+    if (served.pages.callerNonce !== undefined) {
+      return failFloor(
+        "unsupported_gate",
+        `Gate ${member.gate} requires per-login passkey verification in the proxy process and cannot join a grant bundle.`,
+      )
     }
     if (!served.module.rules.actionNames.includes(member.action)) {
       return Result.fail({

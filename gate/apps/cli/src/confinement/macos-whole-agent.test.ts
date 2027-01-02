@@ -635,8 +635,27 @@ describe("macOS whole-agent ConfinementPolicy IR and Seatbelt renderer", () => {
     expect(child[SANDBOX_TEMP_DIR_ENV]).toBe(sandboxBase)
     expect(child["DYLD_INSERT_LIBRARIES"]).toBeUndefined()
     expect(child["SSH_AUTH_SOCK"]).toBeUndefined()
+    expect(child["SCRO_SSH_AUTH_SOCK"]).toBeUndefined()
     expect(child["SCRO_GATE_URL"]).toBeUndefined()
     expect(child["SECRET_VAR"]).toBeUndefined()
+  })
+
+  it("names the session's SSH agent, and never the one of the parent", async () => {
+    const realHome = await realpath(await makeTempDir("scro-mac-wa-ssh-home-"))
+    const sandboxTempDir = await makeTempDir("scro-mac-wa-ssh-sb-")
+    const sshAuthSock = join(sandboxTempDir, "agent.sock")
+    const child = buildWholeAgentChildEnv({
+      parentEnv: { PATH: "/usr/bin:/bin", SSH_AUTH_SOCK: "/tmp/ssh.sock", SCRO_SSH_AUTH_SOCK: "/tmp/other.sock" },
+      extracted: { caVars: {}, placeholders: {} },
+      sessionProxyUrl: "http://box1:scrofw_s_tok@localhost:49101",
+      realHome,
+      realCwd: realHome,
+      caBundlePath: join(realHome, "ca-bundle.pem"),
+      certsDirExists: false,
+      sshAuthSock,
+    })
+    expect(child["SSH_AUTH_SOCK"]).toBe(sshAuthSock)
+    expect(child["SCRO_SSH_AUTH_SOCK"]).toBe(sshAuthSock)
   })
 
   it("handles Darwin runWholeAgentPreflight failures and relocated-HOME nested session detection", async () => {

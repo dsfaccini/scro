@@ -1230,6 +1230,22 @@ any refreshed access token to a caller. All in-memory buffers are zeroed on
 `Token.CanaryPolicy` (`canary_policy`, omitted when empty/`"alert"`) is covered
 by `tokenMACDomain`.
 
+## SSH keys and targets
+
+- **Actions.** `ssh_key.generate` carries `id`, `type`, and `label`, `offer_id` and
+  `tokens`, each absent for none. `ssh_target.put` carries `target`
+  (`ssh.target.v1`) and `offer_id`, absent for none. `ssh_target.delete` carries
+  `id`.
+- **Imports.** `credential.add` and a credential offer of the preset `ssh` carry
+  `ssh`: `credential_id`, `public_key`, and `allow_legacy_unbound` with
+  `pinned_target_id` for a key that may sign logins naming no host key. Their
+  rules, injections and placeholder names are empty.
+- **Record MACs.** An SSH target's domain is `"scro/v1/ssh-target"`. An SSH key's
+  public half is part of its credential's record.
+- **Offer codes.** As for a credential offer, under the domains
+  `"scro/v1/ssh-key-offer-code\x00"` and `"scro/v1/ssh-target-offer-code\x00"`, over
+  the offer id and the SHA-256 of what is offered.
+
 ## Named PostgreSQL targets and `action.v1`
 
 `pg.target.v1` records stored in `state.json` are authenticated by record MAC

@@ -30,6 +30,7 @@ const nonDefaultPanelNames: ReadonlyArray<string> = [
   "RailwayPolicyPanel",
   "SlackPolicyPanel",
   "SsbrokerPolicyPanel",
+  "SshPolicyPanel",
 ]
 
 const nonGithubCoreModules: ReadonlyArray<string> = [
@@ -47,6 +48,7 @@ const nonGithubCoreModules: ReadonlyArray<string> = [
   "@scro/core/railway",
   "@scro/core/slack",
   "@scro/core/ssbroker",
+  "@scro/core/ssh",
 ]
 
 describe("/policy code splitting and layout stability", () => {
@@ -75,8 +77,8 @@ describe("/policy code splitting and layout stability", () => {
     }
   })
 
-  it("registers all 14 lazy gate panels and deduplicates in-flight dynamic loads", () => {
-    assert.strictEqual(lazyGateIds.length, 14)
+  it("registers all 15 lazy gate panels and deduplicates in-flight dynamic loads", () => {
+    assert.strictEqual(lazyGateIds.length, 15)
     assert.isFalse(isLazyGateId("github"))
     assert.isFalse(isLazyGateId("unknown"))
     for (const id of lazyGateIds) {
@@ -111,6 +113,7 @@ describe("/policy code splitting and layout stability", () => {
       llm: stubLoader,
       mcp: stubLoader,
       pg: stubLoader,
+      ssh: stubLoader,
     }
     const registry = createGatePanelRegistry(loaders)
     const firstComponent = registry.getComponent("aws")

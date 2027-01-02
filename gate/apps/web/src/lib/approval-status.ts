@@ -1,5 +1,12 @@
 import type { ApprovalDetail } from "./approval-api"
 
+/**
+ * Whether a request ends once a grant or a policy version the person signed
+ * for another one covers it. An SSH login does: its signature needs a nonce of
+ * its own, so the agent runs it again. Another gate's held request goes on.
+ */
+export const endsWhenCovered = (gate: string | null | undefined): boolean => gate === "ssh"
+
 export type StatusTone = "ask" | "allow" | "deny" | "neutral"
 
 /**
@@ -11,7 +18,7 @@ export type StatusTone = "ask" | "allow" | "deny" | "neutral"
  * command went through.
  */
 export const approvalStatus = (
-  detail: Pick<ApprovalDetail, "status" | "deniedUntil" | "expiredBy">,
+  detail: Pick<ApprovalDetail, "gate" | "status" | "deniedUntil" | "expiredBy">,
 ): { readonly badge: string; readonly tone: StatusTone; readonly text: string | null } => {
   switch (detail.status) {
     case "pending":
@@ -57,6 +64,9 @@ export const approvalStatus = (
       }
       return { badge: "expired", tone: "neutral", text: "Expired. The agent's next try asks you again." }
     case "settled":
+      if (endsWhenCovered(detail.gate)) {
+        return { badge: "now allowed", tone: "allow", text: "This login ended: what you allowed for another one, or your policy, covers it now. The agent has to run it again." }
+      }
       return { badge: "went through", tone: "allow", text: "Went through, by what you allowed for another request or by your policy." }
     case "withdrawn":
       return { badge: "withdrawn", tone: "neutral", text: "Withdrawn by the agent." }
@@ -68,8 +78,8 @@ export const approvalStatus = (
  * `null` while the approval is pending. A grant's reach and a deny's reason
  * stay on the approval's own page, which the line links.
  */
-export const decidedVerb = (status: ApprovalDetail["status"]): string | null => {
-  switch (status) {
+export const decidedVerb = (detail: Pick<ApprovalDetail, "gate" | "status">): string | null => {
+  switch (detail.status) {
     case "pending":
       return null
     case "approved":
@@ -80,7 +90,7 @@ export const decidedVerb = (status: ApprovalDetail["status"]): string | null => 
     case "expired":
       return "Expired"
     case "settled":
-      return "Went through"
+      return endsWhenCovered(detail.gate) ? "Now allowed" : "Went through"
     case "withdrawn":
       return "Withdrawn"
   }

@@ -238,6 +238,10 @@ yourself.
    scro run --confinement=whole-agent -- claude
    ```
 
+   For SSH inside the sandbox, run `scro setup ssh` first
+   (`gate/docs/agent-machine.md`, "SSH logins"). The sandbox hides your
+   `~/.ssh`, and its `ssh` connects through `scro ssh dial`.
+
 3. Diagnose why a path, host, or port is allowed or denied under the
    whole-agent profile:
 

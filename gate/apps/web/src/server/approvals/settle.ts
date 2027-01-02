@@ -3,13 +3,15 @@
  * signed for one request can let other waiting requests through. Their
  * approvals end as settled, each with an `approval.settle` audit row, and
  * each held call starts over (`flow.ts` `decideCall`), so it goes through by
- * the grant or the rule, or asks again when its request changed.
+ * the grant or the rule, or asks again when its request changed. A held SSH
+ * login ends instead (`endsWhenCovered`), and the agent runs it again.
  */
 import { contextLine, type ContextLine, type GateTypes, type GrantOf, type SettledBy } from "@scro/core"
 import { Clock, Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { Audit } from "../audit"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
+import { endsWhenCovered } from "../../lib/approval-status"
 import { hasActiveApprovalReservation } from "./approvals"
 
 /**
@@ -83,9 +85,10 @@ export const alsoLetsThrough = <T extends GateTypes, R>(
   gate: ServedGate<T, R>,
   records: ReadonlyArray<ApprovalRecordOf<T["intent"], T["grantScope"]>>,
   room: number,
-  label = "Also lets through, waiting now",
+  words: readonly [goesOn: string, ends: string] = ["Also lets through, waiting now", "Also covers, once the agent runs it again"],
 ): ReadonlyArray<ContextLine> => {
   if (records.length === 0 || room <= 0) return []
+  const label = endsWhenCovered(gate.module.id) ? words[1] : words[0]
   const shown = records.length <= room ? records : records.slice(0, room - 1)
   const lines = shown.map((record) => contextLine(label, `${record.agentId}, ${gate.module.intentSummary(record.intent)}`, "warning"))
   const rest = records.length - shown.length
