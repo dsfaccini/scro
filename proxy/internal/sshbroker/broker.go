@@ -394,7 +394,7 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 		return login{}, forbidden("host_not_proven", err.Error())
 	}
 	if u.Method == methodPublicKey && !cred.SSH.AllowLegacyUnbound {
-		return login{}, forbidden("host_not_proven", "the server does not support host-bound logins (OpenSSH 8.9 or later), and "+cred.ID+" signs no other")
+		return login{}, forbidden("host_not_proven", "this login used plain publickey, which does not name the server's host key, and "+cred.ID+" signs only host-bound logins. Check PubkeyAuthentication in the SSH config of the client, and whether the server supports host-bound logins (OpenSSH 8.9 or later)")
 	}
 	targets := b.o.Store.SSHTargets()
 	target, err := findTarget(targets, bound.hostKey, cred, u.Method)

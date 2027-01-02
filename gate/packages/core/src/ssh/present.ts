@@ -89,7 +89,7 @@ export const sshApprovalContext = (policy: SshPolicy, intent: SshIntent, offer: 
     ...(a.targetId === "unknown"
       ? [contextLine("Unenrolled SSH host key", "Single login only. Verify the SHA256 fingerprint before you approve.", "danger")]
       : a.hostKeyFingerprint === ""
-        ? [contextLine("Host key not proven", "This older server did not prove which server it is.", "warning")]
+        ? [contextLine("Host key not proven", "This login used plain publickey, so nothing proves which server it reaches. Check PubkeyAuthentication in the client's SSH config if you expected proof.", "warning")]
         : []),
     ...(requirement === "any_passkey"
       ? []
