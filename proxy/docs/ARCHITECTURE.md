@@ -1063,7 +1063,13 @@ machine.
 - The guard resolves the name once and dials the address it checked. A DNS answer
   cannot change between the check and the dial.
 - A credentialed host is dialed wherever it resolves. A passkey-signed allowlist
-  named it, so a private GitHub Enterprise host works.
+  named it, so a private GitHub Enterprise host works. With
+  `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS=1` it does not: any name with a
+  non-public local address is refused.
+- With `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS=1`, a name local DNS cannot answer
+  goes to the corporate upstream proxy as a hostname `CONNECT` (`proxy.RemoteDNS`,
+  `deploy.md` "Let the corporate proxy resolve names"). The guard cannot check
+  the address the upstream proxy picks. Off by default.
 - The proxy never tunnels to its own listeners or to the gate process. It
   reaches the gate process only through the agent host (see Agent identity).
 - A blind tunnel never reaches a self address (`SCRO_PROXY_SELF_ADDRS`) or an
@@ -3085,5 +3091,6 @@ skew, bounded replay cache).
 HTTP MCP calls against passkey-enrolled `pg.target.v1` records stored in
 `state.json`. Every call uses a fresh `pgx.ConnectConfig` connection (no
 `pgxpool`), verifies role separation and `pg_catalog` view/function SHA-256
-digests, closes preflight connections before calling `POST /v1/authorize-action`,
+digests, refuses blocked local endpoints, dials through the
+corporate upstream proxy when one is configured, closes preflight connections before calling `POST /v1/authorize-action`,
 and clears in-memory rate/semaphore state on `Vault.OnClose`.

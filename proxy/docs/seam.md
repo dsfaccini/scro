@@ -1654,6 +1654,8 @@ in place of loopback TCP:
     mode `0700`, owned by the process effective UID.
   - Socket file (`os.Lstat`): must be a socket (`os.ModeSocket`, never a symlink
     or regular file), mode `0600`, owned by the process effective UID.
+  - Socket activation: the proxy process makes the same directory and socket
+    checks on a fetch socket it inherits, and refuses to start when one fails.
   - Existing stale path before binding: must pass `os.Lstat` as `os.ModeSocket`
     owned by the current effective UID before removal.
   - Peer identity: the Go proxy process verifies on every dialed and accepted
@@ -1665,7 +1667,7 @@ in place of loopback TCP:
   - Listener peer check: a Unix-socket fetch listener accepts `RemoteAddr`
     `"@"` (Linux) or `""` (Darwin); a TCP fetch listener continues to accept
     only loopback and private TCP peers and refuses `"@"` and `""`.
-  - Clean shutdown unlinks the bound socket.
+  - Clean shutdown unlinks a socket the process bound. An inherited socket stays.
 - **Local endpoint blocking:** `SCRO_PROXY_BLOCKED_ENDPOINTS` accepts an
   optional comma-separated list of `IP:port` literals (IPv4-mapped IPv6
   addresses are unmapped; `0.0.0.0` and `::` expand to loopback, unspecified,

@@ -318,14 +318,25 @@ func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn
 	return p.dialGuarded(ctx, name, port)
 }
 
+// resolveOrDialName returns the local addresses of name. With RemoteDNS set it
+// refuses name when any address is unsafe, and returns a connection through
+// the upstream proxy instead when local DNS has no answer.
+func (p *Proxy) resolveOrDialName(ctx context.Context, name string, port uint16) ([]netip.Addr, net.Conn, error) {
+	if _, err := netip.ParseAddr(name); err == nil || p.cfg.RemoteDNS == nil {
+		addrs, err := p.resolve(ctx, name)
+		return addrs, nil, err
+	}
+	return p.cfg.RemoteDNS.ResolveOrDial(ctx, p.cfg.Resolver, name, port)
+}
+
 // dialGuarded resolves name once, checks every address and dials only addresses
 // that passed. It never reaches a non-public address, an address of this
 // machine (an interface address or a self address) on any port, or the gate
 // process's address and port.
 func (p *Proxy) dialGuarded(ctx context.Context, name string, port uint16) (net.Conn, error) {
-	addrs, err := p.resolve(ctx, name)
-	if err != nil {
-		return nil, err
+	addrs, c, err := p.resolveOrDialName(ctx, name, port)
+	if c != nil || err != nil {
+		return c, err
 	}
 	local, err := p.cfg.InterfaceAddrs()
 	if err != nil {
@@ -433,7 +444,8 @@ func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Co
 
 // dialUpstream dials a credentialed host wherever it resolves: a passkey-signed
 // allow rule named it. It resolves once, refuses blocked local scro service
-// endpoints, and dials the remaining addresses it got.
+// endpoints, and dials the remaining addresses it got. With RemoteDNS set, a
+// name with any non-public local address is refused.
 func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.Conn, error) {
 	name, portStr, err := net.SplitHostPort(address)
 	if err != nil {
@@ -443,9 +455,12 @@ func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.
 	if err != nil {
 		return nil, err
 	}
-	addrs, err := p.resolve(ctx, name)
+	addrs, named, err := p.resolveOrDialName(ctx, name, port)
 	if err != nil {
 		return nil, err
+	}
+	if named != nil {
+		return &checkedConn{Conn: named}, nil
 	}
 	var lastErr error
 	for _, a := range addrs {

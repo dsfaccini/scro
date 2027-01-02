@@ -161,6 +161,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err := cfg.CheckAdminTransport(); err != nil {
 		return err
 	}
+	if err := cfg.CheckUpstreamRemoteDNS(); err != nil {
+		return err
+	}
 	if err := config.ValidateTrustedRouters(cfg.RequireProxyProtocolV2, cfg.TrustedRouters); err != nil {
 		return err
 	}
@@ -190,11 +193,9 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		return fmt.Errorf("SCRO_PROXY_UPSTREAM_CA_FILE: %w", err)
 	}
 	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
-	upstreamDial := o.Dial
-	jwksUpstreamDial := o.Dial
-	if o.Dial == nil && cfg.UpstreamProxyURL != nil {
-		upstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, nil), blockedEndpoints, o.Resolver, nil)
-		jwksUpstreamDial = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, upstreamRoots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), blockedEndpoints, o.Resolver, nil)
+	upstreamDial, jwksUpstreamDial, remoteDNS, err := upstreamDials(ctx, cfg, o, upstreamRoots, blockedEndpoints, nil)
+	if err != nil {
+		return err
 	}
 
 	var dataDir *os.File
@@ -509,7 +510,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	keycheckDial := upstreamDial
 	if keycheckDial == nil {
-		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil)
+		keycheckDial = newBlockedUpstreamProxyDialer(nil, upstreamRoots, nil, blockedEndpoints, o.Resolver, nil, nil)
 	}
 	adminHandler, err := admin.New(admin.Options{
 		Counters:             counts,
@@ -644,7 +645,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			AllowLoopbackTest: o.TestMappedHost != nil,
 			BlockedPrefixes:   blockedPrefixes,
 			Resolver:          o.Resolver,
-			Dial:              o.Dial,
+			IsBlocked:         blockedEndpoints.IsBlocked,
+			Dial:              upstreamDial,
 		})
 		proxyPGBroker = pgBrokerInstance
 	}
@@ -709,6 +711,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		UpstreamRoots:    upstreamRoots,
 		Resolver:         o.Resolver,
 		Dial:             upstreamDial,
+		RemoteDNS:        remoteDNS,
 	})
 	if err != nil {
 		return err

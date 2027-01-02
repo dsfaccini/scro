@@ -1089,3 +1089,38 @@ func TestCorporateNetworkSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamRemoteDNS(t *testing.T) {
+	const proxyURL = "SCRO_PROXY_UPSTREAM_PROXY_URL=http://proxy.corp.example:3128"
+	const key = "SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS="
+	for _, tc := range []struct {
+		env []string
+		on  bool
+	}{
+		{[]string{proxyURL}, false},
+		{[]string{proxyURL, key}, false},
+		{[]string{proxyURL, key + "0"}, false},
+		{[]string{key + "0", "SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:3000"}, false},
+		{[]string{proxyURL, key + "1"}, true},
+	} {
+		c, err := Parse(base(tc.env...))
+		if err != nil || c.UpstreamProxyRemoteDNS != tc.on {
+			t.Errorf("%v: remote DNS = %t, err %v; want %t", tc.env, c.UpstreamProxyRemoteDNS, err, tc.on)
+		}
+		if strings.Contains(c.String(), "upstream_proxy_remote_dns=true") != tc.on {
+			t.Errorf("%v: String() = %s", tc.env, c)
+		}
+	}
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{[]string{key + "1"}, "requires SCRO_PROXY_UPSTREAM_PROXY_URL"},
+		{[]string{proxyURL, key + "1", "SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:3000"}, "SCRO_PROXY_BLOCKED_ENDPOINTS"},
+		{[]string{proxyURL, key + "true"}, "must be 1, 0 or unset"},
+	} {
+		if _, err := Parse(base(tc.env...)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: err = %v, want %q", tc.env, err, tc.want)
+		}
+	}
+}

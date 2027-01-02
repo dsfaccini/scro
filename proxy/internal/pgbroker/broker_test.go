@@ -12,10 +12,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -502,4 +505,49 @@ func (a *recordingPGAuthorizer) AuthorizeAction(_ context.Context, act gate.Acti
 
 func (a *recordingPGAuthorizer) ReportOutcome(_ context.Context, _ gate.ActionOutcomeReport) error {
 	return nil
+}
+
+type staticPGResolver []netip.Addr
+
+func (r staticPGResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return r, nil
+}
+
+func TestDialRefusesBlockedEndpoints(t *testing.T) {
+	caPEM, caSHA := selfSignedCA(t)
+	blocked := netip.MustParseAddrPort("10.0.0.5:5432")
+	for _, tc := range []struct {
+		name  string
+		addrs staticPGResolver
+		port  int
+		want  string
+	}{
+		{"blocked endpoint", staticPGResolver{blocked.Addr()}, 5432, ""},
+		{"IPv4-mapped blocked endpoint", staticPGResolver{netip.MustParseAddr("::ffff:10.0.0.5")}, 5432, ""},
+		{"one of several is blocked", staticPGResolver{netip.MustParseAddr("10.0.0.6"), blocked.Addr()}, 5432, ""},
+		{"another port", staticPGResolver{blocked.Addr()}, 5433, "10.0.0.5:5433"},
+		{"another address", staticPGResolver{netip.MustParseAddr("10.0.0.6")}, 5432, "10.0.0.6:5432"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialed := ""
+			cfg, err := BuildPGConnConfig(store.PGTarget{
+				Endpoint: store.PGEndpoint{Host: "db.example", Port: tc.port, Database: "appdb", AllowPrivateEndpoint: true},
+				TLS:      store.PGTLSConfig{Mode: "verify-full", ServerName: "db.example", CAPEM: caPEM, CASHA256: caSHA},
+			}, "scro_reader", []byte("pw"), DialOptions{
+				Resolver:  tc.addrs,
+				IsBlocked: func(ap netip.AddrPort) bool { return ap == blocked },
+				Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+					dialed = address
+					return nil, net.ErrClosed
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = cfg.DialFunc(t.Context(), "tcp", net.JoinHostPort("db.example", strconv.Itoa(tc.port)))
+			if dialed != tc.want || (tc.want == "") != errors.Is(err, ErrEndpointBlocked) {
+				t.Fatalf("dialed %q, err %v; want dial %q", dialed, err, tc.want)
+			}
+		})
+	}
 }

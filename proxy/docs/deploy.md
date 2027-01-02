@@ -83,6 +83,7 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE` | `60` | fetch budget: fetch `GET`s, and for `aws` operation fetches too, the gate `{ID}` may make in a burst, refilled at this many a minute; integer ≥ 1. Past it, fetch answers `429` |
 | `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` (C-configurable-body-preview-cap) |
 | `SCRO_PROXY_UPSTREAM_PROXY_URL` | unset | optional outbound corporate HTTP or HTTPS proxy URL for upstream requests (credentials in userinfo are redacted from logs and errors). See [Corporate upstream proxy requirements](#corporate-upstream-proxy-requirements). |
+| `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS` | unset (off) | `1` sends a name that local DNS cannot answer to the corporate proxy, which then resolves it. Needs `SCRO_PROXY_UPSTREAM_PROXY_URL`, and cannot be combined with `SCRO_PROXY_BLOCKED_ENDPOINTS`. Any value other than `1`, `0` or empty stops `serve`. See [Let the corporate proxy resolve names](#let-the-corporate-proxy-resolve-names). |
 
 `{ID}` is a gate id in uppercase, e.g. `GITHUB` or `LLM`, and must be a gate some
 preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
@@ -148,8 +149,54 @@ original target hostname.
 
 An outbound corporate HTTP or HTTPS proxy must therefore permit IP-literal
 `CONNECT` requests, and the host running the proxy process must have local DNS
-resolution for allowed upstream targets. Lookup failures and empty DNS answers
-fail closed; the proxy process does not fall back to hostname-based `CONNECT`.
+resolution for allowed upstream targets. By default, lookup failures and empty
+DNS answers fail closed; the proxy process does not fall back to hostname-based
+`CONNECT`.
+
+PostgreSQL connections of the named operations use the same route, including
+those to a private database address. The corporate proxy must therefore also
+permit `CONNECT` to each database's address and port.
+
+#### Let the corporate proxy resolve names
+
+Set `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS=1` only when the host cannot resolve
+public names and the corporate proxy can. The proxy process still asks local
+DNS first. When local DNS reports that the name does not exist, answers with a
+server failure or does not respond, the proxy process sends
+`CONNECT <name>:<port>` to the corporate proxy. A local DNS blocklist therefore
+no longer stops a name: block it at the corporate proxy.
+
+The proxy process cannot check an address that only the corporate proxy
+resolves. Configure the corporate proxy to refuse loopback, link-local, cloud
+metadata and internal addresses before you turn this on.
+
+`serve` stops at startup when:
+
+- `SCRO_PROXY_UPSTREAM_PROXY_URL` is unset, or `SCRO_PROXY_BLOCKED_ENDPOINTS`
+  is set, as it always is in laptop mode.
+- The corporate proxy's host does not resolve locally, is the gate process, or
+  has a loopback, link-local, unspecified, multicast or cloud metadata address,
+  or one in `SCRO_PROXY_SELF_ADDRS`. Private addresses are allowed.
+
+With remote DNS on, these rules hold for every upstream request but OIDC
+discovery, JWKS fetches and PostgreSQL connections:
+
+- A name is refused when any address local DNS returns is not public, belongs
+  to this machine, is in `SCRO_PROXY_SELF_ADDRS`, or is a blocked endpoint. This
+  includes a credentialed host, such as a GitHub Enterprise server on a private
+  address.
+- `localhost`, `instance-data`, names under `.localhost`, `.local` and
+  `.internal`, the gate process's host, and the vault, gate app, proxy and agent
+  hosts are always refused.
+- The corporate proxy never gets `release-assets.githubusercontent.com`, even
+  when a credential covers it. That host works only when local DNS resolves it.
+- The corporate proxy gets only DNS names of two or more labels whose last
+  label is alphabetic or starts with `xn--`. It never gets an IP address as a
+  name, in any notation.
+
+TLS certificate verification and SNI still use the original name. OIDC
+discovery, JWKS fetches and PostgreSQL connections never use remote DNS: they
+always need local DNS and keep their own address checks.
 
 ### Read the seam secret from a file
 

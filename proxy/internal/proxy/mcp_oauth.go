@@ -486,6 +486,10 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		Body:             rawBytes,
 		BodyPreviewLimit: mcpLimit,
 		MCPSchemaSHA256:  schemaSHA,
+
+		HoldMillis:         s.reqOpts.holdMillis,
+		ReplyTimeoutMillis: s.reqOpts.replyTimeoutMillis,
+		AgentNote:          s.reqOpts.agentNote,
 	})
 	cancelGate()
 	if clientGone(ctx) {
