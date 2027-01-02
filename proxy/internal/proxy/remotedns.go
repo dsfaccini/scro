@@ -15,8 +15,8 @@ import (
 // they mean this machine, its local network or a cloud metadata service, and
 // the upstream proxy would answer them from its own network.
 var (
-	reservedNames    = []string{"localhost", "instance-data", "metadata.google.internal"}
-	reservedSuffixes = []string{".localhost", ".local", ".internal"}
+	reservedNames    = []string{"localhost", "instance-data", "metadata.google.internal", "metadata.goog"}
+	reservedSuffixes = []string{".localhost", ".local", ".localdomain", ".internal", ".home.arpa"}
 )
 
 // RemoteDNSOptions wires a RemoteDNS. Dial is required.
@@ -24,6 +24,9 @@ type RemoteDNSOptions struct {
 	// ReservedHosts are the gate process's host and this deployment's own
 	// names, which remote DNS refuses.
 	ReservedHosts []string
+	// Bypass reports a hostname that must not use the upstream proxy; nil
+	// adds no extra bypasses beyond NoProxy.
+	Bypass func(host string) bool
 	// SelfAddrs are this VM's own public addresses.
 	SelfAddrs []netip.Prefix
 	// Blocked refuses local scro service endpoints.
@@ -44,9 +47,9 @@ type RemoteDNSOptions struct {
 type RemoteDNS struct {
 	o        RemoteDNSOptions
 	reserved map[string]struct{}
-	// bypass are the names NoProxy lists, even one the setup lines leave out
-	// because a credential covers it.
-	bypass map[string]struct{}
+	// bypassNames are the hostnames NoProxy lists (excluding IP literals and
+	// CIDR prefixes), matched by exact name or subdomain suffix.
+	bypassNames []string
 }
 
 // NewRemoteDNS returns the policy for o.
@@ -57,16 +60,38 @@ func NewRemoteDNS(o RemoteDNSOptions) *RemoteDNS {
 	if o.IsPublic == nil {
 		o.IsPublic = PublicAddr
 	}
-	r := &RemoteDNS{o: o, reserved: map[string]struct{}{}, bypass: map[string]struct{}{}}
+	r := &RemoteDNS{o: o, reserved: map[string]struct{}{}}
 	for _, h := range slices.Concat(reservedNames, o.ReservedHosts) {
 		if h = normalName(h); h != "" {
 			r.reserved[h] = struct{}{}
 		}
 	}
 	for _, h := range NoProxy() {
-		r.bypass[normalName(h)] = struct{}{}
+		n := normalName(h)
+		if n == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(n); err == nil {
+			continue
+		}
+		if _, err := netip.ParsePrefix(n); err == nil {
+			continue
+		}
+		r.bypassNames = append(r.bypassNames, n)
 	}
 	return r
+}
+
+func (r *RemoteDNS) isBypassed(host string) bool {
+	if r.o.Bypass != nil && r.o.Bypass(host) {
+		return true
+	}
+	for _, b := range r.bypassNames {
+		if host == b || strings.HasSuffix(host, "."+b) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalName lower-cases name and drops one trailing dot.
@@ -96,7 +121,7 @@ func connectName(name string) (string, error) {
 		}
 	}
 	tld := labels[len(labels)-1]
-	if !strings.HasPrefix(tld, "xn--") && strings.ContainsAny(tld, "0123456789-") {
+	if len(tld) < 2 || (!strings.HasPrefix(tld, "xn--") && strings.ContainsAny(tld, "0123456789-")) {
 		return "", errName
 	}
 	return n, nil
@@ -135,6 +160,33 @@ func localDNSUnavailable(err error) bool {
 	return errors.As(err, &d) && (d.IsNotFound || d.IsTimeout || d.IsTemporary)
 }
 
+// ResolveLocal looks name up in local DNS after checking reserved names and
+// refuses name when any returned address is unsafe. It never falls back to a
+// hostname CONNECT through the upstream proxy.
+func (r *RemoteDNS) ResolveLocal(ctx context.Context, resolver Resolver, name string, port uint16) ([]netip.Addr, error) {
+	if err := r.checkReserved(name); err != nil {
+		return nil, err
+	}
+	addrs, err := resolver.LookupNetIP(ctx, "ip", name)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("resolve %s: no addresses", name)
+	}
+	out := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.Unmap()
+	}
+	if err := r.checkAddrs(name, port, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ResolveOrDial looks name up in local DNS and returns its addresses once every
 // one is safe; the caller dials those by address. Only when local DNS has no
 // answer does it return a connection tunneled by name through the upstream
@@ -167,7 +219,7 @@ func (r *RemoteDNS) ResolveOrDial(ctx context.Context, resolver Resolver, name s
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, ok := r.bypass[host]; ok {
+	if r.isBypassed(host) {
 		return nil, nil, fmt.Errorf("%w: %s is in NO_PROXY, and local DNS has no answer for it", errRefused, name)
 	}
 	c, err := r.o.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))

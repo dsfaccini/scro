@@ -525,6 +525,9 @@ func TestDialRefusesBlockedEndpoints(t *testing.T) {
 		{"blocked endpoint", staticPGResolver{blocked.Addr()}, 5432, ""},
 		{"IPv4-mapped blocked endpoint", staticPGResolver{netip.MustParseAddr("::ffff:10.0.0.5")}, 5432, ""},
 		{"one of several is blocked", staticPGResolver{netip.MustParseAddr("10.0.0.6"), blocked.Addr()}, 5432, ""},
+		{"zoned link-local IPv6", staticPGResolver{netip.MustParseAddr("fe80::1%eth0")}, 5432, ""},
+		{"zoned loopback IPv6", staticPGResolver{netip.MustParseAddr("::1%lo")}, 5432, ""},
+		{"zoned private IPv6", staticPGResolver{netip.MustParseAddr("fc00::1%eth0")}, 5432, ""},
 		{"another port", staticPGResolver{blocked.Addr()}, 5433, "10.0.0.5:5433"},
 		{"another address", staticPGResolver{netip.MustParseAddr("10.0.0.6")}, 5432, "10.0.0.6:5432"},
 	} {

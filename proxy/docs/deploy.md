@@ -153,7 +153,7 @@ resolution for allowed upstream targets. By default, lookup failures and empty
 DNS answers fail closed; the proxy process does not fall back to hostname-based
 `CONNECT`.
 
-PostgreSQL connections of the named operations use the same route, including
+Connections of named PostgreSQL operations use the same route, including
 those to a private database address. The corporate proxy must therefore also
 permit `CONNECT` to each database's address and port.
 
@@ -173,7 +173,7 @@ metadata and internal addresses before you turn this on.
 `serve` stops at startup when:
 
 - `SCRO_PROXY_UPSTREAM_PROXY_URL` is unset, or `SCRO_PROXY_BLOCKED_ENDPOINTS`
-  is set, as it always is in laptop mode.
+  is set, as it always is in a laptop deployment.
 - The corporate proxy's host does not resolve locally, is the gate process, or
   has a loopback, link-local, unspecified, multicast or cloud metadata address,
   or one in `SCRO_PROXY_SELF_ADDRS`. Private addresses are allowed.
@@ -185,14 +185,16 @@ discovery, JWKS fetches and PostgreSQL connections:
   to this machine, is in `SCRO_PROXY_SELF_ADDRS`, or is a blocked endpoint. This
   includes a credentialed host, such as a GitHub Enterprise server on a private
   address.
-- `localhost`, `instance-data`, names under `.localhost`, `.local` and
-  `.internal`, the gate process's host, and the vault, gate app, proxy and agent
-  hosts are always refused.
-- The corporate proxy never gets `release-assets.githubusercontent.com`, even
-  when a credential covers it. That host works only when local DNS resolves it.
+- `localhost`, `instance-data`, `metadata.goog`, names under `.localhost`,
+  `.local`, `.localdomain`, `.internal` and `.home.arpa`, the gate process's
+  host, and the vault, gate app, proxy and agent hosts (including `pg.` under
+  the agent host) are always refused.
+- The corporate proxy never gets `release-assets.githubusercontent.com` or its
+  subdomains by name, even when a credential covers it. That host works only
+  when local DNS resolves it.
 - The corporate proxy gets only DNS names of two or more labels whose last
-  label is alphabetic or starts with `xn--`. It never gets an IP address as a
-  name, in any notation.
+  label is at least two characters and is alphabetic or starts with `xn--`. It
+  never gets an IP address as a name, in any notation.
 
 TLS certificate verification and SNI still use the original name. OIDC
 discovery, JWKS fetches and PostgreSQL connections never use remote DNS: they

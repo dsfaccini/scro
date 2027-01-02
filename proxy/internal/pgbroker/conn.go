@@ -60,7 +60,7 @@ var ErrEndpointBlocked = errors.New("SCRO_PG_ENDPOINT_BLOCKED")
 // When allowLoopbackTest is true (proxytest / unit test override), loopback is allowed.
 func CheckDialAddr(ip netip.Addr, allowPrivate, allowLoopbackTest bool, extraBlocked []netip.Prefix) error {
 	addr := ip.Unmap()
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return ErrEndpointBlocked
 	}
 	for _, p := range extraBlocked {

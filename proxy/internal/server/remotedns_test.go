@@ -3,15 +3,23 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
@@ -68,7 +76,7 @@ func TestCheckUpstreamProxyEndpoint(t *testing.T) {
 	for _, host := range []string{
 		"localhost", "LOCALHOST.", "swg.localhost", "127.0.0.1", "127.9.9.9", "[::1]", "[::ffff:127.0.0.1]",
 		"169.254.169.254", "[fe80::1]", "[::ffff:169.254.1.1]", "[fd00:ec2::254]", "168.63.129.16", "100.100.100.200",
-		"0.0.0.0", "0.1.2.3", "[::]", "224.0.0.1", "[ff02::1]",
+		"0.0.0.0", "0.1.2.3", "[::]", "224.0.0.1", "240.0.0.1", "255.255.255.255", "[ff02::1]", "[::ffff:0:127.0.0.1]",
 		"198.51.100.9", "self.corp.example", "mixed.corp.example",
 		"gate.railway.internal", "samegate.corp.example", "10.9.9.9",
 		"unknown.corp.example", "empty.corp.example", "127.1",
@@ -187,8 +195,10 @@ func TestUpstreamDialsRemoteDNS(t *testing.T) {
 	}
 	rec.dials = nil
 	for _, target := range []string{
-		"mixed.example.com:443", "127.1:443", "2130706433:443", "localhost:443", "rebound.internal:443", "unknown.internal:443",
-		"gate.railway.internal:3000", "scro.example.com:443", "vault.example.com:443", "proxy.example.com:443", "scro.agent:443",
+		"mixed.example.com:443", "127.1:443", "2130706433:443", "localhost:443", "localhost.localdomain:443", "metadata.goog:443",
+		"rebound.internal:443", "unknown.internal:443", "router.home.arpa:443",
+		"gate.railway.internal:3000", "scro.example.com:443", "vault.example.com:443", "proxy.example.com:443", "scro.agent:443", "pg.scro.agent:443",
+		"sub.release-assets.githubusercontent.com:443",
 	} {
 		if c, err := upstream(t.Context(), "tcp", target); err == nil {
 			_ = c.Close()
@@ -214,17 +224,165 @@ func TestUpstreamDialsRemoteDNS(t *testing.T) {
 	}
 }
 
-// The upstream proxy's name may move after startup.
+// The upstream proxy's name may move after startup; both remote-DNS and
+// locally-resolved/IP-literal dials must re-check it.
 func TestRemoteDNSRechecksUpstreamProxyAddress(t *testing.T) {
-	resolver := nxResolver{"swg.corp.example": {netip.MustParseAddr("10.1.2.3")}}
+	resolver := nxResolver{
+		"swg.corp.example": {netip.MustParseAddr("10.1.2.3")},
+		"api.example.com":  {netip.MustParseAddr("8.8.8.8")},
+	}
 	rec := &connectRecorder{}
 	upstream, _, _, err := upstreamDials(t.Context(), remoteDNSConfig(t, "http://swg.corp.example:3128"), Options{Resolver: resolver}, nil, proxy.NewEndpointBlocker(nil, nil), rec.dial)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resolver["swg.corp.example"] = []netip.Addr{netip.MustParseAddr("169.254.169.254")}
-	if _, err := upstream(t.Context(), "tcp", "remote.example.net:443"); err == nil || len(rec.dials) != 0 {
-		t.Fatalf("err %v, dialed %v; want a refusal", err, rec.dials)
+	for _, target := range []string{"remote.example.net:443", "api.example.com:443", "8.8.8.8:443"} {
+		if _, err := upstream(t.Context(), "tcp", target); err == nil || len(rec.dials) != 0 {
+			t.Fatalf("%s: err %v, dialed %v; want a refusal", target, err, rec.dials)
+		}
+	}
+}
+
+// A custom bypass callback on newBlockedUpstreamProxyDialer must never fall
+// back to a hostname CONNECT through the upstream proxy.
+func TestBlockedUpstreamProxyDialerBypassNeverUsesRemoteDNS(t *testing.T) {
+	resolver := nxResolver{"swg.corp.example": {netip.MustParseAddr("10.1.2.3")}}
+	rec := &connectRecorder{}
+	cfg := remoteDNSConfig(t, "http://swg.corp.example:3128")
+	blocked := proxy.NewEndpointBlocker(nil, nil)
+	remote := newRemoteDNS(cfg, nil, nil, blocked, resolver, rec.dial)
+	dial := newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, nil, func(host string, _ netip.Addr) bool {
+		return strings.EqualFold(host, "bypassed.example.net")
+	}, blocked, resolver, remote, rec.dial)
+	if c, err := dial(t.Context(), "tcp", "bypassed.example.net:443"); err == nil {
+		_ = c.Close()
+		t.Fatal("bypassed hostname fell back to remote DNS")
+	}
+	if len(rec.dials) != 0 || len(rec.targets) != 0 {
+		t.Fatalf("bypassed hostname dialed %v / CONNECT %v", rec.dials, rec.targets)
+	}
+}
+
+// TLS over a remote-DNS hostname CONNECT still sends the original target
+// hostname in SNI and verifies the server certificate against that hostname.
+func TestRemoteDNSTLSVerifiesOriginalHostname(t *testing.T) {
+	_, caCert, caKey := writeTestCACert(t, t.TempDir())
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+
+	signLeaf := func(dnsName string) tls.Certificate {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(2),
+			Subject:      pkix.Name{CommonName: dnsName},
+			DNSNames:     []string{dnsName},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	}
+
+	makeTLSProxy := func(leaf tls.Certificate) (base func(context.Context, string, string) (net.Conn, error), gotTarget, gotSNI chan string) {
+		gotTarget = make(chan string, 1)
+		gotSNI = make(chan string, 1)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				srv, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(srv net.Conn) {
+					defer srv.Close()
+					req, err := http.ReadRequest(bufio.NewReader(srv))
+					if err != nil {
+						return
+					}
+					select {
+					case gotTarget <- req.Host:
+					default:
+					}
+					_, _ = io.WriteString(srv, "HTTP/1.1 200 OK\r\n\r\n")
+					tlsSrv := tls.Server(srv, &tls.Config{
+						Certificates: []tls.Certificate{leaf},
+						GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+							select {
+							case gotSNI <- hello.ServerName:
+							default:
+							}
+							return nil, nil
+						},
+					})
+					if err := tlsSrv.Handshake(); err != nil {
+						return
+					}
+					defer tlsSrv.Close()
+					if _, err := http.ReadRequest(bufio.NewReader(tlsSrv)); err != nil {
+						return
+					}
+					_, _ = io.WriteString(tlsSrv, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+				}(srv)
+			}
+		}()
+		base = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
+		}
+		return base, gotTarget, gotSNI
+	}
+
+	resolver := nxResolver{"swg.corp.example": {netip.MustParseAddr("10.1.2.3")}}
+	cfg := remoteDNSConfig(t, "http://swg.corp.example:3128")
+
+	// Matching leaf cert succeeds and carries SNI == remote.example.net.
+	goodBase, gotTarget, gotSNI := makeTLSProxy(signLeaf("remote.example.net"))
+	upstream, _, _, err := upstreamDials(t.Context(), cfg, Options{Resolver: resolver}, roots, proxy.NewEndpointBlocker(nil, nil), goodBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{
+		DialContext:     upstream,
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}}
+	resp, err := client.Get("https://remote.example.net/ping")
+	if err != nil {
+		t.Fatalf("matching cert failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := <-gotTarget; got != "remote.example.net:443" {
+		t.Fatalf("CONNECT target = %q, want remote.example.net:443", got)
+	}
+	if sni := <-gotSNI; sni != "remote.example.net" {
+		t.Fatalf("TLS SNI = %q, want remote.example.net", sni)
+	}
+
+	// Mismatched leaf cert fails TLS hostname verification.
+	badBase, _, _ := makeTLSProxy(signLeaf("other.example.net"))
+	badUpstream, _, _, err := upstreamDials(t.Context(), cfg, Options{Resolver: resolver}, roots, proxy.NewEndpointBlocker(nil, nil), badBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badClient := &http.Client{Transport: &http.Transport{
+		DialContext:     badUpstream,
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}}
+	if resp, err := badClient.Get("https://remote.example.net/ping"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("mismatched server cert succeeded")
 	}
 }
 

@@ -171,9 +171,11 @@ var upstreamProxyForbidden = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
 	netip.MustParsePrefix("168.63.129.16/32"),   // Azure's host endpoint
 	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("fd00:ec2::/32"), // AWS metadata over IPv6
 	netip.MustParsePrefix("ff00::/8"),
@@ -228,7 +230,7 @@ func checkUpstreamProxyEndpoint(ctx context.Context, cfg config.Config, resolver
 	}
 	gateHost := gateProcessHost(cfg)
 	errGate := errors.New("remote DNS needs an upstream proxy that is not the gate process")
-	if host == gateHost {
+	if gateHost != "" && host == gateHost {
 		return errGate
 	}
 	addrs, err := lookupHost(ctx, resolver, host)
@@ -249,7 +251,8 @@ func checkUpstreamProxyEndpoint(ctx context.Context, cfg config.Config, resolver
 		return nil
 	}
 	for _, g := range gateAddrs {
-		if slices.ContainsFunc(addrs, func(ip netip.Addr) bool { return ip.Unmap() == g.Unmap() }) {
+		gn := g.Unmap().WithZone("")
+		if slices.ContainsFunc(addrs, func(ip netip.Addr) bool { return ip.Unmap().WithZone("") == gn }) {
 			return errGate
 		}
 	}
@@ -270,21 +273,21 @@ func selfHosts(cfg config.Config) []string {
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
-		out = append(out, host)
+		out = append(out, host, "pg."+host)
 	}
 	return out
 }
 
-// newRemoteDNS builds the remote DNS policy of cfg. Its CONNECT dialer checks
-// the upstream proxy's address again on each dial, so a later DNS change
+// checkedProxyBase wraps base so every connection to the upstream proxy
+// resolves with resolver (when needed), refuses blocked local endpoints, and
+// re-checks checkUpstreamProxyAddr on each resolved IP so a later DNS change
 // cannot move the proxy to an address the startup check refuses.
-func newRemoteDNS(
-	cfg config.Config,
-	roots *x509.CertPool,
+func checkedProxyBase(
+	selfAddrs []netip.Prefix,
 	blocked *proxy.EndpointBlocker,
 	resolver proxy.Resolver,
 	base func(ctx context.Context, network, address string) (net.Conn, error),
-) *proxy.RemoteDNS {
+) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if base == nil {
 		d := &net.Dialer{Timeout: defaultProxyConnectTimeout}
 		base = d.DialContext
@@ -297,16 +300,38 @@ func newRemoteDNS(
 		if err != nil {
 			return nil, errors.New("upstream proxy: address is not resolved")
 		}
-		if err := checkUpstreamProxyAddr(ap.Addr(), cfg.SelfAddrs); err != nil {
+		if err := checkUpstreamProxyAddr(ap.Addr(), selfAddrs); err != nil {
 			return nil, err
 		}
 		return base(ctx, network, address)
 	}
+	if blocked == nil {
+		blocked = proxy.NewEndpointBlocker(nil, nil)
+	}
+	return blocked.DialContext(checked, resolver)
+}
+
+// newRemoteDNS builds the remote DNS policy of cfg. Its CONNECT dialer checks
+// the upstream proxy's address again on each dial, so a later DNS change
+// cannot move the proxy to an address the startup check refuses.
+func newRemoteDNS(
+	cfg config.Config,
+	roots *x509.CertPool,
+	bypass func(host string, ip netip.Addr) bool,
+	blocked *proxy.EndpointBlocker,
+	resolver proxy.Resolver,
+	base func(ctx context.Context, network, address string) (net.Conn, error),
+) *proxy.RemoteDNS {
+	var bypassHost func(string) bool
+	if bypass != nil {
+		bypassHost = func(host string) bool { return bypass(host, netip.Addr{}) }
+	}
 	return proxy.NewRemoteDNS(proxy.RemoteDNSOptions{
 		ReservedHosts: append(selfHosts(cfg), gateProcessHost(cfg)),
+		Bypass:        bypassHost,
 		SelfAddrs:     cfg.SelfAddrs,
 		Blocked:       blocked,
-		Dial:          newUpstreamProxyDialer(cfg.UpstreamProxyURL, roots, nil, blocked.DialContext(checked, resolver)),
+		Dial:          newUpstreamProxyDialer(cfg.UpstreamProxyURL, roots, nil, checkedProxyBase(cfg.SelfAddrs, blocked, resolver, base)),
 	})
 }
 
@@ -476,6 +501,19 @@ func newBlockedUpstreamProxyDialer(
 	remote *proxy.RemoteDNS,
 	base func(ctx context.Context, network, address string) (net.Conn, error),
 ) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return newBlockedUpstreamProxyDialerWithProxyBase(proxyURL, roots, bypass, blocked, resolver, remote, base, nil)
+}
+
+func newBlockedUpstreamProxyDialerWithProxyBase(
+	proxyURL *url.URL,
+	roots *x509.CertPool,
+	bypass func(host string, ip netip.Addr) bool,
+	blocked *proxy.EndpointBlocker,
+	resolver proxy.Resolver,
+	remote *proxy.RemoteDNS,
+	base func(ctx context.Context, network, address string) (net.Conn, error),
+	proxyBase func(ctx context.Context, network, address string) (net.Conn, error),
+) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if base == nil {
 		d := &net.Dialer{Timeout: defaultProxyConnectTimeout}
 		base = d.DialContext
@@ -495,7 +533,10 @@ func newBlockedUpstreamProxyDialer(
 			return guardedBase(ctx, network, address)
 		}
 	}
-	proxyDial := newUpstreamProxyDialer(proxyURL, roots, bypass, guardedBase)
+	if proxyBase == nil {
+		proxyBase = guardedBase
+	}
+	proxyDial := newUpstreamProxyDialer(proxyURL, roots, bypass, proxyBase)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if strings.HasPrefix(network, "unix") {
 			return base(ctx, network, address)
@@ -524,10 +565,14 @@ func newBlockedUpstreamProxyDialer(
 		nameBypassed := bypass != nil && bypass(host, netip.Addr{})
 		var addrs []netip.Addr
 		if remote != nil {
-			var named net.Conn
-			addrs, named, err = remote.ResolveOrDial(ctx, resolver, host, port)
-			if named != nil {
-				return named, nil
+			if nameBypassed {
+				addrs, err = remote.ResolveLocal(ctx, resolver, host, port)
+			} else {
+				var named net.Conn
+				addrs, named, err = remote.ResolveOrDial(ctx, resolver, host, port)
+				if named != nil {
+					return named, nil
+				}
 			}
 		} else {
 			addrs, err = resolver.LookupNetIP(ctx, "ip", host)
@@ -593,13 +638,16 @@ func upstreamDials(
 	if o.Dial != nil || cfg.UpstreamProxyURL == nil {
 		return o.Dial, o.Dial, nil, nil
 	}
+	bypass := upstreamBypassFn(cfg, nil)
+	var proxyBase func(ctx context.Context, network, address string) (net.Conn, error)
 	if cfg.UpstreamProxyRemoteDNS {
 		if err := checkUpstreamProxyEndpoint(ctx, cfg, o.Resolver); err != nil {
 			return nil, nil, nil, fmt.Errorf("SCRO_PROXY_UPSTREAM_PROXY_URL: %w", err)
 		}
-		remote = newRemoteDNS(cfg, roots, blocked, o.Resolver, base)
+		remote = newRemoteDNS(cfg, roots, bypass, blocked, o.Resolver, base)
+		proxyBase = checkedProxyBase(cfg.SelfAddrs, blocked, o.Resolver, base)
 	}
-	upstream = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, roots, upstreamBypassFn(cfg, nil), blocked, o.Resolver, remote, base)
+	upstream = newBlockedUpstreamProxyDialerWithProxyBase(cfg.UpstreamProxyURL, roots, bypass, blocked, o.Resolver, remote, base, proxyBase)
 	jwks = newBlockedUpstreamProxyDialer(cfg.UpstreamProxyURL, roots, upstreamBypassFn(cfg, cfg.JWKSAllowCIDRs), blocked, o.Resolver, nil, base)
 	return upstream, jwks, remote, nil
 }

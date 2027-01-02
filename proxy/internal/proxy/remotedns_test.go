@@ -26,7 +26,7 @@ func TestConnectName(t *testing.T) {
 	}
 	for _, name := range []string{
 		"", ".", "..", "8.8.8.8", "8.8.8.8.", "2001:4860:4860::8888", "::1", "[::1]", "::ffff:127.0.0.1", "[::ffff:127.0.0.1]",
-		"127.1", "0x7f000001", "0x7f.0.0.1", "0177.0.0.1", "2130706433", "127.0.0.0x1", "example.0x7f", "example.123", "example.c0m",
+		"127.1", "0x7f000001", "0x7f.0.0.1", "0177.0.0.1", "2130706433", "127.0.0.0x1", "example.0x7f", "example.123", "example.c0m", "example.a",
 		"intranet", "a..example.com", "example.com..", ".example.com", "-a.example.com", "a-.example.com", "a_b.example.com",
 		"a b.example.com", "exämple.com", "example.com\r\nX: y", "user@example.com",
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
@@ -139,7 +139,8 @@ func TestRemoteDNSRefusesNames(t *testing.T) {
 	t.Parallel()
 	public := []netip.Addr{netip.MustParseAddr("8.8.8.8")}
 	reserved := []string{
-		"localhost", "LOCALHOST.", "a.localhost", "printer.local", "db.internal", "metadata.google.internal", "instance-data",
+		"localhost", "LOCALHOST.", "a.localhost", "localhost.localdomain", "box.localdomain", "printer.local",
+		"db.internal", "metadata.google.internal", "metadata.goog", "router.home.arpa", "instance-data",
 		"gate.example.com", "GATE.example.com.", "vault.example.com",
 	}
 	answers := map[string][]netip.Addr{}
@@ -155,7 +156,7 @@ func TestRemoteDNSRefusesNames(t *testing.T) {
 					t.Errorf("%s(%q) err = %v, want errRefused", path, n, err)
 				}
 			}
-			for _, n := range []string{"127.1", "0x7f000001", "0177.0.0.1", "2130706433", "intranet", presets.ReleaseAssetsHost} {
+			for _, n := range []string{"127.1", "0x7f000001", "0177.0.0.1", "2130706433", "intranet", presets.ReleaseAssetsHost, "sub." + presets.ReleaseAssetsHost} {
 				if _, err := dial(context.Background(), n); !errors.Is(err, errRefused) {
 					t.Errorf("%s(%q) err = %v, want errRefused", path, n, err)
 				}
@@ -170,6 +171,24 @@ func TestRemoteDNSRefusesNames(t *testing.T) {
 	f := newRemoteDNSFixture(t, dnsResolver{addrs: map[string][]netip.Addr{presets.ReleaseAssetsHost: public}}, true)
 	if _, err := f.p.dialGuarded(context.Background(), presets.ReleaseAssetsHost, 443); err != nil || !slices.Equal(f.byAddr, []string{"8.8.8.8:443"}) {
 		t.Errorf("NO_PROXY name: err %v, dialed %v", err, f.byAddr)
+	}
+
+	// Custom Bypass callback refuses remote DNS fallback while still allowing local public DNS.
+	var bypassedDialed []string
+	r := NewRemoteDNS(RemoteDNSOptions{
+		Bypass: func(host string) bool { return host == "direct.corp.example" },
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			bypassedDialed = append(bypassedDialed, addr)
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	})
+	if _, _, err := r.ResolveOrDial(context.Background(), dnsResolver{err: errNXDomain}, "direct.corp.example", 443); !errors.Is(err, errRefused) {
+		t.Errorf("custom bypass NXDOMAIN: err = %v, want errRefused", err)
+	}
+	if len(bypassedDialed) != 0 {
+		t.Errorf("custom bypass dialed by name: %v", bypassedDialed)
 	}
 }
 

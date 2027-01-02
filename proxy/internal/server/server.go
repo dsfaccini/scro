@@ -734,6 +734,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		},
 	}
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
+	fetchBlocked := blockedEndpoints
+	if upstreamDial != nil && o.Dial == nil {
+		// upstreamDial is newBlockedUpstreamProxyDialer, which already checks
+		// blockedEndpoints and owns hostname resolution (including RemoteDNS).
+		fetchBlocked = nil
+	}
 	fetchHandler, err := fetch.New(fetch.Config{
 		Counters:         counterReads,
 		RedactorBudget:   redactorBudget,
@@ -755,7 +761,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		UpstreamRoots:    upstreamRoots,
 		Dial:             upstreamDial,
 		Resolver:         o.Resolver,
-		BlockedEndpoints: blockedEndpoints,
+		BlockedEndpoints: fetchBlocked,
 		OnUpstream:       px.RecordUpstream,
 		DevicesSeam:      adminHandler,
 		GoogleTokens:     px,
