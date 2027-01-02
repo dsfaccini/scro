@@ -85,6 +85,7 @@ import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, re
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
 import { seedSandboxSkills } from "./setup/skill"
 import { escapeTerminal } from "./terminal"
+import { proxyTooOldForOptions, withUpgradeHint } from "./request-options-compat"
 
 /** The env file of the capability token this machine set up first. */
 export const envFilePath = (home: string): string => join(home, ".config", "scro", "env")
@@ -345,6 +346,22 @@ export interface RunSessionOptions {
 
 const maxStageNoteResponseBytes = 16 * 1024
 
+/**
+ * Whether the proxy listener refuses the request options in the username of
+ * `withOptions` but takes the same token without them, which only a proxy older
+ * than the options does. Any other failure is left for the command to report.
+ */
+const proxyRefusesOptions = async (plain: URL, withOptions: URL, caPem: string): Promise<boolean> => {
+  const opens = async (url: URL) => {
+    const tunnel = await openProxyTunnel(url, "scro.agent", 443, caPem, 5_000)
+    if (tunnel._tag === "Connected") tunnel.socket.destroy()
+    return tunnel
+  }
+  const first = await opens(withOptions)
+  if (first._tag !== "Refused" || (first.status !== 403 && first.status !== 404 && first.status !== 407)) return false
+  return (await opens(plain))._tag === "Connected"
+}
+
 /** Stages a note via `POST /v1/agent/notes/stage?nonce=...` over the pinned proxy CA tunnel for non-forwarder token fallback. */
 const stageDirectAgentNote = async (input: {
   readonly proxyUrl: URL
@@ -353,7 +370,11 @@ const stageDirectAgentNote = async (input: {
 }): Promise<string> => {
   const tunnel = await openProxyTunnel(input.proxyUrl, "scro.agent", 443, input.caPem, 5_000)
   if (tunnel._tag !== "Connected") {
-    throw new Error("could not reach scro.agent through proxy to stage agent note")
+    throw new Error(
+      tunnel._tag === "Refused"
+        ? withUpgradeHint("proxy", tunnel.status, `could not stage agent note: ${tunnel.reason}`)
+        : "could not reach scro.agent through proxy to stage agent note",
+    )
   }
   const nonce = randomBytes(12).toString("base64url")
   const body = Buffer.from(JSON.stringify({ note: input.note.trim() }), "utf8")
@@ -400,7 +421,8 @@ const stageDirectAgentNote = async (input: {
             const payloadText = Buffer.concat(chunks).toString("utf8")
             const status = res.statusCode ?? 0
             if (status < 200 || status >= 300) {
-              return reject(new Error(`scro refused agent note (HTTP ${status}): ${payloadText.trim().slice(0, 200)}`))
+              const refusal = `scro refused agent note (HTTP ${status}): ${payloadText.trim().slice(0, 200)}`
+              return reject(new Error(withUpgradeHint("proxy", status, refusal)))
             }
             try {
               const parsed: unknown = JSON.parse(payloadText)
@@ -2228,12 +2250,12 @@ export const runWithEnvFile = (
         const parsedDirect = URL.parse(activeProxyForOptions)
         if (parsedDirect !== null) {
           let noteToken: string | undefined
+          // Pin strictly to the proxy CA file (~/.config/scro/ca.pem); never SSL_CERT_FILE/ca-bundle.pem which holds public roots.
+          const caPath = join(machine.home, ".config", "scro", "ca.pem")
+          const caPem = yield* Effect.tryPromise(() => readFile(caPath, "utf8")).pipe(
+            Effect.orElseSucceed(() => undefined),
+          )
           if (effectiveNote !== undefined) {
-            // Pin strictly to the proxy CA file (~/.config/scro/ca.pem); never SSL_CERT_FILE/ca-bundle.pem which holds public roots.
-            const caPath = join(machine.home, ".config", "scro", "ca.pem")
-            const caPem = yield* Effect.tryPromise(() => readFile(caPath, "utf8")).pipe(
-              Effect.orElseSucceed(() => undefined),
-            )
             if (caPem === undefined) {
               return {
                 _tag: "Refused",
@@ -2268,6 +2290,17 @@ export const runWithEnvFile = (
           }
           if (directSuffixRes.success !== undefined) {
             sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, directSuffixRes.success)
+            const plain = URL.parse(stripUsernameSuffixFromProxyUrl(activeProxyForOptions))
+            const withOptions = URL.parse(sessionProxyOverride)
+            if (
+              noteToken === undefined &&
+              caPem !== undefined &&
+              plain !== null &&
+              withOptions !== null &&
+              (yield* Effect.promise(() => proxyRefusesOptions(plain, withOptions, caPem)))
+            ) {
+              return { _tag: "Refused", reason: proxyTooOldForOptions, exitCode: 2 } satisfies RunOutcome
+            }
           }
         }
       } else if (shouldClearInheritedCtx && sessionProxyOverride !== undefined) {

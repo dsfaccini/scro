@@ -18,7 +18,9 @@ import { basename, dirname, join, resolve } from "node:path"
 import { agentPaths } from "@scro/core/github"
 import { Effect, Option, Schema } from "effect"
 import { ScroClient } from "../client"
+import { jwtPlaceholderPrefix } from "../forwarder/canaries"
 import { AgentMachine, displayPath } from "../intake/source"
+import { isPlaceholder } from "../intake/wire"
 import { gatewayFilePath, readGatewayFile } from "../gateway/config"
 import { offerCode, sealedSha256, sealOffer } from "../keys/seal"
 import { base64Url, fromBase64Url, keyPaths, OfferReply, SealKeyReply } from "../keys/wire"
@@ -144,10 +146,22 @@ const defaultIsGitTracked = (filePath: string, cwd: string): boolean => {
   }
 }
 
+/**
+ * Whether a value is a JWT-shaped placeholder by the proxy process's rule: the
+ * fixed unsigned header and payload, then a one-segment tail that carries the
+ * `scro` or `cram` marker. Any other JWT is a secret.
+ */
+const isJwtPlaceholder = (value: string): boolean => {
+  if (!value.startsWith(jwtPlaceholderPrefix)) return false
+  const tail = value.slice(jwtPlaceholderPrefix.length)
+  return !tail.includes(".") && isPlaceholder(tail) && isPlaceholder(value)
+}
+
 const isPlaceholderValue = (value: string): boolean => {
   const trimmed = value.trim()
   if (trimmed === "") return true
   if (trimmed.startsWith("scro-") || trimmed.startsWith("cram-")) return true
+  if (isJwtPlaceholder(trimmed)) return true
   if (trimmed.startsWith("$") || trimmed.startsWith("${")) return true
   return false
 }

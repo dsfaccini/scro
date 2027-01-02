@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto"
+import { defaultPrincipalId, effectivePrincipalId } from "@scro/core"
 import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import {
@@ -417,11 +418,18 @@ export const getUpdateStatus = (request: Request) =>
     ),
   )
 
+/** Update checks belong to the whole vault, so only its owner changes them. */
+const requireOwner = (session: { readonly principalId?: string | null | undefined }) =>
+  effectivePrincipalId(session.principalId) === defaultPrincipalId
+    ? Effect.void
+    : Effect.fail(new ApiError({ status: 403, message: "Only the vault owner can change update checks." }))
+
 /** `POST /api/update/settings`: toggle automatic update checks. */
 export const postUpdateSettings = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      const { body } = yield* readAuthenticatedJson(UpdateSettingsRequest, request)
+      const { session, body } = yield* readAuthenticatedJson(UpdateSettingsRequest, request)
+      yield* requireOwner(session)
       const updates = yield* UpdateCheck
       return Response.json(yield* updates.setAutoCheck(body.autoCheck))
     }),
@@ -431,7 +439,8 @@ export const postUpdateSettings = (request: Request) =>
 export const postUpdateCheck = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      yield* readAuthenticatedJson(EmptyBody, request)
+      const { session } = yield* readAuthenticatedJson(EmptyBody, request)
+      yield* requireOwner(session)
       const updates = yield* UpdateCheck
       return Response.json(yield* updates.checkNow)
     }),
@@ -441,7 +450,8 @@ export const postUpdateCheck = (request: Request) =>
 export const postUpdateDismiss = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      const { body } = yield* readAuthenticatedJson(UpdateDismissRequest, request)
+      const { session, body } = yield* readAuthenticatedJson(UpdateDismissRequest, request)
+      yield* requireOwner(session)
       const updates = yield* UpdateCheck
       return Response.json(yield* updates.dismiss(body.version))
     }),
