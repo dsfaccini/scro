@@ -44,7 +44,7 @@ import {
 import { listPushDevices, pushApnsRegister, pushKey, pushMute, pushSubscribe } from "./notify/handlers"
 import { PushSubscriptions } from "./notify/push-subscriptions"
 import { getSettings, settingsRoute } from "./person-settings"
-import { ProxyPasskeys } from "./proxy-passkeys"
+import { PasskeysUnavailable, ProxyPasskeys } from "./proxy-passkeys"
 import { ProxyVaultState } from "./proxy-vault-state"
 import { RevocationPoller } from "./revocation-poller"
 import { createGateStartupCallbacks, listPasskeys, logout, logoutEverywhere, logoutEverywhereVaultWide, sessionStatus } from "./session-routes"
@@ -2847,6 +2847,40 @@ describe("R21 Gate sessions & proof enforcement", () => {
         }
         const sUpdate = yield* seedSess()
         const updateBody = "{}"
+        const directUpdateRes = yield* postUpdateCheck(
+          new Request(`${uiOrigin}/api/update/check`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${sUpdate.cv}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: browserUiKey,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/update/check`,
+                rawBody: updateBody,
+                deviceId: browserVaultKey.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: sUpdate.bid,
+                timestampS: String(nowS()),
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: updateBody,
+          }),
+        ).pipe(Effect.provide(Layer.succeed(UpdateCheck, UpdateCheck.of({
+          status: Effect.succeed(stubStatus),
+          waitingNotice: Effect.succeed(null),
+          setAutoCheck: () => Effect.succeed(stubStatus),
+          checkNow: Effect.succeed(stubStatus),
+          dismiss: () => Effect.succeed(stubStatus),
+          tick: Effect.void,
+        }))))
+        assert.strictEqual(directUpdateRes.status, 200)
+
         const updateRes = yield* authenticatedPostRoute(postUpdateCheck, { protectedResponse: true })(
           new Request(`${uiOrigin}/api/update/check`, {
             method: "POST",
@@ -5499,6 +5533,63 @@ describe("R21 Gate sessions & proof enforcement", () => {
           { session_hash: ownerHash, device_id: ownerDev.id },
           { session_hash: limHash, device_id: ownerDev.id },
         ])
+
+        // Scenario C: unavailable ProxyPasskeys.list during enforced owner logoutEverywhere fails closed with 503.
+        const unavailableLayer = Layer.succeed(
+          ProxyPasskeys,
+          ProxyPasskeys.of({
+            list: Effect.fail(new PasskeysUnavailable({ detail: "proxy unreachable" })),
+          }),
+        )
+        const unavTok = yield* randomBase64Url(32)
+        const unavHash = sha256Base64Url(unavTok)
+        const unavBind = yield* randomBase64Url(16)
+        const unavCookie = formatGateSessionCookieV2(gateSessionKeyBytes, {
+          token: unavTok,
+          deviceId: ownerDev.id,
+          enforcementGeneration: "1",
+          deviceRevocationVersion: "1",
+          globalSignoutEpoch: "1",
+          gateBindingId: unavBind,
+        })
+        assert.isDefined(unavCookie)
+        const [ownerEpochRow] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.Number })))(
+          yield* sql`SELECT epoch FROM principal_signout_epochs WHERE principal_id = 'owner'`,
+        )
+        const ownerEpoch = ownerEpochRow?.epoch ?? 0
+        yield* sql`
+          INSERT INTO sessions (token_hash, passkey_id, principal_id, principal_signout_epoch, created_at, expires_at, device_id, ui_device_id, binding_id, enforcement_generation, device_revocation_version, global_signout_epoch, published)
+          VALUES (${unavHash}, ${passkey.credentialId}, 'owner', ${ownerEpoch}, ${now}, ${now + 600_000}, ${ownerDev.id}, ${ownerUi.id}, ${unavBind}, 1, 1, 1, 1)
+        `
+        const unavRes = yield* logoutEverywhere(
+          new Request(`${uiOrigin}/api/logout-everywhere`, {
+            method: "POST",
+            headers: {
+              origin: uiOrigin,
+              "content-type": "application/json",
+              cookie: `__Host-scro-session=${unavCookie}`,
+              "x-scro-device-proof": makeHttpV1Header({
+                signer: ownerUi,
+                purpose: "gate.session_action",
+                method: "POST",
+                url: `${uiOrigin}/api/logout-everywhere`,
+                rawBody: "{}",
+                deviceId: ownerDev.id,
+                enforcementGeneration: "1",
+                deviceRevocationVersion: "1",
+                globalSignoutEpoch: "1",
+                sessionBindingId: unavBind,
+                timestampS: ts,
+                requestNonce: yield* randomBase64Url(16),
+              }),
+            },
+            body: "{}",
+          }),
+        ).pipe(Effect.provide(unavailableLayer))
+        assert.strictEqual(unavRes.status, 503)
+        assert.strictEqual(globalSignoutCalls, 0)
+        assert.strictEqual((yield* fence.meta).globalSignoutEpoch, 1)
+        assert.strictEqual(endedSessions.length, 2)
       }).pipe(Effect.provide(layer))
     }),
   )

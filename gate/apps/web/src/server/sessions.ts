@@ -47,6 +47,8 @@ export interface StagedSessionInput {
   readonly tokenHash: string
   readonly passkeyId: string
   readonly principalId?: string
+  /** Snapshotted `principal_signout_epochs` value captured at `verifyWithWitness`. */
+  readonly principalSignoutEpoch?: number
   readonly deviceId: string
   readonly uiDeviceId: string
   readonly bindingId: string
@@ -98,7 +100,7 @@ export class Sessions extends Context.Service<
   Sessions,
   {
     /** Starts a staged-mode (gen 0) session for a passkey that signed in on the vault page. Returns the cookie token. */
-    start(passkeyId: string, principalId?: string): Effect.Effect<string>
+    start(passkeyId: string, principalId?: string, principalSignoutEpoch?: number): Effect.Effect<string>
     /** Inserts an enforced R21 session strictly unpublished (`published = 0`) during Class 2 Tx #2. */
     stageEnforced(input: StagedSessionInput): Effect.Effect<void>
     /** Flips a staged session to `published = 1` during Class 2 Tx #3a; returns `true` iff `changes === 1`. */
@@ -158,12 +160,12 @@ export class Sessions extends Context.Service<
           Effect.orDie,
         )
 
-      const start = (passkeyId: string, principalId?: string) =>
+      const start = (passkeyId: string, principalId?: string, principalSignoutEpoch?: number) =>
         Effect.gen(function* () {
           const token = yield* randomBase64Url(32)
           const now = yield* Clock.currentTimeMillis
           const pid = effectivePrincipalId(principalId)
-          const pEpoch = yield* currentPrincipalEpoch(pid)
+          const pEpoch = principalSignoutEpoch ?? (yield* currentPrincipalEpoch(pid))
           yield* sql`DELETE FROM sessions WHERE expires_at <= ${now}`
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: sha256Base64Url(token),
@@ -182,7 +184,7 @@ export class Sessions extends Context.Service<
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const pid = effectivePrincipalId(input.principalId)
-          const pEpoch = yield* currentPrincipalEpoch(pid)
+          const pEpoch = input.principalSignoutEpoch ?? (yield* currentPrincipalEpoch(pid))
           yield* sql`INSERT INTO sessions ${sql.insert({
             token_hash: input.tokenHash,
             passkey_id: input.passkeyId,
@@ -517,7 +519,9 @@ export class Sessions extends Context.Service<
               AND status = 'staged'
           `
           yield* sql`DELETE FROM sessions WHERE principal_id = ${pid}`
-          yield* sql`DELETE FROM signins WHERE principal_id = ${pid}`
+          // Only delete verified sign-ins bound to this principal; unverified pre-verify rows
+          // carry the default `principal_id = 'owner'` before a passkey identifies the principal.
+          yield* sql`DELETE FROM signins WHERE principal_id = ${pid} AND code_hash IS NOT NULL`
           return endedSessions.map((row) => ({ tokenHash: row.token_hash, deviceId: row.device_id }))
         }).pipe(sql.withTransaction, Effect.orDie)
 

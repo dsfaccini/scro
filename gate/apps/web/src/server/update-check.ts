@@ -15,10 +15,10 @@ import {
 } from "../lib/update-check-api"
 import { serverScroVersion } from "../lib/version"
 import { WebConfig } from "./config"
-import { ApiError, readJson, respond } from "./http"
+import { ApiError, respond } from "./http"
 import { backgroundIngestPaused } from "./notify/ingest-pause"
 import { OutboundFetch } from "./notify/notifier"
-import { protectedRead, readAuthenticatedJson, requireSession } from "./sessions"
+import { protectedRead, readAuthenticatedJson } from "./sessions"
 
 /** How often the background poller checks for a new stable release. */
 export const dailyCheckIntervalMs = 24 * 60 * 60_000
@@ -431,8 +431,7 @@ export const postUpdateSettings = (request: Request) =>
 export const postUpdateCheck = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      yield* requireSession(request)
-      yield* readJson(EmptyBody, request)
+      yield* readAuthenticatedJson(EmptyBody, request)
       const updates = yield* UpdateCheck
       return Response.json(yield* updates.checkNow)
     }),

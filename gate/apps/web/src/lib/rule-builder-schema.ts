@@ -88,9 +88,9 @@ export interface RuleBuilderSaveResult {
   readonly action: string
   readonly mode: Mode
   readonly values: Readonly<Record<string, string>>
-  /** `undefined` means leave `policy.grantCaps` unchanged; `null` clears any override; object sets the override. */
-  readonly capUpdate: GrantCap | undefined
-  /** Present when the person explicitly toggled a cap preset (`Once` clears to `none`, timed cap sets `{ minutes, uses }`). */
+  /** `undefined` means leave `policy.grantCaps` unchanged; `null` clears any override; object or `"none"` sets the override. */
+  readonly capUpdate: GrantCap | null | undefined
+  /** Present when the person explicitly changed a cap preset (`Default` clears via `null`, `Once` sets `"none"`, timed cap sets `{ minutes, uses }`). */
   readonly capExplicit: boolean
 }
 
@@ -338,10 +338,10 @@ export const upsertGrantCapOverride = (
   grantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }>,
   action: string,
   ceiling: GrantCap,
-  nextCap: GrantCap,
+  nextCap: GrantCap | null,
 ): ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }> => {
   const without = grantCaps.filter((c) => c.action !== action)
-  if (ceiling === "none") return without
+  if (nextCap === null || ceiling === "none") return without
   if (
     nextCap !== "none" &&
     nextCap.minutes === ceiling.minutes &&

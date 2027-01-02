@@ -7,7 +7,31 @@ import { timeAgo } from "../lib/time"
 import { UpdateStatusResponse } from "../lib/update-check-api"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { Loading } from "./Loader"
-import { Button, ErrorBanner } from "./ui"
+import { Button, Card, ErrorBanner } from "./ui"
+
+/**
+ * Settings card wrapper that hides self-hosted update controls when
+ * `SCRO_UPDATE_CHECK=off` (`lockedByEnv === true`).
+ */
+export function UpdateSettingsCard() {
+  const statusQuery = useQuery(reads.update)
+  useReads(onReturn, () => statusQuery.refetch())
+  const data = statusQuery.data
+  if (data === undefined) {
+    if (statusQuery.error === null) return null
+    return (
+      <Card title="Updates for this vault">
+        <ErrorBanner>{errorMessage(statusQuery.error)}</ErrorBanner>
+      </Card>
+    )
+  }
+  if (data.lockedByEnv) return null
+  return (
+    <Card title="Updates for this vault">
+      <UpdateSettings />
+    </Card>
+  )
+}
 
 /**
  * Server-side update check controls for Settings (`Updates for this vault`),
@@ -47,13 +71,13 @@ export function UpdateSettings() {
       .finally(() => setBusy(false))
   }
 
-  const lastCheckedText = data.lockedByEnv
-    ? "Disabled by SCRO_UPDATE_CHECK=off"
-    : !data.autoCheck
-      ? "Paused · zero outbound checks"
-      : data.checkedAt === null
-        ? "Not checked yet"
-        : `Checked ${timeAgo(data.checkedAt)}${data.lastError !== null ? ` · ${data.lastError}` : ""}`
+  if (data.lockedByEnv) return null
+
+  const lastCheckedText = !data.autoCheck
+    ? "Paused · zero outbound checks"
+    : data.checkedAt === null
+      ? "Not checked yet"
+      : `Checked ${timeAgo(data.checkedAt)}${data.lastError !== null ? ` · ${data.lastError}` : ""}`
 
   return (
     <div className="stack stack-sm">
@@ -65,16 +89,14 @@ export function UpdateSettings() {
             type="checkbox"
             role="switch"
             checked={data.autoCheck}
-            disabled={data.lockedByEnv || busy}
+            disabled={busy}
             aria-busy={busy || undefined}
             onChange={(event) => toggleAutoCheck(event.currentTarget.checked)}
           />
           <span>Check for updates automatically</span>
         </label>
         <p className="field-hint">
-          {data.lockedByEnv
-            ? "Disabled by SCRO_UPDATE_CHECK=off"
-            : "Checks scro.dev/releases/latest.json once a day with no vault ID, cookies, or usage data."}
+          Checks scro.dev/releases/latest.json once a day with no vault ID, cookies, or usage data.
         </p>
       </div>
 
@@ -83,7 +105,7 @@ export function UpdateSettings() {
           Version <code translate="no">{data.runningVersion}</code> · {lastCheckedText}
         </span>
         <div className="row">
-          <Button size="sm" disabled={data.lockedByEnv || !data.autoCheck || busy} onClick={checkNow}>
+          <Button size="sm" disabled={!data.autoCheck || busy} onClick={checkNow}>
             Check now
           </Button>
           <Link to="/update" className="btn btn-secondary btn-sm">

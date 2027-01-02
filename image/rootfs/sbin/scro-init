@@ -310,6 +310,7 @@ run_gate() {
     SCRO_GATE_SEAM_SECRET="$SEAM" \
     SCRO_GATE_PROXY_FETCH_URL=http://127.0.0.1:8082 \
     SCRO_GATE_VAULT_URL="https://$VAULT_HOST" \
+    SCRO_UPDATE_CHECK=off \
     $BB start-stop-daemon -S -c node:node -x /usr/local/bin/node -- node_modules/srvx/bin/srvx.mjs --prod dist/server/server.js
 }
 

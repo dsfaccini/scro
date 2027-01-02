@@ -34,11 +34,13 @@ export const evaluateReplacesForBundle = (input: {
   readonly replacesApprovalIds: ReadonlyArray<string>
   readonly bundleMembers: ReadonlyArray<BundleScopeInput>
   readonly expectedOwner?: { readonly agentId: string; readonly instanceId: string | null }
+  /** Pre-captured evaluation timestamp (ms) so Tx #1 and Tx #2 share identical expiry semantics. */
+  readonly now?: number
   readonly redo?: boolean
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const now = yield* Clock.currentTimeMillis
+    const now = input.now ?? (yield* Clock.currentTimeMillis)
     const isRedo = input.redo === true
     const loaded: Array<ReplacedApprovalInput> = []
     for (const approvalId of input.replacesApprovalIds) {
@@ -100,6 +102,7 @@ export const evaluateReplacesForBundle = (input: {
       loaded.push({
         id: rec.id,
         gate: rec.gate,
+        instanceId: rec.instanceId,
         intent: rec.intent,
         summary: rec.summary,
       })

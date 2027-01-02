@@ -91,16 +91,18 @@ export function AllowedGrantCard({
           </code>
         </div>
         <div className="rule-card-actions">
-          <Link
-            to="/policy"
-            search={promoteSearch}
-            className="promote-rule-btn"
-            aria-label={`Promote ${revealInvisible(yes.action)} to policy rule`}
-            title="Promote to policy rule"
-          >
-            <Icon name="promote" />
-            <span>Policy</span>
-          </Link>
+          {yes.gate !== "route" && (
+            <Link
+              to="/policy"
+              search={promoteSearch}
+              className="promote-rule-btn"
+              aria-label={`Promote ${revealInvisible(yes.action)} to policy rule`}
+              title="Promote to policy rule"
+            >
+              <Icon name="promote" />
+              <span>Policy</span>
+            </Link>
+          )}
           {!ended && (
             <Button
               size="sm"

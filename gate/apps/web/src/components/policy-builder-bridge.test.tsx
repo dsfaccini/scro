@@ -454,6 +454,40 @@ describe("Policy builder & Active Grants bridge UI", () => {
     assert.notMatch(html, /(?<![\w-])grant-card(?![\w-])/)
   })
 
+  it("hides Promote button on generic route grants", async () => {
+    const rootRoute = createRootRoute({
+      component: () => (
+        <AllowedSection
+          allowed={[
+            {
+              kind: "until",
+              id: "gr_route_1",
+              gate: "route",
+              agentId: "devbox",
+              reach: "POST api.example.com/v1/items",
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_route_1",
+              action: "route.call",
+              stillAsks: [],
+              used: 0,
+              uses: 5,
+              loopholes: [],
+              onHold: null,
+              targets: { host: "api.example.com" },
+            },
+          ]}
+          count={1}
+          onEnded={noop}
+        />
+      ),
+    })
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) })
+    await router.load()
+    const html = renderToStaticMarkup(<RouterProvider router={router} />)
+    assert.notInclude(html, "promote-rule-btn")
+    assert.notInclude(html, "Promote route.call to policy rule")
+  })
+
   it.effect("POST /api/bundles/proposals: 201 happy path, bundleTemplateBegin, agent sameOwner isolation, and duplicate 409", () =>
     Effect.gen(function* () {
       const { browser, phone, agent } = yield* setupBundleWorld

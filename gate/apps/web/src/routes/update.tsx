@@ -136,7 +136,7 @@ function UpdatePage() {
             <h1 className="update-title">Updates</h1>
             <Card>
               <div className="stack stack-sm">
-                <p>Disabled by <code>SCRO_UPDATE_CHECK=off</code>.</p>
+                <p>Update checks are disabled for this vault.</p>
                 <FactList>
                   <Fact label="Running version">
                     <code translate="no">{data.runningVersion}</code>

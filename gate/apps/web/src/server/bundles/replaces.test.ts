@@ -220,4 +220,157 @@ describe("atomic --replaces supersession", () => {
       }).pipe(Effect.provide(worldLayer(world)))
     }),
   )
+
+  it.effect("enforces session/group/machine audience widening and keeps clock-skew evaluation deterministic", () =>
+    Effect.gen(function* () {
+      const world = new TestWorld(basePolicy)
+      return yield* Effect.gen(function* () {
+        const { agent, phone } = yield* setupWorld
+        const sessionId = "fw:abc12345678:g_run1/m_sess1"
+        const groupId = "fw:abc12345678:g_run1"
+        const fSess = yield* Effect.forkChild(brokerCall({ ...labelCall("bug"), instanceId: sessionId }))
+        const fMach = yield* Effect.forkChild(brokerCall(labelCall("chore")))
+        yield* holding(2)
+
+        const sql = yield* SqlClient.SqlClient
+        const rows = yield* Schema.decodeUnknownEffect(
+          Schema.Array(Schema.Struct({ id: Schema.String, instance_id: Schema.NullOr(Schema.String) })),
+        )(yield* sql`SELECT id, instance_id FROM approvals WHERE status = 'pending'`)
+        const sessId = rows.find((r) => r.instance_id === sessionId)?.id ?? ""
+        const machId = rows.find((r) => r.instance_id === null)?.id ?? ""
+        assert.isTrue(sessId.startsWith("apr_"))
+        assert.isTrue(machId.startsWith("apr_"))
+
+        const { evaluateReplacesForBundle } = yield* Effect.promise(() => import("./replaces"))
+        const baseMember = (overrides: { readonly audience: "session" | "group" | "machine"; readonly groupId: string | null }) => ({
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+          defaultLimit: { minutes: 15, uses: 1 },
+          maxLimit: { minutes: 15, uses: 1 },
+          ...overrides,
+        })
+        const choreSessionMember = {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "chore" } },
+          defaultLimit: { minutes: 15, uses: 1 },
+          maxLimit: { minutes: 15, uses: 1 },
+          audience: "session" as const,
+          groupId: sessionId,
+        }
+
+        // 1. session -> machine: WIDENED_SCOPE (explicit machine-wide widening reason)
+        const s2m = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [sessId],
+          bundleMembers: [baseMember({ audience: "machine", groupId: null })],
+        })
+        assert.lengthOf(s2m.scopeDelta.widenedScope, 1)
+        assert.include(s2m.scopeDelta.widenedScope[0]?.reasons.join(" ") ?? "", "machine-wide")
+        assert.isTrue(s2m.scopeDelta.requiresEscalationConfirm)
+
+        // 2. session -> group: WIDENED_SCOPE (explicit session group widening reason)
+        const s2g = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [sessId],
+          bundleMembers: [baseMember({ audience: "group", groupId })],
+        })
+        assert.lengthOf(s2g.scopeDelta.widenedScope, 1)
+        assert.include(s2g.scopeDelta.widenedScope[0]?.reasons.join(" ") ?? "", "session group")
+        assert.isTrue(s2g.scopeDelta.requiresEscalationConfirm)
+
+        // 3. session -> same session: zero audience widening reasons
+        const s2s = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [sessId],
+          bundleMembers: [baseMember({ audience: "session", groupId: sessionId })],
+        })
+        const s2sReasons = s2s.scopeDelta.widenedScope.flatMap((e) => e.reasons).join(" ")
+        assert.notInclude(s2sReasons, "machine-wide")
+        assert.notInclude(s2sReasons, "session group")
+        assert.notInclude(s2sReasons, "different session")
+
+        // 4. machine -> session: narrowing (zero audience widening reasons)
+        const m2s = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [machId],
+          bundleMembers: [choreSessionMember],
+        })
+        const m2sReasons = m2s.scopeDelta.widenedScope.flatMap((e) => e.reasons).join(" ")
+        assert.notInclude(m2sReasons, "machine-wide")
+        assert.notInclude(m2sReasons, "session group")
+        assert.notInclude(m2sReasons, "different session")
+
+        // End-to-end: session-bound approval replaced by machine-wide template proposal requires confirm_escalation (409).
+        const proposed = yield* agentCall(
+          agent,
+          "POST",
+          "/v1/agent/bundles/proposals",
+          {
+            name: "sess-to-machine",
+            replacesApprovalIds: [sessId],
+            members: [
+              {
+                gate: "github",
+                scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+                defaultLimit: { minutes: 15, uses: 1 },
+                maxLimit: { minutes: 15, uses: 1 },
+              },
+            ],
+          },
+          sessionId,
+        )
+        assert.strictEqual(proposed.status, 201)
+        const proposedDecoded = Schema.decodeUnknownSync(ProposalResp)(proposed.body)
+        assert.isTrue(proposedDecoded.proposal.scopeDelta?.requiresEscalationConfirm)
+
+        const begun = yield* Effect.flatMap(
+          vaultCall("bundle_template.begin", { proposal_id: proposedDecoded.proposal.id }),
+          decode(BundleBegun),
+        )
+        const assertion = yield* tap(phone, sha256Base64Url(begun.model.signed.change))
+        const unconfirmed = yield* vaultCall("bundle_template.finish", {
+          ceremony_id: begun.ceremony_id,
+          confirm_loosening: true,
+          confirm_high_impact: true,
+          assertion,
+        })
+        assert.strictEqual(unconfirmed.status, 409)
+        assert.strictEqual(Reflect.get(Object(unconfirmed.body), "error"), "escalation_unconfirmed")
+
+        // Clock-skew determinism: capture Tx #1 `now` just before deadline, advance clock past deadline,
+        // and verify Tx #2 with the same `now` agrees with Tx #1 while a fresh clock rejects with 409.
+        const [deadRow] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ deadline: Schema.Number })))(
+          yield* sql`SELECT deadline FROM approvals WHERE id = ${sessId}`,
+        )
+        assert.isDefined(deadRow)
+        const tx1Now = (deadRow?.deadline ?? 0) - 10
+        const tx1 = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [sessId],
+          bundleMembers: [baseMember({ audience: "session", groupId: sessionId })],
+          now: tx1Now,
+        })
+        const { TestClock } = yield* Effect.promise(() => import("effect/testing"))
+        yield* TestClock.setTime((deadRow?.deadline ?? 0) + 1_000)
+        const tx2SameNow = yield* evaluateReplacesForBundle({
+          replacesApprovalIds: [sessId],
+          bundleMembers: [baseMember({ audience: "session", groupId: sessionId })],
+          now: tx1Now,
+        })
+        assert.deepStrictEqual(tx2SameNow.scopeDelta, tx1.scopeDelta)
+        const tx2FreshClock = yield* Effect.result(
+          evaluateReplacesForBundle({
+            replacesApprovalIds: [sessId],
+            bundleMembers: [baseMember({ audience: "session", groupId: sessionId })],
+          }),
+        )
+        assert.strictEqual(tx2FreshClock._tag, "Failure")
+        if (tx2FreshClock._tag === "Failure") {
+          assert.strictEqual(tx2FreshClock.failure.code, "replacement_conflict")
+        }
+
+        yield* Fiber.interrupt(fSess)
+        yield* Fiber.interrupt(fMach)
+      }).pipe(Effect.provide(worldLayer(world)))
+    }),
+  )
 })

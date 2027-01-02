@@ -505,6 +505,7 @@ export const bundleTemplateFinish = vaultCall(
               maxLimit: m.maxLimit,
               allowedAgents: data.allowedAgents,
             })),
+            now,
           }).pipe(Effect.mapError((err) => vaultErrorToFence(err.code, err.message)))
         }
       })
@@ -541,6 +542,7 @@ export const bundleTemplateFinish = vaultCall(
                     maxLimit: m.maxLimit,
                     allowedAgents: data.allowedAgents,
                   })),
+                  now,
                 }).pipe(
                   Effect.flatMap(({ scopeDelta }) =>
                     withdrawReplacedApprovalsInTx({
@@ -985,6 +987,7 @@ export const bundleActivateFinish = vaultCall(
                 audience: data.groupId === null ? "machine" : "group",
                 groupId: data.groupId,
               })),
+            now,
           }).pipe(Effect.mapError((err) => vaultErrorToFence(err.code, err.message)))
         }
       })
@@ -1040,6 +1043,7 @@ export const bundleActivateFinish = vaultCall(
                 audience: data.groupId === null ? "machine" : "group",
                 groupId: data.groupId,
               })),
+            now,
           }).pipe(Effect.mapError((err) => vaultError(err.code, err.message)))
           yield* withdrawReplacedApprovalsInTx({
             replacesApprovalIds,
