@@ -162,9 +162,12 @@ func canonical(t *testing.T, v any) string {
 // intent is the intent the gate process builds from an SSH action.
 func (w *world) intent(a gate.ActionV1) map[string]any {
 	var args struct {
-		Facts              []Fact `json:"facts"`
-		RemoteUser         string `json:"remote_user"`
-		HostKeyFingerprint string `json:"host_key_fingerprint"`
+		Facts               []Fact `json:"facts"`
+		TargetLabel         string `json:"target_label"`
+		RemoteUser          string `json:"remote_user"`
+		KeyAlgorithm        string `json:"key_algorithm"`
+		HostKeyFingerprint  string `json:"host_key_fingerprint"`
+		ApproverRequirement string `json:"approver_requirement"`
 	}
 	if err := json.Unmarshal(a.Operation.DisplayArgs, &args); err != nil {
 		w.t.Error(err)
@@ -178,8 +181,10 @@ func (w *world) intent(a gate.ActionV1) map[string]any {
 		"credential": map[string]any{"id": a.Operation.CredentialID},
 		"request":    map[string]any{"method": "POST", "url": SignURL, "sentUrl": SignURL, "bodyHmac": hmac, "bodyTruncated": false},
 		"actions": []any{map[string]any{
-			"action": a.Operation.OperationID, "targetId": a.Identity.TargetID, "remoteUser": args.RemoteUser,
-			"hostKeyFingerprint": args.HostKeyFingerprint, "dataSha256": a.State.OpSHA256, "requestCommitment": a.State.RequestCommitment,
+			"action": a.Operation.OperationID, "targetId": a.Identity.TargetID, "targetLabel": args.TargetLabel,
+			"environment": a.Identity.Environment, "remoteUser": args.RemoteUser, "hostKeyFingerprint": args.HostKeyFingerprint,
+			"keyAlgorithm": args.KeyAlgorithm, "approverRequirement": args.ApproverRequirement,
+			"dataSha256": a.State.OpSHA256, "requestCommitment": a.State.RequestCommitment,
 		}},
 		"facts": args.Facts, "agentText": []any{},
 	}
@@ -554,12 +559,16 @@ func TestGateAllowNeedsProof(t *testing.T) {
 		"facts in other letters": func(w *world) {
 			w.tamper = func(in map[string]any) { in["Facts"] = in["facts"]; delete(in, "facts") }
 		},
-		"no action":          member("actions", []any{}),
-		"another user":       action("remoteUser", "nobody"),
-		"another target":     action("targetId", "other"),
-		"another host key":   action("hostKeyFingerprint", "SHA256:x"),
-		"other data":         action("dataSha256", sha256Hex(nil)),
-		"another commitment": action("requestCommitment", sha256Hex(nil)),
+		"no action":            member("actions", []any{}),
+		"another user":         action("remoteUser", "nobody"),
+		"another target":       action("targetId", "other"),
+		"another target label": action("targetLabel", "STAGING"),
+		"another environment":  action("environment", "staging"),
+		"another algorithm":    action("keyAlgorithm", "ssh-ed25519"),
+		"another requirement":  action("approverRequirement", store.ApproverAnyPasskey),
+		"another host key":     action("hostKeyFingerprint", "SHA256:x"),
+		"other data":           action("dataSha256", sha256Hex(nil)),
+		"another commitment":   action("requestCommitment", sha256Hex(nil)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -735,6 +744,9 @@ func TestEndedWhileWaiting(t *testing.T) {
 			}
 			_, err := w.sign(w.login("web", nil))
 			w.wantRefusal(err, tc.code)
+			if len(w.b.memory.grants) != 0 {
+				t.Errorf("ended login left %d grants in memory", len(w.b.memory.grants))
+			}
 		})
 	}
 }
@@ -853,7 +865,7 @@ func TestDeadlineWhileKeyOpens(t *testing.T) {
 			w := newWorld(t)
 			opened := 0
 			w.onOpen = func() { opened++; w.advance(tc.opening) }
-			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) { return w.tap(a, w.phone, nil), nil }
+			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) { return w.tap(a, w.phone, scope(a, 15, 5, nil)), nil }
 			signature, err := w.sign(w.login("web", nil))
 			if opened != 1 {
 				t.Fatalf("the key opened %d times", opened)
@@ -869,6 +881,9 @@ func TestDeadlineWhileKeyOpens(t *testing.T) {
 			}
 			if signature != nil {
 				t.Error("a signature left after the deadline")
+			}
+			if len(w.b.memory.grants) != 0 {
+				t.Errorf("a grant stayed in memory after %s: %d", tc.code, len(w.b.memory.grants))
 			}
 			if len(w.outcomes) != 1 || w.outcomes[0].State != "refused_pre_exec" {
 				t.Errorf("outcomes %+v", w.outcomes)
@@ -888,7 +903,7 @@ func TestClientGoneWhileKeyOpens(t *testing.T) {
 		leave()
 	}
 	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
-		return w.tap(a, w.phone, nil), nil
+		return w.tap(a, w.phone, scope(a, 15, 5, nil)), nil
 	}
 	signature, err := w.b.Sign(ctx, w.caller(), w.login("web", nil))
 	if opened != 1 {
@@ -899,6 +914,9 @@ func TestClientGoneWhileKeyOpens(t *testing.T) {
 	}
 	if signature != nil {
 		t.Error("a signature left after the client disconnected")
+	}
+	if len(w.b.memory.grants) != 0 {
+		t.Errorf("a grant stayed in memory after client_gone: %d", len(w.b.memory.grants))
 	}
 	if len(w.outcomes) != 1 || w.outcomes[0].State != "refused_pre_exec" || w.outcomes[0].RefusalReason != "client_gone" {
 		t.Errorf("outcomes %+v", w.outcomes)
@@ -1115,33 +1133,161 @@ func TestIdentitiesAndTargets(t *testing.T) {
 
 func TestDialCheck(t *testing.T) {
 	w := newWorld(t)
-	for _, tc := range []struct{ host, from, code string }{
-		{"web.example.com", "198.51.100.20", ""},
-		{"only-the-lan-knows", "192.168.1.5", ""},
-		{"192.168.1.9", "192.168.1.5", ""},
-		{"self.example.com", "198.51.100.20", "self_ssh_forbidden"},
-		{"203.0.113.9", "198.51.100.20", "self_ssh_forbidden"},
-		{"::ffff:203.0.113.9", "198.51.100.20", "self_ssh_forbidden"},
-		// Loopback is scro's own only for a caller that may share its machine.
-		{"127.0.0.1", "127.0.0.1", "self_ssh_forbidden"},
-		{"LOCALHOST", "172.17.0.1", "self_ssh_forbidden"},
-		{"0.0.0.0", "127.0.0.1", "self_ssh_forbidden"},
-		{"localhost", "198.51.100.20", ""},
-		{"localhost", "100.100.1.2", ""},
-		{"bad host", "198.51.100.20", "bad_request"},
+	for _, tc := range []struct {
+		host, from, code string
+		port             int
+		forwarder        bool
+		confined         bool
+	}{
+		{"web.example.com", "198.51.100.20", "", 22, false, false},
+		{"only-the-lan-knows", "192.168.1.5", "", 22, false, false},
+		{"192.168.1.9", "192.168.1.5", "", 22, false, false},
+		{"self.example.com", "198.51.100.20", "self_ssh_forbidden", 22, false, false},
+		{"203.0.113.9", "198.51.100.20", "self_ssh_forbidden", 22, false, false},
+		{"::ffff:203.0.113.9", "198.51.100.20", "self_ssh_forbidden", 22, false, false},
+		// Loopback is scro's own only for a caller that may share its machine, unless dialing via forwarder.
+		{"127.0.0.1", "127.0.0.1", "self_ssh_forbidden", 22, false, false},
+		{"LOCALHOST", "172.17.0.1", "self_ssh_forbidden", 22, false, false},
+		{"0.0.0.0", "127.0.0.1", "self_ssh_forbidden", 22, false, false},
+		{"localhost", "198.51.100.20", "", 22, false, false},
+		{"localhost", "100.100.1.2", "", 22, false, false},
+		{"127.0.0.1", "198.51.100.20", "self_ssh_forbidden", 22, true, false},
+		{"::1", "198.51.100.20", "self_ssh_forbidden", 22, true, false},
+		{"localhost", "198.51.100.20", "self_ssh_forbidden", 22, true, false},
+		{"::ffff:127.0.0.1", "198.51.100.20", "self_ssh_forbidden", 22, true, false},
+		// Metadata, link-local, unspecified, and multicast are blocked unconditionally.
+		{"169.254.169.254", "198.51.100.20", "address_forbidden", 80, false, false},
+		{"fe80::1", "198.51.100.20", "address_forbidden", 22, false, false},
+		{"168.63.129.16", "198.51.100.20", "address_forbidden", 80, false, false},
+		{"100.100.100.200", "198.51.100.20", "address_forbidden", 80, false, false},
+		{"0.0.0.0", "198.51.100.20", "address_forbidden", 22, false, false},
+		{"::", "198.51.100.20", "address_forbidden", 22, false, false},
+		{"224.0.0.1", "198.51.100.20", "address_forbidden", 22, false, false},
+		// Confined dialing requires an enrolled SSH target matching host and port.
+		{"web.example.com", "198.51.100.20", "", 22, true, true},
+		{"web.example.com", "198.51.100.20", "target_not_enrolled", 2222, true, true},
+		{"other.example.com", "198.51.100.20", "target_not_enrolled", 22, true, true},
+		{"bad host", "198.51.100.20", "bad_request", 22, false, false},
 	} {
 		c := w.caller()
 		c.AgentAddr = tc.from
-		err := w.b.DialCheck(t.Context(), c, DialRequest{Host: tc.host, Port: 22})
+		err := w.b.DialCheck(t.Context(), c, DialRequest{Host: tc.host, Port: tc.port, Forwarder: tc.forwarder, Confined: tc.confined})
 		r, _ := errors.AsType[*Refusal](err)
 		if got := ""; r != nil && r.Code != tc.code || r == nil && tc.code != got {
-			t.Errorf("%s from %s: %v, want %q", tc.host, tc.from, err, tc.code)
+			t.Errorf("%s:%d from %s (fw=%v confined=%v): %v, want %q", tc.host, tc.port, tc.from, tc.forwarder, tc.confined, err, tc.code)
 		}
+	}
+	noKeys := w.caller()
+	noKeys.AllowedCreds = []string{"github"}
+	if err := w.b.DialCheck(t.Context(), noKeys, DialRequest{Host: "web.example.com", Port: 22}); code(t, err) != "no_ssh_credentials" {
+		t.Errorf("caller without SSH keys: %v, want no_ssh_credentials", err)
 	}
 	w.unlocked = false
 	if err := w.b.DialCheck(t.Context(), w.caller(), DialRequest{Host: "web.example.com", Port: 22}); err == nil {
 		t.Error("a locked vault keeps a connection open")
 	}
+}
+
+func TestLegacyUnboundCannotUseHostBoundGrant(t *testing.T) {
+	w := newWorld(t)
+	w.creds = nil
+	w.addKey("old", w.key, true, "web")
+
+	var grantID string
+	var askedModes []string
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		askedModes = append(askedModes, a.Authority.GrantMode)
+		if grantID != "" {
+			return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+		}
+		d := w.tap(a, w.phone, scope(a, 15, 5, nil))
+		grantID = d.GrantID
+		return d, nil
+	}
+	// First login is host-bound and mints a multi-use grant.
+	if _, err := w.sign(w.login("web", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.b.memory.grants) != 1 || askedModes[0] != "policy_or_grant" {
+		t.Fatalf("expected 1 host-bound grant and policy_or_grant, got grants=%d modes=%v", len(w.b.memory.grants), askedModes)
+	}
+
+	// Second login uses unbound plain publickey: must be single_use_only and cannot use the host-bound grant.
+	w.opened = 0
+	var sawLive int
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		askedModes = append(askedModes, a.Authority.GrantMode)
+		sawLive = len(a.ProxyVerifiedGrantIDs)
+		return gate.ActionV1Decision{Decision: "allow", GrantID: grantID}, nil
+	}
+	_, err := w.sign(w.login("web", func(o *loginOpts) { o.method = methodPublicKey; o.noBind = true }))
+	w.wantRefusal(err, "approval_not_proven")
+	if sawLive != 0 || askedModes[1] != "single_use_only" {
+		t.Fatalf("unbound login sawLive=%d mode=%q, want 0 and single_use_only", sawLive, askedModes[1])
+	}
+
+	// An unbound login carrying a signed grant must also be refused.
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		return w.tap(a, w.phone, scope(a, 15, 5, nil)), nil
+	}
+	_, err = w.sign(w.login("web", func(o *loginOpts) { o.method = methodPublicKey; o.noBind = true }))
+	w.wantRefusal(err, "approval_not_proven")
+}
+
+func TestBlockEvictsNonMemberAndJWTGrants(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		instanceID string
+		selector   string
+	}{
+		{"jwt run session", "jwt:ci:run-1", "jwt:ci:run-1"},
+		{"non-member forwarder group", "fw:tok_1:g_abc", "fw:tok_1:g_abc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, taps := newWorld(t), 0
+			w.byGrant(15, 5, nil, &taps)
+			c := w.caller()
+			c.InstanceID = tc.instanceID
+			if _, err := w.b.Sign(t.Context(), c, w.login("web", nil)); err != nil {
+				t.Fatal(err)
+			}
+			if len(w.b.memory.grants) != 1 {
+				t.Fatalf("expected 1 grant, got %d", len(w.b.memory.grants))
+			}
+			w.b.ClearBlock(c.AgentID, tc.selector)
+			if len(w.b.memory.grants) != 0 {
+				t.Fatalf("expected grant evicted on %s block, got %d", tc.selector, len(w.b.memory.grants))
+			}
+			if _, err := w.b.Sign(t.Context(), c, w.login("web", nil)); err != nil {
+				t.Fatal(err)
+			}
+			if taps != 2 {
+				t.Fatalf("expected fresh tap after block lift, got %d taps", taps)
+			}
+		})
+	}
+}
+
+func TestClearTargetCancelsWaitingUnknownHostLogin(t *testing.T) {
+	w := newWorld(t)
+	waiting := make(chan struct{})
+	canceled := make(chan struct{})
+	w.b.o.Authorizer = &blockingAuth{
+		onCall: func(ctx context.Context) {
+			close(waiting)
+			<-ctx.Done()
+			close(canceled)
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.sign(w.login("other", nil))
+		done <- err
+	}()
+	<-waiting
+	w.b.ClearTarget("newly-enrolled")
+	<-canceled
+	w.wantRefusal(<-done, "ended")
 }
 
 func TestTargetDeleteAndReEnrollNeverResurrectsGrant(t *testing.T) {

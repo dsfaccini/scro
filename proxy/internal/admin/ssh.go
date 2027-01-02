@@ -559,7 +559,7 @@ func (h *Handler) sshKeyGenerate(a parsedAction, body *sshKeyGenerateAction, req
 	sum := vault.SealedSHA256(enc, ciphertext)
 	f := body.fields().fields()
 	f.CiphertextSHA256, f.SSH = hex.EncodeToString(sum[:]), meta
-	cred, ciphertextSHA256, err := h.openNewCredential(f, body.Label, keybox.Offer{}, sealedFor{info, enc, ciphertext}, time.Now())
+	cred, ciphertextSHA256, err := h.openNewCredential(f, body.Label, keybox.Offer{}, sealedFor{info, enc, ciphertext}, h.o.Now())
 	if err != nil {
 		return nil, err
 	}

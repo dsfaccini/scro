@@ -521,9 +521,12 @@ func e2eApprovalChallenge(intent, grantText string, nonce [32]byte) []byte {
 
 func (h *sshE2EHarness) tap(a gate.ActionV1, passkey *softpasskey.Credential, grantScope map[string]any, editIntent func(map[string]any)) gate.ActionV1Decision {
 	var args struct {
-		Facts              []sshbroker.Fact `json:"facts"`
-		RemoteUser         string           `json:"remote_user"`
-		HostKeyFingerprint string           `json:"host_key_fingerprint"`
+		Facts               []sshbroker.Fact `json:"facts"`
+		TargetLabel         string           `json:"target_label"`
+		RemoteUser          string           `json:"remote_user"`
+		KeyAlgorithm        string           `json:"key_algorithm"`
+		HostKeyFingerprint  string           `json:"host_key_fingerprint"`
+		ApproverRequirement string           `json:"approver_requirement"`
 	}
 	if err := json.Unmarshal(a.Operation.DisplayArgs, &args); err != nil {
 		h.t.Error(err)
@@ -540,12 +543,16 @@ func (h *sshE2EHarness) tap(a gate.ActionV1, passkey *softpasskey.Credential, gr
 		"credential": map[string]any{"id": a.Operation.CredentialID},
 		"request":    map[string]any{"method": "POST", "url": sshbroker.SignURL, "sentUrl": sshbroker.SignURL, "bodyHmac": hmac, "bodyTruncated": false},
 		"actions": []any{map[string]any{
-			"action":             a.Operation.OperationID,
-			"targetId":           a.Identity.TargetID,
-			"remoteUser":         args.RemoteUser,
-			"hostKeyFingerprint": args.HostKeyFingerprint,
-			"dataSha256":         a.State.OpSHA256,
-			"requestCommitment":  a.State.RequestCommitment,
+			"action":              a.Operation.OperationID,
+			"targetId":            a.Identity.TargetID,
+			"targetLabel":         args.TargetLabel,
+			"environment":         a.Identity.Environment,
+			"remoteUser":          args.RemoteUser,
+			"hostKeyFingerprint":  args.HostKeyFingerprint,
+			"keyAlgorithm":        args.KeyAlgorithm,
+			"approverRequirement": args.ApproverRequirement,
+			"dataSha256":          a.State.OpSHA256,
+			"requestCommitment":   a.State.RequestCommitment,
 		}},
 		"facts":     args.Facts,
 		"agentText": []any{},

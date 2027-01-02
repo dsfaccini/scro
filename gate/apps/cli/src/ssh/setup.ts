@@ -32,14 +32,19 @@ const matchAllPattern = /^\s*Match\s+all\s*$/i
 /** Escapes `%`, which OpenSSH expands, in a command it runs. */
 const commandWords = (words: ReadonlyArray<string>): string => words.map(shellArg).join(" ").replaceAll("%", "%%")
 
-const configString = (text: string): string => text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')
+const configString = (text: string): string => {
+  if (/[\r\n\0]/.test(text)) {
+    throw new Error("SSH config value contains a line break or NUL byte")
+  }
+  return text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')
+}
 
 /**
  * A command as the quoted word `Match exec` takes. OpenSSH 9.6 ends that word
  * at the first `"`, escaped or not, and then refuses the whole config.
  */
 const matchExec = (command: string): string => {
-  if (/["\\\n]/.test(command)) {
+  if (/["\\\r\n\0]/.test(command)) {
     throw new Error("the path scro runs from has a quote, a backslash or a line break, which OpenSSH cannot read in its config. Install scro at another path")
   }
   return `Match exec "${command}"`

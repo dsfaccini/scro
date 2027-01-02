@@ -227,11 +227,50 @@ func allowsCredential(t store.SSHTarget, id string) bool {
 // DialRequest is POST /v1/dial-check: the address a machine is about to dial,
 // or still holds open, for an SSH client.
 type DialRequest struct {
-	Host string `json:"host"`
-	Port int    `json:"port"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Forwarder bool   `json:"forwarder,omitempty"`
+	Confined  bool   `json:"confined,omitempty"`
 }
 
-// DialCheck refuses an address that is this machine's own.
+var (
+	unspecifiedV4     = netip.MustParsePrefix("0.0.0.0/8")
+	azureMetadataV4   = netip.MustParseAddr("168.63.129.16")
+	alibabaMetadataV4 = netip.MustParseAddr("100.100.100.200")
+)
+
+func isBlockedDialAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsUnspecified() ||
+		unspecifiedV4.Contains(a) ||
+		a.IsMulticast() ||
+		a.IsLinkLocalUnicast() ||
+		a.IsLinkLocalMulticast() ||
+		a == azureMetadataV4 ||
+		a == alibabaMetadataV4
+}
+
+func (b *Broker) resolveHostAddrs(ctx context.Context, host string) []netip.Addr {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr.Unmap()}
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}
+	}
+	ctx, cancel := context.WithTimeout(ctx, hostLookup)
+	defer cancel()
+	addrs, err := b.o.Resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil
+	}
+	for i := range addrs {
+		addrs[i] = addrs[i].Unmap()
+	}
+	return addrs
+}
+
+// DialCheck refuses an address that is this machine's own, blocked by network
+// policy, or outside enrolled targets for a confined session.
 func (b *Broker) DialCheck(ctx context.Context, c Caller, r DialRequest) error {
 	host, err := store.CanonicalSSHHost(strings.ToLower(r.Host))
 	if err != nil || r.Port < 1 || r.Port > 65535 {
@@ -240,34 +279,57 @@ func (b *Broker) DialCheck(ctx context.Context, c Caller, r DialRequest) error {
 	if !b.o.Vault.Unlocked() {
 		return errLocked
 	}
-	if b.local(ctx, c, host) {
+	ids, err := b.Identities(c)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return forbidden("no_ssh_credentials", "this machine or session holds no vaulted SSH key")
+	}
+	addrs := b.resolveHostAddrs(ctx, host)
+	if b.localAddrs(c, addrs) {
 		return errSelf
+	}
+	if r.Forwarder && !b.o.AllowLoopback && slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.IsLoopback() }) {
+		return errSelf
+	}
+	if slices.ContainsFunc(addrs, isBlockedDialAddr) {
+		return forbidden("address_forbidden", "scro refuses SSH connections to unspecified, link-local, metadata, or multicast addresses")
+	}
+	if r.Confined {
+		enrolled := slices.ContainsFunc(b.o.Store.SSHTargets(), func(t store.SSHTarget) bool {
+			if t.DialHost == "" || t.Port != r.Port {
+				return false
+			}
+			targetHost, err := store.CanonicalSSHHost(strings.ToLower(t.DialHost))
+			if err != nil || targetHost != host {
+				return false
+			}
+			return slices.ContainsFunc(ids, func(i Identity) bool { return allowsCredential(t, i.CredentialID) })
+		})
+		if !enrolled {
+			return forbidden("target_not_enrolled", "confined sessions may dial only enrolled SSH targets")
+		}
 	}
 	return nil
 }
 
 var errSelf = forbidden("self_ssh_forbidden", "scro signs no login to the machine it runs on: an agent there could reach scro itself")
 
+func (b *Broker) localAddrs(c Caller, addrs []netip.Addr) bool {
+	return slices.ContainsFunc(addrs, func(a netip.Addr) bool {
+		a = a.Unmap()
+		if a.IsLoopback() || a.IsUnspecified() {
+			return !b.o.AllowLoopback && b.sharesMachine(c.AgentAddr)
+		}
+		return b.o.IsLocal(a)
+	})
+}
+
 // local reports whether host is this machine. A name that does not resolve
 // here, such as one only the caller's network knows, is not.
 func (b *Broker) local(ctx context.Context, c Caller, host string) bool {
-	own := func(a netip.Addr) bool {
-		a = a.Unmap()
-		if a.IsLoopback() || a.IsUnspecified() {
-			return !b.o.AllowLoopback && sharesMachine(c.AgentAddr)
-		}
-		return b.o.IsLocal(a)
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return own(addr)
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return own(netip.AddrFrom4([4]byte{127, 0, 0, 1}))
-	}
-	ctx, cancel := context.WithTimeout(ctx, hostLookup)
-	defer cancel()
-	addrs, err := b.o.Resolver.LookupNetIP(ctx, "ip", host)
-	return err == nil && slices.ContainsFunc(addrs, own)
+	return b.localAddrs(c, b.resolveHostAddrs(ctx, host))
 }
 
 var (
@@ -277,14 +339,17 @@ var (
 
 // sharesMachine reports whether a caller at addr may run on the machine that
 // runs scro, so that its loopback is scro's too. A container's caller comes
-// from a private address of its host, so every private address counts but
-// Tailscale's, which name another machine.
-func sharesMachine(addr string) bool {
+// from a private address of its host, so every private address counts, as does
+// any address the host itself holds, while Tailscale peers name another machine.
+func (b *Broker) sharesMachine(addr string) bool {
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
 		return true
 	}
 	a = a.Unmap()
+	if b.o.IsLocal != nil && b.o.IsLocal(a) {
+		return true
+	}
 	if tailscaleV4.Contains(a) || tailscaleV6.Contains(a) {
 		return false
 	}
@@ -407,6 +472,7 @@ func (b *Broker) resolve(ctx context.Context, c Caller, r SignRequest) (login, e
 		scope: loginScope{
 			agentID: c.AgentID, tokenID: c.TokenID, groupID: store.GroupOfInstance(c.InstanceID),
 			credentialID: cred.ID, credentialStamp: cred.Stamp(), targetID: unknownTarget, contractSHA256: sha256Hex(nil), remoteUser: u.User,
+			hostBound: u.Method == methodHostbound && bound.hostKey != nil,
 		},
 	}
 	if bound.hostKey != nil {
@@ -555,7 +621,7 @@ func (b *Broker) actionV1(l login, nonce [32]byte, peerHint string, grants []str
 	if l.target != nil {
 		env, endpoint, revision = l.target.Env, dialAddress(l.target.DialHost, l.target.Port), l.target.Revision
 	}
-	if l.action == ActionConnect {
+	if l.action == ActionConnect && l.scope.hostBound {
 		mode = "policy_or_grant"
 	}
 	now := b.o.Now()
@@ -641,7 +707,7 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 		return nil, refuse(http.StatusInternalServerError, "internal", "scro could not make a nonce")
 	}
 	grants := []string{}
-	if l.action == ActionConnect {
+	if l.action == ActionConnect && l.scope.hostBound {
 		grants = b.memory.live(l.scope)
 	}
 	action, err := b.actionV1(l, p.nonce, clip(r.PeerHint), grants)
@@ -657,7 +723,10 @@ func (b *Broker) Sign(ctx context.Context, c Caller, r SignRequest) ([]byte, err
 	ctx, p.cancel = context.WithTimeout(ctx, HoldTimeout)
 	defer p.cancel()
 	p.scope, p.sessions, p.epoch, p.deadline = l.scope, c.sessions(), epoch, started.Add(HoldTimeout).Round(0)
-	if !b.memory.hold(requestID, p) {
+	switch b.memory.hold(requestID, p) {
+	case holdEnded:
+		return nil, b.ended()
+	case holdFull:
 		return nil, refuse(http.StatusTooManyRequests, "too_many_logins", "too many SSH logins wait for the person; try again once they are decided")
 	}
 	decision, err := b.o.Authorizer.AuthorizeAction(ctx, action)
@@ -718,13 +787,19 @@ func (b *Broker) report(ctx context.Context, r gate.ActionOutcomeReport) {
 // signAllowed checks the proof or the grant behind an allow, then opens the
 // key and signs data.
 func (b *Broker) signAllowed(ctx context.Context, l login, p pending, decision gate.ActionV1Decision, data []byte) ([]byte, error) {
+	if err := b.stillHolds(ctx, l, p); err != nil {
+		return nil, err
+	}
+	var verifiedGrant *grant
 	switch {
 	case decision.Proof != nil:
-		if err := b.verify(l, p, decision); err != nil {
+		var err error
+		verifiedGrant, err = b.verify(l, p, decision)
+		if err != nil {
 			b.log.Warn("ssh approval refused", "credential", l.scope.credentialID, "target", l.targetID(), "reason", err.Error())
 			return nil, forbidden("approval_not_proven", err.Error())
 		}
-	case l.action == ActionConnect && decision.GrantID != "" && b.memory.use(decision.GrantID, l.scope):
+	case l.action == ActionConnect && l.scope.hostBound && decision.GrantID != "" && b.memory.use(decision.GrantID, l.scope):
 	default:
 		b.log.Warn("ssh allow without a verified approval refused", "credential", l.scope.credentialID, "target", l.targetID())
 		return nil, forbidden("approval_not_proven", errProof.Error())
@@ -758,6 +833,13 @@ func (b *Broker) signAllowed(ctx context.Context, l login, p pending, decision g
 	if err := b.stillHolds(ctx, l, p); err != nil {
 		clear(signature)
 		return nil, err
+	}
+	if verifiedGrant != nil && !b.memory.add(decision.GrantID, *verifiedGrant, p) {
+		clear(signature)
+		if err := b.stillHolds(ctx, l, p); err != nil {
+			return nil, err
+		}
+		return nil, forbidden("approval_not_proven", errProof.Error())
 	}
 	return signature, nil
 }

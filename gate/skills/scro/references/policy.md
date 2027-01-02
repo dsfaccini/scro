@@ -27,7 +27,8 @@ in the shape `scro policy actions --gate <gate> --json` shows. AWS also takes
 Every policy:
 
 - A rule names an `action`, its targets and an optional `when`, and a
-  `mode`: `allow`, `ask` or `deny`. `action` is an action name, a pattern
+  `mode`: `allow`, `ask` or `deny` (`ssh` rules take only `ask` or `deny`,
+  never `allow`). `action` is an action name, a pattern
   with `*` for one segment, or `*`. A target or condition left out matches
   any; GitHub's rules always name `repo`. `scro policy actions --gate <gate> --json`
   shows the targets and conditions of that policy.

@@ -201,8 +201,8 @@ default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
 When one kind of request keeps asking outside GitHub, tell the person they
 can pick "from now on" on its approval page. It stops asking for that target,
 or the whole account, project, app or org, with no proposal. Polar refunds,
-charges, subscription writes (`references/polar.md`) and R2 S3 uploads never
-offer it.
+charges, subscription writes (`references/polar.md`), R2 S3 uploads and `ssh`
+never offer it (`ssh` rules take only `ask` or `deny`, never `allow`).
 
 When a policy blocks work the person wants done, and no bundle fits, propose
 the narrowest change that unblocks it:

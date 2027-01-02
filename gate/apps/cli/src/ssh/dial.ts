@@ -54,14 +54,55 @@ const askLease = async (options: DialOptions): Promise<Lease> => {
   return { _tag: reply.code === "unreachable" ? "Unknown" : "Ended", reason: reply.message }
 }
 
+const validHostnamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/
+
+const hasForbiddenHostChar = (host: string): boolean => {
+  for (let i = 0; i < host.length; i++) {
+    const code = host.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f || code === 0x5b || code === 0x5d || code === 0x25) return true
+  }
+  return false
+}
+
+const validateDialTarget = (host: string, port: number): string | undefined => {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return "scro: SSH dial port must be an integer from 1 to 65535"
+  }
+  if (host.length === 0 || host.length > 255 || hasForbiddenHostChar(host)) {
+    return "scro: SSH dial host must be a valid host name or IP address"
+  }
+  if (isIP(host) === 0 && !validHostnamePattern.test(host)) {
+    return "scro: SSH dial host must be a valid host name or IP address"
+  }
+  return undefined
+}
+
 const formatConnectTarget = (host: string, port: number): string =>
   isIP(host) === 6 ? `[${host}]:${port}` : `${host}:${port}`
+
+interface OpenedForwarderSocketState {
+  ended: boolean
+  closed: boolean
+  hadError: boolean
+  error: Error | undefined
+  onError?: (error: Error) => void
+  onEnd?: () => void
+  onClose?: (hadError: boolean) => void
+}
+
+interface OpenedForwarderSocket {
+  readonly socket: Socket
+  readonly rest: Buffer
+  readonly state: OpenedForwarderSocketState
+}
 
 const openViaForwarder = (
   proxyUrl: string,
   host: string,
   port: number,
-): Promise<{ readonly socket: Socket; readonly rest: Buffer } | string> => {
+): Promise<OpenedForwarderSocket | string> => {
+  const targetError = validateDialTarget(host, port)
+  if (targetError !== undefined) return Promise.resolve(targetError)
   const forwarder = parseForwarderProxyUrl(proxyUrl)
   if (forwarder === undefined) return Promise.resolve("scro: HTTPS_PROXY is not a forwarder URL")
   const parsedUrl = URL.parse(proxyUrl)
@@ -73,15 +114,42 @@ const openViaForwarder = (
     let settled = false
     const chunks: Array<Buffer> = []
     let total = 0
-    const finish = (value: { readonly socket: Socket; readonly rest: Buffer } | string) => {
+    const finish = (value: { readonly rest: Buffer } | string) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (typeof value !== "string") {
+        socket.pause()
+      }
       socket.removeListener("data", onData)
       socket.removeListener("error", onError)
       socket.removeListener("end", onEnd)
-      if (typeof value === "string") socket.destroy()
-      resolve(value)
+      if (typeof value === "string") {
+        socket.destroy()
+        resolve(value)
+        return
+      }
+      const state: OpenedForwarderSocketState = {
+        ended: socket.readableEnded,
+        closed: socket.destroyed,
+        hadError: false,
+        error: undefined,
+      }
+      socket.on("error", (error: Error) => {
+        state.error = error
+        state.hadError = true
+        state.onError?.(error)
+      })
+      socket.once("end", () => {
+        state.ended = true
+        state.onEnd?.()
+      })
+      socket.once("close", (hadError: boolean) => {
+        state.closed = true
+        state.hadError = state.hadError || hadError
+        state.onClose?.(state.hadError)
+      })
+      resolve({ socket, rest: value.rest, state })
     }
     const timer = setTimeout(() => finish(`scro: local forwarder did not open ${target} in ${connectTimeoutMillis / 1000} s`), connectTimeoutMillis)
     const parseResponse = (eof: boolean) => {
@@ -97,7 +165,7 @@ const openViaForwarder = (
       const status = statusMatch === null ? 0 : Number(statusMatch[1])
       const rest = buf.subarray(headEnd + 4)
       if (status === 200) {
-        finish({ socket, rest })
+        finish({ rest })
         return
       }
       const clLine = head.split("\r\n").find((l) => /^content-length:/i.test(l))
@@ -151,6 +219,11 @@ const open = (host: string, port: number): Promise<Socket | string> =>
 
 /** Carries one SSH connection. The exit code: 0 when either end closed it, 1 when scro or the network did. */
 export const dialSsh = async (options: DialOptions): Promise<number> => {
+  const targetError = validateDialTarget(options.host, options.port)
+  if (targetError !== undefined) {
+    options.say(targetError)
+    return 1
+  }
   const endpoint = await options.endpoint()
   if (typeof endpoint === "string") {
     options.say(endpoint)
@@ -171,12 +244,12 @@ export const dialSsh = async (options: DialOptions): Promise<number> => {
       options.say(opened)
       return 1
     }
-    const { socket, rest } = opened
-    socket.setNoDelay(true)
+    const { socket, rest, state } = opened
+    if (!socket.destroyed) socket.setNoDelay(true)
     if (rest.length > 0) options.output.write(rest)
     return new Promise<number>((resolve) => {
       let settled = false
-      let cleanRemoteEnd = false
+      let cleanRemoteEnd = state.ended
       const settle = (code: number, reason?: string) => {
         if (settled) return
         settled = true
@@ -186,11 +259,19 @@ export const dialSsh = async (options: DialOptions): Promise<number> => {
         if (reason !== undefined) options.say(reason)
         resolve(code)
       }
-      socket.once("end", () => {
+      state.onEnd = () => {
         cleanRemoteEnd = true
-      })
-      socket.on("error", (error) => settle(1, `scro: the SSH connection broke: ${error.message}`))
-      socket.on("close", (hadError) => settle(hadError ? 1 : cleanRemoteEnd ? 0 : 1))
+      }
+      state.onError = (error) => settle(1, `scro: the SSH connection broke: ${error.message}`)
+      state.onClose = (hadError) => settle(hadError ? 1 : cleanRemoteEnd ? 0 : 1)
+      if (state.error !== undefined) {
+        settle(1, `scro: the SSH connection broke: ${state.error.message}`)
+        return
+      }
+      if (state.closed || socket.destroyed) {
+        settle(state.hadError ? 1 : cleanRemoteEnd ? 0 : 1)
+        return
+      }
       options.output.on("error", () => settle(0))
       options.input.on("error", () => settle(0))
       options.input.once("end", () => {

@@ -85,6 +85,7 @@ import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, re
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
 import { seedSandboxSkills } from "./setup/skill"
 import { startSessionAgent, writeSandboxSsh, writeSshWrappers } from "./ssh/host"
+import { sshIsInstalled } from "./ssh/setup"
 import { escapeTerminal } from "./terminal"
 
 /** The env file of the capability token this machine set up first. */
@@ -1509,6 +1510,10 @@ export const runWithEnvFile = (
       const caBundlePath = caBundleRes.success
 
       const wantLease = preflight.backend === "darwin-seatbelt" || preflight.backend === "linux-bwrap"
+      const allowSshDial =
+        wantLease &&
+        restriction.allowedCredentialIds?.length !== 0 &&
+        (yield* Effect.promise(() => sshIsInstalled(machine.home)))
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const self = yield* SelfCommand
@@ -1522,6 +1527,7 @@ export const runWithEnvFile = (
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
+              ...(allowSshDial ? { allowSshDial: true } : {}),
             },
             undefined,
             "could not start whole-agent confinement session",

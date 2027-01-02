@@ -174,7 +174,7 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
         check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
             'Error: Invariant NoSignOrActiveLifelineAfterLockOrBlock is violated.' NoSignOrActiveLifelineAfterLockOrBlock
     done
-    for fault in timerOnly grantTimerOnly; do
+    for fault in timerOnly grantTimerOnly grantAfterDeadline; do
         check SshHostboundSign "SshHostboundSign_$fault" "Fault = \"$fault\"" 12 \
             'Error: Invariant NoSignatureAfterDeadline is violated.' NoSignatureAfterDeadline
     done

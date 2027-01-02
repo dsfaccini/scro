@@ -246,7 +246,7 @@ describe("SSH logins with a key that stays in the vault", () => {
       }),
       { mode: 0o600 },
     )
-    const forwarder = await startForwarderServer({ port: 0, storeDir: store, ipv4Only: true, lookupPeerUid: async () => undefined, sshDialRecheckMillis: 250 })
+    const forwarder = await startForwarderServer({ port: 0, storeDir: store, ipv4Only: true, lookupPeerUid: async () => undefined, sshDialRecheckMillis: 250, allowLoopbackSshDial: true })
     children.push({ stop: forwarder.close })
     const scroDir = join(home, ".config", "scro")
     mkdirSync(scroDir, { recursive: true, mode: 0o700 })

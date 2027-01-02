@@ -52,8 +52,10 @@ on:
       - gate/apps/web/src/routes/v1/authorize-action.ts
       - gate/apps/web/src/routes/v1/action-outcome.ts
       - gate/apps/web/src/server/authorize/action-executions.ts
+      - gate/apps/web/src/server/authorize/action-reply.ts
       - gate/apps/web/src/server/authorize/authorize-action.ts
       - gate/apps/web/src/server/authorize/authorize-ssh.ts
+      - gate/apps/web/src/server/authorize/served-gate.ts
       - gate/apps/web/src/server/proxy-pg-targets.ts
       - gate/apps/web/src/server/proxy-ssh-targets.ts
       - proxy/internal/pgbroker/**
@@ -121,6 +123,7 @@ on:
       - proxy/internal/gate/relay.go
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
+      - proxy/internal/admin/approver.go
       - proxy/internal/admin/blocks.go
       - proxy/internal/admin/machine_offers.go
       - proxy/internal/admin/mutate.go

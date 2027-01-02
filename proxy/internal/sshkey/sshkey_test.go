@@ -343,12 +343,40 @@ func TestPrivateKeyRefusals(t *testing.T) {
 	}
 	block, _ := pem.Decode(good)
 	mixed := bytes.Replace(block.Bytes, one.Public().Blob(), two.Public().Blob(), 1)
+	overPadded := func() []byte {
+		body := bytes.TrimPrefix(block.Bytes, []byte(openSSHMagic))
+		r := NewReader(body)
+		ciph, kdf, kdfOpt, n, pub, priv := r.String(), r.String(), r.String(), r.Uint32(), r.String(), r.String()
+		trimmed := bytes.Clone(priv)
+		if k := int(priv[len(priv)-1]); k > 0 && k < 8 {
+			ok := true
+			for j := range k {
+				if priv[len(priv)-k+j] != byte(j+1) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				trimmed = priv[:len(priv)-k]
+			}
+		}
+		ext := append(bytes.Clone(trimmed), 1, 2, 3, 4, 5, 6, 7, 8)
+		out := []byte(openSSHMagic)
+		out = AppendString(out, ciph)
+		out = AppendString(out, kdf)
+		out = AppendString(out, kdfOpt)
+		out = append(out, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		out = AppendString(out, pub)
+		out = AppendString(out, ext)
+		return pem.EncodeToMemory(&pem.Block{Type: openSSHPEMType, Bytes: out})
+	}()
 	for name, file := range map[string][]byte{
 		"empty":             nil,
 		"not PEM":           []byte("hello"),
 		"two keys":          append(bytes.Clone(good), good...),
 		"curve P-224":       pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
 		"two different key": pem.EncodeToMemory(&pem.Block{Type: openSSHPEMType, Bytes: mixed}),
+		"over-padded":       overPadded,
 		"truncated":         pem.EncodeToMemory(&pem.Block{Type: openSSHPEMType, Bytes: block.Bytes[:len(block.Bytes)-9]}),
 		"DSA":               pem.EncodeToMemory(&pem.Block{Type: "DSA PRIVATE KEY", Bytes: []byte{1}}),
 		"too large":         bytes.Repeat([]byte("a"), MaxPrivateKeyBytes+1),

@@ -317,6 +317,9 @@ func parseOpenSSH(b []byte) (*PrivateKey, error) {
 	if r.Err() != nil {
 		return nil, r.Err()
 	}
+	if r.Len() >= 8 {
+		return nil, errors.New("private key file has invalid padding")
+	}
 	for i := byte(1); r.Len() > 0; i++ {
 		if r.Byte() != i {
 			return nil, errors.New("private key file has invalid padding")

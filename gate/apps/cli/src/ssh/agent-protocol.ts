@@ -164,20 +164,62 @@ export const jsonOfMessage = (message: Buffer): string | undefined => {
   return fields.done() ? text : undefined
 }
 
-/** Splits a byte stream into messages. */
+/** Splits a byte stream into messages without O(N^2) buffer copies. */
 export class FrameReader {
-  private buffered: Buffer = Buffer.alloc(0)
+  private readonly chunks: Array<Buffer> = []
+  private totalLength = 0
+
+  private peekUint32BE(): number {
+    const first = this.chunks[0]
+    if (first !== undefined && first.length >= 4) return first.readUInt32BE(0)
+    const header = Buffer.allocUnsafe(4)
+    let copied = 0
+    for (const c of this.chunks) {
+      const take = Math.min(4 - copied, c.length)
+      c.copy(header, copied, 0, take)
+      copied += take
+      if (copied === 4) break
+    }
+    return header.readUInt32BE(0)
+  }
+
+  private consume(n: number): Buffer {
+    const first = this.chunks[0]
+    if (first !== undefined && first.length >= n) {
+      const out = first.subarray(0, n)
+      if (first.length === n) this.chunks.shift()
+      else this.chunks[0] = first.subarray(n)
+      this.totalLength -= n
+      return out
+    }
+    const out = Buffer.allocUnsafe(n)
+    let copied = 0
+    while (copied < n) {
+      const head = this.chunks[0]
+      if (head === undefined) break
+      const take = Math.min(n - copied, head.length)
+      head.copy(out, copied, 0, take)
+      copied += take
+      if (take === head.length) this.chunks.shift()
+      else this.chunks[0] = head.subarray(take)
+    }
+    this.totalLength -= copied
+    return out
+  }
 
   /** The whole messages `chunk` completes, or `undefined` once a length is zero or over the bound. */
   push(chunk: Buffer): ReadonlyArray<Buffer> | undefined {
-    this.buffered = this.buffered.length === 0 ? chunk : Buffer.concat([this.buffered, chunk])
+    if (chunk.length > 0) {
+      this.chunks.push(chunk)
+      this.totalLength += chunk.length
+    }
     const out: Array<Buffer> = []
-    while (this.buffered.length >= 4) {
-      const length = this.buffered.readUInt32BE(0)
+    while (this.totalLength >= 4) {
+      const length = this.peekUint32BE()
       if (length === 0 || length > maxAgentFrame) return undefined
-      if (this.buffered.length < 4 + length) break
-      out.push(this.buffered.subarray(4, 4 + length))
-      this.buffered = this.buffered.subarray(4 + length)
+      if (this.totalLength < 4 + length) break
+      this.consume(4)
+      out.push(this.consume(length))
     }
     return out
   }

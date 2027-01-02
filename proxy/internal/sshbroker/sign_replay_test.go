@@ -45,8 +45,8 @@ func TestReplayEndBetweenSteps(t *testing.T) {
 		want string
 	}{
 		"lock":            {(*world).lock, "vault_locked"},
-		"lock and unlock": {(*world).relock, "approval_not_proven"},
-		"block":           {func(w *world) { w.b.ClearBlock("box", "") }, "approval_not_proven"},
+		"lock and unlock": {(*world).relock, "ended"},
+		"block":           {func(w *world) { w.b.ClearBlock("box", "") }, "ended"},
 	}
 	for name, tc := range ends {
 		t.Run(name+" while the assertion is checked", func(t *testing.T) {
@@ -182,8 +182,8 @@ func TestReplayTargetMutationAndGrantSleepExpiry(t *testing.T) {
 			w.mu.Unlock()
 		}
 		sig, err := w.sign(w.login("web", nil))
-		if sig != nil || code(t, err) != "approval_not_proven" {
-			t.Fatalf("sig=%v err=%v, want approval_not_proven", sig != nil, err)
+		if sig != nil || (code(t, err) != "ended" && code(t, err) != "approval_not_proven") {
+			t.Fatalf("sig=%v err=%v, want ended or approval_not_proven", sig != nil, err)
 		}
 		if w.opened != 0 || len(w.b.memory.grants) != 0 {
 			t.Fatalf("opened=%d grants=%d, want 0/0", w.opened, len(w.b.memory.grants))
@@ -225,4 +225,35 @@ func TestReplayTargetMutationAndGrantSleepExpiry(t *testing.T) {
 			t.Fatalf("browser passkey when allowed: %v", err)
 		}
 	})
+}
+
+// TestReplayLateGrantNeverSignsNextLogin verifies that a post-deadline
+// approval carrying a multi-use grant neither signs the late login nor
+// installs a grant in memory for a later login.
+func TestReplayLateGrantNeverSignsNextLogin(t *testing.T) {
+	w := newWorld(t)
+	var leakedGrantID string
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		d := w.tap(a, w.phone, scope(a, 15, 5, nil))
+		leakedGrantID = d.GrantID
+		w.advance(HoldTimeout)
+		return d, nil
+	}
+	_, err := w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_too_late")
+	if len(w.b.memory.grants) != 0 {
+		t.Fatalf("late approval leaked %d grants into memory", len(w.b.memory.grants))
+	}
+
+	// Next login must see no verified grants and must reject the stale grant ID.
+	var sawLive int
+	w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+		sawLive = len(a.ProxyVerifiedGrantIDs)
+		return gate.ActionV1Decision{Decision: "allow", GrantID: leakedGrantID}, nil
+	}
+	_, err = w.sign(w.login("web", nil))
+	w.wantRefusal(err, "approval_not_proven")
+	if sawLive != 0 {
+		t.Fatalf("expected 0 live grants after late approval refusal, saw %d", sawLive)
+	}
 }

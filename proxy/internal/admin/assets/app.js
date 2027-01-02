@@ -12086,9 +12086,9 @@ function gateLineRow(c) {
   const marker = tone === "info"
     ? h("span", { class: "gate-line-dot info", "aria-hidden": "true" })
     : h("span", { class: `gate-line-icon ${tone}`, "aria-hidden": "true" }, "⚠");
-  return h("li", { class: `fact gate-line tone-${tone}`, role: tone === "danger" ? "alert" : null },
+  return h("li", { class: `fact gate-line tone-${tone}` },
     marker,
-    h("span", { class: "gate-line-body" },
+    h("span", { class: "gate-line-body", role: tone === "danger" ? "alert" : null },
       h("span", { class: `gate-line-label tone-${tone}` }, rm.reveal(c.label)),
       h("span", { class: `gate-line-text tone-${tone}` }, breakable(rm.reveal(c.text)))));
 }
@@ -16246,8 +16246,8 @@ async function sshCredentialInfo(c) {
     ].filter(Boolean)),
     h("h3", null, "Public key"),
     h("p", { class: "hint" }, "Add this line to the server's authorized_keys file."),
-    h("div", { class: "row" }, h("code", { class: "hash" }, c.ssh.public_key), copy),
-    copyState);
+    h("div", { class: "row" }, copy, copyState),
+    h("code", { class: "hash" }, c.ssh.public_key));
 }
 
 function openCredentialLink() {

@@ -56,12 +56,16 @@ type signedIntent struct {
 		BodyTruncated bool   `json:"bodyTruncated"`
 	} `json:"request"`
 	Actions []struct {
-		Action             string `json:"action"`
-		TargetID           string `json:"targetId"`
-		RemoteUser         string `json:"remoteUser"`
-		HostKeyFingerprint string `json:"hostKeyFingerprint"`
-		DataSHA256         string `json:"dataSha256"`
-		RequestCommitment  string `json:"requestCommitment"`
+		Action              string `json:"action"`
+		TargetID            string `json:"targetId"`
+		TargetLabel         string `json:"targetLabel"`
+		Environment         string `json:"environment"`
+		RemoteUser          string `json:"remoteUser"`
+		HostKeyFingerprint  string `json:"hostKeyFingerprint"`
+		KeyAlgorithm        string `json:"keyAlgorithm"`
+		ApproverRequirement string `json:"approverRequirement"`
+		DataSHA256          string `json:"dataSha256"`
+		RequestCommitment   string `json:"requestCommitment"`
 	} `json:"actions"`
 	Facts []Fact `json:"facts"`
 }
@@ -85,7 +89,7 @@ var errProof = errors.New("the approval does not prove that the person approved 
 // signedNames are the members the broker reads in signed text.
 var signedNames = []string{
 	"version", "gate", "agentId", "instanceId", "credential", "id", "request", "method", "url", "sentUrl", "bodyHmac", "bodyTruncated",
-	"actions", "action", "targetId", "remoteUser", "hostKeyFingerprint", "dataSha256", "requestCommitment",
+	"actions", "action", "targetId", "targetLabel", "environment", "remoteUser", "hostKeyFingerprint", "keyAlgorithm", "approverRequirement", "dataSha256", "requestCommitment",
 	"facts", "key", "label", "value", "code", "groupId", "credentialId", "limit", "minutes", "uses",
 }
 
@@ -135,7 +139,13 @@ func (l login) checkIntent(text string) error {
 		return errProof
 	}
 	a := in.Actions[0]
-	if a.Action != l.action || a.TargetID != l.targetID() || a.RemoteUser != l.scope.remoteUser || a.HostKeyFingerprint != l.hostKeyFingerprint ||
+	env := "unknown"
+	if l.target != nil {
+		env = l.target.Env
+	}
+	if a.Action != l.action || a.TargetID != l.targetID() || a.TargetLabel != l.label() || a.Environment != env ||
+		a.RemoteUser != l.scope.remoteUser || a.HostKeyFingerprint != l.hostKeyFingerprint ||
+		a.KeyAlgorithm != l.key.Algorithm() || a.ApproverRequirement != l.requirement ||
 		a.DataSHA256 != l.dataSHA256 || a.RequestCommitment != l.commitment {
 		return errProof
 	}
@@ -147,7 +157,7 @@ func (l login) checkGrant(text string) (*signedGrant, error) {
 	if text == "null" {
 		return nil, nil
 	}
-	if l.action != ActionConnect || !oneReading(text) {
+	if l.action != ActionConnect || !l.scope.hostBound || !oneReading(text) {
 		return nil, errProof
 	}
 	var g signedGrant
@@ -195,30 +205,30 @@ func checkApprover(requirement string, a Approver, phonePaired bool) error {
 	return errors.New("this login needs an approval in the scro app on the phone")
 }
 
-// verify checks proof against the login that waited, and keeps the grant the
-// person signed with it.
-func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) error {
+// verify checks proof against the login that waited and returns any grant the
+// person signed with it, without installing it in memory.
+func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) (*grant, error) {
 	proof := decision.Proof
 	if err := l.checkIntent(proof.IntentText); err != nil {
-		return err
+		return nil, err
 	}
 	signed, err := l.checkGrant(proof.GrantText)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	approver, err := b.o.Approvers.VerifyApproval(approvalChallenge(proof.IntentText, proof.GrantText, p.nonce), proof.Assertion)
 	if err != nil {
-		return errProof
+		return nil, errProof
 	}
 	effectiveReq := l.requirement
 	if b.o.ApproverFloor != "" {
 		effectiveReq = store.StricterApprover(effectiveReq, b.o.ApproverFloor)
 	}
 	if err := checkApprover(effectiveReq, approver, b.o.Approvers.PhonePaired()); err != nil {
-		return err
+		return nil, err
 	}
 	if signed == nil {
-		return nil
+		return nil, nil
 	}
 	ends := b.o.WindowEndsAt()
 	if until := b.o.Now().Add(time.Duration(signed.Limit.Minutes) * time.Minute); ends.IsZero() || until.Before(ends) {
@@ -229,8 +239,6 @@ func (b *Broker) verify(l login, p pending, decision gate.ActionV1Decision) erro
 	scope := l.scope
 	scope.groupID = signed.GroupID
 	// This login is the grant's first use.
-	if !b.memory.add(decision.GrantID, grant{scope: scope, expiresAt: ends, remaining: signed.Limit.Uses - 1}, p) {
-		return errProof
-	}
-	return nil
+	g := grant{scope: scope, expiresAt: ends, remaining: signed.Limit.Uses - 1}
+	return &g, nil
 }

@@ -4339,7 +4339,7 @@ const sshKeyCreateCommand = Command.make(
   {
     id: sshIdArgument("The credential id to store the key under, such as deploy-key"),
     type: Flag.Literals("type", sshKeyTypes).pipe(
-      Flag.withDescription("p384, the default, or mldsa44-ed25519 for a post-quantum key that needs OpenSSH 10.6 on this machine and on the server"),
+      Flag.withDescription("p384 (default), mldsa44-ed25519 (post-quantum, needs OpenSSH 10.6 on both sides), p521, or rsa3072"),
       Flag.withDefault("p384"),
     ),
     label: sshLabelFlag("The name the person sees for the key"),

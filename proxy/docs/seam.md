@@ -851,6 +851,7 @@ forwards nothing under those routes: the gate process never sees an intake's
 code, key or upload. Forwarder sessions (any connection carrying `instance_suffix` or an
 explicit `allowed_credential_ids` subset in `Scro-Key-Proof`) are refused
 `403 subsession_forbidden` on `/v1/intake/*` and non-GET `/v1/credential-*`,
+`/v1/ssh-key-offers*`, `/v1/ssh-target-offers*`, and `/v1/pg-target-offers`,
 and their `X-Scro-Agent-Credentials` carries only the intersection with
 `allowed_credential_ids`. Any other path on an authenticated agent-host
 connection gets `403`. On `CONNECT scro.agent:443` with

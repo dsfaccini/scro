@@ -34,6 +34,8 @@ import { commandOf, parentPid, peerPid, sshDestination } from "./peer"
 /** A login through one forwarded agent is bound twice; more hops than this, scro does not follow. */
 const maxBinds = 4
 const maxConnections = 64
+const maxQueuedFrames = 64
+const maxQueuedBytes = 1024 * 1024
 const maxRefusals = 32
 /** How long a login waits before its terminal says that it does. */
 const waitingNoticeMillis = 1_500
@@ -96,6 +98,10 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
   /** Tells the terminal of the login by `pid`, or every open one when no process id is known. */
   const tell = (pid: number | undefined, notice: SshNotice) => {
     for (const dial of dials) {
+      if (dial.socket.destroyed) {
+        dials.delete(dial)
+        continue
+      }
       if (pid === undefined || dial.client === undefined || dial.client === pid) dial.socket.write(jsonFrame(notice))
     }
   }
@@ -116,8 +122,10 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
     const pid = peerPid(socket).catch(() => undefined)
     let unbindable = false
     let dial: Dial | undefined
-    /** One message at a time: a signature must see every bind before it. */
-    let turn: Promise<void> = Promise.resolve()
+    /** Bounded queue processed one message at a time so a signature sees every bind before it. */
+    const queue: Array<Buffer> = []
+    let queuedBytes = 0
+    let draining = false
 
     const identities = async (): Promise<Buffer> => {
       const endpoint = await options.endpoint()
@@ -196,12 +204,30 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
           const registration = Schema.decodeUnknownOption(Schema.fromJsonString(DialRegistration))(request.payload.toString("utf8"))
           if (Option.isNone(registration) || dial !== undefined) return failureFrame
           const own = await pid
-          dial = { socket, client: own === undefined ? undefined : await parentPid(own), host: registration.value.host.toLowerCase(), port: registration.value.port }
+          const client = own === undefined ? undefined : await parentPid(own)
+          if (gone.signal.aborted || socket.destroyed) return failureFrame
+          dial = { socket, client, host: registration.value.host.toLowerCase(), port: registration.value.port }
           dials.add(dial)
           return successFrame
         }
         case "Unsupported":
           return failureFrame
+      }
+    }
+
+    const drain = async () => {
+      draining = true
+      try {
+        while (queue.length > 0 && !gone.signal.aborted && !socket.destroyed) {
+          const message = queue.shift()
+          if (message === undefined) break
+          queuedBytes = Math.max(0, queuedBytes - message.length)
+          const reply = await answer(message).catch(() => failureFrame)
+          if (!socket.destroyed) socket.write(reply)
+        }
+      } finally {
+        draining = false
+        if (!gone.signal.aborted && !socket.destroyed) socket.resume()
       }
     }
 
@@ -212,11 +238,16 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
         return
       }
       for (const message of messages) {
-        turn = turn.then(async () => {
-          if (gone.signal.aborted) return
-          const reply = await answer(message).catch(() => failureFrame)
-          if (!socket.destroyed) socket.write(reply)
-        })
+        if (queue.length >= maxQueuedFrames || queuedBytes + message.length > maxQueuedBytes) {
+          socket.destroy()
+          return
+        }
+        queue.push(message)
+        queuedBytes += message.length
+      }
+      if (queue.length > 0 && !draining) {
+        socket.pause()
+        void drain()
       }
     })
     socket.on("error", () => socket.destroy())
@@ -235,6 +266,7 @@ export const startSshAgent = async (options: SshAgentOptions): Promise<RunningSs
 
   // Bound beside the socket and renamed over it, so no client meets a moment without an agent.
   await mkdir(dirname(options.socketPath), { recursive: true, mode: 0o700 })
+  await chmod(dirname(options.socketPath), 0o700)
   const own = `${options.socketPath}.${process.pid}`
   await rm(own, { force: true })
   await new Promise<void>((resolve, reject) => {

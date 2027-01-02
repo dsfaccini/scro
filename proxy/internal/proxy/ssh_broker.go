@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -60,6 +62,29 @@ type sshRefusalBody struct {
 	ApprovalURL string `json:"approval_url,omitempty"`
 }
 
+func writeSSHJSON(bw *bufio.Writer, req *http.Request, status int, v any, closeConn bool) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	body := append(b, '\n')
+	h := http.Header{
+		"Content-Type":  {"application/json"},
+		"Cache-Control": {"no-store"},
+	}
+	if status == http.StatusTooManyRequests {
+		h.Set("Retry-After", "5")
+	}
+	resp := &http.Response{
+		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: h, Request: req,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Close: closeConn,
+	}
+	if req != nil && req.Method == http.MethodHead {
+		resp.Body = http.NoBody
+	}
+	return resp.Write(bw)
+}
+
 // serveSSH serves one request on ssh.scro.agent. Like the other terminated
 // routes it runs only while the vault is unlocked.
 func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
@@ -70,7 +95,7 @@ func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Reques
 			r = &sshbroker.Refusal{Status: http.StatusInternalServerError, Code: "internal", Message: "the SSH route failed; see the proxy process log"}
 		}
 		p.logRequest(l, "ssh", r.Status, r.Code)
-		_ = writeIntakeJSON(bw, req, r.Status, sshRefusalBody{r.Code, "scro: " + r.Message, r.ApprovalID, r.ApprovalURL}, true)
+		_ = writeSSHJSON(bw, req, r.Status, sshRefusalBody{r.Code, "scro: " + r.Message, r.ApprovalID, r.ApprovalURL}, true)
 		return false
 	}
 	refusal := func(status int, code, message string) bool {
@@ -103,6 +128,9 @@ func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Reques
 		if tok, err = p.verifiedToken(s); err != nil {
 			return p.refuseToken(bw, req, s, err, l)
 		}
+		if f := p.blockFault(s, tok); f != nil {
+			return p.rejectFault(bw, req, s, *f, &l)
+		}
 	}
 	caller := sshbroker.Caller{
 		AgentID: tok.CanonicalAgentID(), TokenID: tok.ID, InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(),
@@ -113,7 +141,7 @@ func (p *Proxy) serveSSH(ctx context.Context, bw *bufio.Writer, req *http.Reques
 	answer := func(v any) bool {
 		p.logRequest(l, "ssh", http.StatusOK, "")
 		keep := !req.Close && req.ProtoAtLeast(1, 1)
-		return writeIntakeJSON(bw, req, http.StatusOK, v, !keep) == nil && keep
+		return writeSSHJSON(bw, req, http.StatusOK, v, !keep) == nil && keep
 	}
 	badBody := func() bool {
 		return refusal(http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members")

@@ -397,3 +397,48 @@ func TestSSHMutationCallbacksAndIPv6Canonicalization(t *testing.T) {
 		t.Fatalf("OnSSHCredentialChanged = %v, want [box-key]", credEvents)
 	}
 }
+
+func TestSSHTokenDetachmentNotifiesCredentialChanged(t *testing.T) {
+	t.Parallel()
+	var credEvents []string
+	e := fixtureEnv(t, []string{"github"})
+	e.onSSHCredentialChanged = func(id string) { credEvents = append(credEvents, id) }
+	e.open()
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+
+	e.mustAct(map[string]any{"kind": admin.KindSSHKeyGenerate, "id": "box-key", "type": sshkey.DefaultType}, first.cred, nil, nil)
+	mint := tokenMint()
+	mint["credentials"] = []string{"box-key"}
+	tok := e.mustAct(mint, first.cred, nil, nil)["id"].(string)
+
+	// Removing via token.set_credentials notifies OnSSHCredentialChanged.
+	e.mustAct(map[string]any{"kind": admin.KindTokenSetCredentials, "id": tok, "credentials": []string{}}, first.cred, nil, nil)
+	if strings.Join(credEvents, ",") != "box-key" {
+		t.Fatalf("after token.set_credentials removal: OnSSHCredentialChanged = %v, want [box-key]", credEvents)
+	}
+
+	// Re-adding and removing via credential.set_tokens notifies OnSSHCredentialChanged.
+	tokenStamp := func() string {
+		status, list := e.do("GET", "/v1/tokens", nil)
+		if status != 200 {
+			t.Fatalf("GET /v1/tokens: %d %v", status, list)
+		}
+		for _, raw := range list["tokens"].([]any) {
+			m := raw.(map[string]any)
+			if m["id"] == tok {
+				return m["stamp"].(string)
+			}
+		}
+		t.Fatalf("token %s not found", tok)
+		return ""
+	}
+	e.mustAct(map[string]any{"kind": admin.KindCredentialSetTokens, "id": "box-key", "add": []any{map[string]any{"id": tok, "stamp": tokenStamp()}}}, first.cred, nil, nil)
+	if len(credEvents) != 1 {
+		t.Fatalf("adding credential to token should not notify removal: %v", credEvents)
+	}
+	e.mustAct(map[string]any{"kind": admin.KindCredentialSetTokens, "id": "box-key", "remove": []any{map[string]any{"id": tok, "stamp": tokenStamp()}}}, first.cred, nil, nil)
+	if strings.Join(credEvents, ",") != "box-key,box-key" {
+		t.Fatalf("after credential.set_tokens removal: OnSSHCredentialChanged = %v, want [box-key box-key]", credEvents)
+	}
+}

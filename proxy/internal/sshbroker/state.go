@@ -17,8 +17,8 @@ const (
 	maxPending      = 64
 )
 
-// loginScope is what one approval or grant covers: one caller, key, server
-// and remote user, at the key's and the target's stored contents.
+// loginScope is what one approval or grant covers: one caller, key, server,
+// remote user, and host-bound proof status, at the key's and the target's stored contents.
 type loginScope struct {
 	agentID         string
 	tokenID         string
@@ -29,6 +29,7 @@ type loginScope struct {
 	targetCreatedAt int64
 	contractSHA256  string
 	remoteUser      string
+	hostBound       bool
 }
 
 // pending is one login that waits for the person. Its nonce is good for one
@@ -132,21 +133,22 @@ func (m *memory) clearBlock(b blocked) {
 	}
 	group := store.GroupOfBlockSelector(b.selector)
 	for id, g := range m.grants {
-		if g.scope.agentID == b.agentID && (b.selector == "" || group != "" && g.scope.groupID == group) {
+		if g.scope.agentID == b.agentID && (b.selector == "" || (group != "" && g.scope.groupID == group) || (b.selector != "" && g.scope.groupID == b.selector)) {
 			delete(m.grants, id)
 		}
 	}
 }
 
 // clearTarget ends every waiting login and grant for targetID after an SSH
-// target edit or delete, so a deleted and re-enrolled target never resurrects
-// a pre-deletion grant.
+// target edit or delete, and cancels waiting unknown-host logins so a newly
+// enrolled target is re-evaluated rather than signed as unenrolled.
 func (m *memory) clearTarget(targetID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.targetEpochs[targetID]++
+	m.targetEpochs[unknownTarget]++
 	for id, p := range m.pending {
-		if p.scope.targetID == targetID {
+		if p.scope.targetID == targetID || p.scope.targetID == unknownTarget {
 			p.cancel()
 			delete(m.pending, id)
 		}
@@ -205,16 +207,27 @@ func (m *memory) epochLocked(s loginScope, sessions []string) uint64 {
 	return m.callerEpochLocked(s.agentID, sessions) + m.targetEpochs[s.targetID] + m.credentialEpochs[s.credentialID]
 }
 
+type holdResult int
+
+const (
+	holdOK holdResult = iota
+	holdFull
+	holdEnded
+)
+
 // hold keeps p under requestID, or reports that too many logins wait or that
 // its epoch ended.
-func (m *memory) hold(requestID string, p pending) bool {
+func (m *memory) hold(requestID string, p pending) holdResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pending) >= maxPending || p.epoch != m.epochLocked(p.scope, p.sessions) {
-		return false
+	if p.epoch != m.epochLocked(p.scope, p.sessions) {
+		return holdEnded
+	}
+	if len(m.pending) >= maxPending {
+		return holdFull
 	}
 	m.pending[requestID] = p
-	return true
+	return holdOK
 }
 
 // take removes and returns the login waiting under requestID, so its nonce
@@ -259,12 +272,13 @@ func (g grant) covers(s loginScope) bool {
 	return g.scope == s
 }
 
-// add keeps a grant that login p verified. An id already held is refused.
+// add keeps a grant that login p verified. An id already held, a passed
+// deadline, or a moved epoch is refused.
 func (m *memory) add(id string, g grant, p pending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sweepLocked()
-	if _, ok := m.grants[id]; ok || id == "" || p.epoch != m.epochLocked(p.scope, p.sessions) || len(m.grants) >= maxGrants {
+	if _, ok := m.grants[id]; ok || id == "" || !m.now().Before(p.deadline) || p.epoch != m.epochLocked(p.scope, p.sessions) || len(m.grants) >= maxGrants {
 		return false
 	}
 	if g.remaining > 0 {

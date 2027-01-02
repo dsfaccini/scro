@@ -66,7 +66,7 @@ Start(c, named, proven, forwarded) ==
     /\ issued' = issued + 1
     /\ logins' = logins \cup {[nonce |-> issued + 1, caller |-> c, host |-> named, proven |-> proven,
                                forwarded |-> forwarded, epoch |-> Epoch(c), tgen |-> HostGen(named),
-                               grantTgen |-> 0, late |-> FALSE, grantExpired |-> FALSE,
+                               grantTgen |-> 0, late |-> FALSE, grantExpired |-> FALSE, fromLateGrant |-> FALSE,
                                state |-> "held", basis |-> 0]}
     /\ UNCHANGED <<authority, phoneRequired, forwardDenied, proofs, grants, signed, lifeline>>
 
@@ -102,9 +102,11 @@ AllowByProof(l, p) ==
     /\ logins' = (logins \ {l}) \cup {[l EXCEPT !.state = "checked", !.basis = p.nonce, !.grantTgen = l.tgen]}
     /\ grants' = IF p.grant /\ (l.epoch = Epoch(l.caller) \/ Fault = "grantAfterBlock")
                     /\ (l.tgen = HostGen(l.host) \/ Fault = "resurrectGrant")
+                    /\ (~l.late \/ Fault = "grantAfterDeadline")
                     /\ \A g \in grants : g.basis # p.nonce
                  THEN grants \cup {[basis |-> p.nonce, caller |-> p.caller, host |-> p.host,
-                                    tgen |-> l.tgen, left |-> GrantUses - 1, expired |-> FALSE]}
+                                    tgen |-> l.tgen, left |-> GrantUses - 1, expired |-> FALSE,
+                                    fromLate |-> l.late]}
                  ELSE grants
     /\ UNCHANGED <<authority, phoneRequired, forwardDenied, issued, proofs, signed, lifeline>>
 
@@ -117,7 +119,8 @@ AllowByGrant(l, g) ==
     /\ g.caller = l.caller /\ g.host = l.host
     /\ g.tgen = l.tgen \/ Fault = "resurrectGrant"
     /\ logins' = (logins \ {l}) \cup {[l EXCEPT !.state = "checked", !.basis = g.basis,
-                                                !.grantTgen = g.tgen, !.grantExpired = g.expired]}
+                                                !.grantTgen = g.tgen, !.grantExpired = g.expired,
+                                                !.fromLateGrant = g.fromLate]}
     /\ grants' = IF Fault = "endlessGrant" THEN grants
                  ELSE IF g.left = 1 THEN grants \ {g}
                  ELSE (grants \ {g}) \cup {[g EXCEPT !.left = @ - 1]}
@@ -142,6 +145,7 @@ Release(l) ==
                                             forwarded |-> l.forwarded, basis |-> l.basis,
                                             grantTgen |-> l.grantTgen, signedGen |-> HostGen(l.host),
                                             late |-> l.late, grantExpired |-> l.grantExpired,
+                                            fromLateGrant |-> l.fromLateGrant,
                                             authorized |-> MayAct(l.caller) /\ l.epoch = Epoch(l.caller),
                                             besideBlock |-> blocked \ {l.caller} # {}]}
                           ELSE signed
@@ -249,7 +253,7 @@ NoSignOrActiveLifelineAfterLockOrBlock ==
     /\ \A s \in signed : s.authorized
     /\ overdue < LeaseTicks
 
-NoSignatureAfterDeadline == \A s \in signed : ~s.late /\ ~s.grantExpired
+NoSignatureAfterDeadline == \A s \in signed : ~s.late /\ ~s.grantExpired /\ ~s.fromLateGrant
 
 NoGrantAfterLockOrBlock ==
     /\ ~unlocked => grants = {}

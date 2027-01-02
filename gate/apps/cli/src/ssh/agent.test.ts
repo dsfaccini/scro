@@ -13,7 +13,7 @@ import { endForwarderSession, mintForwarderSession, parseForwarderProxyUrl } fro
 import { startForwarderServer } from "../forwarder/server"
 import { hashForwarderSecret, newForwarderSecret } from "../forwarder/store"
 import { testProxyCA } from "../keys/test-proxy-listener"
-import { agentMessage, extensionFrame, FrameReader, maxAgentFrame, sessionBindExtension } from "./agent-protocol"
+import { agentMessage, dialExtension, extensionFrame, FrameReader, maxAgentFrame, sessionBindExtension } from "./agent-protocol"
 import { readSshAgentStatus, type RunningSshAgent, startSshAgent } from "./agent-server"
 import { dialSsh } from "./dial"
 import { argumentsOf, commandOf, sshDestination } from "./peer"
@@ -190,6 +190,44 @@ describe("scro's SSH agent", () => {
     assert.isEmpty(await exchange([u32(maxAgentFrame + 1)], 1))
   })
 
+  it("parses frames delivered one byte at a time without quadratic copying", () => {
+    const reader = new FrameReader()
+    const payload = Buffer.from([agentMessage.requestIdentities])
+    const wire = Buffer.concat([u32(payload.length), payload])
+    const out: Array<Buffer> = []
+    for (let i = 0; i < wire.length; i++) {
+      const parsed = reader.push(wire.subarray(i, i + 1))
+      assert.isDefined(parsed)
+      out.push(...(parsed ?? []))
+    }
+    assert.strictEqual(out.length, 1)
+    assert.deepStrictEqual(out[0], payload)
+  })
+
+  it("destroys a client socket that overflows the pipelined frame queue", async () => {
+    const socket = connect(agent.socketPath)
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()))
+    socket.on("error", () => undefined)
+    socket.on("data", () => undefined)
+    // Send >64 small pipelined frames in one burst so they arrive together and exceed the queue cap.
+    const ping = frameOf(agentMessage.requestIdentities)
+    socket.once("connect", () => {
+      socket.write(Buffer.concat(Array.from({ length: 80 }, () => ping)))
+    })
+    await closed
+  })
+
+  it("does not leak closed dial sockets when a peer disconnects during dial registration", async () => {
+    const sock = connect(agent.socketPath)
+    sock.on("error", () => undefined)
+    await new Promise<void>((resolve) => sock.once("connect", () => resolve()))
+    sock.write(extensionFrame(dialExtension, { host: "example.com", port: 22 }))
+    sock.destroy()
+    // Trigger a refusal notice immediately afterward; tell() must not throw on a destroyed socket.
+    broker.answers.set("/v1/sign", () => ({ status: 403, body: { error: "denied", message: "scro: denied" } }))
+    assert.deepStrictEqual(types(await exchange([signRequest], 1)), [agentMessage.failure])
+  })
+
   it("signs nothing and says why when this machine has no token", async () => {
     await agent.close()
     agent = await startSshAgent({ socketPath: agent.socketPath, endpoint: () => Promise.resolve("scro: no token") })
@@ -271,6 +309,59 @@ describe("scro ssh dial", () => {
     broker.answers.set("/v1/dial-check", () => "hang")
     assert.strictEqual(await d.exit, 1)
     assert.include(d.said.join("\n"), "the proxy process stopped answering")
+  })
+
+  it("rejects malformed hosts and out-of-range ports before opening any socket", async () => {
+    const badTargets: ReadonlyArray<readonly [string, number]> = [
+      ["example.com\r\nX-Injected: 1", 22],
+      ["bad host", 22],
+      ["[127.0.0.1]", 22],
+      ["", 22],
+      ["127.0.0.1", 0],
+      ["127.0.0.1", 65536],
+    ]
+    for (const [host, badPort] of badTargets) {
+      const said: Array<string> = []
+      const code = await dialSsh({
+        host,
+        port: badPort,
+        endpoint: () => Promise.resolve({ proxyUrl: "http://laptop:scrofw_secret@127.0.0.1:9999", caPem: "" }),
+        agentSocket: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+        say: (line) => said.push(line),
+      })
+      assert.strictEqual(code, 1, `expected failure for ${JSON.stringify(host)}:${badPort}`)
+      assert.isNotEmpty(said)
+    }
+    assert.isEmpty(broker.calls)
+    assert.isEmpty(opened)
+  })
+
+  it("handles an immediate forwarder disconnect right after 200 Connection Established without hanging", async () => {
+    const dropForwarder = createServer((sock) => {
+      sock.on("error", () => sock.destroy())
+      sock.once("data", () => {
+        sock.write("HTTP/1.1 200 Connection Established\r\n\r\n", () => {
+          sock.resetAndDestroy()
+        })
+      })
+    })
+    const dropPort = await listenOnLoopback(dropForwarder)
+    try {
+      const code = await dialSsh({
+        host: "127.0.0.1",
+        port: 22,
+        endpoint: () => Promise.resolve({ proxyUrl: `http://laptop:scrofw_testsecret@127.0.0.1:${dropPort}`, caPem: "" }),
+        agentSocket: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+        say: () => undefined,
+      })
+      assert.strictEqual(code, 1)
+    } finally {
+      await new Promise<void>((resolve) => dropForwarder.close(() => resolve()))
+    }
   })
 
   it("prints a refusal of the login it carries, and ends with 0 when the client closes", async () => {
@@ -444,6 +535,7 @@ describe("scro ssh dial via forwarder lifeline seam", () => {
       ipv4Only: true,
       leasePool: { start: 49210, end: 49219 },
       sshDialRecheckMillis: 25,
+      allowLoopbackSshDial: true,
       lookupPeerUid: async () => undefined,
     })
 
@@ -466,11 +558,94 @@ describe("scro ssh dial via forwarder lifeline seam", () => {
       assert.include(refusedSaid.join("\n"), "scro: SSH to this machine is off")
       assert.isEmpty(opened)
 
-      // 2. Allowed lifeline on a confinement lease port relays bytes and tears down on vault lock.
+      // 2. Lease minted without allowSshDial rejects X-Scro-SSH-Dial: 1 with 403.
       dialAnswer = { status: 200, body: { ok: true, lease_ttl_ms: 15_000 } }
       const rootEp = parseForwarderProxyUrl(rootProxyUrl)
       if (rootEp === undefined) throw new Error("bad root forwarder url")
-      const leased = await mintForwarderSession(rootEp, { mode: "init", lease: true })
+      const noSshLease = await mintForwarderSession(rootEp, { mode: "init", lease: true })
+      const noSshSaid: Array<string> = []
+      const noSshExit = await dialSsh({
+        host: "127.0.0.1",
+        port: echoPort,
+        endpoint: () => Promise.resolve({ proxyUrl: noSshLease.proxy_url, caPem: ca.pem }),
+        agentSocket: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+        say: (line) => noSshSaid.push(line),
+      })
+      assert.strictEqual(noSshExit, 1)
+      assert.include(noSshSaid.join("\n"), "SSH dial is not enabled for this confinement lease")
+      assert.isEmpty(opened)
+      await endForwarderSession(rootEp, { instanceSuffix: noSshLease.session.instance_suffix })
+
+      // 3. Even with allowLoopbackSshDial: true, dialing the forwarder's own port or lease pool is refused with 403.
+      const ownPortSaid: Array<string> = []
+      const ownPortExit = await dialSsh({
+        host: "127.0.0.1",
+        port: fw.port,
+        endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
+        agentSocket: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+        say: (line) => ownPortSaid.push(line),
+      })
+      assert.strictEqual(ownPortExit, 1)
+      assert.include(ownPortSaid.join("\n"), "is forbidden")
+
+      // 4. Non-SSH remote server is rejected with 502 before 200 Connection Established.
+      const httpServer = createServer((sock) => {
+        sock.on("error", () => sock.destroy())
+        sock.end("HTTP/1.1 200 OK\r\n\r\n")
+      })
+      const httpPort = await listenOnLoopback(httpServer)
+      try {
+        const badRemoteSaid: Array<string> = []
+        const badRemoteExit = await dialSsh({
+          host: "127.0.0.1",
+          port: httpPort,
+          endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
+          agentSocket: undefined,
+          input: new PassThrough(),
+          output: new PassThrough(),
+          say: (line) => badRemoteSaid.push(line),
+        })
+        assert.strictEqual(badRemoteExit, 1)
+        assert.include(badRemoteSaid.join("\n"), "did not present an SSH-2.0 banner")
+      } finally {
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()))
+      }
+
+      // 5. Non-SSH client payload to an SSH-2.0 server tears down with 0 bytes reaching the remote server.
+      let receivedFromClient = 0
+      const strictSshServer = createServer((sock) => {
+        sock.on("error", () => sock.destroy())
+        sock.on("data", (chunk: Buffer) => {
+          receivedFromClient += chunk.length
+        })
+        sock.write("SSH-2.0-test\r\n")
+      })
+      const strictSshPort = await listenOnLoopback(strictSshServer)
+      try {
+        const badClientIn = new PassThrough()
+        const badClientOut = new PassThrough()
+        const badClientExit = dialSsh({
+          host: "127.0.0.1",
+          port: strictSshPort,
+          endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
+          agentSocket: undefined,
+          input: badClientIn,
+          output: badClientOut,
+          say: () => undefined,
+        })
+        badClientIn.write("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+        await badClientExit
+        assert.strictEqual(receivedFromClient, 0)
+      } finally {
+        await new Promise<void>((resolve) => strictSshServer.close(() => resolve()))
+      }
+
+      // 6. Allowed lifeline on a confinement lease port relays bytes and tears down on vault lock.
+      const leased = await mintForwarderSession(rootEp, { mode: "init", lease: true, allowSshDial: true })
       const leaseProxyUrl = leased.proxy_url
 
       const in1 = new PassThrough()
@@ -486,15 +661,16 @@ describe("scro ssh dial via forwarder lifeline seam", () => {
         say: () => undefined,
       })
       assert.include(await open1, "SSH-2.0-test")
+      in1.write("SSH-2.0-client\r\n")
 
       // Flip dial-check to vault locked: forwarder must destroy remote socket immediately.
       dialAnswer = { status: 503, body: { error: "vault_locked", message: "scro: vault locked" } }
       await expectSoon(() => opened[0]?.destroyed === true)
       await exit1
 
-      // 3. Ending the session destroys an active lifeline on its lease port immediately.
+      // 7. Ending the session destroys an active lifeline on its lease port immediately.
       dialAnswer = { status: 200, body: { ok: true, lease_ttl_ms: 15_000 } }
-      const leased2 = await mintForwarderSession(rootEp, { mode: "init", lease: true })
+      const leased2 = await mintForwarderSession(rootEp, { mode: "init", lease: true, allowSshDial: true })
       const in2 = new PassThrough()
       const out2 = new PassThrough()
       const open2 = new Promise<string>((resolve) => out2.once("data", (c: Buffer) => resolve(c.toString("utf8"))))
@@ -508,10 +684,41 @@ describe("scro ssh dial via forwarder lifeline seam", () => {
         say: () => undefined,
       })
       assert.include(await open2, "SSH-2.0-test")
+      in2.write("SSH-2.0-client\r\n")
       await endForwarderSession(rootEp, { instanceSuffix: leased2.session.instance_suffix })
       await expectSoon(() => opened[1]?.destroyed === true)
       await exit2
       assert.isAbove(seenKeyProofs.length, 0, "expected Scro-Key-Proof on upstream dial-check")
+
+      // 8. Default forwarder (allowLoopbackSshDial: false) blocks 127.0.0.1 and 169.254.169.254 with 403 before TCP.
+      const strictFw = await startForwarderServer({
+        port: 0,
+        storeDir,
+        ipv4Only: true,
+        leasePool: { start: 49220, end: 49229 },
+        sshDialRecheckMillis: 25,
+        lookupPeerUid: async () => undefined,
+      })
+      try {
+        const strictRootUrl = `http://laptop:${secret}@127.0.0.1:${strictFw.port}`
+        for (const blockedHost of ["127.0.0.1", "169.254.169.254"]) {
+          const said: Array<string> = []
+          const code = await dialSsh({
+            host: blockedHost,
+            port: echoPort,
+            endpoint: () => Promise.resolve({ proxyUrl: strictRootUrl, caPem: ca.pem }),
+            agentSocket: undefined,
+            input: new PassThrough(),
+            output: new PassThrough(),
+            say: (line) => said.push(line),
+          })
+          assert.strictEqual(code, 1)
+          assert.include(said.join("\n"), "is forbidden")
+        }
+        assert.strictEqual(opened.length, 2)
+      } finally {
+        await strictFw.close()
+      }
     } finally {
       await fw.close()
       for (const s of opened) s.destroy()

@@ -79,6 +79,7 @@ export const ApprovalFixtureSchema = Schema.Struct({
   authorize: Schema.optionalKey(JsonObjectSchema),
   authorizeEndpoint: Schema.optionalKey(Schema.Literals(["/v1/authorize", "/v1/authorize-action"])),
   fetchMocks: Schema.optionalKey(Schema.Array(FetchMockSchema)),
+  sshTargets: Schema.optionalKey(Schema.Array(JsonObjectSchema)),
   policyOverride: Schema.optionalKey(JsonObjectSchema),
   chosen: Schema.optionalKey(ChosenGrantSchema),
   previousIntent: Schema.optionalKey(JsonObjectSchema),

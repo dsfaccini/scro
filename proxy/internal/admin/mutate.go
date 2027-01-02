@@ -1591,11 +1591,13 @@ func (h *Handler) credentialSetTokens(a parsedAction, body *credentialSetTokensA
 	if err := h.requireUnlocked(); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	var isSSH bool
+	err := h.commit(func(st *store.State) error {
 		toks, err := setTokens(*st, body, h.o.Now())
 		if err != nil {
 			return err
 		}
+		isSSH = slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID && c.SSH != nil })
 		for i := range toks {
 			if err := h.seal(&toks[i].MAC, toks[i].MACMessage); err != nil {
 				return err
@@ -1611,6 +1613,10 @@ func (h *Handler) credentialSetTokens(a parsedAction, body *credentialSetTokensA
 		}
 		return nil
 	})
+	if err == nil && isSSH && len(body.Remove) > 0 && h.o.OnSSHCredentialChanged != nil {
+		h.o.OnSSHCredentialChanged(body.ID)
+	}
+	return err
 }
 
 type mintResponse struct {
@@ -1846,6 +1852,7 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return nil, err
 	}
+	var removedSSH []string
 	err := h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
 		i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == tok.ID })
@@ -1855,9 +1862,21 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 		if !signer.Unlocks() && !isSubset(body.Credentials, st.Tokens[i].Credentials) {
 			return checkSignerKind(KindTokenSetCredentials, signer)
 		}
+		removedSSH = nil
+		for _, prevID := range st.Tokens[i].Credentials {
+			if !slices.Contains(body.Credentials, prevID) &&
+				slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == prevID && c.SSH != nil }) {
+				removedSSH = append(removedSSH, prevID)
+			}
+		}
 		st.Tokens[i] = tok
 		return nil
 	})
+	if err == nil && h.o.OnSSHCredentialChanged != nil {
+		for _, id := range removedSSH {
+			h.o.OnSSHCredentialChanged(id)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

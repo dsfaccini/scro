@@ -45,6 +45,7 @@ on:
       - proxy/internal/canaries/**
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
+      - proxy/internal/admin/approver.go
       - proxy/internal/admin/blocks.go
       - proxy/internal/admin/canaries.go
       - proxy/internal/admin/mutate.go
@@ -65,6 +66,7 @@ on:
       - proxy/internal/requests/**
       - proxy/internal/server/datawait.go
       - proxy/internal/sshbroker/**
+      - proxy/internal/sshkey/**
       - proxy/internal/store/**
       - proxy/internal/vault/**
       - proxy/e2e/**
