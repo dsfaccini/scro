@@ -44,14 +44,16 @@ transaction that uses the approval up.
   process that answers `allow` to everything, gets no signature: the proxy
   process needs an assertion over its own nonce.
 - **A grant covers one user on one server with one key**, for one machine or one
-  session group, for at most 8 hours and 200 logins. The SSH broker keeps the
+  session group, for at most 8 hours and 200 logins. Only a host-bound login to
+  an enrolled SSH target can make or use a grant. The SSH broker keeps the
   grants it verified in memory. A lock, the end of the unlock window or a
   restart of the proxy process ends them all. A block of a machine ends that
-  machine's, a block of a session group that group's, and a
-  new token, an edited SSH target or a changed key stops the grants they had.
+  machine's, a block of a session group or cloud-job run that group's or run's, and a
+  new token, removing the key from a token, an edited SSH target or a changed key stops the grants they had.
   The gate process may still list such a grant; the next login asks again.
 - **A server nobody enrolled** asks each time, without a grant, and the page
-  says so.
+  says so. A confined session (`--confinement=whole-agent`, or a confinement lease
+  under `--lifeline`) cannot dial an unenrolled server at all.
 - **A login through a forwarded agent** (`ssh -A`, the action
   `ssh.forward_auth`) is denied by the default policy. A rule can make it ask,
   and then each login asks on its own: it gets no grant. `ssh -J` needs no
@@ -86,9 +88,11 @@ keys come from the person's file, never from a scan scro makes.
 before 8.9, and other SSH servers) gets a login that names no host key, whatever
 the client's version. A login that names no host key can be replayed to another
 server. scro signs one only with a key imported with `--legacy-target`, which ties
-the key to one SSH target. When the client proves the server's host key, it must be
-that target's. When it proves none, the approval page says so, and the signature
-works on every server that takes that key. Put such a key on that one server.
+the key to one SSH target. Such a login asks every time (it can neither make a
+grant nor reuse a host-bound grant for that target), and its signature works on
+every server that takes that key. When the client proves the server's host key, it
+must be that target's; when it proves none, the approval page says so. Put such a
+key on that one server.
 
 **Two SSH services on one host.** An SSH target names one address and port.
 When the server proves a host key no target has, scro compares the address the
@@ -136,10 +140,14 @@ another SSH agent, and reads no `IdentityFile`.
 - `scro setup ssh --lifeline` carries connections through `scro ssh dial`, except to a host with a route of its own.
   Behind the local token forwarder, `scro ssh dial` opens the TCP connection
   through the forwarder (`X-Scro-SSH-Dial: 1`), which runs `/v1/dial-check`
-  upstream with `Scro-Key-Proof`, dials from outside the agent's sandbox, and
-  destroys the socket after a lock, a block or the end of its session, or within
-  15 seconds without an answer. Without a forwarder, `scro ssh dial` polls
-  `/v1/dial-check` every 5 seconds directly.
+  upstream with `Scro-Key-Proof` (requiring at least one vaulted SSH key, and
+  an enrolled SSH target when dialing from a confinement lease), resolves the
+  host once and refuses loopback, unspecified, multicast, link-local and cloud
+  metadata addresses, dials the pinned IP from outside the agent's sandbox,
+  verifies the RFC 4253 `SSH-2.0-` banner on both sides before forwarding client
+  bytes, and destroys the socket after a lock, a block or the end of its session,
+  or within 15 seconds without an answer. Without a forwarder, `scro ssh dial`
+  polls `/v1/dial-check` every 5 seconds directly.
 - The lifeline's `ProxyCommand` is in `~/.config/scro/ssh_lifeline_config`, which
   `~/.ssh/config` includes last, for every host. OpenSSH takes the first value it
   reads, so a host's own `ProxyJump` or `ProxyCommand` stays, and the lifeline
@@ -158,29 +166,32 @@ another SSH agent, and reads no `IdentityFile`.
 ### In a whole-agent sandbox
 
 After `scro setup ssh`, `scro run --confinement=whole-agent` sets up SSH for the
-sandbox it starts. Without that setup, `ssh` in the sandbox has neither scro's
+sandbox it starts when the session holds at least one credential. Without that
+setup (or under `--no-credentials`), `ssh` in the sandbox has neither scro's
 keys nor a route.
 
 - **The SSH agent runs outside the sandbox**, with the session's credentials.
   Only its socket is inside: in the sandbox's temp folder on macOS, and in
   `/run/scro-bridge/` on Linux. `scro run` stops the agent and removes the socket
   when the command ends or is interrupted.
-- **`ssh` goes out through `scro ssh dial`.** The sandbox blocks a direct
-  connection to port 22. The session's own SSH config sends every connection
-  through the token forwarder, with or without `--lifeline`, so a lock, a block
-  or the end of the session closes it.
+- **`ssh` goes out through `scro ssh dial` to enrolled SSH targets only.** The
+  sandbox blocks a direct connection to port 22. The session's own SSH config
+  sends every connection through the token forwarder, which requires the session
+  to hold a vaulted SSH key, permits only enrolled SSH targets matching `(host,
+  port)`, verifies the `SSH-2.0-` handshake, and closes the socket on a lock, a
+  block or the end of the session.
 - **A `ProxyCommand` of the agent's own can still try a blind tunnel** through
   `HTTPS_PROXY`. The proxy listener refuses SSH there when the session may use an
   SSH key. For a session without one, such as `--no-credentials`, only
   `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it. Such a login needs a key the agent
   already holds.
 - **The person's `~/.ssh` stays hidden**: no key file, `known_hosts` or host
-  alias from it works inside. Name the address, user and port in the command.
+  alias from it works inside. Name the enrolled target's address, user and port
+  in the command.
 - **The config names a file with the SSH targets' host keys** as they were when
   the session started, so `ssh` knows an enrolled server at its first login. When
   the proxy process does not answer within 3 seconds, the file is empty and `ssh`
-  asks about each server. Any host key the agent accepts is forgotten with the
-  sandbox.
+  asks to confirm the enrolled target's host key for that sandbox session alone.
 - **Keys and targets are made outside.** The session's token cannot offer an SSH
   key or an SSH target, so `scro ssh key create`, `scro ssh key import` and
   `scro ssh target add` fail inside.

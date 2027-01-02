@@ -55,8 +55,10 @@ Under `scro run --confinement=whole-agent`, `scro ssh status` says whether SSH
 works. When it does not, ask the person to run `scro setup ssh` outside the
 sandbox and start a new session: you cannot set it up from inside.
 
-- `ssh` connects through `scro ssh dial`, so a lock, a block or the end of the
-  session closes an open connection. A direct connection to port 22 fails. Do not
+- `ssh` connects through `scro ssh dial` to enrolled SSH targets only (when the
+  session holds a vaulted SSH key), so a lock, a block or the end of the session
+  closes an open connection. Unenrolled servers and `--no-credentials` sessions
+  are refused before connecting. A direct connection to port 22 fails. Do not
   pass `ssh -F`, which drops scro's config.
 - `scro ssh key create`, `scro ssh key import` and `scro ssh target add` are
   refused inside (`scoped forwarder sessions cannot modify`). Give the person the
@@ -97,7 +99,10 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server, or whether this is a second SSH service on that host. Only when they confirm, propose its host key with `scro ssh target add`, under an id and a `--port` of its own for a second service. |
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
-| `this login used plain publickey` | The login used the ordinary publickey method instead of host-bound authentication: either the server is older than OpenSSH 8.9 (or is not OpenSSH), or client SSH config sets `PubkeyAuthentication unbound`. Check both client and server settings first; if the server itself lacks host-bound support, ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
+| `this login used plain publickey` | The login used the ordinary publickey method instead of host-bound authentication: either the server is older than OpenSSH 8.9 (or is not OpenSSH), or client SSH config sets `PubkeyAuthentication unbound`. Check both client and server settings first; if the server itself lacks host-bound support, ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET` (plain publickey logins ask every time and cannot use grants). |
+| `confined sessions may dial only enrolled SSH targets` | You are in a confined session and the destination `(host, port)` is not an enrolled SSH target for one of your SSH keys. Ask the person to enroll it outside the sandbox with `scro ssh target add`. |
+| `holds no vaulted SSH key` | This machine or session has no vaulted SSH key. Ask the person to create or grant an SSH key (`scro ssh key create`), or drop `--no-credentials` / widen `--only`. |
+| `did not present an SSH-2.0 banner` | The target port is not an SSH-2.0 server. Check the host and `--port`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
 | `the person just allowed logins like this one` | Run the command again. |
 | `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |

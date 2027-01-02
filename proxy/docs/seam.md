@@ -1617,11 +1617,16 @@ from a named PostgreSQL operation:
   shows and applies the strictest of the two and its policy, and the proxy
   process checks the first two again.
 - `target_id` is `unknown` for a server no SSH target names; no target may take
-  that id.
+  that id. Unenrolled servers, forwarded-agent logins, and plain `publickey`
+  logins on `--legacy-target` keys always run with `grant_mode: "single_use_only"`
+  and never match host-bound grants.
 - A login ends at a lock, when its SSH client leaves, and at a block of its
   machine, its session group or its session, even when the lock or the block
-  ends first. A block of a session group (`fw:<token_id>:g_<group>/*`) ends that
-  group's logins and grants alone; a block of one session ends its logins. This
+  ends first. A block of a session group (`fw:<token_id>:g_<group>/*` or
+  `fw:<token_id>:g_<group>`) or JWT run (`jwt:<trust>:<run>`) ends that
+  group's or run's logins and grants; a block of one group member ends its logins.
+  Enrolling or editing an SSH target ends waiting logins for that target and for
+  `unknown`, and detaching an SSH key from a token ends grants for that key. This
   ends logins that wait for a signature. A connection that is already open stays,
   unless `scro ssh dial` carries it (`scro setup ssh --lifeline`, or a whole-agent sandbox), which
   `/v1/dial-check` tells to end it.
@@ -1639,7 +1644,13 @@ token:
   target names that address, the answer is `hostkey_changed`. Without
   `dial_port`, such as for a port set in `~/.ssh/config`, every target at
   `dial_host` counts.
-- `POST /v1/dial-check` takes `{host, port}` and answers `{ok, lease_ttl_ms}`.
+- `POST /v1/dial-check` takes `{host, port, forwarder?, confined?}` and answers
+  `{ok, lease_ttl_ms}`. It requires the caller to hold at least one vaulted SSH
+  key (`no_ssh_credentials`), refuses self-SSH (`self_ssh_forbidden`),
+  unspecified/multicast/link-local/cloud-metadata addresses (`address_forbidden`),
+  and loopback when `forwarder` is `true`, and when `confined` is `true` requires
+  `(host, port)` to match an enrolled SSH target allowed for one of the caller's
+  SSH keys (`target_not_enrolled`).
 - A refusal is `{error, message, approval_id?, approval_url?}`.
 - `POST /v1/ssh-key-offers` and `/v1/ssh-target-offers` on `scro.agent`, each with
   `/result`, propose a key or a target. They need a primary machine token.

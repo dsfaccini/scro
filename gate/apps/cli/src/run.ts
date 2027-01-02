@@ -2008,6 +2008,10 @@ export const runWithEnvFile = (
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const wantLease = preflight.backend === "darwin-seatbelt"
+      const allowSshDial =
+        wantLease &&
+        restriction.allowedCredentialIds?.length !== 0 &&
+        (yield* Effect.promise(() => sshIsInstalled(machine.home)))
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const minted = yield* acquireForwarderLease(
@@ -2018,6 +2022,7 @@ export const runWithEnvFile = (
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
+              ...(allowSshDial ? { allowSshDial: true } : {}),
             },
             undefined,
             "could not start local confinement session",

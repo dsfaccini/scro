@@ -626,9 +626,10 @@ When a host in `~/.ssh/config` sets `IdentitiesOnly yes`, write
 `IdentityFile`.
 
 Under `scro run --confinement=whole-agent`, SSH works once you ran
-`scro setup ssh` outside the sandbox. Make keys and enroll servers outside it
-too. The sandbox hides your `~/.ssh`, so the agent names the address, user and
-port in place of a host alias.
+`scro setup ssh` outside the sandbox and the session holds a vaulted SSH key.
+Make keys and enroll servers outside it too: inside the sandbox, `scro ssh dial`
+connects only to enrolled SSH targets. The sandbox hides your `~/.ssh`, so the
+agent names the enrolled target's address, user and port in place of a host alias.
 
 <details><summary>End open connections on a lock or a block</summary>
 
