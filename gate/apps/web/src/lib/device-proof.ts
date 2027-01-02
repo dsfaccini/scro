@@ -13,6 +13,7 @@ export const EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 export const UI_KEY_DB_NAME = "scro-ui-device-keys"
 export const UI_KEY_STORE_NAME = "keys"
 export const UI_KEY_RECORD_ID = "primary"
+export const SESSION_TOKEN_RECORD_ID = "cookie-free-session-token"
 
 const PROOF_DOMAIN = "scro/v1/device-proof"
 const HTTP_REQUEST_DOMAIN = "scro/v1/http-request"
@@ -45,6 +46,7 @@ export type SessionBinding = typeof SessionBinding.Type
 export const R21SessionEnvelope = Schema.Struct({
   signedIn: Schema.Boolean,
   vaultUrl: Schema.NullOr(Schema.String),
+  sessionTransport: Schema.optionalKey(Schema.Literals(["cookie", "header"])),
   vaultId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   enforcementMode: Schema.optionalKey(
     Schema.NullOr(Schema.Literals(["uninitialized", "staged", "enforced", "fenced", "reset_pending"])),
@@ -62,12 +64,14 @@ export const R21SignInStarted = Schema.Struct({
   expires_at_s: Schema.optionalKey(Schema.String),
   vault_id: Schema.optionalKey(Schema.String),
   enforcement_generation: Schema.optionalKey(Schema.String),
+  signinToken: Schema.optionalKey(Schema.String),
 })
 export type R21SignInStarted = typeof R21SignInStarted.Type
 
 export const R21SignInFinishOk = Schema.Struct({
   ok: Schema.Literal(true),
   sessionBinding: Schema.optionalKey(Schema.NullOr(SessionBinding)),
+  sessionToken: Schema.optionalKey(Schema.String),
 })
 export type R21SignInFinishOk = typeof R21SignInFinishOk.Type
 
@@ -78,6 +82,7 @@ const StoredSignInTxSchema = Schema.Struct({
   vault_id: Schema.optionalKey(Schema.String),
   enforcement_generation: Schema.optionalKey(Schema.String),
   vault_origin: Schema.optionalKey(Schema.String),
+  signinToken: Schema.optionalKey(Schema.String),
 })
 export type StoredSignInTx = typeof StoredSignInTxSchema.Type
 
@@ -535,6 +540,14 @@ function awaitIdb<T>(req: IDBRequest<T>): Promise<unknown> {
   })
 }
 
+function awaitIdbTransaction(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"))
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"))
+  })
+}
+
 /** Read existing `K_ui` from UI-origin IndexedDB without generating a new one. */
 export async function loadUiDeviceKey(): Promise<BrowserUiKeyRecord | null> {
   const db = await openUiKeyDb()
@@ -570,6 +583,135 @@ export async function clearUiDeviceKey(): Promise<void> {
   } finally {
     db.close()
   }
+}
+
+// ---- Origin-scoped cookie-free session token storage (IndexedDB + in-memory fallback) ----
+
+let memoryCookieFreeSessionToken: string | null = null
+
+let pendingCookieFreeTokenOp: Promise<void> = Promise.resolve()
+
+export async function loadCookieFreeSessionToken(): Promise<string | null> {
+  await pendingCookieFreeTokenOp
+  if (typeof indexedDB === "undefined") {
+    return memoryCookieFreeSessionToken
+  }
+  try {
+    const db = await openUiKeyDb()
+    try {
+      const tx = db.transaction(UI_KEY_STORE_NAME, "readonly")
+      const raw: unknown = await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).get(SESSION_TOKEN_RECORD_ID))
+      const token = typeof raw === "string" && raw.length > 0 ? raw : null
+      memoryCookieFreeSessionToken = token
+      return token
+    } finally {
+      db.close()
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function saveCookieFreeSessionToken(token: string): Promise<void> {
+  const next = pendingCookieFreeTokenOp.then(async () => {
+    if (typeof indexedDB === "undefined") {
+      memoryCookieFreeSessionToken = token
+      return
+    }
+    const db = await openUiKeyDb()
+    try {
+      const tx = db.transaction(UI_KEY_STORE_NAME, "readwrite")
+      const txDone = awaitIdbTransaction(tx)
+      txDone.catch(() => undefined)
+      await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).put(token, SESSION_TOKEN_RECORD_ID))
+      await txDone
+      memoryCookieFreeSessionToken = token
+    } finally {
+      db.close()
+    }
+  })
+  pendingCookieFreeTokenOp = next.catch(() => undefined)
+  await next
+}
+
+/**
+ * Compare-and-delete the stored cookie-free session token only when it matches
+ * `expectedToken`. A tokenless request (`null`, `undefined`, or `""`) never
+ * retires a stored token.
+ */
+export async function clearCookieFreeSessionTokenIfMatches(
+  expectedToken: string | null | undefined,
+): Promise<boolean> {
+  if (expectedToken === null || expectedToken === undefined || expectedToken === "") {
+    return false
+  }
+  const next = pendingCookieFreeTokenOp.then(async (): Promise<boolean> => {
+    if (typeof indexedDB === "undefined") {
+      if (memoryCookieFreeSessionToken === expectedToken) {
+        memoryCookieFreeSessionToken = null
+        return true
+      }
+      return false
+    }
+    const db = await openUiKeyDb()
+    try {
+      const tx = db.transaction(UI_KEY_STORE_NAME, "readwrite")
+      const txDone = awaitIdbTransaction(tx)
+      txDone.catch(() => undefined)
+      const store = tx.objectStore(UI_KEY_STORE_NAME)
+      const deleted = await new Promise<boolean>((resolve, reject) => {
+        const getReq = store.get(SESSION_TOKEN_RECORD_ID)
+        getReq.onerror = () => reject(getReq.error ?? new Error("IndexedDB request failed"))
+        getReq.onsuccess = () => {
+          if (getReq.result !== expectedToken) {
+            resolve(false)
+            return
+          }
+          const delReq = store.delete(SESSION_TOKEN_RECORD_ID)
+          delReq.onerror = () => reject(delReq.error ?? new Error("IndexedDB delete failed"))
+          delReq.onsuccess = () => resolve(true)
+        }
+      })
+      await txDone
+      if (deleted && memoryCookieFreeSessionToken === expectedToken) {
+        memoryCookieFreeSessionToken = null
+      }
+      return deleted
+    } finally {
+      db.close()
+    }
+  })
+  pendingCookieFreeTokenOp = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return await next
+}
+
+export async function clearCookieFreeSessionToken(): Promise<void> {
+  const next = pendingCookieFreeTokenOp.then(async () => {
+    if (typeof indexedDB === "undefined") {
+      memoryCookieFreeSessionToken = null
+      return
+    }
+    try {
+      const db = await openUiKeyDb()
+      try {
+        const tx = db.transaction(UI_KEY_STORE_NAME, "readwrite")
+        const txDone = awaitIdbTransaction(tx)
+        txDone.catch(() => undefined)
+        await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).delete(SESSION_TOKEN_RECORD_ID))
+        await txDone
+        memoryCookieFreeSessionToken = null
+      } finally {
+        db.close()
+      }
+    } catch {
+      // Ignore IndexedDB unavailability during cleanup.
+    }
+  })
+  pendingCookieFreeTokenOp = next.catch(() => undefined)
+  await next
 }
 
 // ---- Tab-isolated sessionStorage ceremony binding ----

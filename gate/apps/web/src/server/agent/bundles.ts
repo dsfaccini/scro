@@ -15,6 +15,8 @@
  * - `POST /v1/agent/bundles/removals/{id}/withdraw` — withdraw own removal request
  */
 import {
+  AgentAckBody,
+  AgentReplyBody,
   type BundleFloorViolation,
   type BundleTemplateMember,
   bundleActivationIdPattern,
@@ -30,14 +32,27 @@ import {
   maxPendingBundleRemovalsPerAgent,
   normalizeAllowedAgents,
 } from "@scro/core"
+import { maxApprovalWaitSeconds } from "@scro/core/github"
 import { Clock, Effect, Option, Result } from "effect"
+import {
+  agentAck,
+  commitAgentReply,
+  commsJsonError,
+  listSessionPendingIds,
+  readCommsSnapshot,
+  stampQuestionDelivered,
+  waitOnCliSignal,
+} from "../approvals/comms"
+import { ApprovalSignals } from "../approvals/signals"
 import { checkTemplateChangeSize, revalidateActivationMember, validateTemplateMember } from "../bundles/floor"
+import { evaluateReplacesForBundle } from "../bundles/replaces"
 import {
   type BundleActivationRecord,
   type BundleProposalRecord,
   type BundleRemovalRecord,
   type BundleTemplateRecord,
   GrantBundles,
+  uiProposalInstanceId,
 } from "../bundles/store"
 import { WebConfig } from "../config"
 import { Gates } from "../gate-registry"
@@ -52,7 +67,10 @@ const floorResponse = (status: number, message: string, violations: ReadonlyArra
 const sameOwner = (
   call: Pick<AgentCall, "agentId" | "instanceId">,
   rec: { readonly agentId: string; readonly instanceId: string | null },
-) => rec.agentId === call.agentId.toLowerCase() && rec.instanceId === (call.instanceId ?? null)
+) =>
+  rec.instanceId !== uiProposalInstanceId &&
+  rec.agentId === call.agentId.toLowerCase() &&
+  rec.instanceId === (call.instanceId ?? null)
 
 const templateView = (t: BundleTemplateRecord) => ({
   name: t.name,
@@ -81,6 +99,8 @@ const proposalView = (p: BundleProposalRecord, origin: string) => ({
   decidedAt: p.decidedAt,
   resultVersion: p.resultVersion,
   resultDigest: p.resultDigest,
+  ...(p.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: p.replacesApprovalIds }),
+  ...(p.scopeDelta === null ? {} : { scopeDelta: p.scopeDelta }),
   url: `${origin}/approvals`,
 })
 
@@ -99,6 +119,8 @@ const activationView = (a: BundleActivationRecord, origin: string) => ({
   decidedAt: a.decidedAt,
   endedAt: a.endedAt,
   endReason: a.endReason,
+  ...(a.replacesApprovalIds.length === 0 ? {} : { replacesApprovalIds: a.replacesApprovalIds }),
+  ...(a.scopeDelta === null ? {} : { scopeDelta: a.scopeDelta }),
   url: `${origin}/approvals`,
 })
 
@@ -185,6 +207,28 @@ export const createBundleProposal = (call: AgentCall) =>
     }
     const members: ReadonlyArray<BundleTemplateMember> = canonical.success
     const highImpact = members.some((m) => m.highImpact)
+    const replacesIds = body.replacesApprovalIds ?? []
+    const evaluatedReplaces =
+      replacesIds.length === 0
+        ? null
+        : yield* evaluateReplacesForBundle({
+            replacesApprovalIds: replacesIds,
+            bundleMembers: members.map((m) => ({
+              memberKey: m.memberKey,
+              gate: m.gate,
+              action: m.action,
+              scope: m.scope,
+              defaultLimit: m.defaultLimit,
+              maxLimit: m.maxLimit,
+              allowedAgents: normalizedAgents.success,
+            })),
+            expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
+          }).pipe(
+            Effect.catchTag("ReplacementError", (err) =>
+              Effect.succeed(Response.json({ error: err.code, message: err.message }, { status: err.status })),
+            ),
+          )
+    if (evaluatedReplaces instanceof Response) return evaluatedReplaces
     const nextVersion = baseVersion === null ? 1 : baseVersion + 1
     const sizeCheck = checkTemplateChangeSize({
       name: body.name,
@@ -209,22 +253,73 @@ export const createBundleProposal = (call: AgentCall) =>
       allowedAgents: normalizedAgents.success,
       members,
       highImpact,
+      ...(evaluatedReplaces === null
+        ? {}
+        : {
+            replacesApprovalIds: evaluatedReplaces.replacesApprovalIds,
+            scopeDelta: evaluatedReplaces.scopeDelta,
+          }),
     })
     const { origin } = yield* WebConfig
     return agentJson({ proposal: proposalView(prop, origin), skipped: [] }, { status: 201 })
   })
 
-/** `GET /v1/agent/bundles/proposals/{id}`. */
+const parseBundleWait = (call: AgentCall) => {
+  const param = call.url.searchParams.get("wait")
+  if (param === null) return Effect.succeed(0)
+  const seconds = /^[0-9]{1,3}$/.test(param) ? Number(param) : Number.NaN
+  return seconds <= maxApprovalWaitSeconds
+    ? Effect.succeed(seconds)
+    : Effect.fail(new ApiError({ status: 400, message: `wait is 0 to ${maxApprovalWaitSeconds} seconds` }))
+}
+
+/** `GET /v1/agent/bundles/proposals/{id}[?wait=0..60]`. */
 export const getBundleProposal = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
+    const wait = yield* parseBundleWait(call)
     const bundles = yield* GrantBundles
-    yield* bundles.expireOverdue
-    const found = yield* bundles.findProposal(id)
-    if (Option.isNone(found) || !sameOwner(call, found.value)) {
-      return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
+    const readOwn = () =>
+      Effect.gen(function* () {
+        yield* bundles.expireOverdue
+        const found = yield* bundles.findProposal(id)
+        if (Option.isNone(found) || !sameOwner(call, found.value)) {
+          return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
+        }
+        return found.value
+      })
+    const first = yield* readOwn()
+    const firstComms = yield* readCommsSnapshot("bundle_proposal", id)
+    if (first.status === "pending" && wait > 0 && firstComms.turnState !== "waiting_for_agent") {
+      yield* waitOnCliSignal({
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        waitSeconds: wait,
+        ...(call.signal === undefined ? {} : { signal: call.signal }),
+        stillPending: Effect.gen(function* () {
+          const cur = yield* bundles.findProposal(id)
+          if (Option.isNone(cur) || cur.value.status !== "pending") return false
+          const snap = yield* readCommsSnapshot("bundle_proposal", id)
+          return snap.turnState !== "waiting_for_agent"
+        }),
+      })
     }
+    const latest = yield* readOwn()
+    let comms = yield* readCommsSnapshot("bundle_proposal", id)
+    if (comms.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered("bundle_proposal", id)
+      comms = yield* readCommsSnapshot("bundle_proposal", id)
+    }
+    const sessionPendingIds = yield* listSessionPendingIds(call.agentId, call.instanceId ?? null)
     const { origin } = yield* WebConfig
-    return agentJson(proposalView(found.value, origin))
+    return agentJson({
+      ...proposalView(latest, origin),
+      turn_state: comms.turnState,
+      question: comms.question,
+      reply: comms.reply,
+      interactive: comms.interactive,
+      sessionPendingIds,
+    })
   })
 
 /** `POST /v1/agent/bundles/proposals/{id}/withdraw`. */
@@ -238,6 +333,7 @@ export const withdrawBundleProposal = (call: AgentCall, id: string) =>
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
     }
+    yield* (yield* ApprovalSignals).wake(id)
     const { origin } = yield* WebConfig
     return agentJson(proposalView(res.value, origin))
   })
@@ -360,6 +456,30 @@ export const requestBundleActivation = (call: AgentCall, name: string) =>
       return floorResponse(409, "Every member of this bundle is already allowed by standing policy; nothing to grant.", [])
     }
     const highImpact = members.some((m) => m.highImpact)
+    const replacesIds = body.replacesApprovalIds ?? []
+    const evaluatedReplaces =
+      replacesIds.length === 0
+        ? null
+        : yield* evaluateReplacesForBundle({
+            replacesApprovalIds: replacesIds,
+            bundleMembers: members
+              .filter((m) => m.disposition === "mint" && m.scope !== null)
+              .map((m) => ({
+                memberKey: m.memberKey,
+                gate: m.gate,
+                action: m.action,
+                scope: m.scope ?? {},
+                limit: m.limit,
+                audience: body.audience ?? "machine",
+                groupId,
+              })),
+            expectedOwner: { agentId: call.agentId, instanceId: call.instanceId ?? null },
+          }).pipe(
+            Effect.catchTag("ReplacementError", (err) =>
+              Effect.succeed(Response.json({ error: err.code, message: err.message }, { status: err.status })),
+            ),
+          )
+    if (evaluatedReplaces instanceof Response) return evaluatedReplaces
     const activation = yield* bundles.createActivation({
       templateName: tmpl.name,
       templateVersion: tmpl.version,
@@ -370,22 +490,188 @@ export const requestBundleActivation = (call: AgentCall, name: string) =>
       displayHint: body.displayHint ?? null,
       members,
       highImpact,
+      ...(evaluatedReplaces === null
+        ? {}
+        : {
+            replacesApprovalIds: evaluatedReplaces.replacesApprovalIds,
+            scopeDelta: evaluatedReplaces.scopeDelta,
+          }),
     })
     const { origin } = yield* WebConfig
     return agentJson(activationView(activation, origin), { status: 201 })
   })
 
-/** `GET /v1/agent/bundles/activations/{id}`. */
+/** `GET /v1/agent/bundles/activations/{id}[?wait=0..60]`. */
 export const getBundleActivation = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
+    const wait = yield* parseBundleWait(call)
     const bundles = yield* GrantBundles
-    yield* bundles.expireOverdue
-    const found = yield* bundles.findActivation(id)
-    if (Option.isNone(found) || !sameOwner(call, found.value)) {
-      return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+    const readOwn = () =>
+      Effect.gen(function* () {
+        yield* bundles.expireOverdue
+        const found = yield* bundles.findActivation(id)
+        if (Option.isNone(found) || !sameOwner(call, found.value)) {
+          return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
+        }
+        return found.value
+      })
+    const first = yield* readOwn()
+    const firstComms = yield* readCommsSnapshot("bundle_activation", id)
+    if (first.status === "pending" && wait > 0 && firstComms.turnState !== "waiting_for_agent") {
+      yield* waitOnCliSignal({
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        waitSeconds: wait,
+        ...(call.signal === undefined ? {} : { signal: call.signal }),
+        stillPending: Effect.gen(function* () {
+          const cur = yield* bundles.findActivation(id)
+          if (Option.isNone(cur) || cur.value.status !== "pending") return false
+          const snap = yield* readCommsSnapshot("bundle_activation", id)
+          return snap.turnState !== "waiting_for_agent"
+        }),
+      })
     }
+    const latest = yield* readOwn()
+    let comms = yield* readCommsSnapshot("bundle_activation", id)
+    if (comms.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered("bundle_activation", id)
+      comms = yield* readCommsSnapshot("bundle_activation", id)
+    }
+    const sessionPendingIds = yield* listSessionPendingIds(call.agentId, call.instanceId ?? null)
     const { origin } = yield* WebConfig
-    return agentJson(activationView(found.value, origin))
+    return agentJson({
+      ...activationView(latest, origin),
+      turn_state: comms.turnState,
+      question: comms.question,
+      reply: comms.reply,
+      interactive: comms.interactive,
+      sessionPendingIds,
+    })
+  })
+
+/** `POST /v1/agent/bundles/{kind}/{id}/reply?wait=0..60` (`kind` = `proposals` | `activations`). */
+export const replyBundle = (call: AgentCall, kind: "proposals" | "activations", id: string) =>
+  Effect.gen(function* () {
+    const wait = yield* parseBundleWait(call)
+    const body = yield* readBody(AgentReplyBody, call)
+    const bundles = yield* GrantBundles
+    const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+    // Check ownership upfront so foreign callers never distinguish existence/validation errors.
+    const ownerCheck =
+      kind === "proposals"
+        ? yield* Effect.map(bundles.findProposal(id), (found) =>
+            Option.isSome(found) && sameOwner(call, found.value)
+              ? Option.some({ name: found.value.name, summary: `bundle proposal ${found.value.name}` })
+              : Option.none(),
+          )
+        : yield* Effect.map(bundles.findActivation(id), (found) =>
+            Option.isSome(found) && sameOwner(call, found.value)
+              ? Option.some({ name: found.value.templateName, summary: `bundle ${found.value.templateName}` })
+              : Option.none(),
+          )
+    if (Option.isNone(ownerCheck)) {
+      return yield* new ApiError({
+        status: 404,
+        message: kind === "proposals" ? "No such bundle proposal for this agent." : "No such bundle activation for this agent.",
+      })
+    }
+    const { name, summary } = ownerCheck.value
+    const { origin } = yield* WebConfig
+    const out = yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Register cliWait BEFORE commitAgentReply so no follow-up /ask or decision can miss a wakeup.
+        const signals = yield* ApprovalSignals
+        const preWait =
+          wait > 0
+            ? yield* signals.cliWait(id, { agentId: call.agentId, instanceId: call.instanceId ?? null })
+            : undefined
+        const committed = yield* Effect.result(
+          commitAgentReply({
+            targetKind,
+            targetId: id,
+            agentId: call.agentId,
+            instanceId: call.instanceId ?? null,
+            replyId: body.replyId,
+            message: body.message,
+            summary,
+            openUrl: `${origin}/approvals`,
+          }),
+        )
+        if (committed._tag === "Failure") return { err: committed.failure } as const
+        const isStillPending = Effect.gen(function* () {
+          const itemPending =
+            kind === "proposals"
+              ? yield* Effect.map(bundles.findProposal(id), Option.exists((p) => p.status === "pending"))
+              : yield* Effect.map(bundles.findActivation(id), Option.exists((a) => a.status === "pending"))
+          if (!itemPending) return false
+          const snap = yield* readCommsSnapshot(targetKind, id)
+          return snap.turnState !== "waiting_for_agent"
+        })
+        if (wait > 0 && preWait !== undefined) {
+          yield* waitOnCliSignal({
+            targetId: id,
+            agentId: call.agentId,
+            instanceId: call.instanceId ?? null,
+            waitSeconds: wait,
+            preRegistered: preWait,
+            ...(call.signal === undefined ? {} : { signal: call.signal }),
+            stillPending: isStillPending,
+          })
+        }
+        return { reply: committed.success.reply } as const
+      }),
+    )
+    if ("err" in out) return commsJsonError(out.err)
+    const status =
+      kind === "proposals"
+        ? yield* Effect.map(bundles.findProposal(id), Option.match({ onNone: () => "expired", onSome: (p) => p.status }))
+        : yield* Effect.map(bundles.findActivation(id), Option.match({ onNone: () => "expired", onSome: (a) => a.status }))
+    let comms = yield* readCommsSnapshot(targetKind, id)
+    if (comms.turnState === "waiting_for_agent") {
+      yield* stampQuestionDelivered(targetKind, id)
+      comms = yield* readCommsSnapshot(targetKind, id)
+    }
+    const sessionPendingIds = yield* listSessionPendingIds(call.agentId, call.instanceId ?? null)
+    return agentJson({
+      status,
+      name,
+      turn_state: comms.turnState,
+      question: comms.question,
+      reply: comms.reply ?? out.reply,
+      retryNow: status === "active" || status === "signed",
+      message: `${status}: ${summary}`,
+      sessionPendingIds,
+    })
+  })
+
+/** `POST /v1/agent/bundles/{kind}/{id}/ack` (`kind` = `proposals` | `activations`). */
+export const ackBundle = (call: AgentCall, kind: "proposals" | "activations", id: string) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    const owns =
+      kind === "proposals"
+        ? yield* Effect.map(bundles.findProposal(id), Option.exists((p) => sameOwner(call, p)))
+        : yield* Effect.map(bundles.findActivation(id), Option.exists((a) => sameOwner(call, a)))
+    if (!owns) {
+      return yield* new ApiError({
+        status: 404,
+        message: kind === "proposals" ? "No such bundle proposal for this agent." : "No such bundle activation for this agent.",
+      })
+    }
+    const body = yield* readBody(AgentAckBody, call)
+    const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+    const result = yield* Effect.result(
+      agentAck({
+        targetKind,
+        targetId: id,
+        agentId: call.agentId,
+        instanceId: call.instanceId ?? null,
+        timeoutSeconds: body.timeoutSeconds,
+      }),
+    )
+    if (result._tag === "Failure") return commsJsonError(result.failure)
+    return agentJson(result.success)
   })
 
 /** `POST /v1/agent/bundles/activations/{id}/withdraw`. */
@@ -399,6 +685,7 @@ export const withdrawBundleActivation = (call: AgentCall, id: string) =>
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
     }
+    yield* (yield* ApprovalSignals).wake(id)
     const { origin } = yield* WebConfig
     return agentJson(activationView(res.value, origin))
   })

@@ -1167,3 +1167,298 @@ func TestVerifyTokenReleaseCredentials(t *testing.T) {
 		t.Fatal("Verify took a release that names no credential")
 	}
 }
+
+func TestRotateAndVerifySegmentedChain(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "audit.jsonl")
+	hmacKey := []byte("0123456789abcdef0123456789abcdef")
+
+	l, err := Open(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetCheckpointKey(hmacKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetCheckpointKey(nil); err == nil {
+		t.Fatal("SetCheckpointKey accepted empty key")
+	}
+	if _, err := l.Rotate(hmacKey); err == nil {
+		t.Fatal("Rotate accepted empty audit log")
+	}
+	for _, e := range entries()[:2] {
+		if err := l.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seg0, err := l.Rotate(nil)
+	if err != nil {
+		t.Fatalf("first Rotate: %v", err)
+	}
+	if l.Records() != 3 {
+		t.Fatalf("after first Rotate Records() = %d, want 3 (2 + checkpoint)", l.Records())
+	}
+	for _, e := range entries()[2:] {
+		if err := l.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unkeyed Open must refuse a validly-signed leading audit.checkpoint.
+	if _, err := Open(active); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open(active) with valid leading checkpoint err = %v, want ErrBrokenChain", err)
+	}
+	// OpenWithCheckpointKey must reject short and wrong keys.
+	if _, err := OpenWithCheckpointKey(active, []byte("too-short")); err == nil {
+		t.Fatal("OpenWithCheckpointKey accepted short key")
+	}
+	if _, err := OpenWithCheckpointKey(active, []byte("wrong-key-0123456789abcdef012345")); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey with wrong key err = %v, want ErrBrokenChain", err)
+	}
+
+	// Reopening active segment with its checkpoint key verifies the chain and preserves segmentSeq and cumulative Records().
+	l2, err := OpenWithCheckpointKey(active, hmacKey)
+	if err != nil {
+		t.Fatalf("reopen active rotated segment: %v", err)
+	}
+	if l2.Records() != 5 {
+		t.Fatalf("reopened Records() = %d, want 5", l2.Records())
+	}
+	seg1, err := l2.Rotate(nil)
+	if err != nil {
+		t.Fatalf("second Rotate: %v", err)
+	}
+	if err := l2.Append(Entry{Time: t0.Add(3 * time.Hour), Kind: KindExpire}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both unkeyed Open on forged checkpoint and keyed OpenWithCheckpointKey on tampered first_record_seq must fail closed.
+	forgedActiveDir := t.TempDir()
+	forgedActive := filepath.Join(forgedActiveDir, "audit.jsonl")
+	rawSeg0, _ := os.ReadFile(seg0)
+	if err := os.WriteFile(segmentArchivePath(forgedActive, 0), rawSeg0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawSeg1, _ := os.ReadFile(seg1)
+	seg1Lines := strings.Split(strings.TrimSuffix(string(rawSeg1), "\n"), "\n")
+	var forgedCPHead record
+	if err := json.Unmarshal([]byte(seg1Lines[0]), &forgedCPHead); err != nil {
+		t.Fatal(err)
+	}
+	var forgedCPAction CheckpointAction
+	if err := json.Unmarshal(forgedCPHead.Action, &forgedCPAction); err != nil {
+		t.Fatal(err)
+	}
+	forgedCPAction.TipHashHMAC = strings.Repeat("f", 64)
+	forgedCPHead.Action, _ = json.Marshal(forgedCPAction)
+	forgedHeadLine, _ := encode(forgedCPHead)
+	if err := os.WriteFile(forgedActive, append(forgedHeadLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(forgedActive); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open(forgedActive) err = %v, want ErrBrokenChain", err)
+	}
+	if _, err := OpenWithCheckpointKey(forgedActive, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey(forgedActive) err = %v, want ErrBrokenChain", err)
+	}
+
+	// Tampered first_record_seq (even with recomputed prev links) must fail closed under OpenWithCheckpointKey.
+	tamperedDir := t.TempDir()
+	tamperedActive := filepath.Join(tamperedDir, "audit.jsonl")
+	if err := os.WriteFile(segmentArchivePath(tamperedActive, 0), rawSeg0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tamHead record
+	if err := json.Unmarshal([]byte(seg1Lines[0]), &tamHead); err != nil {
+		t.Fatal(err)
+	}
+	var tamCP CheckpointAction
+	if err := json.Unmarshal(tamHead.Action, &tamCP); err != nil {
+		t.Fatal(err)
+	}
+	tamCP.FirstRecordSeq = 999
+	tamHead.Action, _ = json.Marshal(tamCP)
+	tamHeadLine, _ := encode(tamHead)
+	tamLines := []string{string(tamHeadLine)}
+	tamPrev := hashLine(tamHeadLine)
+	for _, ln := range seg1Lines[1:] {
+		var r record
+		_ = json.Unmarshal([]byte(ln), &r)
+		r.Prev = tamPrev
+		b, _ := encode(r)
+		tamPrev = hashLine(b)
+		tamLines = append(tamLines, string(b))
+	}
+	if err := os.WriteFile(tamperedActive, []byte(strings.Join(tamLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenWithCheckpointKey(tamperedActive, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey(tamperedActive) err = %v, want ErrBrokenChain", err)
+	}
+
+	segments := []string{seg0, seg1, active}
+	total, err := VerifySegmentedChain(segments, hmacKey)
+	if err != nil {
+		t.Fatalf("VerifySegmentedChain failed: %v", err)
+	}
+	if total != 7 {
+		t.Fatalf("VerifySegmentedChain total = %d, want 7", total)
+	}
+
+	// Wrong HMAC key must fail closed.
+	if _, err := VerifySegmentedChain(segments, []byte("wrong-key-0123456789abcdef012345")); err == nil {
+		t.Fatal("VerifySegmentedChain accepted wrong HMAC key")
+	}
+	// Empty HMAC key must fail closed.
+	if _, err := VerifySegmentedChain(segments, nil); err == nil {
+		t.Fatal("VerifySegmentedChain accepted empty HMAC key")
+	}
+	// Missing middle segment must fail.
+	if _, err := VerifySegmentedChain([]string{seg0, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted missing middle segment")
+	}
+	// Missing segment 0 must fail.
+	if _, err := VerifySegmentedChain([]string{seg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted missing segment 0")
+	}
+
+	// Truncated tail on seg0 must fail verification.
+	truncSeg0 := filepath.Join(dir, "trunc-seg0.jsonl")
+	raw0, _ := os.ReadFile(seg0)
+	lines0 := strings.Split(strings.TrimSuffix(string(raw0), "\n"), "\n")
+	if err := os.WriteFile(truncSeg0, []byte(lines0[0]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySegmentedChain([]string{truncSeg0, seg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted truncated segment tail")
+	}
+
+	// Forged checkpoint HMAC in seg1 must fail.
+	forgedSeg1 := filepath.Join(dir, "forged-seg1.jsonl")
+	raw1, _ := os.ReadFile(seg1)
+	lines1 := strings.Split(strings.TrimSuffix(string(raw1), "\n"), "\n")
+	var cpRec record
+	if err := json.Unmarshal([]byte(lines1[0]), &cpRec); err != nil {
+		t.Fatal(err)
+	}
+	var cp CheckpointAction
+	if err := json.Unmarshal(cpRec.Action, &cp); err != nil {
+		t.Fatal(err)
+	}
+	cp.TipHashHMAC = strings.Repeat("0", 64)
+	cpRec.Action, _ = json.Marshal(cp)
+	forgedFirst, _ := encode(cpRec)
+	// Rewrite subsequent prev links so only the HMAC check catches the forgery.
+	var rebuilt []string
+	prev := hashLine(forgedFirst)
+	rebuilt = append(rebuilt, string(forgedFirst))
+	for _, ln := range lines1[1:] {
+		var r record
+		_ = json.Unmarshal([]byte(ln), &r)
+		r.Prev = prev
+		b, _ := encode(r)
+		prev = hashLine(b)
+		rebuilt = append(rebuilt, string(b))
+	}
+	if err := os.WriteFile(forgedSeg1, []byte(strings.Join(rebuilt, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySegmentedChain([]string{seg0, forgedSeg1, active}, hmacKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted forged checkpoint HMAC")
+	}
+
+	// Short keys (< 32 bytes) must be rejected everywhere.
+	shortKey := []byte("too-short")
+	if _, err := ComputeCheckpointHMAC(shortKey, 1, 2, strings.Repeat("a", 64)); err == nil {
+		t.Fatal("ComputeCheckpointHMAC accepted short key")
+	}
+	if _, err := VerifySegmentedChain(segments, shortKey); err == nil {
+		t.Fatal("VerifySegmentedChain accepted short key")
+	}
+	lShort, err := Open(filepath.Join(dir, "short.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lShort.Close()
+	if err := lShort.SetCheckpointKey(shortKey); err == nil {
+		t.Fatal("SetCheckpointKey accepted short key")
+	}
+	if err := lShort.Append(Entry{Time: t0, Kind: KindExpire}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lShort.Rotate(shortKey); err == nil {
+		t.Fatal("Rotate accepted short key")
+	}
+	// Log.Append must refuse audit.checkpoint directly.
+	if err := lShort.Append(Entry{Time: t0.Add(time.Minute), Kind: RecordKindCheckpoint, Action: json.RawMessage(`{"kind":"audit.checkpoint"}`)}); err == nil {
+		t.Fatal("Append accepted audit.checkpoint")
+	}
+
+	// Unkeyed Verify must refuse audit.checkpoint records without HMAC verification.
+	if _, _, err := Verify(active); err == nil {
+		t.Fatal("unkeyed Verify accepted audit.checkpoint without HMAC key")
+	}
+
+	// Mid-segment checkpoint must be rejected by Open.
+	midPath := filepath.Join(dir, "mid-cp.jsonl")
+	rawAct, _ := os.ReadFile(active)
+	midLines := strings.Split(strings.TrimSuffix(string(rawAct), "\n"), "\n")
+	baseRec := record{Prev: "", Time: t0, Kind: KindExpire}
+	firstLine, _ := encode(baseRec)
+	var cpMid record
+	_ = json.Unmarshal([]byte(midLines[0]), &cpMid)
+	cpMid.Prev = hashLine(firstLine)
+	secondLine, _ := encode(cpMid)
+	if err := os.WriteFile(midPath, append(append(firstLine, '\n'), append(secondLine, '\n')...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(midPath); err == nil {
+		t.Fatal("Open accepted mid-segment audit.checkpoint")
+	}
+
+	// Overflow guard on FirstRecordSeq in Open.
+	ovfPath := filepath.Join(dir, "ovf-cp.jsonl")
+	mac, err := ComputeCheckpointHMAC(hmacKey, 1, ^uint64(0), strings.Repeat("b", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovfAction, _ := json.Marshal(CheckpointAction{
+		Kind:               RecordKindCheckpoint,
+		SegmentSeq:         1,
+		FirstRecordSeq:     ^uint64(0),
+		PrevSegmentTipHash: strings.Repeat("b", 64),
+		TipHashHMAC:        mac,
+	})
+	ovfRec, _ := encode(record{Prev: "", Time: t0, Kind: RecordKindCheckpoint, Action: ovfAction})
+	if err := os.WriteFile(ovfPath, append(ovfRec, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ovfPath); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open accepted overflowing FirstRecordSeq: err = %v", err)
+	}
+	if _, err := OpenWithCheckpointKey(ovfPath, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey accepted overflowing FirstRecordSeq: err = %v", err)
+	}
+
+	// Archived segment present while active log is missing or empty must fail closed.
+	crashDir := t.TempDir()
+	crashActive := filepath.Join(crashDir, "audit.jsonl")
+	if err := os.WriteFile(segmentArchivePath(crashActive, 0), raw0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(crashActive); err == nil {
+		t.Fatal("Open silently reset to segment 0 while archived segment existed and active was missing")
+	}
+	if err := os.WriteFile(crashActive, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(crashActive); err == nil {
+		t.Fatal("Open silently reset to segment 0 while archived segment existed and active was empty")
+	}
+}

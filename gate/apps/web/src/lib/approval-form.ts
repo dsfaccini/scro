@@ -274,7 +274,18 @@ export const timeChoices = (
   const { forAWhile, stopAsking } = options
   const width = widthFor(detail, pick)
   const cap = forAWhile === null || width === undefined ? 0 : widthCapOf(forAWhile, width).minutes
-  const presets = cap === 0 ? [] : timeRowPresets(cap, forAWhile?.grantDurations)
+  const usePersonalShortcuts = forAWhile?.grantDurations === undefined && forAWhile?.principalGrantDurations !== undefined
+  const filteredPersonal = usePersonalShortcuts
+    ? [...new Set((forAWhile.principalGrantDurations ?? []).filter((m) => m >= 1 && m <= cap))].sort((a, b) => a - b)
+    : []
+  const presets =
+    cap === 0
+      ? []
+      : usePersonalShortcuts
+        ? filteredPersonal.length > 0
+          ? filteredPersonal
+          : [cap]
+        : timeRowPresets(cap, forAWhile?.grantDurations)
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : null
   const teardown = width?.teardown === true
   const teardownChoices =
@@ -286,7 +297,10 @@ export const timeChoices = (
             const { minutes } = widthCapOf(forAWhile, w)
             return { text: `just once, and delete it within ${spanWords(minutes)}`, pick: pickWidth(options, w, { _tag: "Once" }, minutes), selected: false }
           })
-  const times = minutes === null || presets.includes(minutes) ? presets : [...presets, minutes].sort((a, b) => a - b)
+  const times =
+    minutes === null || presets.includes(minutes) || (usePersonalShortcuts && minutes > cap)
+      ? presets
+      : [...presets, minutes].sort((a, b) => a - b)
   const locked = pick._tag === "ForAWhile" ? policyLocked(options, width) : null
   const reach = closest(stopAsking?.reaches ?? [], reachParts, pickParts(detail, pick))
   const offeredTimeChoices: ReadonlyArray<FormChoice> =
@@ -318,8 +332,8 @@ export const timeChoices = (
         : overCapTimes.map((m): FormChoice => ({ text: `for ${spanWords(m)} (the limit is ${spanWords(cap)}${widerHint(widerFor(m))})`, pick: null, selected: false }))
   return {
     text,
-    // A policy's own list may hold nothing under a short cap, so a typed time is always there beside it.
-    custom: forAWhile?.grantDurations === undefined ? cap > 0 && hasCustomDuration(cap) : cap > 1,
+    // A policy's own list or saved shortcuts may hold nothing covering the cap, so a typed time stays reachable.
+    custom: forAWhile?.grantDurations === undefined && !usePersonalShortcuts ? cap > 0 && hasCustomDuration(cap) : cap > 1,
     choices: [
       { text: "just once", pick: { _tag: "Once" }, selected: pick._tag === "Once" },
       ...teardownChoices,

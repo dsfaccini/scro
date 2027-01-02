@@ -159,6 +159,7 @@ describe("scro mcp", () => {
           "policy",
           "proposals",
           "propose_policy_change",
+          "reply_to_approval",
           "request_audit_export",
           "wait_for_approval",
           "whoami",

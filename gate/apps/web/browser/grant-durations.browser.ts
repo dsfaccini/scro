@@ -12,7 +12,7 @@ import { Schema } from "effect"
 import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
 import { checkInputFontSizes, checkNoHorizontalOverflow, checkNoNestedInteractive } from "../../../../scripts/browser-a11y-checks.mjs"
-import { freePort, gitPushCall, holdAuthorize, signIn, startServer, stopServer, type VaultPlayer } from "./app"
+import { authorizeCall, freePort, holdAuthorize, signIn, startServer, stopServer, type VaultPlayer } from "./app"
 import { choices, pickWord } from "./ask"
 
 const phone = { width: 390, height: 844 }
@@ -77,7 +77,7 @@ describe("a policy's grant durations and a cloud job's approval on a phone", () 
     const field = page.getByLabel("Times offered", { exact: true })
     const form = page.locator("form", { has: field })
     await field.fill("30, 120")
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByRole("alert").filter({ hasText: "Give each time a unit, such as 30 min, 2 h." }).waitFor()
     assert.strictEqual(await page.getByRole("heading", { name: "Review the changes" }).count(), 0)
     await check("policy-times-refused")
@@ -94,7 +94,7 @@ describe("a policy's grant durations and a cloud job's approval on a phone", () 
     // Typed and not set: the review holds it.
     await form.getByRole("button", { name: "Use defaults" }).click()
     await field.fill("30 min, 2 h")
-    await page.getByRole("button", { name: "Review changes" }).click()
+    await page.getByRole("button", { name: "Review & sign" }).click()
     await page.getByText("Times offered for a grant: 15 min, 1 h, 4 h, 8 h, 24 h → 30 min, 2 h").waitFor()
     assert.strictEqual(await page.getByRole("heading", { name: "Changes no access" }).count(), 1)
     assert.strictEqual(await page.getByRole("heading", { name: "Gives agents less access" }).count(), 0)
@@ -102,8 +102,9 @@ describe("a policy's grant durations and a cloud job's approval on a phone", () 
     await page.getByRole("button", { name: "Sign on the vault page" }).click()
     await vault.complete(page, "/policy")
 
-    const push = { ...gitPushCall("ci-hello", "octo/hello", "release/1"), instance_id: "jwt:ci:repo:octo/hello:run:42" }
-    const id = await holdAuthorize(origin, push, held.signal)
+    // This server reads nothing from GitHub, so the request is one whose grant needs no looked-up fact.
+    const label = authorizeCall("ci-hello", "POST", "https://api.github.com/repos/octo/hello/labels", JSON.stringify({ name: "triage" }))
+    const id = await holdAuthorize(origin, { ...label, instance_id: "jwt:ci:repo:octo/hello:run:42" }, held.signal)
     await page.goto(`${origin}/approvals/${id}`)
     await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
     const times = await choices(page, "How long")
@@ -111,12 +112,14 @@ describe("a policy's grant durations and a cloud job's approval on a phone", () 
     assert.isTrue(times.some((text) => text.startsWith("for 2 h,")), times.join(" | "))
     assert.isFalse(times.some((text) => text.startsWith("for 15 min")), times.join(" | "))
     await pickWord(page, "How long", /^for 2 h,/)
+    await page.locator(".comms-orb").click()
+    await page.getByRole("tab", { name: "Payload" }).click()
     await page.locator("details").evaluateAll((all) => all.forEach((d) => d.setAttribute("open", "")))
     const text = await page.locator("main").innerText()
     assert.include(text, "Cloud job")
     assert.notInclude(text, "Machine name")
-    const label = page.getByText("Cloud job", { exact: true }).first()
-    await label.scrollIntoViewIfNeeded()
+    const cloudJob = page.getByText("Cloud job", { exact: true }).first()
+    await cloudJob.scrollIntoViewIfNeeded()
     await check("approval-cloud-job")
   })
 })

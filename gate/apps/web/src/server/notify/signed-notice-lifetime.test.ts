@@ -7,7 +7,14 @@ import { appLayer } from "../app-layer"
 import { sessionMaxMillis, WebConfig } from "../config"
 import { Sessions } from "../sessions"
 import { openBaseP384 } from "./hpke-p384"
-import { lapseNoticeMillis, lapseNotices, relayLapseNoticeMillis, signedV1LapseBody, signedV1LapseTitle } from "./lapse-notices"
+import {
+  lapseNoticeMillis,
+  lapseNotices,
+  relayLapseNoticeMillis,
+  signedV1EnforcedInactivityLapseBody,
+  signedV1LapseBody,
+  signedV1LapseTitle,
+} from "./lapse-notices"
 import {
   Notifier,
   OrdinaryNotifyPolicy,
@@ -121,10 +128,13 @@ const makeAppLayer = (opts: {
       vault: new URL("https://vault.example.test"),
       ...(opts.seamSecret === undefined
         ? {}
-        : { brokerFetchUrl: "http://127.0.0.1:9999", seamSecret: Redacted.make(opts.seamSecret) }),
+        : { brokerFetch: { _tag: "Tcp", url: "http://127.0.0.1:9999" }, brokerFetchUrl: "http://127.0.0.1:9999", seamSecret: Redacted.make(opts.seamSecret) }),
       pushRelayUrl: "https://relay.example.test",
       secureCookies: true,
       sessionIdleMillis: dayMs,
+      uiOnly: false,
+      trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   const fence = Layer.succeed(NoticeFence, NoticeFence.of({ current: Effect.sync(() => opts.fenceRef.current) }))
@@ -446,8 +456,8 @@ describe("signed iOS v1 lifetime decoupling", () => {
       yield* sql`UPDATE gate_meta SET enforcement_generation = 1 WHERE id = 1`
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 1)
 
-      // 6. Sessions.endAll kills immediately
-      yield* sessions.endAll
+      // 6. Sessions.endAllVaultWide kills immediately
+      yield* sessions.endAllVaultWide
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 0)
       assert.strictEqual(yield* store.recheckAlertRecipientBeforeTransmit(survivor, t0), "retired")
     }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
@@ -1012,18 +1022,177 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       assert.strictEqual(captured.length, 0)
       yield* sql`UPDATE gate_meta SET global_signout_epoch = 1 WHERE id = 1`
 
-      // Live enforced registration receives 1 signed v1 lapse alert via OrdinaryNotifyProxySeam.
+      // Live enforced registration receives 1 signed v1 lapse alert via OrdinaryNotifyProxySeam
+      // with copy matching the fixed created_at + 30d deadline (opening scro does not extend it).
       yield* lapseNotices
       assert.strictEqual(captured.length, 1)
       const body = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[0]?.body ?? "{}"))
       assert.strictEqual(body.relay_token, relayTok("enflapse"))
       const opened = yield* Effect.promise(() => openAlert(body.notice, activeKey.publicKeyB97, rec))
       assert.strictEqual(opened.parsed?.title, signedV1LapseTitle)
+      assert.strictEqual(opened.parsed?.body, signedV1EnforcedInactivityLapseBody)
       assert.deepStrictEqual(opened.parsed?.waits, [])
 
       // Second run in the same seen_at window does not re-send.
       yield* lapseNotices
       assert.strictEqual(captured.length, 1)
+
+      // Opening scro on days 24–29 bumps seen_at past lapse_noticed_at without extending
+      // created_at + 30d, so it must NOT re-trigger the inactivity lapse notice.
+      const tDay25 = t0 + 25 * dayMs
+      yield* TestClock.setTime(tDay25)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${tDay25} WHERE registration_id = ${regId}`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 1)
+
+      const tDay29 = t0 + 29 * dayMs
+      yield* TestClock.setTime(tDay29)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${tDay29} WHERE registration_id = ${regId}`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 1)
+
+      // If seen_at advances between listV1LapseRecipients and markV1LapseNoticed in enforced mode,
+      // the notice is still recorded so the next run does not repeat it.
+      const sessRace = yield* seedSession(b32(0xf5), "pk-enf-race", tDay29, {
+        enforced: true,
+        deviceId: b32(0xf6),
+        bindingByte: 0xf5,
+      })
+      const recRace = makeP384Recipient()
+      const resRace = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0xf7),
+          namespace: ns,
+          pairing_id: b16(0xf8),
+          recipient_public_key: recRace.publicKeyB97,
+          relay_token: relayTok("enfrace"),
+          relay_expires_at_s: String(Math.floor((tDay29 + 60 * dayMs) / 1000)),
+          capabilities: { settlement: false },
+        },
+        sessRace,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resRace))
+      if (Result.isFailure(resRace)) return
+      const regRaceId = resRace.success.registration.registration_id
+      const tRaceWindow = tDay29 + pushSubscriptionIdleMillis - lapseNoticeMillis
+      yield* TestClock.setTime(tRaceWindow)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${tRaceWindow + hourMs} WHERE registration_id = ${regRaceId}`
+      yield* store.markV1LapseNoticed({
+        registrationId: regRaceId,
+        sessionHash: sessRace.tokenHash,
+        seenAt: tDay29,
+        relayExpiresAtS: Math.floor((tDay29 + 60 * dayMs) / 1000),
+        reason: "inactivity",
+        nowMs: tRaceWindow,
+      })
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 1)
+
+      // Enforced relay-only lapse still uses the open-scro copy and fires once per relay_expires_at.
+      const relayExpS = Math.floor((tRaceWindow + 12 * hourMs) / 1000)
+      const sessRelay = yield* seedSession(b32(0xe5), "pk-enf-rel", tRaceWindow, {
+        enforced: true,
+        deviceId: b32(0xe6),
+        bindingByte: 0xe5,
+      })
+      const recRelay = makeP384Recipient()
+      const resRelay = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0xe7),
+          namespace: ns,
+          pairing_id: b16(0xe8),
+          recipient_public_key: recRelay.publicKeyB97,
+          relay_token: relayTok("enfrelay"),
+          relay_expires_at_s: String(relayExpS),
+          capabilities: { settlement: false },
+        },
+        sessRelay,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resRelay))
+      if (Result.isFailure(resRelay)) return
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 2)
+      const relBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[1]?.body ?? "{}"))
+      assert.strictEqual(relBody.relay_token, relayTok("enfrelay"))
+      const openedRel = yield* Effect.promise(() => openAlert(relBody.notice, activeKey.publicKeyB97, recRelay))
+      assert.strictEqual(openedRel.parsed?.body, signedV1LapseBody)
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 2)
+
+      // Enforced registration nearing both inactivity and relay expiry sends sign-in-again copy once.
+      const bothRelayExpS = Math.floor((tRaceWindow + 24 * dayMs) / 1000)
+      const sessBoth = yield* seedSession(b32(0xd5), "pk-enf-both", tRaceWindow, {
+        enforced: true,
+        deviceId: b32(0xd6),
+        bindingByte: 0xd5,
+      })
+      const recBoth = makeP384Recipient()
+      const resBoth = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0xd7),
+          namespace: ns,
+          pairing_id: b16(0xd8),
+          recipient_public_key: recBoth.publicKeyB97,
+          relay_token: relayTok("enfboth"),
+          relay_expires_at_s: String(bothRelayExpS),
+          capabilities: { settlement: false },
+        },
+        sessBoth,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resBoth))
+      if (Result.isFailure(resBoth)) return
+      const regBothId = resBoth.success.registration.registration_id
+      const tBothWindow = tRaceWindow + pushSubscriptionIdleMillis - lapseNoticeMillis
+      yield* TestClock.setTime(tBothWindow)
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 3)
+      const bothBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[2]?.body ?? "{}"))
+      assert.strictEqual(bothBody.relay_token, relayTok("enfboth"))
+      const openedBoth = yield* Effect.promise(() => openAlert(bothBody.notice, activeKey.publicKeyB97, recBoth))
+      assert.strictEqual(openedBoth.parsed?.body, signedV1EnforcedInactivityLapseBody)
+      // Bumping seen_at does not repeat either notice.
+      yield* TestClock.setTime(tBothWindow + 2 * hourMs)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${tBothWindow + 2 * hourMs} WHERE registration_id = ${regBothId}`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 3)
+
+      // A renewed registration (new pairing session/row) gets its own lapse alert on its own day 23.
+      const tRenew = tBothWindow + 2 * hourMs
+      const sessRenew = yield* seedSession(b32(0xc9), "pk-enf-l", tRenew, {
+        enforced: true,
+        deviceId: sess.deviceId ?? b32(0xf2),
+        bindingByte: 0xc9,
+      })
+      const recRenew = makeP384Recipient()
+      const resRenew = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0xc9),
+          namespace: ns,
+          pairing_id: b16(0xf4),
+          recipient_public_key: recRenew.publicKeyB97,
+          relay_token: relayTok("enfrenew"),
+          relay_expires_at_s: String(Math.floor((tRenew + 60 * dayMs) / 1000)),
+          capabilities: { settlement: false },
+        },
+        sessRenew,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resRenew))
+      if (Result.isFailure(resRenew)) return
+      yield* TestClock.setTime(tRenew + pushSubscriptionIdleMillis - lapseNoticeMillis)
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 4)
+      const renewBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[3]?.body ?? "{}"))
+      assert.strictEqual(renewBody.relay_token, relayTok("enfrenew"))
+      const openedRenew = yield* Effect.promise(() => openAlert(renewBody.notice, activeKey.publicKeyB97, recRenew))
+      assert.strictEqual(openedRenew.parsed?.body, signedV1EnforcedInactivityLapseBody)
     }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
   })
 })

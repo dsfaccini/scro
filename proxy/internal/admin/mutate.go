@@ -1330,7 +1330,7 @@ func (h *Handler) credentialSetLabel(a parsedAction, body *credentialSetLabelAct
 // setRules returns the stored credential with body's id holding body's rules,
 // or why the change is refused: no credential has the id, or credential.put
 // would refuse these rules with the gate the credential carries (C205). A
-// credential stored with no gate may gain one: the gate its new allow rules'
+// credential stored with no gate may gain one: the gate its new allow or ask rules'
 // hosts carry, or the opt-in llm gate when checkLlmGate passes, with a group
 // by the group invariant (C366); one with a gate keeps it, since an absent
 // gate keeps the stored one.
@@ -1348,16 +1348,22 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 			if err := checkLlmGate(slices.Concat(body.Allow, body.Ask), llm.Gate); err != nil {
 				return store.Credential{}, badRequest(err.Error())
 			}
-		} else if _, need, _ := presetGates.gatedHost(body.Allow); need != body.Gate {
-			return store.Credential{}, badRequest(fmt.Sprintf("credential.set_rules adds only the gate its allow rules' hosts carry, and they carry %s (C366)", cmp.Or(need, "none")))
+		} else if _, need, _ := presetGates.gatedHost(slices.Concat(body.Allow, body.Ask)); need != body.Gate {
+			return store.Credential{}, badRequest(fmt.Sprintf("credential.set_rules adds only the gate its allow or ask rules' hosts carry, and they carry %s (C366)", cmp.Or(need, "none")))
 		}
 		c.Gate, c.Group = body.Gate, body.Group
 	}
 	if err := checkRules(body.Allow, body.Ask, body.Deny, body.Inject, c.Gate); err != nil {
 		return store.Credential{}, badRequest(err.Error())
 	}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(c), c.Gate, body.Allow, body.Ask, body.Deny, body.Inject, c.Fields); err != nil {
+		return store.Credential{}, badRequest(err.Error())
+	}
 	c.Allow, c.Ask, c.Deny, c.Inject = body.Allow, body.Ask, body.Deny, body.Inject
 	if err := store.ValidateFields(c); err != nil {
+		return store.Credential{}, badRequest(err.Error())
+	}
+	if err := store.ValidatePlacementBounds(c); err != nil {
 		return store.Credential{}, badRequest(err.Error())
 	}
 	if body.Gate != "" {
@@ -1366,6 +1372,26 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 		}
 	}
 	return c, nil
+}
+
+func (h *Handler) checkFieldsSecret(cred store.Credential) error {
+	if len(cred.Fields) == 0 {
+		return nil
+	}
+	var fieldErr error
+	err := h.o.Vault.CheckCiphertext(cred.ID, cred.Ciphertext, func(secret []byte) error {
+		_, fieldErr = store.FieldValues(cred, secret)
+		return fieldErr
+	})
+	switch {
+	case errors.Is(err, vault.ErrLocked):
+		return conflict("vault_locked", "this action needs an unlocked vault")
+	case fieldErr != nil:
+		return badRequest(fieldErr.Error())
+	case err != nil:
+		return badRequest("ciphertext does not open with the vault key for this credential id")
+	}
+	return nil
 }
 
 // credentialSetRules replaces a stored credential's allow rules, deny rules
@@ -1381,6 +1407,9 @@ func (h *Handler) credentialSetRules(a parsedAction, body *credentialSetRulesAct
 	st := h.o.Store.Snapshot()
 	cred, err := setRules(st, body)
 	if err != nil {
+		return err
+	}
+	if err := h.checkFieldsSecret(cred); err != nil {
 		return err
 	}
 	cred.UpdatedAt = h.o.Now()

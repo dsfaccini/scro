@@ -3,8 +3,9 @@
  * `docs/design/credential-prompts.md` §6): handles requests that match a
  * credential's ask rules when the credential carries no service gate.
  *
- * It classifies nothing into a policy and offers only "This request only"
- * (no grant, no Stop asking). For known destructive routes, and the Polar
+ * It classifies nothing into a policy and offers no Stop asking. A request to
+ * a route it does not know may get a timed grant (`grant.ts`,
+ * C-route-grants). For known destructive routes, and the Polar
  * items of a credential stored before the gate `polar` (`polar.ts`), it looks up the
  * target resource through the read-through fetch with the same credential,
  * flagging a `danger` line when an address matches the scro VM's own; a failed
@@ -18,38 +19,32 @@ import { Context, Effect, Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody, type DenyShape } from "../authorize-request"
 import { plainPath, readPath } from "../aws/read/url"
 import type { CredentialChoiceOf, DeniedRequest, GateModule, GatePresenter, GateTypes, GatheredIntent, Unclassified } from "../gate-module"
-import type { GrantOf } from "../grant"
-import { agentIdLabel, GrantCap, GrantLimit } from "../grant"
+import { agentIdLabel } from "../grant"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
-import { Mode } from "../mode"
-import { type ActionMeta, type DecisionOf, grantCapsIssue, noMatch, type PolicyRules } from "../policy"
 import { type ContextLine, contextLine, type ViewItem, type ViewSection } from "../render-model"
 import { unshownContext, unshownFact, wholeBody } from "../unshown"
+import {
+  RouteActionName,
+  type RouteClassifiedAction,
+  type RouteDecision,
+  type RoutePolicy,
+  routePolicyRules,
+  type RouteRule,
+  type RouteTargetKey,
+  routeTargetKeys,
+  RouteTargets,
+} from "./action"
+import { coveringRouteGrants, pinnedHeaders, type RouteGrant, type RouteGrantScope } from "./grant"
 import { matchesLiteral, resourceIn } from "./match"
 import { gatherPolar, type PolarCall, polarCall, polarHost } from "./polar"
+import { routeGrantView } from "./present"
+
+export * from "./action"
+export * from "./grant"
+export { routePattern } from "./pattern"
+export * from "./present"
 
 export const routeGateId = "route"
-
-export const routeTargetKeys = ["host", "method", "path", "resource"] as const
-export type RouteTargetKey = (typeof routeTargetKeys)[number]
-
-export const RouteActionName = Schema.Literal("route.call")
-export type RouteActionName = typeof RouteActionName.Type
-
-export const RouteTargets = Schema.Struct({
-  host: Schema.optionalKey(Schema.String),
-  method: Schema.optionalKey(Schema.String),
-  path: Schema.optionalKey(Schema.String),
-  resource: Schema.optionalKey(Schema.String),
-})
-export type RouteTargets = typeof RouteTargets.Type
-
-export const RouteClassifiedAction = Schema.Struct({
-  action: RouteActionName,
-  targets: RouteTargets,
-  unresolved: Schema.Array(Schema.Literals(routeTargetKeys)),
-})
-export type RouteClassifiedAction = typeof RouteClassifiedAction.Type
 
 export const RouteIntentAction = intentActionSchema(RouteActionName, RouteTargets)
 export type RouteIntentAction = typeof RouteIntentAction.Type
@@ -63,29 +58,7 @@ export type RouteIntent = typeof RouteIntent.Type
 export const RouteIntentV3 = schemas.IntentV3
 export type RouteIntentV3 = typeof RouteIntentV3.Type
 
-export const RouteRule = Schema.Struct({
-  mode: Mode,
-  action: RouteActionName,
-})
-export type RouteRule = typeof RouteRule.Type
-
-export const RoutePolicy = Schema.Struct({
-  rules: Schema.Array(RouteRule),
-  grantCaps: Schema.Array(Schema.Struct({ action: RouteActionName, cap: GrantCap })),
-}).check(Schema.makeFilter((policy) => grantCapsIssue(() => routeActionMeta, policy.grantCaps)))
-export type RoutePolicy = typeof RoutePolicy.Type
-
 export const routeDefaultPolicy: RoutePolicy = { rules: [], grantCaps: [] }
-
-export const RouteGrantScope = Schema.Struct({
-  agentId: Schema.NonEmptyString,
-  groupId: Schema.optionalKey(Schema.NonEmptyString),
-  action: RouteActionName,
-  width: Schema.Literal("none"),
-  limit: GrantLimit,
-})
-export type RouteGrantScope = typeof RouteGrantScope.Type
-export type RouteGrant = GrantOf<RouteGrantScope>
 
 export const RouteEdit = Schema.Struct({ op: Schema.Literal("none") })
 export type RouteEdit = typeof RouteEdit.Type
@@ -128,30 +101,16 @@ export interface RouteGateTypes extends GateTypes {
   readonly edit: RouteEdit
 }
 
-const routeActionMeta: ActionMeta<RouteTargetKey> = {
-  description: "Call an ask-ruled route on a service without a gate",
-  defaultMode: "ask",
-  grantCap: "none",
-  locked: false,
-  conditions: [],
-}
-
-export const routePolicyRules: PolicyRules<RouteClassifiedAction, RouteRule, RoutePolicy, RouteTargetKey> = {
-  actionNames: ["route.call"],
-  meta: () => routeActionMeta,
-  otherAction: "route.call",
-  scopeRank: () => 0,
-  conditionRanks: () => [],
-  matchRule: () => noMatch,
-}
-
 // --- URL and route matching --------------------------------------------------
 
 interface ParsedRoute {
+  /** Lower case, with its port unless that is 443. */
   readonly host: string
   readonly method: string
   readonly path: string
   readonly url: string
+  /** The raw query as sent; absent without one. */
+  readonly query?: string
   readonly kind:
     | "tailscale.device.delete"
     | "tailscale.device.expire"
@@ -165,23 +124,27 @@ interface ParsedRoute {
   readonly polar?: PolarCall
 }
 
-const parseHttpsUrl = (raw: string): { readonly host: string; readonly hostname: string; readonly pathname: string } | undefined => {
-  const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(raw)
+const parseHttpsUrl = (raw: string): { readonly host: string; readonly hostname: string; readonly pathname: string; readonly query: string | undefined } | undefined => {
+  const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(?:\?(.*))?$/.exec(raw)
   if (m === null || m[1] === undefined) return undefined
   const host = m[1]
   const colon = host.lastIndexOf(":")
   const hostname = (colon >= 0 && !host.endsWith("]") ? host.slice(0, colon) : host).toLowerCase()
   const pathname = m[2] ?? "/"
-  return { host, hostname, pathname }
+  return { host, hostname, pathname, query: m[3] }
 }
 
-const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar">, string>> = {
+const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar" | "generic">, string>> = {
   "tailscale.device.delete": "Delete a Tailscale device",
   "tailscale.device.expire": "Expire a Tailscale device's key",
   "hetzner.server.delete": "Delete a Hetzner server",
   "npm.trust.add": "Add an npm trusted publisher",
   "npm.trust.remove": "Remove an npm trusted publisher",
-  generic: "API request",
+}
+
+const genericRouteTitle = (method: string | undefined): string => {
+  const token = method?.trim().toUpperCase()
+  return token !== undefined && /^[A-Z][A-Z0-9-]{0,15}$/.test(token) ? `${token} request` : "API request"
 }
 
 const npmTrustCall = (
@@ -219,7 +182,15 @@ const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.
   const method = call.method.toUpperCase()
   const routeAt = (at: ReadonlyArray<string>, kind: ParsedRoute["kind"], resourceId?: string): Result.Result<ParsedRoute, Unclassified> => {
     const path = plainPath(at)
-    return Result.succeed({ host, method, path, url: `https://${parsed.host}${path}`, kind, ...(resourceId === undefined ? {} : { resourceId }) })
+    return Result.succeed({
+      host: parsed.host.toLowerCase().replace(/:443$/, ""),
+      method,
+      path,
+      url: `https://${parsed.host}${path}`,
+      kind,
+      ...(parsed.query === undefined ? {} : { query: parsed.query }),
+      ...(resourceId === undefined ? {} : { resourceId }),
+    })
   }
   if (host === "api.tailscale.com") {
     const deleted = method === "DELETE" ? resourceIn("api/v2/device/*", segments) : undefined
@@ -247,8 +218,15 @@ const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.
   return routeAt(segments, "generic")
 }
 
-const routeTitle = (parsed: ParsedRoute | undefined): string =>
-  parsed?.polar?.route.title ?? routeTitles[parsed === undefined || parsed.kind === "polar" ? "generic" : parsed.kind]
+const routeTitle = (parsed: ParsedRoute | undefined): string => {
+  if (parsed?.polar !== undefined) return parsed.polar.route.title
+  if (parsed === undefined || parsed.kind === "polar" || parsed.kind === "generic") {
+    return genericRouteTitle(parsed?.method)
+  }
+  return routeTitles[parsed.kind]
+}
+
+const hasBody = (call: AuthorizeRequest): boolean => authorizeRequestBody(call).length > 0 || call.body_truncated || call.body_streamed === true
 
 export const classifyRoute = (call: AuthorizeRequest) => {
   const read = parseRouteCall(call)
@@ -260,11 +238,20 @@ export const classifyRoute = (call: AuthorizeRequest) => {
       : parsed.kind === "hetzner.server.delete"
         ? `server/${parsed.resourceId}`
         : undefined
+  const credential = call.credential_ids.length === 1 ? call.credential_ids[0] : undefined
+  const headers = pinnedHeaders(call.headers)
   const targets: RouteTargets = {
     host: parsed.host,
     method: parsed.method,
     path: parsed.path,
+    kind: parsed.kind,
+    // A streamed call carries no body digest (constant HMAC over "-"), so leave `body` absent to fail closed on grants.
+    ...(call.body_streamed === true ? {} : { body: hasBody(call) }),
     ...(resource === undefined ? {} : { resource }),
+    ...(credential === undefined ? {} : { credential }),
+    ...(call.ask_rule === undefined || call.ask_rule === "" ? {} : { rule: call.ask_rule }),
+    ...(parsed.query === undefined ? {} : { query: parsed.query }),
+    ...(headers === undefined ? {} : { headers }),
   }
   return Effect.succeed({
     url: parsed.url,
@@ -495,10 +482,10 @@ const gatherTarget = (call: AuthorizeRequest): Effect.Effect<Pick<GatheredIntent
  */
 export const gatherRouteIntent = (
   call: AuthorizeRequest,
-  _decision: DecisionOf<RouteClassifiedAction, RouteTargetKey>,
+  _decision: RouteDecision,
 ): Effect.Effect<GatheredIntent, never, RouteResolver> =>
   Effect.map(gatherTarget(call), ({ facts, unreviewable }) => ({
-    facts: [...facts, ...unshownFact(authorizeRequestBody(call).length > 0 || call.body_truncated || call.body_streamed === true ? wholeBody : [])],
+    facts: [...facts, ...unshownFact(hasBody(call) ? wholeBody : [])],
     agentText: [],
     unreviewable,
   }))
@@ -506,7 +493,7 @@ export const gatherRouteIntent = (
 export const buildRouteIntent = (input: {
   readonly call: AuthorizeRequest
   readonly url: string
-  readonly decision: DecisionOf<RouteClassifiedAction, RouteTargetKey>
+  readonly decision: RouteDecision
   readonly gathered: GatheredIntent
   readonly credential: RouteCredential
   readonly bodyHmac: string
@@ -614,7 +601,7 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
     ]
     return sections
   },
-  grant: () => ({ label: "This request only", tone: "info", items: [] }),
+  grant: (intent, _width, scope) => routeGrantView(intent, scope),
   policyChange: () => ({
     summary: { loosens: false, too_large: false, loosening: [], loosening_omitted: 0, tightening_count: 0 },
     loopholes: [],
@@ -661,7 +648,7 @@ export const routeModule: GateModule<RouteGateTypes> = {
   describe: (a) => `${a.targets.method ?? ""} ${a.targets.host ?? ""}${a.targets.path ?? ""}`.trim(),
   denyAnswer: routeDenyAnswer,
   chooseCredential: (call) => routeCredentialChoice(call.credential_ids),
-  coveringGrants: () => undefined,
+  coveringGrants: coveringRouteGrants,
   gatherIntent: gatherRouteIntent,
   buildIntent: buildRouteIntent,
   intentSubject: routeIntentSubject,

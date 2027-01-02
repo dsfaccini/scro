@@ -328,3 +328,36 @@ func TestGatePicksAllowlist(t *testing.T) {
 		t.Error("GatePicks(github, aws) = true, want false")
 	}
 }
+
+func TestSupportsJWTPlaceholder(t *testing.T) {
+	t.Parallel()
+	for _, incompatible := range []string{"aws", "cloudflare-r2", "slack", "slack-user", "mcp", "mcp-oauth", "pydantic-ai-gateway", "", "no-such-preset"} {
+		if SupportsJWTPlaceholder(incompatible) {
+			t.Errorf("SupportsJWTPlaceholder(%q) = true, want false", incompatible)
+		}
+	}
+	for _, compatible := range []string{"openai", "anthropic", "gemini", "github", "cloudflare", "gcp", "azure", "railway", "fly", "hetzner-cloud", Custom} {
+		if !SupportsJWTPlaceholder(compatible) {
+			t.Errorf("SupportsJWTPlaceholder(%q) = false, want true", compatible)
+		}
+	}
+	for _, p := range All() {
+		if p.PlaceholderFormat != "" {
+			t.Errorf("built-in preset %q has non-empty default PlaceholderFormat %q", p.Name, p.PlaceholderFormat)
+		}
+	}
+}
+
+func TestSetupLinesJWTPlaceholder(t *testing.T) {
+	t.Parallel()
+	jwtPlaceholder, err := store.FormatJWTPlaceholder("scro-openai.prod")
+	if err != nil {
+		t.Fatalf("FormatJWTPlaceholder: %v", err)
+	}
+	c := cred("openai.prod", OpenAI(), []string{"OPENAI_API_KEY"}, jwtPlaceholder)
+	lines := SetupLines([]store.Credential{c}, "", nil)
+	want := "export OPENAI_API_KEY=" + jwtPlaceholder
+	if !slices.Contains(lines, want) {
+		t.Fatalf("setup lines %q missing %q", lines, want)
+	}
+}

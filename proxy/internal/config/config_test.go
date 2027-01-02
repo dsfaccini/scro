@@ -726,16 +726,18 @@ func TestUIOrigin(t *testing.T) {
 		t.Fatalf("unset: %q, %v", c.UIOrigin, err)
 	}
 	for in, want := range map[string]string{
-		"https://scro.example.com":      "https://scro.example.com",
-		"https://Scro.Example.com:8443": "https://scro.example.com:8443",
-		"https://scro.example.com/":     "https://scro.example.com",
-		"https://example.com":           "https://example.com",
-		"https://ui.example.com":        "https://ui.example.com",
-		"https://vault.example.org":     "https://vault.example.org",
-		"https://avault.example.com":    "https://avault.example.com",
-		"http://localhost:3000":         "http://localhost:3000",
-		"http://127.0.0.1:3000":         "http://127.0.0.1:3000",
-		"http://[::1]:3000":             "http://[::1]:3000",
+		"https://scro.example.com":        "https://scro.example.com",
+		"https://Scro.Example.com:8443":   "https://scro.example.com:8443",
+		"https://scro.example.com/":       "https://scro.example.com",
+		"https://example.com":             "https://example.com",
+		"https://ui.example.com":          "https://ui.example.com",
+		"https://vault.example.org":       "https://vault.example.org",
+		"https://avault.example.com":      "https://avault.example.com",
+		"http://localhost:3000":           "http://localhost:3000",
+		"http://127.0.0.1:3000":           "http://127.0.0.1:3000",
+		"http://[::1]:3000":               "http://[::1]:3000",
+		"http://scro-gate.localhost:8444": "http://scro-gate.localhost:8444",
+		"http://SCRO-GATE.LOCALHOST:8444": "http://scro-gate.localhost:8444",
 	} {
 		c, err := Parse(base("SCRO_PROXY_UI_ORIGIN=" + in))
 		if err != nil || c.UIOrigin != want {
@@ -746,6 +748,8 @@ func TestUIOrigin(t *testing.T) {
 		"",
 		"scro.example.com",
 		"http://scro.example.com",
+		"http://other.localhost:8444",
+		"http://sub.scro-gate.localhost:8444",
 		"http://10.0.0.5:3000",
 		"ftp://scro.example.com",
 		"https://scro.example.com/ui",
@@ -900,5 +904,188 @@ func TestPGBrokerFlag(t *testing.T) {
 	}
 	if _, err := Parse(base("SCRO_PROXY_PG_BROKER=yes")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_PG_BROKER") {
 		t.Fatalf("expected invalid SCRO_PROXY_PG_BROKER error, got %v", err)
+	}
+}
+
+func TestUnixSocketConfig(t *testing.T) {
+	c, err := Parse(base(
+		"SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock",
+		"SCRO_PROXY_FETCH_SOCKET=/tmp/scro/fetch.sock",
+		"SCRO_PROXY_SEAM_SECRET="+testSecret,
+		"SCRO_PROXY_AGENT_HOST=scro.agent",
+	))
+	if err != nil {
+		t.Fatalf("valid UDS config failed: %v", err)
+	}
+	if c.GateProcess == nil || c.GateProcess.UnixSocket != "/tmp/scro/gate.sock" {
+		t.Fatalf("unexpected GateProcess: %+v", c.GateProcess)
+	}
+	if c.GateProcess.URL == nil || c.GateProcess.URL.String() != "http://gate.invalid" || c.GateProcess.URL.Path != "" {
+		t.Fatalf("unexpected GateProcess.URL: %v", c.GateProcess.URL)
+	}
+	if c.GateProcess.AgentHost != "scro.agent:443" {
+		t.Fatalf("unexpected AgentHost: %q", c.GateProcess.AgentHost)
+	}
+	if c.FetchUnixSocket != "/tmp/scro/fetch.sock" || c.FetchAddr != "" {
+		t.Fatalf("unexpected fetch config: sock=%q addr=%q", c.FetchUnixSocket, c.FetchAddr)
+	}
+	if strings.Contains(c.String(), "s3cr3t") || !strings.Contains(c.String(), "unix_socket=/tmp/scro/gate.sock") || !strings.Contains(c.String(), "fetch_unix_socket=/tmp/scro/fetch.sock") {
+		t.Fatalf("unexpected config String: %s", c.String())
+	}
+
+	// Mutual exclusion.
+	if _, err := Parse(base(
+		"SCRO_PROXY_GATE_URL=http://127.0.0.1:8787",
+		"SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock",
+		"SCRO_PROXY_SEAM_SECRET="+testSecret,
+	)); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected gate mutual exclusion error, got %v", err)
+	}
+	if _, err := Parse(base(
+		"SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082",
+		"SCRO_PROXY_FETCH_SOCKET=/tmp/scro/fetch.sock",
+	)); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected fetch mutual exclusion error, got %v", err)
+	}
+	if _, err := Parse(base("SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_SEAM_SECRET") {
+		t.Fatalf("expected missing seam secret error, got %v", err)
+	}
+
+	// Length boundary: 103 bytes ok, 104 rejected.
+	exact103 := "/" + strings.Repeat("a", 102)
+	if _, err := Parse(base("SCRO_PROXY_FETCH_SOCKET=" + exact103)); err != nil {
+		t.Fatalf("103-byte socket path rejected: %v", err)
+	}
+	tooLong104 := "/" + strings.Repeat("a", 103)
+
+	badPaths := []string{
+		"",
+		"relative/gate.sock",
+		"/",
+		"/tmp/scro/",
+		"/tmp/../tmp/gate.sock",
+		"/tmp/./gate.sock",
+		"/tmp//gate.sock",
+		"/tmp/gate\x00.sock",
+		tooLong104,
+	}
+	for _, bad := range badPaths {
+		if _, err := Parse(base("SCRO_PROXY_GATE_SOCKET="+bad, "SCRO_PROXY_SEAM_SECRET="+testSecret)); err == nil {
+			t.Errorf("SCRO_PROXY_GATE_SOCKET=%q accepted", bad)
+		}
+		if _, err := Parse(base("SCRO_PROXY_FETCH_SOCKET=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_FETCH_SOCKET=%q accepted", bad)
+		}
+	}
+}
+
+func TestBlockedEndpointsConfig(t *testing.T) {
+	c, err := Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS="))
+	if err != nil || len(c.BlockedEndpoints) != 0 {
+		t.Fatalf("empty blocked endpoints: %v %v", c.BlockedEndpoints, err)
+	}
+	c, err = Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:3000,[::1]:3000,[::ffff:127.0.0.1]:4000,0.0.0.0:5000,[::]:6000"))
+	if err != nil {
+		t.Fatalf("valid blocked endpoints failed: %v", err)
+	}
+	if len(c.BlockedEndpoints) != 5 {
+		t.Fatalf("got %d blocked endpoints: %v", len(c.BlockedEndpoints), c.BlockedEndpoints)
+	}
+	if c.BlockedEndpoints[2].String() != "127.0.0.1:4000" {
+		t.Fatalf("expected unmapped IPv4-mapped address, got %s", c.BlockedEndpoints[2])
+	}
+	for _, bad := range []string{
+		"not-an-addr",
+		"127.0.0.1",
+		"127.0.0.1:0",
+		"localhost:3000",
+		"[fe80::1%eth0]:3000",
+		"127.0.0.1:3000,",
+		",127.0.0.1:3000",
+	} {
+		if _, err := Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_BLOCKED_ENDPOINTS=%q accepted", bad)
+		}
+	}
+}
+
+func TestCorporateNetworkSettings(t *testing.T) {
+	// Valid settings parse cleanly and strip userinfo from every string/log output.
+	c, err := Parse(base(
+		"SCRO_PROXY_UPSTREAM_CA_FILE=/etc/ssl/corp-root.pem",
+		"SCRO_PROXY_UPSTREAM_PROXY_URL=https://alice:top-secret-pw@proxy.corp.internal:8443/",
+		"SCRO_PROXY_JWKS_ALLOW_CIDRS=10.20.0.0/16, fd00:1::/48",
+	))
+	if err != nil {
+		t.Fatalf("valid corporate network settings failed: %v", err)
+	}
+	if c.UpstreamCAFile != "/etc/ssl/corp-root.pem" {
+		t.Fatalf("UpstreamCAFile = %q", c.UpstreamCAFile)
+	}
+	if c.RedactedUpstreamProxyURL() != "https://proxy.corp.internal:8443" {
+		t.Fatalf("RedactedUpstreamProxyURL = %q", c.RedactedUpstreamProxyURL())
+	}
+	if len(c.JWKSAllowCIDRs) != 2 || c.JWKSAllowCIDRs[0].String() != "10.20.0.0/16" || c.JWKSAllowCIDRs[1].String() != "fd00:1::/48" {
+		t.Fatalf("JWKSAllowCIDRs = %v", c.JWKSAllowCIDRs)
+	}
+	for _, out := range []string{c.String(), c.GoString(), fmt.Sprintf("%+v", c)} {
+		if strings.Contains(out, "top-secret-pw") || strings.Contains(out, "alice:") {
+			t.Fatalf("config output leaked proxy credentials: %q", out)
+		}
+		if strings.Contains(out, "alice@") {
+			t.Fatalf("config output leaked proxy username: %q", out)
+		}
+	}
+
+	// Relative CA file fails closed.
+	if _, err := Parse(base("SCRO_PROXY_UPSTREAM_CA_FILE=corp-root.pem")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_UPSTREAM_CA_FILE") {
+		t.Fatalf("relative CA file accepted: %v", err)
+	}
+
+	// Invalid proxy URLs fail closed and never echo embedded secrets.
+	for _, bad := range []string{
+		"",
+		"file:///etc/passwd",
+		"socks5://alice:top-secret-pw@proxy.corp.internal:1080",
+		"ftp://alice:top-secret-pw@proxy.corp.internal:21",
+		"http://",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443\r\nInjected: 1",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443/path",
+		"https://alice:top-secret-pw@proxy.corp.internal:8443?k=v",
+		"https://alice:top-secret-pw@proxy.corp.internal:99999",
+		"not a url top-secret-pw",
+	} {
+		_, err := Parse(base("SCRO_PROXY_UPSTREAM_PROXY_URL=" + bad))
+		if err == nil {
+			t.Fatalf("expected invalid SCRO_PROXY_UPSTREAM_PROXY_URL %q to fail", bad)
+		}
+		if strings.Contains(err.Error(), "top-secret-pw") || strings.Contains(err.Error(), "alice") {
+			t.Fatalf("error leaked proxy credentials for %q: %v", bad, err)
+		}
+	}
+
+	// Invalid JWKS CIDRs (wildcards, broad, loopback, link-local, IMDS, cloud-internal) fail closed.
+	for _, bad := range []string{
+		"",
+		"0.0.0.0/0",
+		"::/0",
+		"128.0.0.0/1",
+		"127.0.0.0/8",
+		"::1/128",
+		"169.254.0.0/16",
+		"fe80::/10",
+		"168.63.129.16/32",
+		"161.26.0.0/16",
+		"166.8.0.0/14",
+		"203.0.113.0/24",
+		"10.0.0.1/8",
+		"10.0.0.0/8,",
+		"not-a-cidr",
+		"224.0.0.0/4",
+		"::ffff:10.0.0.0/104",
+	} {
+		if _, err := Parse(base("SCRO_PROXY_JWKS_ALLOW_CIDRS=" + bad)); err == nil {
+			t.Fatalf("expected invalid SCRO_PROXY_JWKS_ALLOW_CIDRS %q to fail", bad)
+		}
 	}
 }

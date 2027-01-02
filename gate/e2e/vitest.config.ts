@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { defineConfig } from "vitest/config"
 import { releaseSmoke } from "./src/paths.ts"
 
@@ -5,6 +6,13 @@ import { releaseSmoke } from "./src/paths.ts"
 // proxy process source (agent_docs/e2e.md).
 export default defineConfig({
   root: import.meta.dirname,
+  plugins: [
+    {
+      name: "markdown-text",
+      enforce: "pre",
+      load: (id) => (id.endsWith(".md") ? `export default ${JSON.stringify(readFileSync(id, "utf8"))}` : undefined),
+    },
+  ],
   test: {
     include: [releaseSmoke ? "src/first-approval.smoke.ts" : "src/**/*.test.ts"],
     exclude: ["src/**/*.unit.test.ts"],

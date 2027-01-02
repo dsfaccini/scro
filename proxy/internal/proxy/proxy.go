@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
@@ -44,6 +47,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
@@ -171,6 +175,9 @@ type Config struct {
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
+	// BlockedEndpoints refuses connections to local scro service endpoints on
+	// both blind tunnels and credentialed routes.
+	BlockedEndpoints *EndpointBlocker
 	// TunnelRatePerMin bounds sustained blind-tunnel CONNECT attempts per
 	// machine token; 0 means DefaultTunnelRatePerMin.
 	TunnelRatePerMin int
@@ -187,6 +194,9 @@ type Config struct {
 	// BodyBudgetBytes bounds the request body bytes held at once, at least
 	// MaxBodyBytes; 0 means MaxBodyBytes plus 16 MiB.
 	BodyBudgetBytes int64
+	// RedactorBudget bounds the total live automaton memory held concurrently
+	// by active requests and sockets; nil defaults to redact.DefaultBudgetBytes.
+	RedactorBudget *redact.Budget
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Logger receives request logs; nil means slog.Default().
@@ -296,6 +306,8 @@ type Proxy struct {
 	srv   *http.Server
 	// bodies is the body budget (C303).
 	bodies *bodyBudget
+	// redactors bounds concurrent compiled Redactor memory.
+	redactors *redact.Budget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
 	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,
@@ -306,7 +318,8 @@ type Proxy struct {
 	sessions *sessionTracker
 
 	// retries serves connections kept open after a 407 (D128).
-	retries *retryListener
+	retries     *retryListener
+	retriesOnce sync.Once
 
 	mu          sync.Mutex
 	conns       map[net.Conn]struct{}
@@ -419,6 +432,9 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.BodyBudgetBytes < cfg.MaxBodyBytes {
 		return nil, errors.New("proxy: BodyBudgetBytes must be at least MaxBodyBytes")
 	}
+	if cfg.RedactorBudget == nil {
+		cfg.RedactorBudget = redact.NewBudget(redact.DefaultBudgetBytes)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -456,6 +472,7 @@ func New(cfg Config) (*Proxy, error) {
 		upstreamByCred:      map[string]upstreamRecord{},
 		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
 		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
+		redactors:           cfg.RedactorBudget,
 		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
 		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
 		sessions:            newSessionTracker(),
@@ -528,6 +545,8 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.GateClient != nil {
 		c := *cfg.GateClient
 		p.agentHTTP = &c
+	} else if cfg.GateProcess != nil {
+		p.agentHTTP = &http.Client{Transport: gate.GateTransportFor(*cfg.GateProcess)}
 	} else {
 		p.agentHTTP = &http.Client{Transport: gate.GateTransport()}
 	}
@@ -582,7 +601,7 @@ func (p *Proxy) Serve(l net.Listener) error {
 			NextProtos:     []string{"http/1.1", "h2"},
 		})
 	}
-	go p.srv.Serve(p.retries)
+	p.retriesOnce.Do(func() { go p.srv.Serve(p.retries) })
 	return p.srv.Serve(l)
 }
 
@@ -757,6 +776,119 @@ func (r route) String() string {
 	return "tunnel"
 }
 
+type requestOptions struct {
+	holdMillis         *int
+	replyTimeoutMillis *int
+	agentNote          string
+}
+
+const (
+	requestOptionsHeader   = "Scro-Request-Options"
+	maxRequestOptionsBytes = 4096
+	maxRequestHoldMillis   = 90_000
+	maxRequestReplyMillis  = 900_000
+	maxRequestAgentNoteLen = 2000
+)
+
+func clampIntPtr(v *int, max int) *int {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	if n < 0 {
+		n = 0
+	}
+	if n > max {
+		n = max
+	}
+	return &n
+}
+
+func validStagedNoteToken(s string) bool {
+	if !strings.HasPrefix(s, "ntk_") || len(s) < 20 || len(s) > 68 {
+		return false
+	}
+	for i := 4; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRequestOptionsSuffix(raw string) requestOptions {
+	var opts requestOptions
+	if raw == "" || len(raw) > 256 {
+		return opts
+	}
+	for _, part := range strings.Split(raw, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || v == "" {
+			continue
+		}
+		switch k {
+		case "h":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				opts.holdMillis = clampIntPtr(&n, maxRequestHoldMillis)
+			}
+		case "r":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				opts.replyTimeoutMillis = clampIntPtr(&n, maxRequestReplyMillis)
+			}
+		case "n":
+			if validStagedNoteToken(v) {
+				opts.agentNote = v
+			}
+		}
+	}
+	return opts
+}
+
+func parseConnectRequestOptions(h http.Header, keyVerified bool) requestOptions {
+	var opts requestOptions
+	vals := h.Values("Proxy-Authorization")
+	if len(vals) == 1 {
+		if scheme, enc, ok := strings.Cut(vals[0], " "); ok && strings.EqualFold(scheme, "Basic") {
+			if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc)); err == nil {
+				if user, _, ok := strings.Cut(string(raw), ":"); ok {
+					if _, rawOpts, hasOpts := strings.Cut(user, "~"); hasOpts {
+						opts = parseRequestOptionsSuffix(rawOpts)
+					}
+				}
+			}
+		}
+	}
+	if !keyVerified {
+		return opts
+	}
+	rawHeader := strings.TrimSpace(h.Get(requestOptionsHeader))
+	if rawHeader == "" || len(rawHeader) > maxRequestOptionsBytes {
+		return opts
+	}
+	var decoded struct {
+		HoldMillis         *int    `json:"hold_millis"`
+		ReplyTimeoutMillis *int    `json:"reply_timeout_millis"`
+		AgentNote          *string `json:"agent_note"`
+	}
+	if err := json.Unmarshal([]byte(rawHeader), &decoded); err != nil {
+		return opts
+	}
+	if decoded.HoldMillis != nil {
+		opts.holdMillis = clampIntPtr(decoded.HoldMillis, maxRequestHoldMillis)
+	}
+	if decoded.ReplyTimeoutMillis != nil {
+		opts.replyTimeoutMillis = clampIntPtr(decoded.ReplyTimeoutMillis, maxRequestReplyMillis)
+	}
+	if decoded.AgentNote != nil {
+		note := *decoded.AgentNote
+		if utf8.ValidString(note) && len(utf16.Encode([]rune(note))) <= maxRequestAgentNoteLen {
+			opts.agentNote = note
+		}
+	}
+	return opts
+}
+
 // caller is who opened a CONNECT.
 type caller struct {
 	tokenID           string
@@ -764,15 +896,26 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	workspaceID       string
+	actor             *gate.Actor
 	trustID           string
 	ancestorInstances []string
 	displayHint       string
+	reqOpts           requestOptions
 	ephemeral         bool
 	isSubsession      bool
 	keyProofVerified  bool
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// effectiveWorkspaceID returns c.workspaceID, or gate.DefaultWorkspaceID ("default") when unset.
+func (c caller) effectiveWorkspaceID() string {
+	if c.workspaceID == "" {
+		return gate.DefaultWorkspaceID
+	}
+	return c.workspaceID
 }
 
 // tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT
@@ -1067,6 +1210,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokenID, s.secret, s.addr, s.agentID, s.displayHint = tokenID, secret, addr, tok.CanonicalAgentID(), sessionHint
+	s.reqOpts = parseConnectRequestOptions(r.Header, keyVerified)
 	s.keyProofVerified = keyVerified
 	if keyVerified {
 		s.keyProofPubKey = bytes.Clone(tok.PublicKey)
@@ -1412,8 +1556,10 @@ func (p *Proxy) authenticate(h http.Header, addr netip.Addr) (store.Token, strin
 		return refuse(tokenRefusal)
 	}
 	// Local session attribution encodes an untrusted display_hint after '+'
-	// in the proxy username: <agent_id>+<label> (docs/design/jwt-trust.md §4).
-	agentUser, rawLabel, hasLabel := strings.Cut(user, "+")
+	// and optional non-forwarder request options after '~' in the proxy
+	// username: <agent_id>[+<label>][~h=<ms>,r=<ms>,n=<ntk_...>] (docs/design/jwt-trust.md §4).
+	userBase, _, _ := strings.Cut(user, "~")
+	agentUser, rawLabel, hasLabel := strings.Cut(userBase, "+")
 	sessionHint := ""
 	if hasLabel {
 		sessionHint = store.SanitizeDisplayHint(rawLabel)

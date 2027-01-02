@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process"
-import { chmodSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempDisposableSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
-import { WebConfig } from "./config"
+import { isCookieFreeOriginUrl } from "../lib/cookie-free"
+import { loadTlsKeyPair, readAdmissionKeyFile, setConfiguredAdmissionKeyFile, WebConfig } from "./config"
 import { retryKey } from "./crypto"
 
 const fromEnv = (env: Record<string, string>) =>
@@ -15,7 +16,7 @@ const fromEnv = (env: Record<string, string>) =>
   )
 
 describe("WebConfig", () => {
-  it.effect("refuses a set-but-empty Gate admission key path at startup", () =>
+  it.effect("refuses a set-but-empty Gate admission key path at startup and routes valid path through WebConfig", () =>
     Effect.gen(function* () {
       vi.stubEnv("SCRO_GATE_ADMISSION_KEY_FILE", "")
       try {
@@ -23,6 +24,29 @@ describe("WebConfig", () => {
         assert.include(String(error), "SCRO_GATE_ADMISSION_KEY_FILE must not be empty")
       } finally {
         vi.unstubAllEnvs()
+        setConfiguredAdmissionKeyFile(undefined)
+      }
+      try {
+        const inside = yield* WebConfig.useSync((config) => ({
+          admissionKeyFile: config.admissionKeyFile,
+          resolved: readAdmissionKeyFile(),
+        })).pipe(
+          Effect.provide(
+            WebConfig.layer.pipe(
+              Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { SCRO_GATE_ADMISSION_KEY_FILE: "/etc/scro-fence/admission.key" } }))),
+            ),
+          ),
+        )
+        assert.strictEqual(inside.admissionKeyFile, "/etc/scro-fence/admission.key")
+        assert.strictEqual(inside.resolved, "/etc/scro-fence/admission.key")
+        // Layer scope finalizer restores prior state automatically.
+        assert.isUndefined(readAdmissionKeyFile())
+
+        const unsetCfg = yield* fromEnv({})
+        assert.isUndefined(unsetCfg.admissionKeyFile)
+        assert.isUndefined(readAdmissionKeyFile())
+      } finally {
+        setConfiguredAdmissionKeyFile(undefined)
       }
     }),
   )
@@ -238,6 +262,17 @@ describe("SCRO_GATE_SEAM_SECRET_FILE", () => {
       }
     }),
   )
+  it.effect("defaults SCRO_UPDATE_CHECK to on and disables it on off, 0, or false", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* fromEnv({})).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "on" })).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "1" })).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "true" })).updateCheckDisabled, false)
+      for (const value of ["off", "OFF", "0", "false", "False"]) {
+        assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: value })).updateCheckDisabled, true, value)
+      }
+    }),
+  )
 })
 
 describe("the retry key (spar-13 §4)", () => {
@@ -251,6 +286,261 @@ describe("the retry key (spar-13 §4)", () => {
       assert.strictEqual(first, "9d3a591890d74e2287490a50a374c6cc73db31513ec1386991961098695ab260")
       assert.strictEqual(yield* keyAfterBoot({ SCRO_GATE_SEAM_SECRET: secret }), first)
       assert.notStrictEqual(yield* keyAfterBoot({ SCRO_GATE_SEAM_SECRET: `${secret}0` }), first)
+    }),
+  )
+})
+
+describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
+  const secret = "test-seam-secret-0123456789abcdef"
+
+  it.effect("sets brokerFetch as a discriminated union and refuses both URL and socket", () =>
+    Effect.gen(function* () {
+      const tcp = yield* fromEnv({ SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082", SCRO_GATE_SEAM_SECRET: secret })
+      assert.deepStrictEqual(tcp.brokerFetch, { _tag: "Tcp", url: "http://127.0.0.1:8082" })
+      assert.strictEqual(tcp.brokerFetchUrl, "http://127.0.0.1:8082")
+
+      const uds = yield* fromEnv({ SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock", SCRO_GATE_SEAM_SECRET: secret })
+      assert.deepStrictEqual(uds.brokerFetch, { _tag: "Unix", socketPath: "/tmp/scro-test/proxy.sock" })
+      assert.isUndefined(uds.brokerFetchUrl)
+
+      const both = yield* Effect.flip(
+        fromEnv({
+          SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082",
+          SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock",
+          SCRO_GATE_SEAM_SECRET: secret,
+        }),
+      )
+      assert.strictEqual(both._tag, "InvalidWebConfig")
+      assert.include(both.message, "Set only one of SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_PROXY_FETCH_SOCKET")
+
+      for (const env of [
+        { SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082" },
+        { SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock" },
+      ]) {
+        const missingSecret = yield* Effect.flip(fromEnv(env))
+        assert.strictEqual(missingSecret._tag, "InvalidWebConfig")
+        assert.include(missingSecret.message, "SCRO_GATE_SEAM_SECRET")
+      }
+    }),
+  )
+
+  it.effect("validates Unix socket paths for both SCRO_GATE_PROXY_FETCH_SOCKET and SCRO_GATE_SEAM_SOCKET", () =>
+    Effect.gen(function* () {
+      const badPaths = [
+        "relative.sock",
+        "/",
+        "/tmp/dir/",
+        "/tmp/a/../b.sock",
+        "/tmp/./b.sock",
+        "/tmp//b.sock",
+        `/${"a".repeat(104)}`,
+      ]
+      for (const path of badPaths) {
+        const errFetch = yield* Effect.flip(fromEnv({ SCRO_GATE_PROXY_FETCH_SOCKET: path, SCRO_GATE_SEAM_SECRET: secret }))
+        assert.strictEqual(errFetch._tag, "InvalidWebConfig", path)
+        const errSeam = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SOCKET: path }))
+        assert.strictEqual(errSeam._tag, "InvalidWebConfig", path)
+      }
+      const exact103 = `/${"a".repeat(102)}`
+      assert.strictEqual(Buffer.byteLength(exact103, "utf8"), 103)
+      const ok = yield* fromEnv({ SCRO_GATE_SEAM_SOCKET: exact103 })
+      assert.strictEqual(ok.seamSocket, exact103)
+    }),
+  )
+
+  it.effect("defaults uiOnly and trustProxy based on SCRO_GATE_SEAM_SOCKET and rejects invalid booleans", () =>
+    Effect.gen(function* () {
+      const legacy = yield* fromEnv({})
+      assert.strictEqual(legacy.uiOnly, false)
+      assert.strictEqual(legacy.trustProxy, true)
+
+      const split = yield* fromEnv({ SCRO_GATE_SEAM_SOCKET: "/tmp/scro-test/gate.sock" })
+      assert.strictEqual(split.uiOnly, true)
+      assert.strictEqual(split.trustProxy, false)
+
+      const overridden = yield* fromEnv({
+        SCRO_GATE_SEAM_SOCKET: "/tmp/scro-test/gate.sock",
+        SCRO_GATE_UI_ONLY: "false",
+        SCRO_GATE_TRUST_PROXY: "true",
+      })
+      assert.strictEqual(overridden.uiOnly, false)
+      assert.strictEqual(overridden.trustProxy, true)
+
+      for (const bad of ["1", "yes", "TRUE"]) {
+        assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_UI_ONLY: bad })))._tag, "InvalidWebConfig")
+        assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TRUST_PROXY: bad })))._tag, "InvalidWebConfig")
+      }
+    }),
+  )
+
+  it.effect("requires SCRO_GATE_TLS_CERT and SCRO_GATE_TLS_KEY together and enforces mode-0600 non-symlink key files", () =>
+    Effect.gen(function* () {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-cfg-"))
+      const certPath = join(dir.path, "cert.pem")
+      const keyPath = join(dir.path, "key.pem")
+      const keyLink = join(dir.path, "key-link.pem")
+      const certPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+      const keyPem = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"
+      writeFileSync(certPath, certPem, { mode: 0o644 })
+      writeFileSync(keyPath, keyPem, { mode: 0o600 })
+      symlinkSync(keyPath, keyLink)
+
+      const loaded = yield* fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })
+      assert.strictEqual(loaded.tls?.cert, certPem)
+      assert.strictEqual(loaded.tls === undefined ? undefined : Redacted.value(loaded.tls.key), keyPem)
+
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyLink })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: "cert.pem", SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+
+      chmodSync(keyPath, 0o644)
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+    }),
+  )
+
+  it("resolves shared TLS parent directory once so concurrent symlink rotation never mixes cert and key generations", () => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-atomic-"))
+    const v1Dir = join(dir.path, "ui-v1")
+    const v2Dir = join(dir.path, "ui-v2")
+    mkdirSync(v1Dir, { mode: 0o700 })
+    mkdirSync(v2Dir, { mode: 0o700 })
+    const certV1 = "-----BEGIN CERTIFICATE-----\nCERT-V1\n-----END CERTIFICATE-----\n"
+    const keyV1 = "-----BEGIN PRIVATE KEY-----\nKEY-V1\n-----END PRIVATE KEY-----\n"
+    const certV2 = "-----BEGIN CERTIFICATE-----\nCERT-V2\n-----END CERTIFICATE-----\n"
+    const keyV2 = "-----BEGIN PRIVATE KEY-----\nKEY-V2\n-----END PRIVATE KEY-----\n"
+    writeFileSync(join(v1Dir, "cert.pem"), certV1, { mode: 0o644 })
+    writeFileSync(join(v1Dir, "key.pem"), keyV1, { mode: 0o600 })
+    writeFileSync(join(v2Dir, "cert.pem"), certV2, { mode: 0o644 })
+    writeFileSync(join(v2Dir, "key.pem"), keyV2, { mode: 0o600 })
+
+    const currentLink = join(dir.path, "ui-current")
+    const flipTo = (target: string) => {
+      const tmpLink = join(dir.path, ".ui-current.tmp")
+      symlinkSync(target, tmpLink)
+      renameSync(tmpLink, currentLink)
+    }
+
+    // Flip interleaved right after resolving parent dir -> both cert and key still read from v1.
+    symlinkSync("ui-v1", currentLink)
+    const afterResolvePair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"), {
+      onAfterResolveDir: () => flipTo("ui-v2"),
+    })
+    assert.strictEqual(afterResolvePair.cert, certV1)
+    assert.strictEqual(afterResolvePair.key, keyV1)
+
+    // Flip interleaved between opening cert and opening key -> both still read from v1 (never cert v1 + key v2 or cert v2 + key v1).
+    flipTo("ui-v1")
+    const afterCertPair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"), {
+      onAfterReadCert: () => flipTo("ui-v2"),
+    })
+    assert.strictEqual(afterCertPair.cert, certV1)
+    assert.strictEqual(afterCertPair.key, keyV1)
+
+    // Subsequent read observes coherent v2 pair.
+    const nextPair = loadTlsKeyPair(join(currentLink, "cert.pem"), join(currentLink, "key.pem"))
+    assert.strictEqual(nextPair.cert, certV2)
+    assert.strictEqual(nextPair.key, keyV2)
+  })
+
+  it("preserves uncleaned parent symlink + '..' traversal before realpath when loading TLS pairs", () => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-dotdot-"))
+    const decoyDir = join(dir.path, "entry")
+    const realV1Parent = join(dir.path, "real-v1")
+    const realV1Nested = join(realV1Parent, "nested")
+    const realV2Parent = join(dir.path, "real-v2")
+    const realV2Nested = join(realV2Parent, "nested")
+    mkdirSync(decoyDir, { mode: 0o700 })
+    mkdirSync(realV1Nested, { recursive: true, mode: 0o700 })
+    mkdirSync(realV2Nested, { recursive: true, mode: 0o700 })
+
+    const certV1 = "-----BEGIN CERTIFICATE-----\nDOTDOT-V1\n-----END CERTIFICATE-----\n"
+    const keyV1 = "-----BEGIN PRIVATE KEY-----\nDOTDOT-KEY-V1\n-----END PRIVATE KEY-----\n"
+    const certV2 = "-----BEGIN CERTIFICATE-----\nDOTDOT-V2\n-----END CERTIFICATE-----\n"
+    const keyV2 = "-----BEGIN PRIVATE KEY-----\nDOTDOT-KEY-V2\n-----END PRIVATE KEY-----\n"
+    const certDecoy = "-----BEGIN CERTIFICATE-----\nDECOY\n-----END CERTIFICATE-----\n"
+    const keyDecoy = "-----BEGIN PRIVATE KEY-----\nDECOY-KEY\n-----END PRIVATE KEY-----\n"
+    writeFileSync(join(realV1Parent, "cert.pem"), certV1, { mode: 0o644 })
+    writeFileSync(join(realV1Parent, "key.pem"), keyV1, { mode: 0o600 })
+    writeFileSync(join(realV2Parent, "cert.pem"), certV2, { mode: 0o644 })
+    writeFileSync(join(realV2Parent, "key.pem"), keyV2, { mode: 0o600 })
+    // Decoy pair in lexical parent `entry/` must NOT be selected when resolving `entry/symlink/../cert.pem`.
+    writeFileSync(join(decoyDir, "cert.pem"), certDecoy, { mode: 0o644 })
+    writeFileSync(join(decoyDir, "key.pem"), keyDecoy, { mode: 0o600 })
+
+    const symLink = join(decoyDir, "symlink")
+    const flipTo = (target: string) => {
+      const tmpLink = join(decoyDir, ".symlink.tmp")
+      symlinkSync(target, tmpLink)
+      renameSync(tmpLink, symLink)
+    }
+    symlinkSync(realV1Nested, symLink)
+
+    const certPath = `${symLink}/../cert.pem`
+    const keyPath = `${symLink}/../key.pem`
+    const loaded = loadTlsKeyPair(certPath, keyPath, {
+      onAfterReadCert: () => flipTo(realV2Nested),
+    })
+    assert.strictEqual(loaded.cert, certV1)
+    assert.strictEqual(loaded.key, keyV1)
+
+    const next = loadTlsKeyPair(certPath, keyPath)
+    assert.strictEqual(next.cert, certV2)
+    assert.strictEqual(next.key, keyV2)
+  })
+
+  it.effect("accepts http://scro-gate.localhost with cookieFreeSession defaulted to true and rejects invalid combinations", () =>
+    Effect.gen(function* () {
+      const magic = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444" })
+      assert.deepStrictEqual(
+        {
+          origin: magic.origin,
+          secureCookies: magic.secureCookies,
+          cookieFreeSession: magic.cookieFreeSession,
+        },
+        {
+          origin: "http://scro-gate.localhost:8444",
+          secureCookies: false,
+          cookieFreeSession: true,
+        },
+      )
+
+      const upper = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://SCRO-GATE.LOCALHOST:8444" })
+      assert.strictEqual(upper.cookieFreeSession, true)
+
+      const legacyLocal = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://localhost:3000" })
+      assert.strictEqual(legacyLocal.cookieFreeSession, false)
+
+      const httpsRemote = yield* fromEnv({ SCRO_GATE_ORIGIN: "https://gate.example.com" })
+      assert.strictEqual(httpsRemote.cookieFreeSession, false)
+
+      for (const origin of [
+        "http://scro-gate.localhost:8444",
+        "http://SCRO-GATE.LOCALHOST:8444",
+        "http://scro-gate.localhost",
+        "http://localhost:3000",
+        "http://localhost:8444",
+        "https://localhost:8444",
+        "https://scro-gate.localhost:8444",
+        "https://gate.example.com",
+      ]) {
+        const cfg = yield* fromEnv({ SCRO_GATE_ORIGIN: origin })
+        assert.strictEqual(cfg.cookieFreeSession, isCookieFreeOriginUrl(origin), origin)
+      }
+
+      for (const badEnv of [
+        { SCRO_GATE_ORIGIN: "http://other.localhost:8444" },
+        { SCRO_GATE_ORIGIN: "http://sub.scro-gate.localhost:8444" },
+        { SCRO_GATE_ORIGIN: "http://127.0.0.1:8444" },
+        { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "false" },
+        { SCRO_GATE_ORIGIN: "http://localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "https://localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "https://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "https://gate.example.com", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "yes" },
+      ]) {
+        assert.strictEqual((yield* Effect.flip(fromEnv(badEnv)))._tag, "InvalidWebConfig", JSON.stringify(badEnv))
+      }
     }),
   )
 })

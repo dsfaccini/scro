@@ -8,7 +8,7 @@
  * action and target, the next lines say what to do.
  */
 import { type DeniedRequest, type DenyReason, type DenyShape, revealInvisible, type Unclassified } from "@scro/core"
-import { type AwsCallAction, type AwsDecision, type AwsLookedUp, awsModels, awsTargetKinds } from "@scro/core/aws"
+import { acceptedAwsProtocol, type AwsCallAction, type AwsDecision, type AwsLookedUp, awsModels, awsTargetKinds } from "@scro/core/aws"
 
 /** What one protocol's error template needs of the service model. */
 export type ErrorTemplate =
@@ -21,8 +21,9 @@ export type ErrorTemplate =
 /** The error template of a service model, as the sigv4 host table's `service_model` names it; `undefined` for any other. */
 export const errorTemplateOf = (serviceModel: string): ErrorTemplate | undefined => {
   const model = awsModels.find((m) => m.serviceModel === serviceModel)
-  if (model === undefined || model.protocols.length !== 1) return undefined
-  switch (model.protocols[0]) {
+  const protocol = model === undefined ? undefined : acceptedAwsProtocol(model.protocols)
+  if (model === undefined || protocol === undefined) return undefined
+  switch (protocol) {
     case "query":
       return model.xmlNamespace === undefined ? undefined : { protocol: "query", xmlNamespace: model.xmlNamespace }
     case "ec2":

@@ -12,7 +12,7 @@
 import { AwsLookupFailed, AwsResolver, unavailableAwsResolver } from "@scro/core/aws"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -27,12 +27,12 @@ export const brokerAwsResolver = (listener: FetchListener): AwsResolver["Service
 
 /** The live resolver, from the gate process's settings; one that fails every lookup when no proxy process is configured. */
 export const awsResolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableAwsResolver
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.match(url, {
+  const { brokerFetch, seamSecret } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailableAwsResolver
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.match(target, {
     onNone: () => unavailableAwsResolver,
-    onSome: (u) => brokerAwsResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }),
+    onSome: (t) => brokerAwsResolver({ target: t, secret: seamSecret, timeout: defaultFetchTimeout }),
   })
 })
 

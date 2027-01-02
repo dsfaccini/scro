@@ -19,6 +19,7 @@ import { Route as PasskeysRouteImport } from './routes/passkeys'
 import { Route as PolicyRouteImport } from './routes/policy'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SigninRouteImport } from './routes/signin'
+import { Route as UpdateRouteImport } from './routes/update'
 import { Route as ApiActivityRouteImport } from './routes/api/activity'
 import { Route as ApiApprovalRouteImport } from './routes/api/approval'
 import { Route as ApiAuditRouteImport } from './routes/api/audit'
@@ -50,6 +51,7 @@ import { Route as ApiApprovalsEndRouteImport } from './routes/api/approvals/end'
 import { Route as ApiApprovalsStopAskingRouteImport } from './routes/api/approvals/stop-asking'
 import { Route as ApiAuditExportsIdRouteImport } from './routes/api/audit-exports/$id'
 import { Route as ApiAuditExportsDenyRouteImport } from './routes/api/audit-exports/deny'
+import { Route as ApiAuditChainRouteImport } from './routes/api/audit_.chain'
 import { Route as ApiBundlesRevokeRouteImport } from './routes/api/bundles/revoke'
 import { Route as ApiCloudflareAccountsRouteImport } from './routes/api/cloudflare/accounts'
 import { Route as ApiCredentialsIndexRouteImport } from './routes/api/credentials/index'
@@ -58,6 +60,7 @@ import { Route as ApiGrantsRevokeRouteImport } from './routes/api/grants/revoke'
 import { Route as ApiHistoryEndedRouteImport } from './routes/api/history/ended'
 import { Route as ApiHistoryExecutionsRouteImport } from './routes/api/history/executions'
 import { Route as ApiHistoryRequestsRouteImport } from './routes/api/history/requests'
+import { Route as ApiLogoutEverywhereVaultRouteImport } from './routes/api/logout-everywhere_.vault'
 import { Route as ApiPasskeysIndexRouteImport } from './routes/api/passkeys/index'
 import { Route as ApiPgTargetsRouteImport } from './routes/api/pg/targets'
 import { Route as ApiPolicyIndexRouteImport } from './routes/api/policy/index'
@@ -77,7 +80,12 @@ import { Route as ApiRememberedPicksIndexRouteImport } from './routes/api/rememb
 import { Route as ApiRememberedPicksForgetRouteImport } from './routes/api/remembered-picks/forget'
 import { Route as ApiSigninFinishRouteImport } from './routes/api/signin/finish'
 import { Route as ApiSigninStartRouteImport } from './routes/api/signin/start'
+import { Route as ApiUpdateIndexRouteImport } from './routes/api/update/index'
+import { Route as ApiUpdateCheckRouteImport } from './routes/api/update/check'
+import { Route as ApiUpdateDismissRouteImport } from './routes/api/update/dismiss'
+import { Route as ApiUpdateSettingsRouteImport } from './routes/api/update/settings'
 import { Route as ApiWaitingIndexRouteImport } from './routes/api/waiting/index'
+import { Route as ApiWaitingEventsRouteImport } from './routes/api/waiting/events'
 import { Route as ApiWaitingSeenRouteImport } from './routes/api/waiting/seen'
 import { Route as ApprovalsIdNextRouteImport } from './routes/approvals_.$id.next'
 import { Route as OnboardingCloudflareCredentialRouteImport } from './routes/onboarding_.cloudflare.$credential'
@@ -85,7 +93,10 @@ import { Route as OnboardingMcpCredentialIdRouteImport } from './routes/onboardi
 import { Route as V1AgentSplatRouteImport } from './routes/v1/agent/$'
 import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/create-outcome'
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
+import { Route as ApiApprovalsIdAskRouteImport } from './routes/api/approvals/$id/ask'
+import { Route as ApiApprovalsIdCancelAskRouteImport } from './routes/api/approvals/$id/cancel-ask'
 import { Route as ApiBundlesActivationsDenyRouteImport } from './routes/api/bundles/activations/deny'
+import { Route as ApiBundlesProposalsIndexRouteImport } from './routes/api/bundles/proposals/index'
 import { Route as ApiBundlesProposalsRejectRouteImport } from './routes/api/bundles/proposals/reject'
 import { Route as ApiBundlesRemovalsRejectRouteImport } from './routes/api/bundles/removals/reject'
 import { Route as ApiBundlesTemplatesIndexRouteImport } from './routes/api/bundles/templates/index'
@@ -100,6 +111,8 @@ import { Route as V1InternalCloudflareStoreChoiceRouteImport } from './routes/v1
 import { Route as V1InternalFenceWitnessRefreshRouteImport } from './routes/v1/internal/fence-witness/refresh'
 import { Route as V1InternalSecurityEventsDestinationsRouteImport } from './routes/v1/internal/security-events/destinations'
 import { Route as V1InternalSecurityEventsWakeRouteImport } from './routes/v1/internal/security-events/wake'
+import { Route as ApiBundlesKindIdAskRouteImport } from './routes/api/bundles/$kind/$id/ask'
+import { Route as ApiBundlesKindIdCancelAskRouteImport } from './routes/api/bundles/$kind/$id/cancel-ask'
 import { Route as ApiPushApnsV1KeysRouteImport } from './routes/api/push/apns/v1/keys'
 import { Route as ApiPushApnsV1MutedRouteImport } from './routes/api/push/apns/v1/muted'
 import { Route as ApiPushApnsV1RegistrationRouteImport } from './routes/api/push/apns/v1/registration'
@@ -157,6 +170,11 @@ const SettingsRoute = SettingsRouteImport.update({
 const SigninRoute = SigninRouteImport.update({
   id: '/signin',
   path: '/signin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UpdateRoute = UpdateRouteImport.update({
+  id: '/update',
+  path: '/update',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiActivityRoute = ApiActivityRouteImport.update({
@@ -314,6 +332,11 @@ const ApiAuditExportsDenyRoute = ApiAuditExportsDenyRouteImport.update({
   path: '/api/audit-exports/deny',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAuditChainRoute = ApiAuditChainRouteImport.update({
+  id: '/api/audit_/chain',
+  path: '/api/audit/chain',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBundlesRevokeRoute = ApiBundlesRevokeRouteImport.update({
   id: '/api/bundles/revoke',
   path: '/api/bundles/revoke',
@@ -354,6 +377,12 @@ const ApiHistoryRequestsRoute = ApiHistoryRequestsRouteImport.update({
   path: '/api/history/requests',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiLogoutEverywhereVaultRoute =
+  ApiLogoutEverywhereVaultRouteImport.update({
+    id: '/api/logout-everywhere_/vault',
+    path: '/api/logout-everywhere/vault',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPasskeysIndexRoute = ApiPasskeysIndexRouteImport.update({
   id: '/api/passkeys/',
   path: '/api/passkeys/',
@@ -450,9 +479,34 @@ const ApiSigninStartRoute = ApiSigninStartRouteImport.update({
   path: '/api/signin/start',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiUpdateIndexRoute = ApiUpdateIndexRouteImport.update({
+  id: '/api/update/',
+  path: '/api/update/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiUpdateCheckRoute = ApiUpdateCheckRouteImport.update({
+  id: '/api/update/check',
+  path: '/api/update/check',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiUpdateDismissRoute = ApiUpdateDismissRouteImport.update({
+  id: '/api/update/dismiss',
+  path: '/api/update/dismiss',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiUpdateSettingsRoute = ApiUpdateSettingsRouteImport.update({
+  id: '/api/update/settings',
+  path: '/api/update/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWaitingIndexRoute = ApiWaitingIndexRouteImport.update({
   id: '/api/waiting/',
   path: '/api/waiting/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiWaitingEventsRoute = ApiWaitingEventsRouteImport.update({
+  id: '/api/waiting/events',
+  path: '/api/waiting/events',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiWaitingSeenRoute = ApiWaitingSeenRouteImport.update({
@@ -492,10 +546,26 @@ const V1VaultNameRoute = V1VaultNameRouteImport.update({
   path: '/v1/vault/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiApprovalsIdAskRoute = ApiApprovalsIdAskRouteImport.update({
+  id: '/api/approvals/$id/ask',
+  path: '/api/approvals/$id/ask',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiApprovalsIdCancelAskRoute = ApiApprovalsIdCancelAskRouteImport.update({
+  id: '/api/approvals/$id/cancel-ask',
+  path: '/api/approvals/$id/cancel-ask',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBundlesActivationsDenyRoute =
   ApiBundlesActivationsDenyRouteImport.update({
     id: '/api/bundles/activations/deny',
     path: '/api/bundles/activations/deny',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiBundlesProposalsIndexRoute =
+  ApiBundlesProposalsIndexRouteImport.update({
+    id: '/api/bundles/proposals/',
+    path: '/api/bundles/proposals/',
     getParentRoute: () => rootRouteImport,
   } as any)
 const ApiBundlesProposalsRejectRoute =
@@ -577,6 +647,17 @@ const V1InternalSecurityEventsWakeRoute =
     path: '/v1/internal/security-events/wake',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiBundlesKindIdAskRoute = ApiBundlesKindIdAskRouteImport.update({
+  id: '/api/bundles/$kind/$id/ask',
+  path: '/api/bundles/$kind/$id/ask',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiBundlesKindIdCancelAskRoute =
+  ApiBundlesKindIdCancelAskRouteImport.update({
+    id: '/api/bundles/$kind/$id/cancel-ask',
+    path: '/api/bundles/$kind/$id/cancel-ask',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPushApnsV1KeysRoute = ApiPushApnsV1KeysRouteImport.update({
   id: '/api/push/apns/v1/keys',
   path: '/api/push/apns/v1/keys',
@@ -633,6 +714,7 @@ export interface FileRoutesByFullPath {
   '/policy': typeof PolicyRoute
   '/settings': typeof SettingsRoute
   '/signin': typeof SigninRoute
+  '/update': typeof UpdateRoute
   '/api/activity': typeof ApiActivityRoute
   '/api/approval': typeof ApiApprovalRoute
   '/api/audit': typeof ApiAuditRoute
@@ -663,6 +745,7 @@ export interface FileRoutesByFullPath {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -670,6 +753,7 @@ export interface FileRoutesByFullPath {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -685,6 +769,10 @@ export interface FileRoutesByFullPath {
   '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
+  '/api/update/check': typeof ApiUpdateCheckRoute
+  '/api/update/dismiss': typeof ApiUpdateDismissRoute
+  '/api/update/settings': typeof ApiUpdateSettingsRoute
+  '/api/waiting/events': typeof ApiWaitingEventsRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
@@ -698,7 +786,10 @@ export interface FileRoutesByFullPath {
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
   '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
+  '/api/update/': typeof ApiUpdateIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
+  '/api/approvals/$id/ask': typeof ApiApprovalsIdAskRoute
+  '/api/approvals/$id/cancel-ask': typeof ApiApprovalsIdCancelAskRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
   '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
@@ -711,9 +802,12 @@ export interface FileRoutesByFullPath {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals/': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
+  '/api/bundles/$kind/$id/ask': typeof ApiBundlesKindIdAskRoute
+  '/api/bundles/$kind/$id/cancel-ask': typeof ApiBundlesKindIdCancelAskRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
   '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
   '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
@@ -734,6 +828,7 @@ export interface FileRoutesByTo {
   '/policy': typeof PolicyRoute
   '/settings': typeof SettingsRoute
   '/signin': typeof SigninRoute
+  '/update': typeof UpdateRoute
   '/api/activity': typeof ApiActivityRoute
   '/api/approval': typeof ApiApprovalRoute
   '/api/audit': typeof ApiAuditRoute
@@ -764,6 +859,7 @@ export interface FileRoutesByTo {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -771,6 +867,7 @@ export interface FileRoutesByTo {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -786,6 +883,10 @@ export interface FileRoutesByTo {
   '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
+  '/api/update/check': typeof ApiUpdateCheckRoute
+  '/api/update/dismiss': typeof ApiUpdateDismissRoute
+  '/api/update/settings': typeof ApiUpdateSettingsRoute
+  '/api/waiting/events': typeof ApiWaitingEventsRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
@@ -799,7 +900,10 @@ export interface FileRoutesByTo {
   '/api/policy': typeof ApiPolicyIndexRoute
   '/api/proposals': typeof ApiProposalsIndexRoute
   '/api/remembered-picks': typeof ApiRememberedPicksIndexRoute
+  '/api/update': typeof ApiUpdateIndexRoute
   '/api/waiting': typeof ApiWaitingIndexRoute
+  '/api/approvals/$id/ask': typeof ApiApprovalsIdAskRoute
+  '/api/approvals/$id/cancel-ask': typeof ApiApprovalsIdCancelAskRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
   '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
@@ -812,9 +916,12 @@ export interface FileRoutesByTo {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns': typeof ApiPushApnsIndexRoute
   '/api/push/devices': typeof ApiPushDevicesIndexRoute
+  '/api/bundles/$kind/$id/ask': typeof ApiBundlesKindIdAskRoute
+  '/api/bundles/$kind/$id/cancel-ask': typeof ApiBundlesKindIdCancelAskRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
   '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
   '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
@@ -836,6 +943,7 @@ export interface FileRoutesById {
   '/policy': typeof PolicyRoute
   '/settings': typeof SettingsRoute
   '/signin': typeof SigninRoute
+  '/update': typeof UpdateRoute
   '/api/activity': typeof ApiActivityRoute
   '/api/approval': typeof ApiApprovalRoute
   '/api/audit': typeof ApiAuditRoute
@@ -866,6 +974,7 @@ export interface FileRoutesById {
   '/api/approvals/stop-asking': typeof ApiApprovalsStopAskingRoute
   '/api/audit-exports/$id': typeof ApiAuditExportsIdRoute
   '/api/audit-exports/deny': typeof ApiAuditExportsDenyRoute
+  '/api/audit_/chain': typeof ApiAuditChainRoute
   '/api/bundles/revoke': typeof ApiBundlesRevokeRoute
   '/api/cloudflare/accounts': typeof ApiCloudflareAccountsRoute
   '/api/credentials/check': typeof ApiCredentialsCheckRoute
@@ -873,6 +982,7 @@ export interface FileRoutesById {
   '/api/history/ended': typeof ApiHistoryEndedRoute
   '/api/history/executions': typeof ApiHistoryExecutionsRoute
   '/api/history/requests': typeof ApiHistoryRequestsRoute
+  '/api/logout-everywhere_/vault': typeof ApiLogoutEverywhereVaultRoute
   '/api/pg/targets': typeof ApiPgTargetsRoute
   '/api/policy/discover': typeof ApiPolicyDiscoverRoute
   '/api/policy/drafts': typeof ApiPolicyDraftsRoute
@@ -888,6 +998,10 @@ export interface FileRoutesById {
   '/api/remembered-picks/forget': typeof ApiRememberedPicksForgetRoute
   '/api/signin/finish': typeof ApiSigninFinishRoute
   '/api/signin/start': typeof ApiSigninStartRoute
+  '/api/update/check': typeof ApiUpdateCheckRoute
+  '/api/update/dismiss': typeof ApiUpdateDismissRoute
+  '/api/update/settings': typeof ApiUpdateSettingsRoute
+  '/api/waiting/events': typeof ApiWaitingEventsRoute
   '/api/waiting/seen': typeof ApiWaitingSeenRoute
   '/approvals_/$id/next': typeof ApprovalsIdNextRoute
   '/onboarding_/cloudflare/$credential': typeof OnboardingCloudflareCredentialRoute
@@ -901,7 +1015,10 @@ export interface FileRoutesById {
   '/api/policy/': typeof ApiPolicyIndexRoute
   '/api/proposals/': typeof ApiProposalsIndexRoute
   '/api/remembered-picks/': typeof ApiRememberedPicksIndexRoute
+  '/api/update/': typeof ApiUpdateIndexRoute
   '/api/waiting/': typeof ApiWaitingIndexRoute
+  '/api/approvals/$id/ask': typeof ApiApprovalsIdAskRoute
+  '/api/approvals/$id/cancel-ask': typeof ApiApprovalsIdCancelAskRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
   '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
@@ -914,9 +1031,12 @@ export interface FileRoutesById {
   '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
+  '/api/bundles/proposals/': typeof ApiBundlesProposalsIndexRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
   '/api/push/apns/': typeof ApiPushApnsIndexRoute
   '/api/push/devices/': typeof ApiPushDevicesIndexRoute
+  '/api/bundles/$kind/$id/ask': typeof ApiBundlesKindIdAskRoute
+  '/api/bundles/$kind/$id/cancel-ask': typeof ApiBundlesKindIdCancelAskRoute
   '/api/push/apns/v1/keys': typeof ApiPushApnsV1KeysRoute
   '/api/push/apns/v1/muted': typeof ApiPushApnsV1MutedRoute
   '/api/push/apns/v1/registration': typeof ApiPushApnsV1RegistrationRoute
@@ -939,6 +1059,7 @@ export interface FileRouteTypes {
     | '/policy'
     | '/settings'
     | '/signin'
+    | '/update'
     | '/api/activity'
     | '/api/approval'
     | '/api/audit'
@@ -969,6 +1090,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -976,6 +1098,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -991,6 +1114,10 @@ export interface FileRouteTypes {
     | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
+    | '/api/update/check'
+    | '/api/update/dismiss'
+    | '/api/update/settings'
+    | '/api/waiting/events'
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
@@ -1004,7 +1131,10 @@ export interface FileRouteTypes {
     | '/api/policy/'
     | '/api/proposals/'
     | '/api/remembered-picks/'
+    | '/api/update/'
     | '/api/waiting/'
+    | '/api/approvals/$id/ask'
+    | '/api/approvals/$id/cancel-ask'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
     | '/api/bundles/removals/reject'
@@ -1017,9 +1147,12 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals/'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
+    | '/api/bundles/$kind/$id/ask'
+    | '/api/bundles/$kind/$id/cancel-ask'
     | '/api/push/apns/v1/keys'
     | '/api/push/apns/v1/muted'
     | '/api/push/apns/v1/registration'
@@ -1040,6 +1173,7 @@ export interface FileRouteTypes {
     | '/policy'
     | '/settings'
     | '/signin'
+    | '/update'
     | '/api/activity'
     | '/api/approval'
     | '/api/audit'
@@ -1070,6 +1204,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -1077,6 +1212,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1092,6 +1228,10 @@ export interface FileRouteTypes {
     | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
+    | '/api/update/check'
+    | '/api/update/dismiss'
+    | '/api/update/settings'
+    | '/api/waiting/events'
     | '/api/waiting/seen'
     | '/approvals/$id/next'
     | '/onboarding/cloudflare/$credential'
@@ -1105,7 +1245,10 @@ export interface FileRouteTypes {
     | '/api/policy'
     | '/api/proposals'
     | '/api/remembered-picks'
+    | '/api/update'
     | '/api/waiting'
+    | '/api/approvals/$id/ask'
+    | '/api/approvals/$id/cancel-ask'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
     | '/api/bundles/removals/reject'
@@ -1118,9 +1261,12 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals'
     | '/api/bundles/templates'
     | '/api/push/apns'
     | '/api/push/devices'
+    | '/api/bundles/$kind/$id/ask'
+    | '/api/bundles/$kind/$id/cancel-ask'
     | '/api/push/apns/v1/keys'
     | '/api/push/apns/v1/muted'
     | '/api/push/apns/v1/registration'
@@ -1141,6 +1287,7 @@ export interface FileRouteTypes {
     | '/policy'
     | '/settings'
     | '/signin'
+    | '/update'
     | '/api/activity'
     | '/api/approval'
     | '/api/audit'
@@ -1171,6 +1318,7 @@ export interface FileRouteTypes {
     | '/api/approvals/stop-asking'
     | '/api/audit-exports/$id'
     | '/api/audit-exports/deny'
+    | '/api/audit_/chain'
     | '/api/bundles/revoke'
     | '/api/cloudflare/accounts'
     | '/api/credentials/check'
@@ -1178,6 +1326,7 @@ export interface FileRouteTypes {
     | '/api/history/ended'
     | '/api/history/executions'
     | '/api/history/requests'
+    | '/api/logout-everywhere_/vault'
     | '/api/pg/targets'
     | '/api/policy/discover'
     | '/api/policy/drafts'
@@ -1193,6 +1342,10 @@ export interface FileRouteTypes {
     | '/api/remembered-picks/forget'
     | '/api/signin/finish'
     | '/api/signin/start'
+    | '/api/update/check'
+    | '/api/update/dismiss'
+    | '/api/update/settings'
+    | '/api/waiting/events'
     | '/api/waiting/seen'
     | '/approvals_/$id/next'
     | '/onboarding_/cloudflare/$credential'
@@ -1206,7 +1359,10 @@ export interface FileRouteTypes {
     | '/api/policy/'
     | '/api/proposals/'
     | '/api/remembered-picks/'
+    | '/api/update/'
     | '/api/waiting/'
+    | '/api/approvals/$id/ask'
+    | '/api/approvals/$id/cancel-ask'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
     | '/api/bundles/removals/reject'
@@ -1219,9 +1375,12 @@ export interface FileRouteTypes {
     | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
+    | '/api/bundles/proposals/'
     | '/api/bundles/templates/'
     | '/api/push/apns/'
     | '/api/push/devices/'
+    | '/api/bundles/$kind/$id/ask'
+    | '/api/bundles/$kind/$id/cancel-ask'
     | '/api/push/apns/v1/keys'
     | '/api/push/apns/v1/muted'
     | '/api/push/apns/v1/registration'
@@ -1243,6 +1402,7 @@ export interface RootRouteChildren {
   PolicyRoute: typeof PolicyRoute
   SettingsRoute: typeof SettingsRoute
   SigninRoute: typeof SigninRoute
+  UpdateRoute: typeof UpdateRoute
   ApiActivityRoute: typeof ApiActivityRoute
   ApiApprovalRoute: typeof ApiApprovalRoute
   ApiAuditRoute: typeof ApiAuditRoute
@@ -1273,6 +1433,7 @@ export interface RootRouteChildren {
   ApiApprovalsStopAskingRoute: typeof ApiApprovalsStopAskingRoute
   ApiAuditExportsIdRoute: typeof ApiAuditExportsIdRoute
   ApiAuditExportsDenyRoute: typeof ApiAuditExportsDenyRoute
+  ApiAuditChainRoute: typeof ApiAuditChainRoute
   ApiBundlesRevokeRoute: typeof ApiBundlesRevokeRoute
   ApiCloudflareAccountsRoute: typeof ApiCloudflareAccountsRoute
   ApiCredentialsCheckRoute: typeof ApiCredentialsCheckRoute
@@ -1280,6 +1441,7 @@ export interface RootRouteChildren {
   ApiHistoryEndedRoute: typeof ApiHistoryEndedRoute
   ApiHistoryExecutionsRoute: typeof ApiHistoryExecutionsRoute
   ApiHistoryRequestsRoute: typeof ApiHistoryRequestsRoute
+  ApiLogoutEverywhereVaultRoute: typeof ApiLogoutEverywhereVaultRoute
   ApiPgTargetsRoute: typeof ApiPgTargetsRoute
   ApiPolicyDiscoverRoute: typeof ApiPolicyDiscoverRoute
   ApiPolicyDraftsRoute: typeof ApiPolicyDraftsRoute
@@ -1295,6 +1457,10 @@ export interface RootRouteChildren {
   ApiRememberedPicksForgetRoute: typeof ApiRememberedPicksForgetRoute
   ApiSigninFinishRoute: typeof ApiSigninFinishRoute
   ApiSigninStartRoute: typeof ApiSigninStartRoute
+  ApiUpdateCheckRoute: typeof ApiUpdateCheckRoute
+  ApiUpdateDismissRoute: typeof ApiUpdateDismissRoute
+  ApiUpdateSettingsRoute: typeof ApiUpdateSettingsRoute
+  ApiWaitingEventsRoute: typeof ApiWaitingEventsRoute
   ApiWaitingSeenRoute: typeof ApiWaitingSeenRoute
   ApprovalsIdNextRoute: typeof ApprovalsIdNextRoute
   OnboardingCloudflareCredentialRoute: typeof OnboardingCloudflareCredentialRoute
@@ -1308,7 +1474,10 @@ export interface RootRouteChildren {
   ApiPolicyIndexRoute: typeof ApiPolicyIndexRoute
   ApiProposalsIndexRoute: typeof ApiProposalsIndexRoute
   ApiRememberedPicksIndexRoute: typeof ApiRememberedPicksIndexRoute
+  ApiUpdateIndexRoute: typeof ApiUpdateIndexRoute
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
+  ApiApprovalsIdAskRoute: typeof ApiApprovalsIdAskRoute
+  ApiApprovalsIdCancelAskRoute: typeof ApiApprovalsIdCancelAskRoute
   ApiBundlesActivationsDenyRoute: typeof ApiBundlesActivationsDenyRoute
   ApiBundlesProposalsRejectRoute: typeof ApiBundlesProposalsRejectRoute
   ApiBundlesRemovalsRejectRoute: typeof ApiBundlesRemovalsRejectRoute
@@ -1321,9 +1490,12 @@ export interface RootRouteChildren {
   V1InternalFenceWitnessRefreshRoute: typeof V1InternalFenceWitnessRefreshRoute
   V1InternalSecurityEventsDestinationsRoute: typeof V1InternalSecurityEventsDestinationsRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
+  ApiBundlesProposalsIndexRoute: typeof ApiBundlesProposalsIndexRoute
   ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
   ApiPushApnsIndexRoute: typeof ApiPushApnsIndexRoute
   ApiPushDevicesIndexRoute: typeof ApiPushDevicesIndexRoute
+  ApiBundlesKindIdAskRoute: typeof ApiBundlesKindIdAskRoute
+  ApiBundlesKindIdCancelAskRoute: typeof ApiBundlesKindIdCancelAskRoute
   ApiPushApnsV1KeysRoute: typeof ApiPushApnsV1KeysRoute
   ApiPushApnsV1MutedRoute: typeof ApiPushApnsV1MutedRoute
   ApiPushApnsV1RegistrationRoute: typeof ApiPushApnsV1RegistrationRoute
@@ -1404,6 +1576,13 @@ declare module '@tanstack/react-router' {
       path: '/signin'
       fullPath: '/signin'
       preLoaderRoute: typeof SigninRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/update': {
+      id: '/update'
+      path: '/update'
+      fullPath: '/update'
+      preLoaderRoute: typeof UpdateRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/activity': {
@@ -1623,6 +1802,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuditExportsDenyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/audit_/chain': {
+      id: '/api/audit_/chain'
+      path: '/api/audit/chain'
+      fullPath: '/api/audit/chain'
+      preLoaderRoute: typeof ApiAuditChainRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/revoke': {
       id: '/api/bundles/revoke'
       path: '/api/bundles/revoke'
@@ -1677,6 +1863,13 @@ declare module '@tanstack/react-router' {
       path: '/api/history/requests'
       fullPath: '/api/history/requests'
       preLoaderRoute: typeof ApiHistoryRequestsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/logout-everywhere_/vault': {
+      id: '/api/logout-everywhere_/vault'
+      path: '/api/logout-everywhere/vault'
+      fullPath: '/api/logout-everywhere/vault'
+      preLoaderRoute: typeof ApiLogoutEverywhereVaultRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/passkeys/': {
@@ -1812,11 +2005,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSigninStartRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/update/': {
+      id: '/api/update/'
+      path: '/api/update'
+      fullPath: '/api/update/'
+      preLoaderRoute: typeof ApiUpdateIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/update/check': {
+      id: '/api/update/check'
+      path: '/api/update/check'
+      fullPath: '/api/update/check'
+      preLoaderRoute: typeof ApiUpdateCheckRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/update/dismiss': {
+      id: '/api/update/dismiss'
+      path: '/api/update/dismiss'
+      fullPath: '/api/update/dismiss'
+      preLoaderRoute: typeof ApiUpdateDismissRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/update/settings': {
+      id: '/api/update/settings'
+      path: '/api/update/settings'
+      fullPath: '/api/update/settings'
+      preLoaderRoute: typeof ApiUpdateSettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/waiting/': {
       id: '/api/waiting/'
       path: '/api/waiting'
       fullPath: '/api/waiting/'
       preLoaderRoute: typeof ApiWaitingIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/waiting/events': {
+      id: '/api/waiting/events'
+      path: '/api/waiting/events'
+      fullPath: '/api/waiting/events'
+      preLoaderRoute: typeof ApiWaitingEventsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/waiting/seen': {
@@ -1868,11 +2096,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof V1VaultNameRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/approvals/$id/ask': {
+      id: '/api/approvals/$id/ask'
+      path: '/api/approvals/$id/ask'
+      fullPath: '/api/approvals/$id/ask'
+      preLoaderRoute: typeof ApiApprovalsIdAskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/approvals/$id/cancel-ask': {
+      id: '/api/approvals/$id/cancel-ask'
+      path: '/api/approvals/$id/cancel-ask'
+      fullPath: '/api/approvals/$id/cancel-ask'
+      preLoaderRoute: typeof ApiApprovalsIdCancelAskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/activations/deny': {
       id: '/api/bundles/activations/deny'
       path: '/api/bundles/activations/deny'
       fullPath: '/api/bundles/activations/deny'
       preLoaderRoute: typeof ApiBundlesActivationsDenyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bundles/proposals/': {
+      id: '/api/bundles/proposals/'
+      path: '/api/bundles/proposals'
+      fullPath: '/api/bundles/proposals/'
+      preLoaderRoute: typeof ApiBundlesProposalsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/bundles/proposals/reject': {
@@ -1973,6 +2222,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof V1InternalSecurityEventsWakeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/$kind/$id/ask': {
+      id: '/api/bundles/$kind/$id/ask'
+      path: '/api/bundles/$kind/$id/ask'
+      fullPath: '/api/bundles/$kind/$id/ask'
+      preLoaderRoute: typeof ApiBundlesKindIdAskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bundles/$kind/$id/cancel-ask': {
+      id: '/api/bundles/$kind/$id/cancel-ask'
+      path: '/api/bundles/$kind/$id/cancel-ask'
+      fullPath: '/api/bundles/$kind/$id/cancel-ask'
+      preLoaderRoute: typeof ApiBundlesKindIdCancelAskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/push/apns/v1/keys': {
       id: '/api/push/apns/v1/keys'
       path: '/api/push/apns/v1/keys'
@@ -2043,6 +2306,7 @@ const rootRouteChildren: RootRouteChildren = {
   PolicyRoute: PolicyRoute,
   SettingsRoute: SettingsRoute,
   SigninRoute: SigninRoute,
+  UpdateRoute: UpdateRoute,
   ApiActivityRoute: ApiActivityRoute,
   ApiApprovalRoute: ApiApprovalRoute,
   ApiAuditRoute: ApiAuditRoute,
@@ -2073,6 +2337,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiApprovalsStopAskingRoute: ApiApprovalsStopAskingRoute,
   ApiAuditExportsIdRoute: ApiAuditExportsIdRoute,
   ApiAuditExportsDenyRoute: ApiAuditExportsDenyRoute,
+  ApiAuditChainRoute: ApiAuditChainRoute,
   ApiBundlesRevokeRoute: ApiBundlesRevokeRoute,
   ApiCloudflareAccountsRoute: ApiCloudflareAccountsRoute,
   ApiCredentialsCheckRoute: ApiCredentialsCheckRoute,
@@ -2080,6 +2345,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHistoryEndedRoute: ApiHistoryEndedRoute,
   ApiHistoryExecutionsRoute: ApiHistoryExecutionsRoute,
   ApiHistoryRequestsRoute: ApiHistoryRequestsRoute,
+  ApiLogoutEverywhereVaultRoute: ApiLogoutEverywhereVaultRoute,
   ApiPgTargetsRoute: ApiPgTargetsRoute,
   ApiPolicyDiscoverRoute: ApiPolicyDiscoverRoute,
   ApiPolicyDraftsRoute: ApiPolicyDraftsRoute,
@@ -2095,6 +2361,10 @@ const rootRouteChildren: RootRouteChildren = {
   ApiRememberedPicksForgetRoute: ApiRememberedPicksForgetRoute,
   ApiSigninFinishRoute: ApiSigninFinishRoute,
   ApiSigninStartRoute: ApiSigninStartRoute,
+  ApiUpdateCheckRoute: ApiUpdateCheckRoute,
+  ApiUpdateDismissRoute: ApiUpdateDismissRoute,
+  ApiUpdateSettingsRoute: ApiUpdateSettingsRoute,
+  ApiWaitingEventsRoute: ApiWaitingEventsRoute,
   ApiWaitingSeenRoute: ApiWaitingSeenRoute,
   ApprovalsIdNextRoute: ApprovalsIdNextRoute,
   OnboardingCloudflareCredentialRoute: OnboardingCloudflareCredentialRoute,
@@ -2108,7 +2378,10 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPolicyIndexRoute: ApiPolicyIndexRoute,
   ApiProposalsIndexRoute: ApiProposalsIndexRoute,
   ApiRememberedPicksIndexRoute: ApiRememberedPicksIndexRoute,
+  ApiUpdateIndexRoute: ApiUpdateIndexRoute,
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
+  ApiApprovalsIdAskRoute: ApiApprovalsIdAskRoute,
+  ApiApprovalsIdCancelAskRoute: ApiApprovalsIdCancelAskRoute,
   ApiBundlesActivationsDenyRoute: ApiBundlesActivationsDenyRoute,
   ApiBundlesProposalsRejectRoute: ApiBundlesProposalsRejectRoute,
   ApiBundlesRemovalsRejectRoute: ApiBundlesRemovalsRejectRoute,
@@ -2122,9 +2395,12 @@ const rootRouteChildren: RootRouteChildren = {
   V1InternalSecurityEventsDestinationsRoute:
     V1InternalSecurityEventsDestinationsRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
+  ApiBundlesProposalsIndexRoute: ApiBundlesProposalsIndexRoute,
   ApiBundlesTemplatesIndexRoute: ApiBundlesTemplatesIndexRoute,
   ApiPushApnsIndexRoute: ApiPushApnsIndexRoute,
   ApiPushDevicesIndexRoute: ApiPushDevicesIndexRoute,
+  ApiBundlesKindIdAskRoute: ApiBundlesKindIdAskRoute,
+  ApiBundlesKindIdCancelAskRoute: ApiBundlesKindIdCancelAskRoute,
   ApiPushApnsV1KeysRoute: ApiPushApnsV1KeysRoute,
   ApiPushApnsV1MutedRoute: ApiPushApnsV1MutedRoute,
   ApiPushApnsV1RegistrationRoute: ApiPushApnsV1RegistrationRoute,

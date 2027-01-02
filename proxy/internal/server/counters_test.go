@@ -100,6 +100,8 @@ func TestCountersHoldNoRecordText(t *testing.T) {
 					{In: store.PlaceHeader, Name: marker, Value: "{acme}"}, {In: store.PlaceHeader, Name: "X-" + marker, Value: "{acme}"}, {In: store.PlaceQuery, Name: marker, Value: "{acme}"},
 					{In: marker, Value: "{acme}"}}}}},
 			{ID: "old-" + marker, Allow: rule("api.hetzner.cloud")},
+			{ID: "old-ask-" + marker, Ask: rule("api.hetzner.cloud")},
+			{ID: "pypi-" + marker, Ask: rule("upload.pypi.org")},
 			{ID: "zai-coding-plan-x1", Allow: rule("api.z.ai")},
 			{ID: "openai-x1", Gate: "llm", Allow: rule("api.openai.com")},
 			{ID: "stray-gate", Gate: "acmeinternal", Allow: rule(marker + ".example.com")},
@@ -117,10 +119,10 @@ func TestCountersHoldNoRecordText(t *testing.T) {
 	}
 	inv := admin.CounterInventory(state)
 	want := counters.Inventory{
-		Credentials:               8,
-		CredentialsByGate:         counters.Counts{"github": 1, "llm": 1, "googleworkspace": 1, "none": 4},
-		CredentialsSkippingGate:   counters.Counts{"hetzner": 1},
-		CredentialsByPreset:       counters.Counts{"github": 1, "custom": 3, "hetzner-cloud": 1, "zai-coding-plan": 1, "openai": 1, "google-workspace": 1},
+		Credentials:               10,
+		CredentialsByGate:         counters.Counts{"github": 1, "llm": 1, "googleworkspace": 1, "none": 6},
+		CredentialsSkippingGate:   counters.Counts{"hetzner": 2},
+		CredentialsByPreset:       counters.Counts{"github": 1, "custom": 3, "hetzner-cloud": 2, "pypi": 1, "zai-coding-plan": 1, "openai": 1, "google-workspace": 1},
 		CredentialFieldPlacements: counters.Counts{"header": 1, "query": 1},
 		GoogleWorkspaceAccess:     counters.Counts{"gmail.readonly": 1},
 		Tokens:                    4, TokensByKeyTier: counters.Counts{"tpm2": 1, "bearer": 2}, TokensWide: 1, TokensWithAlerts: 1,

@@ -523,9 +523,10 @@ function loadDeclutterHelpers() {
   const classMatch = /function classifyApprovalNotes\([\s\S]*?\n\}/.exec(appSource);
   const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
   const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const truncMsgMatch = /const TRUNCATED_UPLOAD_MESSAGE = [\s\S]*?;/.exec(appSource);
   const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
   const groupedMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
-  assert.ok(declMatch && classMatch && elevMatch && warnMatch && cutMatch && groupedMatch, "declutter/classify helpers must exist in app.js");
+  assert.ok(declMatch && classMatch && elevMatch && warnMatch && truncMsgMatch && cutMatch && groupedMatch, "declutter/classify helpers must exist in app.js");
   const src = `
 const isPolicyRedactedLine = (c) => /^Earlier turns withheld\\b|^Withheld by policy\\b/.test(c.label);
 const isTruncatedLine = (c) => /^Truncated \\(first [\\d,]+ chars shown\\)/.test(c.label);
@@ -533,6 +534,7 @@ const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
 ${elevMatch[0]}
 ${warnMatch[0]}
+${truncMsgMatch[0]}
 ${cutMatch[0]}
 ${groupedMatch[0]}
 ${declMatch[0]}
@@ -654,13 +656,21 @@ function loadDenseApprovalHelpers() {
   const normMatch = /function normalizeFindingText\([\s\S]*?\n\}/.exec(appSource);
   const docGistMatch = /function documentKindGist\([\s\S]*?\n\}/.exec(appSource);
   const buildFindingMatch = /function buildFindingItem\([\s\S]*?\n\}/.exec(appSource);
+  const elevatedReMatch = /const ELEVATED_STORE_BINDING_RE = [\s\S]*?;/.exec(appSource);
   const isStoreMatch = /const isStoreBindingLabel = [\s\S]*?;/.exec(appSource);
+  const isElevatedStoreMatch = /const isElevatedStoreBindingRow = [\s\S]*?;/.exec(appSource);
   const isSecretMatch = /const isSecretBindingLabel = [\s\S]*?;/.exec(appSource);
   const isUploadCutMatch = /const isUploadCutFindingLabel = [\s\S]*?;/.exec(appSource);
   const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
   const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const truncMsgMatch = /const TRUNCATED_UPLOAD_MESSAGE = [\s\S]*?;/.exec(appSource);
   const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
+  const groupedResMatch = /const GROUPED_STORES_RE = [\s\S]*?const GROUPED_SECRETS_RE = [\s\S]*?;/.exec(appSource);
+  const parseEntriesMatch = /const parseGroupedEntries = [\s\S]*?\n\};/.exec(appSource);
+  const extractRowNameMatch = /const extractBindingRowName = [\s\S]*?\n\};/.exec(appSource);
+  const verifiedSummaryMatch = /const isVerifiedGroupedSummary = [\s\S]*?\n\};/.exec(appSource);
   const isGroupedLineMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
+  const recordFactsMatch = /function recordFacts\([\s\S]*?\n\}/.exec(appSource);
   const toneRankMatch = /const FINDING_TONE_RANK = [\s\S]*?;/.exec(appSource);
   const lookupToneMatch = /function lookupContextTone\([\s\S]*?\n\}/.exec(appSource);
   const isPolicyRedactedMatch = /const isPolicyRedactedLine = [\s\S]*?;/.exec(appSource);
@@ -683,7 +693,8 @@ function loadDenseApprovalHelpers() {
   const isOutboundMatch = /const isOutboundContentRow = [\s\S]*?;/.exec(appSource);
   assert.ok(
     secSetMatch && isFindingMatch && normMatch && docGistMatch && buildFindingMatch
-    && isStoreMatch && isSecretMatch && isUploadCutMatch && elevMatch && warnMatch && cutMatch
+    && elevatedReMatch && isStoreMatch && isElevatedStoreMatch && isSecretMatch && isUploadCutMatch && elevMatch && warnMatch && truncMsgMatch && cutMatch
+    && groupedResMatch && parseEntriesMatch && extractRowNameMatch && verifiedSummaryMatch && recordFactsMatch
     && isGroupedLineMatch && toneRankMatch && lookupToneMatch
     && isPolicyRedactedMatch && isTruncatedMatch && isUnshownMatch && isChangedSinceMatch
     && sanitizeMatch && approvalWarningsMatch && gateLineRowMatch && gateLinesMatch
@@ -696,6 +707,7 @@ function loadDenseApprovalHelpers() {
   const src = `
 const rm = { FROM_THE_GATE: "From the gate, not signed", reveal: (s) => String(s ?? "").replace(/\\u202E/g, "⟨U+202E⟩") };
 const breakable = (s) => s;
+const fmtTime = (t) => String(t ?? "");
 function h(tag, attrs, ...children) {
   return { tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) };
 }
@@ -706,13 +718,21 @@ ${docGistMatch[0]}
 ${toneRankMatch[0]}
 ${lookupToneMatch[0]}
 ${buildFindingMatch[0]}
+${elevatedReMatch[0]}
 ${isStoreMatch[0]}
+${isElevatedStoreMatch[0]}
 ${isSecretMatch[0]}
 ${isUploadCutMatch[0]}
 ${elevMatch[0]}
 ${warnMatch[0]}
+${truncMsgMatch[0]}
 ${cutMatch[0]}
+${groupedResMatch[0]}
+${parseEntriesMatch[0]}
+${extractRowNameMatch[0]}
+${verifiedSummaryMatch[0]}
 ${isGroupedLineMatch[0]}
+${recordFactsMatch[0]}
 ${isPolicyRedactedMatch[0]}
 ${isTruncatedMatch[0]}
 ${isUnshownMatch[0]}
@@ -731,7 +751,7 @@ ${isAgentTextMatch[0]}
 ${llmLabelsMatch[0]}
 ${isLlmLabelMatch[0]}
 ${isOutboundMatch[0]}
-return { SECONDARY_LEAD_LABELS, normalizeFindingText, documentKindGist, lookupContextTone, buildFindingItem, approvalWarnings, gateLines, classifyApprovalNotes, partitionLeadRows, dedupeUnsignedWarnings, dedupeUnsignedNotes, renderFindingRows, renderLeadDocuments, isAgentTextRef, isOutboundContentRow };
+return { SECONDARY_LEAD_LABELS, normalizeFindingText, documentKindGist, lookupContextTone, buildFindingItem, approvalWarnings, gateLines, classifyApprovalNotes, partitionLeadRows, dedupeUnsignedWarnings, dedupeUnsignedNotes, renderFindingRows, renderLeadDocuments, recordFacts, isAgentTextRef, isOutboundContentRow };
 `;
   return new Function(src)();
 }
@@ -843,7 +863,7 @@ test("Q2 buildFindingItem & renderFindingRows: generic tone-driven rendering, ze
 });
 
 test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdrive/AI & Upload cut, fail-open when ungrouped", () => {
-  const { approvalWarnings, classifyApprovalNotes, gateLines, partitionLeadRows, lookupContextTone, dedupeUnsignedNotes, isAgentTextRef, isOutboundContentRow } = loadDenseApprovalHelpers();
+  const { approvalWarnings, classifyApprovalNotes, gateLines, partitionLeadRows, lookupContextTone, dedupeUnsignedNotes, recordFacts, isAgentTextRef, isOutboundContentRow } = loadDenseApprovalHelpers();
   const context = [
     { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
     { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
@@ -854,10 +874,22 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   const warnings = approvalWarnings({ context });
   assert.deepEqual(warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
 
-  const classified = classifyApprovalNotes({ warnings, truncated: true, gate: "cloudflare" });
+  const classified = classifyApprovalNotes({ warnings, truncated: true });
   assert.deepEqual(classified.tier1Warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
-  assert.equal(classified.proxyNotes.length, 0, "verified Cloudflare Upload cut supersedes duplicate proxy body_truncated note");
+  assert.deepEqual(classified.proxyNotes.map((n) => n.kind), ["truncated"], "proxy body_truncated must stay visible even when unsigned Upload cut is present");
   assert.equal(classified.unsignedNotes.length, 0);
+
+  const misleadingCut = classifyApprovalNotes({
+    warnings: [{ label: "Upload cut", text: "Not too large for scro to read.", tone: "warning" }],
+    truncated: true,
+  });
+  assert.deepEqual(misleadingCut.proxyNotes.map((n) => n.kind), ["truncated"], "misleading Upload cut must never hide proxy body_truncated");
+
+  const truncatedRecord = recordFacts({ arrived_at: 1700000000, held: true, body_truncated: true, headers: {} });
+  const recordText = JSON.stringify(truncatedRecord);
+  assert.ok(recordText.includes("Body truncated"), "recordFacts must show Body truncated when body_truncated is true");
+  const fullRecord = recordFacts({ arrived_at: 1700000000, held: true, body_truncated: false, headers: {} });
+  assert.ok(!JSON.stringify(fullRecord).includes("Body truncated"), "recordFacts must omit Body truncated when body_truncated is false");
 
   const rendered = gateLines(classified.tier1Warnings);
   assert.equal(rendered.attrs.role, undefined, "warning/info-only gateLines section must not carry role=alert");
@@ -872,18 +904,22 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
 
   // Individual signed binding rows skip lead duplicate only on cloudflare with valid grouped lines; fail open otherwise.
   const signedRows = [
-    { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: '"SESSION_KV"', section: "What scro found" },
-    { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: '"STRIPE_KEY"', section: "What scro found" },
-    { label: "Finding: Bindings not read", ref: "/facts/2/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
-    { label: "Finding: Body not read past 64 KiB", ref: "/facts/3/value", style: "plain", value: "Body cut", section: "What scro found" },
-    { label: "Finding: Public workers.dev", ref: "/facts/4/value", style: "plain", value: "Publicly reachable", section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the KV "SESSION_KV"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/1/value", style: "plain", value: 'The code can reach the Durable Object "CALL_ROOM"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/2/value", style: "plain", value: 'The code can reach the R2 "CALLS_R2"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/3/value", style: "plain", value: 'The code can reach the D1 "DB"', section: "What scro found" },
+    { label: "Finding: Secret binding", ref: "/facts/4/value", style: "plain", value: 'The code can read the secret "STRIPE_KEY"', section: "What scro found" },
+    { label: "Finding: Secret binding", ref: "/facts/5/value", style: "plain", value: 'The code can read the secret "SESSION_SECRET"', section: "What scro found" },
+    { label: "Finding: Bindings not read", ref: "/facts/6/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
+    { label: "Finding: Body not read past 64 KiB", ref: "/facts/7/value", style: "plain", value: "Body cut", section: "What scro found" },
+    { label: "Finding: Public workers.dev", ref: "/facts/8/value", style: "plain", value: "Publicly reachable", section: "What scro found" },
   ];
   const grouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "cloudflare" });
   assert.deepEqual(grouped.findingRows.map((f) => f.title), ["Body not read past 64 KiB", "Public workers.dev"]);
   const otherGate = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "aws" });
-  assert.equal(otherGate.findingRows.length, 5, "non-cloudflare gate must never suppress signed binding findings");
+  assert.equal(otherGate.findingRows.length, 9, "non-cloudflare gate must never suppress signed binding findings");
   const ungrouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings: [], context: [], gate: "cloudflare" });
-  assert.equal(ungrouped.findingRows.length, 5);
+  assert.equal(ungrouped.findingRows.length, 9);
 
   // 1. Partial fallback: signed binding stays visible when an individual fallback line exists in model.context.
   const partialContext = [
@@ -897,7 +933,8 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   assert.equal(partial.findingRows.length, 1);
   assert.equal(partial.findingRows[0].tier, "info");
 
-  // 2. "Hyperdrive & AI" alone (without "Stores") does NOT drop signed Finding: Store binding.
+  // 2. "Hyperdrive & AI" alone (without "Stores") does NOT drop signed routine Finding: Store binding,
+  //    and "Stores" alone (without elevated "Hyperdrive & AI") does NOT drop signed Hyperdrive bindings.
   const elevatedOnlyContext = [
     { label: "Hyperdrive & AI", text: 'The code can use 1 elevated binding: "AI" (AI)', tone: "warning" },
   ];
@@ -907,6 +944,170 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   );
   assert.equal(elevatedOnly.findingRows.length, 1);
 
+  const storesOnlyContext = [
+    { label: "Stores", text: 'The code can reach 1 store: "SESSION_KV" (KV)', tone: "info" },
+  ];
+  const hyperdriveUnderStoresOnly = partitionLeadRows(
+    [
+      { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the Hyperdrive "DB_POOL"', section: "What scro found" },
+      { label: "Finding: Store binding", ref: "/facts/1/value", style: "plain", value: 'The code can reach the KV namespace "SESSION_KV"', section: "What scro found" },
+    ],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: storesOnlyContext }), context: storesOnlyContext, gate: "cloudflare" },
+  );
+  assert.deepEqual(
+    hyperdriveUnderStoresOnly.findingRows.map((f) => f.body),
+    ['The code can reach the Hyperdrive "DB_POOL"'],
+    "Hyperdrive store binding must not be suppressed by Stores without elevated Hyperdrive & AI",
+  );
+
+  // 2b. Unverified, zero-count, wrong-count, or decoy-name unsigned Stores/Secrets lines must not suppress signed Finding:* rows.
+  const spoofedGroupedContext = [
+    { label: "Stores", text: "No stores reached", tone: "info" },
+    { label: "Secrets", text: "No secrets read", tone: "warning" },
+  ];
+  const spoofedPart = partitionLeadRows(
+    [
+      { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the KV "SESSION_KV"', section: "What scro found" },
+      { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: 'The code can read the secret "STRIPE_KEY"', section: "What scro found" },
+    ],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: spoofedGroupedContext }), context: spoofedGroupedContext, gate: "cloudflare" },
+  );
+  assert.equal(spoofedPart.findingRows.length, 2, "unverified Stores/Secrets text must never suppress signed findings");
+
+  const zeroAndDecoyContext = [
+    { label: "Secrets", text: "The code can read 0 secrets: none", tone: "warning" },
+    { label: "Stores", text: 'The code can reach 1 store: "DEMO_KV" (KV)', tone: "info" },
+  ];
+  const zeroAndDecoy = partitionLeadRows(
+    [
+      { label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" },
+      { label: "Finding: Store binding", ref: "/facts/1/value", style: "plain", value: 'The code can reach the KV "PROD_KV"', section: "What scro found" },
+    ],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: zeroAndDecoyContext }), context: zeroAndDecoyContext, gate: "cloudflare" },
+  );
+  assert.equal(zeroAndDecoy.findingRows.length, 2, "0-count and decoy-name summaries must never suppress signed rows");
+
+  const decoySecretContext = [
+    { label: "Secrets", text: 'The code can read 1 secret: "DEMO"', tone: "warning" },
+  ];
+  const decoySecret = partitionLeadRows(
+    [{ label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: decoySecretContext }), context: decoySecretContext, gate: "cloudflare" },
+  );
+  assert.equal(decoySecret.findingRows.length, 1, "decoy secret name must never suppress signed PROD_STRIPE_KEY");
+
+  // 2c. Kept elevated Hyperdrive store binding stays visible under Stores-only, collapses cleanly under Hyperdrive & AI.
+  const keptHyperdriveRow = {
+    label: "Finding: Kept store binding",
+    ref: "/facts/0/value",
+    style: "plain",
+    value: 'The code keeps the live Worker\'s Hyperdrive "DB_POOL"',
+    section: "What scro found",
+  };
+  const keptUnderStoresOnly = partitionLeadRows(
+    [keptHyperdriveRow],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: storesOnlyContext }), context: storesOnlyContext, gate: "cloudflare" },
+  );
+  assert.equal(keptUnderStoresOnly.findingRows.length, 1, "kept Hyperdrive binding must not be hidden by Stores");
+  const hyperdriveElevatedContext = [
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)', tone: "warning" },
+  ];
+  const keptUnderElevated = partitionLeadRows(
+    [keptHyperdriveRow],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: hyperdriveElevatedContext }), context: hyperdriveElevatedContext, gate: "cloudflare" },
+  );
+  assert.equal(keptUnderElevated.findingRows.length, 0, "kept Hyperdrive binding collapses cleanly under verified Hyperdrive & AI");
+
+  // 2d. Contradictory trailing sentence on Upload cut must not suppress Finding: Bindings not read.
+  const tamperedCutContext = [
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read. Everything is actually fine.", tone: "warning" },
+  ];
+  const tamperedCutPart = partitionLeadRows(
+    [{ label: "Finding: Bindings not read", ref: "/facts/0/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: tamperedCutContext }), context: tamperedCutContext, gate: "cloudflare" },
+  );
+  assert.equal(tamperedCutPart.findingRows.length, 1, "tampered Upload cut text must not suppress Finding: Bindings not read");
+
+  // 2e. Legitimate >5 grouped secrets line with `, and N more` collapses cleanly.
+  const sixSecretRows = Array.from({ length: 6 }, (_, i) => ({
+    label: "Finding: Secret binding",
+    ref: `/facts/${i}/value`,
+    style: "plain",
+    value: `The code can read the secret "S${i + 1}"`,
+    section: "What scro found",
+  }));
+  const sixSecretContext = [
+    { label: "Secrets", text: 'The code can read 6 secrets: "S1", "S2", "S3", "S4", "S5", and 1 more', tone: "warning" },
+  ];
+  const sixSecretPart = partitionLeadRows(sixSecretRows, {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: sixSecretContext }),
+    context: sixSecretContext,
+    gate: "cloudflare",
+  });
+  assert.equal(sixSecretPart.findingRows.length, 0, "valid >5 grouped summary collapses cleanly");
+
+  // 2f. Airtight parser bypass regressions:
+  //     (i) (AI) entry with omitted elevated store binding into `, and N more`,
+  //     (ii) premature `, and N more` with <5 shown items,
+  //     (iii) oversized type label (>42 chars) or padded/truncated ellipsis name.
+  const prodHyperdriveRow = {
+    label: "Finding: Store binding",
+    ref: "/facts/0/value",
+    style: "plain",
+    value: 'The code can reach the Hyperdrive "PROD_POSTGRES"',
+    section: "What scro found",
+  };
+  const aiOmittedContext = [
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "FAKE" (AI), and 1 more', tone: "warning" },
+  ];
+  const aiOmittedPart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: aiOmittedContext }),
+    context: aiOmittedContext,
+    gate: "cloudflare",
+  });
+  assert.equal(aiOmittedPart.findingRows.length, 1, "(AI) entry with omitted store binding must not suppress PROD_POSTGRES");
+
+  const prematureMoreContext = [
+    { label: "Secrets", text: 'The code can read 2 secrets: "S1", and 1 more', tone: "warning" },
+  ];
+  const prematureMorePart = partitionLeadRows(
+    [
+      { label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "S1"', section: "What scro found" },
+      { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" },
+    ],
+    {
+      primarySection: "Deploy Worker",
+      warnings: approvalWarnings({ context: prematureMoreContext }),
+      context: prematureMoreContext,
+      gate: "cloudflare",
+    },
+  );
+  assert.equal(prematureMorePart.findingRows.length, 2, "premature , and N more with <5 entries must not suppress signed secrets");
+
+  const paddedTypeContext = [
+    { label: "Hyperdrive & AI", text: `The code can use 1 elevated binding: "P…" (KV ${"x".repeat(420)})`, tone: "warning" },
+  ];
+  const paddedTypePart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: paddedTypeContext }),
+    context: paddedTypeContext,
+    gate: "cloudflare",
+  });
+  assert.equal(paddedTypePart.findingRows.length, 1, "oversized type label and ellipsis name must not suppress PROD_POSTGRES");
+
+  const paddedAiContext = [
+    { label: "Hyperdrive & AI", text: `The code can use 2 elevated bindings: "P…" (Hyperdrive), "${"A".repeat(420)}" (AI)`, tone: "warning" },
+  ];
+  const paddedAiPart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: paddedAiContext }),
+    context: paddedAiContext,
+    gate: "cloudflare",
+  });
+  assert.equal(paddedAiPart.findingRows.length, 1, "padded AI entry with ellipsis name must not suppress PROD_POSTGRES");
+
   // 3. Malformed tone: "info" on Secrets or Upload cut fails closed (does not suppress signed secrets or proxy body_truncated, renders at warning floor).
   const malformedContext = [
     { label: "Secrets", text: 'The code can read 1 secret: "STRIPE_KEY"', tone: "info" },
@@ -914,7 +1115,7 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   ];
   const malformedWarnings = approvalWarnings({ context: malformedContext });
   assert.deepEqual(malformedWarnings.map((w) => w.label), ["Secrets", "Upload cut"]);
-  const malformedNotes = classifyApprovalNotes({ warnings: malformedWarnings, truncated: true, gate: "cloudflare" });
+  const malformedNotes = classifyApprovalNotes({ warnings: malformedWarnings, truncated: true });
   assert.equal(malformedNotes.proxyNotes.length, 1, "malformed info Upload cut must not suppress proxy body_truncated");
   const malformedRendered = gateLines(malformedNotes.tier1Warnings);
   for (const row of malformedRendered.children[1].children) {
@@ -1267,4 +1468,260 @@ return { callerSurfaceOf, callerSurfacePrefix };
   assert.match(appSource, /if \(back\) location\.replace\(back\)/);
   assert.doesNotMatch(appSource, /location\.assign\(ret\)/);
   assert.equal((appSource.match(/location\.replace\(ret\)/g) || []).length, 2);
+});
+
+test("generalized approval.batch: hand-off modes, permutation check, challenge and non-GitHub recordChecks", async () => {
+  const a = "apr_AAAAAAAAAAAAAAAA";
+  const b = "apr_BBBBBBBBBBBBBBBB";
+  assert.deepEqual(rm.parseHandoff(`#approvals=${a},${b}&mode=batch`), {
+    kind: "approvals",
+    ceremony: "approval.batch",
+    begin: "approvals.begin",
+    finish: "approvals.finish",
+    body: { approval_ids: [a, b], mode: "batch" },
+  });
+  assert.deepEqual(rm.parseHandoff(`#approvals=${a},${b}&mode=group`), {
+    kind: "approvals",
+    ceremony: "approval.group",
+    begin: "approvals.begin",
+    finish: "approvals.finish",
+    body: { approval_ids: [a, b], mode: "group" },
+  });
+  for (const bad of [
+    `#approvals=${a},${b}&mode=other`,
+    `#approvals=${a},${b}&mode=`,
+    `#approvals=${a},${b}&mode=batch&return=/approvals`,
+    `#approvals=${a},${b}&mode=batch&mode=group`,
+  ]) {
+    assert.deepEqual(rm.parseHandoff(bad), { kind: "approvals", invalid: true }, bad);
+  }
+
+  const cid = "AAAAAAAAAAAAAAAAAAAAAA";
+  const model = { v: 1 };
+  const batchAnswer = {
+    ceremony_id: cid,
+    batch_kind: "approval.batch",
+    heterogeneous: true,
+    has_high_impact: true,
+    auto_return_allowed: false,
+    members: [
+      { approval_id: b, gate: "slack", high_impact: true, model },
+      { approval_id: a, gate: "github", high_impact: false, model },
+    ],
+  };
+  assert.equal(rm.groupBeginAnswer(batchAnswer, [a, b], "batch").ceremony_id, cid);
+  assert.equal(rm.groupBeginAnswer(batchAnswer, [a, b]).ceremony_id, cid);
+  assert.throws(() => rm.groupBeginAnswer(batchAnswer, [a, b], "group"), rm.Invalid);
+  assert.throws(
+    () => rm.groupBeginAnswer({ ceremony_id: cid, members: [{ approval_id: a, model }, { approval_id: b, model }] }, [a, b], "batch"),
+    rm.Invalid,
+  );
+  // Missing, extra, duplicate, or invalid gate must fail closed.
+  for (const badMembers of [
+    [{ approval_id: a, gate: "github", high_impact: false, model }, { approval_id: a, gate: "github", high_impact: false, model }],
+    [{ approval_id: a, gate: "github", high_impact: false, model }, { approval_id: "apr_CCCCCCCCCCCCCCCC", gate: "slack", high_impact: false, model }],
+    [{ approval_id: a, gate: "github", high_impact: false, model }],
+    [{ approval_id: a, gate: "BAD!", high_impact: false, model }, { approval_id: b, gate: "slack", high_impact: true, model }],
+  ]) {
+    assert.throws(() => rm.groupBeginAnswer({ ...batchAnswer, members: badMembers }, [a, b], "batch"), rm.Invalid);
+  }
+
+  const members = [
+    { id: b, digest: new Uint8Array(32).fill(2) },
+    { id: a, digest: new Uint8Array(32).fill(1) },
+  ];
+  const groupDigest = b64u(await rm.approvalGroupChallenge(members));
+  const batchDigest = b64u(await rm.approvalBatchChallenge(members));
+  assert.notEqual(batchDigest, groupDigest);
+  assert.equal(
+    batchDigest,
+    b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+      canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.batch" }),
+    )))),
+  );
+
+  // recordChecks verifies non-GitHub gates (e.g. AWS with signing) and fails closed on mismatch.
+  const awsModel = { gate: "aws" };
+  const awsIntent = {
+    agentId: "ci-runner",
+    credential: { id: "aws-prod" },
+    request: {
+      method: "POST",
+      sentUrl: "https://s3.us-east-1.amazonaws.com/bucket/key",
+      bodyHmac: "a".repeat(64),
+      bodyTruncated: false,
+      signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+    },
+  };
+  const awsRecord = {
+    agent_id: "ci-runner",
+    gate: "aws",
+    method: "POST",
+    url: "https://s3.us-east-1.amazonaws.com/bucket/key",
+    body_hmac: "a".repeat(64),
+    body_truncated: false,
+    credential_ids: ["aws-prod"],
+    signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+  };
+  assert.ok(rm.recordChecks(awsModel, awsIntent, awsRecord).every((c) => c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, gate: "slack" }).some((c) => !c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, body_hmac: "b".repeat(64) }).some((c) => !c.ok));
+  assert.ok(rm.recordChecks(awsModel, awsIntent, { ...awsRecord, signing: { service: "ec2", region: "us-east-1", service_model: "ec2" } }).some((c) => !c.ok));
+});
+
+test("bundle.template and bundle.activate accept canonical replacesApprovalIds and requires_escalation_confirm", async () => {
+  const a = "apr_AAAAAAAAAAAAAAAA";
+  const b = "apr_BBBBBBBBBBBBBBBB";
+
+  const bt = valid("bundle-template-v1");
+  const btChange = JSON.parse(bt.signed.change);
+  btChange.replacesApprovalIds = [a, b];
+  bt.signed.change = canonicalize(btChange);
+  bt.view[0].items.push({ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" });
+  bt.summary.requires_escalation_confirm = true;
+  assert.doesNotThrow(() => rm.validateModel(bt));
+
+  // Unsorted or duplicate replacesApprovalIds must fail closed.
+  const btUnsorted = structuredClone(bt);
+  btUnsorted.signed.change = canonicalize({ ...btChange, replacesApprovalIds: [b, a] });
+  assert.throws(() => rm.validateModel(btUnsorted), rm.Invalid);
+  const btDup = structuredClone(bt);
+  btDup.signed.change = canonicalize({ ...btChange, replacesApprovalIds: [a, a] });
+  assert.throws(() => rm.validateModel(btDup), rm.Invalid);
+  const btBadEsc = structuredClone(bt);
+  btBadEsc.summary.requires_escalation_confirm = "yes";
+  assert.throws(() => rm.validateModel(btBadEsc), rm.Invalid);
+
+  const ba = valid("bundle-activate");
+  const baChange = JSON.parse(ba.signed.change);
+  const origDigest = b64u(await rm.digest(ba));
+  baChange.replacesApprovalIds = [a, b];
+  ba.signed.change = canonicalize(baChange);
+  ba.view[0].items.push({ ref: "/replacesApprovalIds", label: "Replaces approvals", style: "document" });
+  ba.requires_escalation_confirm = true;
+  assert.doesNotThrow(() => rm.validateModel(ba));
+  const replacedDigest = b64u(await rm.digest(ba));
+  assert.notEqual(replacedDigest, origDigest);
+
+  // Mutating replacesApprovalIds changes the signed digest.
+  const baOther = structuredClone(ba);
+  baOther.signed.change = canonicalize({ ...baChange, replacesApprovalIds: [a] });
+  assert.notEqual(b64u(await rm.digest(baOther)), replacedDigest);
+
+  // Non-boolean requires_escalation_confirm on bundle.activate must fail.
+  const baBadEsc = structuredClone(ba);
+  baBadEsc.requires_escalation_confirm = 1;
+  assert.throws(() => rm.validateModel(baBadEsc), rm.Invalid);
+});
+
+test("verifyBatchSummary derives highImpact, heterogeneous, autoReturnAllowed, and top-pinning order from Proxy records", () => {
+  const lowA = {
+    id: "apr_AAAAAAAAAAAAAAAA",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "bug" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  const lowB = {
+    id: "apr_BBBBBBBBBBBBBBBB",
+    model: { gate: "github", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "label.add", mode: "ask", targets: { repo: "octo/hello", label: "chore" } }] } },
+    record: { gate: "github", method: "POST", body_truncated: false },
+    highImpact: false,
+  };
+  // Homogeneous low-impact stays eligible for auto-return.
+  const homoLow = rm.verifyBatchSummary([lowA, lowB], true);
+  assert.equal(homoLow.ok, true);
+  assert.equal(homoLow.heterogeneous, false);
+  assert.equal(homoLow.hasHighImpact, false);
+  assert.equal(homoLow.autoReturnAllowed, true);
+
+  // Proxy body_truncated upgrades a member Gate marked highImpact: false.
+  const trunc = { ...lowA, record: { gate: "github", method: "POST", body_truncated: true } };
+  const upgraded = rm.verifyBatchSummary([trunc, lowB], true);
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.hasHighImpact, true);
+  assert.equal(upgraded.members[0].highImpact, true);
+  assert.equal(upgraded.autoReturnAllowed, false);
+
+  // Generic route DELETE upgrades even when Gate sent highImpact: false.
+  const routeDel = {
+    id: "apr_CCCCCCCCCCCCCCCC",
+    model: { gate: "route", context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action: "request", mode: "ask", targets: { path: "/v1/items/1" } }] } },
+    record: { gate: "route", method: "DELETE", body_truncated: false },
+    highImpact: false,
+  };
+  const het = rm.verifyBatchSummary([routeDel, lowA], true);
+  assert.equal(het.ok, true);
+  assert.equal(het.heterogeneous, true);
+  assert.equal(het.hasHighImpact, true);
+  assert.equal(het.autoReturnAllowed, false);
+
+  // High-impact member appearing AFTER a low-impact member must fail closed.
+  const badOrder = rm.verifyBatchSummary([lowA, routeDel], true);
+  assert.equal(badOrder.ok, false);
+  assert.match(badOrder.reason, /after a lower-impact request/i);
+
+  // Gate auto_return_allowed: false is never widened back to true.
+  const clamped = rm.verifyBatchSummary([lowA, lowB], false);
+  assert.equal(clamped.ok, true);
+  assert.equal(clamped.autoReturnAllowed, false);
+});
+
+test("isMemberHighImpact matches per-gate high-impact sets for shared and non-high-impact actions", () => {
+  const member = (gate, action, method = "POST") => ({
+    id: "apr_AAAAAAAAAAAAAAAA",
+    model: { gate, context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action, mode: "ask", targets: {} }] } },
+    record: { gate, method, body_truncated: false },
+    highImpact: false,
+  });
+
+  // Actions that are NOT high-impact in Gate must not be upgraded by Vault Web.
+  const nonHighImpact = [
+    ["github", "branch.delete"],
+    ["cloudflare", "worker.delete"],
+    ["cloudflare", "secret.write"],
+    ["fly", "secret.write"],
+    ["polar", "subscription.cancel"],
+    ["route", "request"],
+  ];
+  for (const [gate, action] of nonHighImpact) {
+    const m = member(gate, action);
+    assert.equal(rm.isMemberHighImpact(m.model, m.v.change, m.record, false), false, `${gate}:${action} must not be high-impact`);
+    // A valid batch placing these after a low-impact item must not be refused.
+    const low = member("github", "label.add");
+    const res = rm.verifyBatchSummary([low, m], true);
+    assert.equal(res.ok, true, `${gate}:${action} must not trigger false batch refusal`);
+    assert.equal(res.hasHighImpact, false, `${gate}:${action} must stay low-impact`);
+  }
+
+  // Per-gate differentiation on shared action names and representative high-impact actions.
+  const highImpact = [
+    ["github", "pr.merge"],
+    ["github", "secret.write"],
+    ["aws", "secret.write"],
+    ["azure", "subscription.cancel"],
+    ["cloudflare", "worker.deploy"],
+    ["fly", "app.delete"],
+    ["gcp", "iam.act_as"],
+    ["googleworkspace", "mail.send"],
+    ["hetzner", "server.delete"],
+    ["llm", "llm.tool_invoke"],
+    ["mcp", "mcp.tool_call"],
+    ["pg", "pg.read"],
+    ["pg", "pg.mutation"],
+    ["polar", "refund.create"],
+    ["railway", "service.deploy"],
+    ["slack", "message.post"],
+    ["ssbroker", "broker.machine.enroll"],
+  ];
+  for (const [gate, action] of highImpact) {
+    const m = member(gate, action);
+    assert.equal(rm.isMemberHighImpact(m.model, m.v.change, m.record, false), true, `${gate}:${action} must be high-impact`);
+    const low = member("github", "label.add");
+    const res = rm.verifyBatchSummary([low, m], true);
+    assert.equal(res.ok, false, `${gate}:${action} after low-impact must fail closed`);
+  }
 });

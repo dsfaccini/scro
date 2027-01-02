@@ -21,7 +21,7 @@ export const HetznerTargets = Schema.Struct({
   location: Schema.optionalKey(Schema.String),
   /** Whether `location` came from `location` or `datacenter`. */
   locationKind: Schema.optionalKey(HetznerLocationKind),
-  /** Keyed HMAC of the canonical create body with only top-level `name` excluded. */
+  /** Keyed HMAC of the canonical create body without the server name (`canonicalBodyWithoutName`). */
   bodyNoNameHmac: Schema.optionalKey(Sha256Hex),
 })
 export type HetznerTargets = typeof HetznerTargets.Type

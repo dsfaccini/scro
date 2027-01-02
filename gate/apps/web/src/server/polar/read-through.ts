@@ -6,7 +6,7 @@
 import { PolarLookupFailed, PolarResolver, unavailablePolarResolver } from "@scro/core/polar"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -20,10 +20,10 @@ export const brokerPolarResolver = (listener: FetchListener): PolarResolver["Ser
   })
 
 const resolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailablePolarResolver
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.isNone(url) ? unavailablePolarResolver : brokerPolarResolver({ url: url.value, secret: seamSecret, timeout: defaultFetchTimeout })
+  const { brokerFetch, seamSecret } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailablePolarResolver
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.isNone(target) ? unavailablePolarResolver : brokerPolarResolver({ target: target.value, secret: seamSecret, timeout: defaultFetchTimeout })
 })
 
 export const withPolarLookups = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideServiceEffect(effect, PolarResolver, resolverFromConfig)

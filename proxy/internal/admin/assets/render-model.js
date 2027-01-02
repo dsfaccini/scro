@@ -56,6 +56,7 @@ const MAX_BUNDLE_ALLOWED_AGENTS = 32;
 const MAX_BUNDLE_DESCRIPTION = 200;
 const MAX_BUNDLE_REASON = 200;
 const MAX_BUNDLE_LOOPHOLE = 512;
+const MAX_BUNDLE_REPLACES = 15;
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
 // The page's own boxes; a gate title may not pass for one.
@@ -314,7 +315,19 @@ export function validateModel(raw, { skipSize = false } = {}) {
     "bundle.activate": ["high_impact"],
     "bundle.remove": [],
   };
-  const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
+  const optionalKeys = {
+    "bundle.activate": ["requires_escalation_confirm"],
+  };
+  const extraKeys = extra[ceremony];
+  const optKeys = optionalKeys[ceremony] || [];
+  if (!isObject(raw)) fail("shape", " is not an object");
+  const baseKeys = ["v", "gate", "ceremony", "signed", "view", "context", ...extraKeys];
+  for (const k of Object.keys(raw)) if (!baseKeys.includes(k) && !optKeys.includes(k)) fail("shape", ` has the unknown member ${k}`);
+  for (const k of baseKeys) if (!has(raw, k)) fail("shape", ` lacks ${k}`);
+  const m = raw;
+  if (ceremony === "bundle.activate" && has(m, "requires_escalation_confirm")) {
+    bool(m.requires_escalation_confirm, "/requires_escalation_confirm");
+  }
   if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate" || ceremony === "bundle.remove") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
@@ -519,12 +532,21 @@ export function validateModel(raw, { skipSize = false } = {}) {
       if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi) {
         fail("binding", "bundle.template highImpact mismatch");
       }
-      const s = obj(m.summary, "/summary", ["loosens", "high_impact", "added_count", "removed_count", "changed_count"]);
+      if (has(change, "replacesApprovalIds")) checkReplacesApprovalIds(change.replacesApprovalIds, "bundle.template");
+      if (!isObject(m.summary)) fail("shape", "/summary is not an object");
+      const summaryReq = ["loosens", "high_impact", "added_count", "removed_count", "changed_count"];
+      const summaryOpt = ["requires_escalation_confirm"];
+      for (const k of Object.keys(m.summary)) {
+        if (!summaryReq.includes(k) && !summaryOpt.includes(k)) fail("shape", `/summary has the unknown member ${k}`);
+      }
+      for (const k of summaryReq) if (!has(m.summary, k)) fail("shape", `/summary lacks ${k}`);
+      const s = m.summary;
       bool(s.loosens, "/summary/loosens");
       bool(s.high_impact, "/summary/high_impact");
       int(s.added_count, "/summary/added_count", 0);
       int(s.removed_count, "/summary/removed_count", 0);
       int(s.changed_count, "/summary/changed_count", 0);
+      if (has(s, "requires_escalation_confirm")) bool(s.requires_escalation_confirm, "/summary/requires_escalation_confirm");
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch");
     }
     if (ceremony === "bundle.remove") {
@@ -582,6 +604,7 @@ export function validateModel(raw, { skipSize = false } = {}) {
       if (typeof resolve(change, "/highImpact") !== "boolean" || resolve(change, "/highImpact") !== anyHi || m.high_impact !== anyHi) {
         fail("binding", "bundle.activate highImpact mismatch");
       }
+      if (has(change, "replacesApprovalIds")) checkReplacesApprovalIds(change.replacesApprovalIds, "bundle.activate");
     }
   }
 
@@ -702,6 +725,20 @@ export async function digest(model, grant = null) {
 export const MAX_GROUP = 10;
 const APPROVAL_ID = /^apr_[A-Za-z0-9_-]{16}$/;
 
+function checkReplacesApprovalIds(ids, label) {
+  if (!isArray(ids) || ids.length === 0 || ids.length > MAX_BUNDLE_REPLACES) {
+    fail("binding", `${label} replacesApprovalIds invalid`);
+  }
+  for (let i = 0; i < ids.length; i++) {
+    if (typeof ids[i] !== "string" || !APPROVAL_ID.test(ids[i])) {
+      fail("binding", `${label} replacesApprovalIds entry invalid`);
+    }
+    if (i > 0 && ids[i] <= ids[i - 1]) {
+      fail("binding", `${label} replacesApprovalIds must be sorted and unique`);
+    }
+  }
+}
+
 // groupKey is the key two approvals share when one tap may approve both, as
 // gate/packages/core/src/approval-group.ts approvalGroupKey builds it from a
 // signed intent: its agent id, the one action it asks for and the one repo
@@ -726,6 +763,161 @@ export function groupKey(intent) {
 export async function approvalGroupChallenge(members) {
   const change = canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.group" });
   return sha256(utf8.encode(change));
+}
+
+// approvalBatchChallenge is what a generalized same-agent burst batch tap signs:
+// SHA-256 of the canonical approval.batch change, each member's approval id and D50 digest in order.
+export async function approvalBatchChallenge(members) {
+  const change = canonicalize({ approvals: members.map((m) => ({ digest: b64u(m.digest), id: m.id })), kind: "approval.batch" });
+  return sha256(utf8.encode(change));
+}
+
+// Per-gate high-impact action sets matching Gate's policyPages.agentGuide.highImpact
+// (gate/packages/core/src/*/actions.ts and policy-diff.ts). For gate "pg", every
+// action is high-impact; for gate "route", DELETE is handled in isMemberHighImpact.
+const HIGH_IMPACT_ACTIONS_BY_GATE = {
+  aws: new Set([
+    "bedrock.job_create", "bedrock.logging_write", "bedrock.spend_commit",
+    "bucket.acl_write", "bucket.export_write", "bucket.lifecycle_write",
+    "bucket.policy_write", "bucket.public_access_write",
+    "ec2.data_read", "ec2.instance_write", "ec2.key_pair_mint",
+    "ec2.key_pair_write", "ec2.network_write", "ec2.policy_write",
+    "ec2.storage_write", "ec2.tag_write",
+    "iam.account_write", "iam.credential_remove", "iam.credential_write",
+    "iam.federation_remove", "iam.federation_write", "iam.pass_role",
+    "iam.policy_create", "iam.policy_grant", "iam.policy_revoke",
+    "iam.principal_write",
+    "object.read", "parameter.read", "parameter.write", "s3.session",
+    "secret.policy_write", "secret.read", "secret.write",
+    "ssm.credential_mint", "ssm.data_read", "ssm.node_write",
+    "ssm.policy_write", "ssm.run", "ssm.session", "ssm.snapshot_url",
+    "sts.credential_mint", "write.other",
+  ]),
+  azure: new Set([
+    "access.grant", "access.grant_broad", "code.run", "credential.read",
+    "credential.rotate", "group.delete", "identity.use", "lock.delete",
+    "network.expose", "secret.export", "secret.purge", "shell.open",
+    "spend.commit", "subscription.cancel", "template.deploy", "vault.access_write",
+  ]),
+  cloudflare: new Set([
+    "access.app_delete", "access.app_write", "access.grant", "billing.write",
+    "credential.mint", "dns.record_delete", "dns.record_write",
+    "dns.settings_write", "email.routing_write", "logs.export_write",
+    "network.write", "pages.deploy", "r2.public_write", "secret.read",
+    "security.write", "spend.commit", "store.destroy", "traffic.write",
+    "tunnel.write", "user.write", "worker.deploy", "worker.route_write",
+    "worker.settings_write", "zerotrust.write", "zone.code_write", "zone.write",
+  ]),
+  fly: new Set([
+    "access.grant", "app.delete", "build.remote", "credential.mint",
+    "machine.exec", "machine.write", "network.write", "postgres.restore",
+    "secret.read", "spend.commit", "store.destroy", "user.write",
+    "volume.delete", "wireguard.connect",
+  ]),
+  gcp: new Set([
+    "bucket.policy_write", "iam.act_as", "iam.credential_read",
+    "iam.credential_write", "iam.federation_write", "iam.policy_grant",
+    "iam.principal_write", "object.write", "project.delete",
+    "project.org_policy_write", "resource.policy_write",
+    "storage.hmac_key_write", "vertex.job_create", "vertex.token_mint",
+  ]),
+  github: new Set([
+    "access.invite", "access.remove", "advisory.collaborators",
+    "advisory.publish", "bot.invoke", "codespace.access", "credential.remove",
+    "credential.write", "deployment.create", "environment.approve",
+    "git.push", "pr.auto_merge", "pr.merge", "release.delete",
+    "release.publish", "repo.delete", "repo.make_public", "repo.transfer",
+    "review.approve", "secret.write", "status.set", "tag.delete", "tag.push",
+    "variable.write", "webhook.write", "workflow.approve", "workflow.dispatch",
+    "workflow.manage", "workflow.rerun", "workflow.token_permissions",
+  ]),
+  googleworkspace: new Set([
+    "calendar.clear", "calendar.destroy", "calendar.share", "drive.destroy",
+    "event.invite", "file.convert", "file.delete", "file.share",
+    "file.share_public", "file.token_mint", "file.transfer", "file.write",
+    "mail.delegate_write", "mail.delete", "mail.forward_write", "mail.insert",
+    "mail.read", "mail.send", "mail.sender_write", "mail.settings_write", "watch",
+  ]),
+  hetzner: new Set(["server.create", "server.delete", "server.rename"]),
+  llm: new Set([
+    "llm.file_write", "llm.job_create", "llm.other", "llm.token_mint", "llm.tool_invoke",
+  ]),
+  mcp: new Set(["mcp.resource_read", "mcp.tool_call"]),
+  polar: new Set([
+    "catalog.publish", "customer.delete", "customer_session.create",
+    "dispute.accept", "order.charge", "organization.write", "payout.write",
+    "refund.create", "subscription.change", "subscription.revoke",
+    "token.mint", "webhook.write",
+  ]),
+  railway: new Set([
+    "access.grant", "backup.delete", "billing.write", "cloud_agent.dispatch",
+    "credential.mint", "dns.record_delete", "dns.record_write",
+    "dns.settings_write", "edge.security_write", "email.routing_write",
+    "environment.delete", "environment.write", "network.expose",
+    "notification.write", "project.delete", "project.make_public",
+    "project.transfer", "project.write", "sandbox.exec", "sandbox.write",
+    "secret.read", "service.create", "service.deploy", "service.source_write",
+    "shell.service", "store.destroy", "template.publish", "user.write",
+    "variable.write", "workspace.policy_write",
+  ]),
+  slack: new Set([
+    "app.write", "automation.write", "connect.write", "file.publish",
+    "member.write", "message.delete", "message.edit", "message.post",
+    "message.search", "share.write",
+  ]),
+  ssbroker: new Set([
+    "broker.directory.publish", "broker.machine.enroll", "broker.machine.revoke",
+  ]),
+};
+
+// isMemberHighImpact derives Proxy-verified high-impact status for a batch or
+// group member. Gate can mark stricter (declaredHighImpact === true), never
+// downgrade a Proxy-verified high-impact item.
+export function isMemberHighImpact(model, intent, record, declaredHighImpact = false) {
+  if (declaredHighImpact === true) return true;
+  if (isObject(record) && record.body_truncated === true) return true;
+  const req = isObject(intent) && isObject(intent.request) ? intent.request : null;
+  if (req && req.bodyTruncated === true) return true;
+  const gate = (isObject(record) && typeof record.gate === "string" ? record.gate : null) || (isObject(model) && typeof model.gate === "string" ? model.gate : null);
+  const method = (isObject(record) && typeof record.method === "string" ? record.method : null) || (req && typeof req.method === "string" ? req.method : null);
+  if (gate === "route" && method !== null && method.toUpperCase() === "DELETE") return true;
+  if (gate === "pg") return true;
+  if (isObject(model) && isArray(model.context) && model.context.some((entry) => isObject(entry) && entry.tone === "danger")) return true;
+  const gateHighImpact = gate !== null && has(HIGH_IMPACT_ACTIONS_BY_GATE, gate) ? HIGH_IMPACT_ACTIONS_BY_GATE[gate] : null;
+  if (isObject(intent) && isArray(intent.actions)) {
+    for (const a of intent.actions) {
+      if (!isObject(a)) continue;
+      if (gateHighImpact && typeof a.action === "string" && gateHighImpact.has(a.action)) return true;
+      if (isObject(a.targets) && (a.targets.forced === true || a.targets.sensitive === true)) return true;
+    }
+  }
+  return false;
+}
+
+// verifyBatchSummary recomputes highImpact, heterogeneous, top-pinning order,
+// and autoReturnAllowed on Vault Web strictly after Proxy records are fetched.
+export function verifyBatchSummary(members, begunAutoReturnAllowed = true) {
+  const verified = members.map((m) => ({
+    ...m,
+    highImpact: isMemberHighImpact(m.model, m.v && m.v.change, m.record, m.highImpact === true),
+  }));
+  let seenLow = false;
+  for (const m of verified) {
+    if (!m.highImpact) seenLow = true;
+    else if (seenLow) {
+      return {
+        ok: false,
+        reason: "A high-impact request appears after a lower-impact request, so this batch cannot be signed.",
+      };
+    }
+  }
+  const first = verified[0];
+  const firstKey = first && first.v ? groupKey(first.v.change) : null;
+  const firstGate = first && first.model ? first.model.gate : null;
+  const heterogeneous = firstKey === null || !firstGate || verified.some((m) => m.model.gate !== firstGate || groupKey(m.v.change) !== firstKey);
+  const hasHighImpact = verified.some((m) => m.highImpact);
+  const autoReturnAllowed = begunAutoReturnAllowed !== false && !heterogeneous && !hasHighImpact;
+  return { ok: true, members: verified, heterogeneous, hasHighImpact, autoReturnAllowed };
 }
 
 // ---- hand-offs (ui-merge.md §3) ----
@@ -780,9 +972,20 @@ export function parseHandoff(hash) {
     case "approval":
       return APPROVAL_ID.test(value) ? handoff("approval", { approval_id: value }) : { kind, invalid: true };
     case "approvals": {
+      const modeAt = value.indexOf("&mode=");
+      let mode;
+      if (modeAt !== -1) {
+        const rawMode = value.slice(modeAt + "&mode=".length);
+        value = value.slice(0, modeAt);
+        if (rawMode !== "group" && rawMode !== "batch") return { kind, invalid: true };
+        mode = rawMode;
+      }
       const ids = value.split(",");
       const ok = ids.length >= 2 && ids.length <= MAX_GROUP && new Set(ids).size === ids.length && ids.every((id) => APPROVAL_ID.test(id));
-      return ok ? handoff("approval.group", { approval_ids: ids }) : { kind, invalid: true };
+      if (!ok) return { kind, invalid: true };
+      const ceremony = mode === "batch" ? "approval.batch" : "approval.group";
+      const body = mode === undefined ? { approval_ids: ids } : { approval_ids: ids, mode };
+      return handoff(ceremony, body);
     }
     case "policy":
       return ID_16.test(value) ? handoff("policy.version", { draft_id: value }) : { kind, invalid: true };
@@ -873,12 +1076,55 @@ export function beginAnswer(data) {
   return data;
 }
 
-// groupBeginAnswer checks an approvals.begin answer: exactly {ceremony_id,
-// members}, one member {approval_id, model} for each id of the hand-off, in
-// its order. The page validates each model itself.
-export function groupBeginAnswer(data, ids) {
-  const ok = exactly(data, ["ceremony_id", "members"]) && typeof data.ceremony_id === "string" && ID_16.test(data.ceremony_id)
-    && isArray(data.members) && data.members.length === ids.length
+// groupBeginAnswer checks an approvals.begin answer:
+// - Legacy approval.group: exactly {ceremony_id, members}, each member
+//   {approval_id, model} in the hand-off's exact order.
+// - Generalized approval.batch: {ceremony_id, batch_kind: "approval.batch",
+//   heterogeneous, has_high_impact, auto_return_allowed, members} where each
+//   member is {approval_id, gate, high_impact, model} and the returned
+//   approval_id set is an exact permutation of ids (no missing, added, or
+//   duplicate ids). When mode === "group", batch answers are refused.
+// The page validates each model itself.
+export function groupBeginAnswer(data, ids, mode = undefined) {
+  if (!isObject(data) || typeof data.ceremony_id !== "string" || !ID_16.test(data.ceremony_id) || !isArray(data.members) || data.members.length !== ids.length) {
+    throw new Invalid("shape", "the begin answer is not a valid approvals.begin response");
+  }
+  const isBatch = has(data, "batch_kind");
+  if (isBatch) {
+    if (mode === "group") {
+      throw new Invalid("shape", "the gate process answered approval.batch for an explicit group hand-off");
+    }
+    const ok = exactly(data, ["ceremony_id", "batch_kind", "heterogeneous", "has_high_impact", "auto_return_allowed", "members"])
+      && data.batch_kind === "approval.batch"
+      && typeof data.heterogeneous === "boolean"
+      && typeof data.has_high_impact === "boolean"
+      && typeof data.auto_return_allowed === "boolean";
+    if (!ok) throw new Invalid("shape", "the approval.batch begin answer has the wrong members");
+    const expected = new Set(ids);
+    const seen = new Set();
+    for (const m of data.members) {
+      if (
+        !exactly(m, ["approval_id", "gate", "high_impact", "model"])
+        || typeof m.approval_id !== "string"
+        || !expected.has(m.approval_id)
+        || seen.has(m.approval_id)
+        || typeof m.gate !== "string"
+        || !GATE_ID.test(m.gate)
+        || typeof m.high_impact !== "boolean"
+      ) {
+        throw new Invalid("shape", "the approval.batch begin answer members do not match the requested set");
+      }
+      seen.add(m.approval_id);
+    }
+    if (seen.size !== expected.size) {
+      throw new Invalid("shape", "the approval.batch begin answer members do not match the requested set");
+    }
+    return data;
+  }
+  if (mode === "batch") {
+    throw new Invalid("shape", "the gate process did not answer approval.batch for a batch hand-off");
+  }
+  const ok = exactly(data, ["ceremony_id", "members"])
     && data.members.every((m, i) => exactly(m, ["approval_id", "model"]) && m.approval_id === ids[i]);
   if (!ok) throw new Invalid("shape", "the begin answer is not {ceremony_id, members} with one member for each approval, in order");
   return data;

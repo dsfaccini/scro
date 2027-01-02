@@ -15,6 +15,7 @@ import { CredentialStamp } from "@scro/core"
 import { LookupAttempt, LookupCredentialSource, type ReadThroughQuery, readThroughQueries } from "@scro/core/github"
 import { Clock, Duration, Effect, Option, Redacted, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { fetchProxySeam } from "../../fetch-listener"
 import type { BrokerFetchConfig } from "./config"
 
 export const githubApiUrl = "https://api.github.com"
@@ -174,8 +175,8 @@ export interface FetchEnvelope {
   readonly expectedBucketOwner?: string
 }
 
-/** How scro reaches the fetch listener: its URL, the seam secret and the bound on one fetch. */
-export type FetchListener = Pick<BrokerFetchConfig, "url" | "secret" | "timeout">
+/** How scro reaches the fetch listener: its resolved target (TCP or Unix socket), the seam secret and the bound on one fetch. */
+export type FetchListener = Pick<BrokerFetchConfig, "target" | "secret" | "timeout">
 
 /** Sends one fetch envelope reading with `credentialId`, and returns the proxy process's `200` answer as text, or why it gave none. */
 const sendEnvelope = (config: FetchListener, credentialId: string, request: FetchEnvelope, pathLabel?: string) =>
@@ -192,7 +193,7 @@ const sendEnvelope = (config: FetchListener, credentialId: string, request: Fetc
     })
     const reply = yield* Effect.tryPromise({
       try: async (signal) => {
-        const response = await fetch(config.url, {
+        const response = await fetchProxySeam(config.target, {
           method: "POST",
           headers: {
             authorization: `Bearer ${Redacted.value(config.secret)}`,

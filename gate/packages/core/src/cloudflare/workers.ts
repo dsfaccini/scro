@@ -71,10 +71,10 @@ export const cloudflareWorkerPrefixSamples = (policy: Pick<CloudflarePolicy, "ru
 const accountPattern = /^[0-9a-f]{32}$/
 
 /**
- * The actions whose grant may name several Workers: the steps of a deploy and
- * a tail. `worker.delete` stays on the one Worker the request names.
+ * The steps of a deploy and a tail: the actions the policy page's card writes
+ * one rule per Worker for, and whose bundle member may name `worker/<prefix>*`.
  */
-export const cloudflareSeveralWorkersActions = [
+export const cloudflareWorkerRuleActions = [
   "assets.upload",
   "secret.write",
   "worker.deploy",
@@ -83,24 +83,35 @@ export const cloudflareSeveralWorkersActions = [
   "worker.tail",
 ] as const satisfies ReadonlyArray<CloudflareActionName>
 
+/** The actions whose grant may name several Workers, each by its name: those and a delete. */
+export const cloudflareSeveralWorkersActions = [...cloudflareWorkerRuleActions, "worker.delete"] as const satisfies ReadonlyArray<CloudflareActionName>
+
 const severalWorkers: ReadonlySet<string> = new Set(cloudflareSeveralWorkersActions)
+const prefixedWorkers: ReadonlySet<string> = new Set(cloudflareWorkerRuleActions)
 
 export const takesSeveralWorkers = (action: CloudflareActionName): boolean => severalWorkers.has(action)
 
+/** Whether a bundle member of `action` may name `worker/<prefix>*`: a delete names each Worker it may remove. */
+export const takesWorkerPrefix = (action: CloudflareActionName): boolean => prefixedWorkers.has(action)
+
 const workersIn = (partition: string | undefined, resources: ReadonlyArray<string | undefined>): ReadonlyArray<ObservedValue> =>
   partition === undefined || !accountPattern.test(partition) ? [] : resources.filter(isCloudflareWorker).map((value) => ({ partition, value }))
+
+const askedWorkers = (intent: CloudflareIntent): ReadonlyArray<ObservedValue> =>
+  intent.actions.flatMap((a) => (a.mode !== "ask" || a.unknown.includes("account") || a.unknown.includes("resource") ? [] : workersIn(a.account, [a.resource])))
+
+const deletesWorker = (intent: CloudflareIntent): boolean => intent.actions.some((a) => a.mode === "ask" && a.action === "worker.delete")
 
 export const cloudflareWorkerDimension: ObservableDimension<CloudflareIntent, CloudflareGrantScope, CloudflarePolicy> = {
   dimension: "worker",
   partitionKey: "account",
   valuePattern: cloudflareWorkerPattern,
   // A yes to a delete leaves no Worker to offer.
-  ofIntent: (intent) =>
-    intent.actions.flatMap((a) =>
-      a.mode !== "ask" || a.action === "worker.delete" || a.unknown.includes("account") || a.unknown.includes("resource") ? [] : workersIn(a.account, [a.resource]),
-    ),
+  ofIntent: (intent) => (deletesWorker(intent) ? [] : askedWorkers(intent)),
+  // A Worker that waits to be deleted is offered beside another delete only, and one that waits for anything else never beside a delete.
+  ofWaiting: (waiting, asked) => (deletesWorker(waiting) === deletesWorker(asked) ? askedWorkers(waiting) : []),
   ofScope: (scope) => (scope.action === "worker.delete" ? [] : workersIn(scope.targets.account, scope.resources ?? [scope.targets.resource])),
-  ofPolicy: (policy) => policy.rules.flatMap((rule) => (rule.mode === "deny" ? [] : workersIn(rule.account, [rule.resource]))),
+  ofPolicy: (policy) => policy.rules.flatMap((rule) => (rule.mode === "deny" || rule.action === "worker.delete" ? [] : workersIn(rule.account, [rule.resource]))),
 }
 
 const sameScope = (a: CloudflareRule, b: CloudflareRule): boolean =>

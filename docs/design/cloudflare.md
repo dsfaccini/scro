@@ -855,16 +855,22 @@ A rule is `{action, account, zone, resource, when, mode}`:
 
 Grants scope by action, account, zone and resource, as G§4.4. A D1 database
 create also offers `teardown`, only the delete of the database it makes
-(C-tracked-create-teardown). The other widths are up to
-five: `exact`, this operation on these targets; `anyOperation`,
+(C-tracked-create-teardown). The other widths are: `exact`, this operation on these targets; `anyOperation`,
 any operation of the same action on the same targets (including
 `recordType` on `dns.record_write` and `dns.record_delete`, where
-type-changing or renaming writes offer `exact` only), or on several Workers
+type-changing or renaming writes offer `exact` only, and no approval offers
+`anyOperation` on a delete), or on several Workers
 the person picks (§8.7, C-observed-values), offered only where
-the action names a resource. A bundle member of the same Worker actions may
+the action names a resource. A bundle member of the same Worker actions, but
+`worker.delete`, may
 name `worker/<prefix>*` instead, every Worker of the pinned account whose name
 starts with the prefix, and a `worker.route_write` member may name its zone without the zone id
-(C-cloudflare-worker-prefix-grants). `anyResource` is offered on the four v1 data-plane
+(C-cloudflare-worker-prefix-grants). Two widths reach the siblings of a target
+in its one verified zone, at the action's cap: `recordPrefix`, DNS records of
+the approved type whose name starts with a prefix (`record/<prefix>*`, never
+the zone's own name), and `anyInZone`, every DNS record of that type
+(`record/*`), every security setting (`setting/*`) or every ruleset, phase,
+rule and version (`ruleset*`) (C-cloudflare-zone-widths). `anyResource` is offered on the four v1 data-plane
 actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
 pinned account and a kind- and jurisdiction-pinned wildcard resource
 (`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
@@ -1055,11 +1061,14 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
 ### 8.7 Asks, retries, grants and the presenter
 
 - **Retries:** the fingerprint is A§7's: method, URL, declared headers and
-  body. `retryRequest` hashes a readable multipart body's parts in order
-  under a fixed boundary and leaves out `metadata.assets.jwt`, the upload
-  session's completion token, fresh on every run (inference, R§9). A body
-  past 64 KiB keeps `body_sha256`, which a rerun never matches: the form
-  boundary is random per run (inference).
+  body. `retryRequest` leaves out `user-agent` and `wrangler-session-id`,
+  which name the client's run, and keeps every other header. It hashes a
+  readable JSON body as canonical JSON, whatever its key order and whitespace,
+  and a readable multipart body's parts in order under a fixed boundary. It
+  leaves out `metadata.assets.jwt`, the upload session's completion token,
+  fresh on every run (inference, R§9). Any other body keeps `body_sha256`: one
+  past the preview cap, or one that is not strict JSON. A rerun of a form past
+  the cap never matches, since its boundary is random per run (inference).
 - **So a deploy's approval page opens with a grant picked** on that one
   Worker at the row's cap (15 min, 20 uses), at the width `anyOperation`; the
   vault page shows what the page stored, so a link the agent writes approves
@@ -1088,14 +1097,15 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   exit passes under it (C379).
 - **One grant for several Workers (C-observed-values).** The approval of a
   `worker.deploy`, `worker.settings_write`, `worker.route_write`,
-  `assets.upload`, `secret.write` or `worker.tail` that names `worker/<name>`
+  `assets.upload`, `secret.write`, `worker.tail` or `worker.delete` that names `worker/<name>`
   offers the account's other Workers scro knows: the ones the person signed
   for, and the ones the same agent's waiting requests name. The request's own
   Worker is always part of the grant, the others start unticked, and the
   account and zone stay pinned. The scope then holds
   `resources: ["worker/api","worker/web"]`, sorted, 2 to 16, in place of
   `targets.resource`. A waiting request the grant covers settles with it.
-  `worker.delete` offers none.
+  A Worker that waits to be deleted is offered beside another delete only, and
+  approving a delete adds no name to the ones scro knows.
 - **D1 export polls** (a `POST` with `current_bookmark`) and import steps
   (`action` `poll`) match their start's action and target, and the start's
   approval preselects a grant at the row's cap and the width `exact`, since
@@ -1133,7 +1143,8 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   after the Google Cloud one. Both edit the policy as JSON in
   `JsonPolicyPanel`. Once scro knows a Worker, the Cloudflare tab also shows
   "Rules for several Workers" (`WorkerRulesCard`): the person ticks known
-  Workers, types others, and reviews one rule for each.
+  Workers, types others, and reviews one rule for each. The card offers no
+  `worker.delete`.
 - Built (step 3): `intent.ts`, `present.ts`, `grant.ts` and the web gate's
   `pages.ts`. The approval page offers every gate's approval options
   (`docs/design/gate-parity.md` G1, G2; C386). `gate.test.ts`

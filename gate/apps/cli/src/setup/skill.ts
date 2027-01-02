@@ -128,6 +128,28 @@ const writeLine = (w: SkillWrite) => {
 /** Refreshes the installed copies an older CLI wrote, and returns the lines to print (C-skill-auto-refresh). */
 export const refreshInstalledSkills = Effect.flatMap(skillPlaces, ({ places }) => refreshSkills(places.map((place) => dirname(place.path))))
 
+/**
+ * Writes the bundled `scro` skill files (`SKILL.md` and `references/*.md`)
+ * into an isolated sandbox home directory under `.agents/skills/scro/` and
+ * `.claude/skills/scro/` with mode `0444`, copying zero host dotfiles, auth,
+ * or history.
+ */
+export const seedSandboxSkills = async (sandboxHome: string): Promise<ReadonlyArray<string>> => {
+  const roots = [
+    join(sandboxHome, ".agents", "skills", "scro"),
+    join(sandboxHome, ".claude", "skills", "scro"),
+  ]
+  const encoder = new TextEncoder()
+  for (const root of roots) {
+    await mkdir(join(root, "references"), { recursive: true, mode: 0o755 })
+    await writeAtomically(join(root, "SKILL.md"), encoder.encode(skillText), 0o444, "skill")
+    for (const [rel, text] of Object.entries(referenceFiles)) {
+      await writeAtomically(join(root, rel), encoder.encode(text), 0o444, "skill")
+    }
+  }
+  return roots
+}
+
 /** Writes one file of the skill, and says whether it did. */
 const writeFile = (path: string, text: string) =>
   mkdir(dirname(path), { recursive: true })

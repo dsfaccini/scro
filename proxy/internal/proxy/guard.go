@@ -341,7 +341,7 @@ func (p *Proxy) dialGuarded(ctx context.Context, name string, port uint16) (net.
 			continue
 		}
 		ap := netip.AddrPortFrom(a, port)
-		if _, ok := refused[ap]; ok {
+		if _, ok := refused[ap]; ok || p.cfg.BlockedEndpoints.IsBlocked(ap) {
 			continue
 		}
 		c, err := p.cfg.Dial(ctx, "tcp", ap.String())
@@ -357,11 +357,12 @@ func (p *Proxy) dialGuarded(ctx context.Context, name string, port uint16) (net.
 }
 
 // gateProcessAddrs resolves the gate process URL to the addresses and ports a
-// blind tunnel must not reach; none without a gate process.
+// blind tunnel must not reach; none without a gate process or when the gate
+// process is reached over a Unix domain socket.
 func (p *Proxy) gateProcessAddrs(ctx context.Context) (map[netip.AddrPort]struct{}, error) {
 	out := map[netip.AddrPort]struct{}{}
 	gp := p.cfg.GateProcess
-	if gp == nil {
+	if gp == nil || gp.UnixSocket != "" {
 		return out, nil
 	}
 	portStr := gp.URL.Port()
@@ -431,9 +432,14 @@ func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Co
 }
 
 // dialUpstream dials a credentialed host wherever it resolves: a passkey-signed
-// allow rule named it. It resolves once and dials the addresses it got.
+// allow rule named it. It resolves once, refuses blocked local scro service
+// endpoints, and dials the remaining addresses it got.
 func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.Conn, error) {
-	name, port, err := net.SplitHostPort(address)
+	name, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	port, err := parsePortStr(portStr)
 	if err != nil {
 		return nil, err
 	}
@@ -441,13 +447,23 @@ func (p *Proxy) dialUpstream(ctx context.Context, network, address string) (net.
 	if err != nil {
 		return nil, err
 	}
-	lastErr := fmt.Errorf("resolve %s: no addresses", name)
+	var lastErr error
 	for _, a := range addrs {
-		c, err := p.cfg.Dial(ctx, network, net.JoinHostPort(a.String(), port))
+		ap := netip.AddrPortFrom(a.Unmap(), port)
+		if p.cfg.BlockedEndpoints.IsBlocked(ap) {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("%w: %s resolves to a blocked local endpoint", errRefused, name)
+			}
+			continue
+		}
+		c, err := p.cfg.Dial(ctx, network, net.JoinHostPort(a.String(), portStr))
 		if err == nil {
 			return &checkedConn{Conn: c}, nil
 		}
 		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("resolve %s: no addresses", name)
 	}
 	return nil, lastErr
 }

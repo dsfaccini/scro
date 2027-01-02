@@ -60,6 +60,7 @@ import { WebConfig } from "../config"
 import { Gates } from "../gate-registry"
 import { FrozenBranches } from "../github/frozen-branches"
 import { mcpStores } from "../mcp/pages"
+import { routeStores } from "../route/gate"
 import { createPolicyDraft } from "../policy/handlers"
 import { listProposals as listProposalsRoute, maxOpenProposalsPerAgent, rejectProposal } from "../policy/proposals"
 import { agentCallsPerMinute } from "./rate-limit"
@@ -229,6 +230,9 @@ describe("agent signature", () => {
           credentials: [],
           tokenCredentials: ["github-main"],
         },
+        agentNoteMaxChars: 500,
+        defaultReplyTimeoutSeconds: 45,
+        orgMaxReplyTimeoutSeconds: 300,
       })
       assert.strictEqual(reply.headers.get("cache-control"), "no-store")
     }).pipe(Effect.provide(testLayer)),
@@ -1662,6 +1666,58 @@ describe("agent approvals", () => {
       // GitHub-only caller does not see any MCP grants.
       const ghOnlyAfterMcp = yield* laptop.get(agentPaths.grants).pipe(Effect.flatMap(decode(AgentGrants)))
       assert.deepStrictEqual(ghOnlyAfterMcp.grants.map((g) => g.id), [machineGrant.id])
+
+      // Cross-credential generic route gate isolation: a caller holding route:route-a sees only route-a grants,
+      // never route-b grants; a GitHub-only caller sees none.
+      const routeGrants = yield* routeStores.grants
+      const routeGrantA = yield* routeGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "route.call",
+          width: "rulePattern",
+          credential: "route-a",
+          rule: "DELETE api.example.com/v2/instances/*",
+          method: "DELETE",
+          host: "api.example.com",
+          path: "/v2/instances/*",
+          limit: { minutes: 30, uses: 5 },
+        },
+        now,
+      })
+      yield* routeGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "route.call",
+          width: "rulePattern",
+          credential: "route-b",
+          rule: "DELETE api.other.com/v2/secrets/*",
+          method: "DELETE",
+          host: "api.other.com",
+          path: "/v2/secrets/*",
+          limit: { minutes: 30, uses: 5 },
+        },
+        now,
+      })
+      const routeCallerA = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=routea`, agentCredentials: "route:route-a" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(routeCallerA.grants.map((g) => g.id), [routeGrantA.id])
+      assert.strictEqual(routeCallerA.grants[0]?.gate, "route")
+      assert.notInclude(JSON.stringify(routeCallerA), "route-b")
+      assert.notInclude(JSON.stringify(routeCallerA), "api.other.com")
+
+      const routeFilteredA = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?gate=route&n=routeaf`, agentCredentials: "route:route-a" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(routeFilteredA.grants.map((g) => g.id), [routeGrantA.id])
+
+      // GitHub-only caller does not see any route grants.
+      const ghOnlyAfterRoute = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=ghafterroute`, agentCredentials: "github:github-main" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(ghOnlyAfterRoute.grants.map((g) => g.id), [machineGrant.id])
     }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
   )
 

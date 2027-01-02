@@ -262,11 +262,15 @@ func ValidateEnv(env []string) error {
 	return nil
 }
 
+// LegacyMaxPlaceholderLen is the maximum placeholder length understood by
+// state.json version 5 and earlier readers.
+const LegacyMaxPlaceholderLen = 128
+
 // MaxPlaceholderLen bounds a credential's placeholder.
-const MaxPlaceholderLen = 128
+const MaxPlaceholderLen = 256
 
 // ValidatePlaceholder checks a credential's placeholder: empty for none, else
-// 1 to 128 of A-Z, a-z, 0-9, '_', '.' and '-' that contain "scro" or "cram".
+// 1 to 256 of A-Z, a-z, 0-9, '_', '.' and '-' that contain "scro" or "cram".
 // state.json holds placeholders in plaintext, so a key pasted as one would be
 // written to disk; the marker keeps every placeholder recognizably fake. The
 // set is the one the vault page prints as is in a shell line (C106). "cram" is
@@ -274,7 +278,7 @@ const MaxPlaceholderLen = 128
 // placeholder, and Validate checks it when state.json loads.
 func ValidatePlaceholder(p string) error {
 	if len(p) > MaxPlaceholderLen {
-		return errors.New("placeholder must be at most 128 characters")
+		return errors.New("placeholder must be at most 256 characters")
 	}
 	if p != "" && !HoldsPlaceholderMarker(p) {
 		return errors.New(`placeholder must contain "scro"`)

@@ -25,12 +25,10 @@ import {
 } from "./managed-shim"
 
 export const e2bShimHeaderPrefix = shimHeaderPrefix("e2b")
-export const e2bShimVersion = "v1"
+export const e2bShimVersion = "v2"
 
-/** Exact complete bytes of the current shipped managed `e2b` shim. */
-export const e2bShimScript: string = renderPosixShim({
+const e2bShimOptions = {
   command: "e2b",
-  version: e2bShimVersion,
   headerComment: [
     "Installed by `scro setup e2b`.",
     "Runs the real installed @e2b/cli under Bun through `scro run` because",
@@ -100,6 +98,16 @@ fi
 printf 'scro: refusing to run %s because scro cannot verify it will execute under Bun (a shell or binary wrapper can invoke Node directly and bypass HTTPS_PROXY).\\n' "$_real" >&2
 printf 'Install @e2b/cli so e2b resolves to a JavaScript entry point (for example: bun install -g @e2b/cli or npm install -g @e2b/cli).\\n' >&2
 exit 126`,
+}
+
+/** Exact complete bytes of the v1 managed `e2b` shim retained for exact-byte upgrade. */
+export const e2bShimScriptV1: string = renderPosixShim({ ...e2bShimOptions, version: "v1" })
+
+/** Exact complete bytes of the current shipped managed `e2b` shim. */
+export const e2bShimScript: string = renderPosixShim({
+  ...e2bShimOptions,
+  version: e2bShimVersion,
+  leadingScroFlags: true,
 })
 
 /** Checks whether a shebang line matches the shim's supported `node` or `bun` entry-point rule. */
@@ -145,7 +153,7 @@ export const e2bShimConfig: ShimConfig = {
   command: "e2b",
   setupSubcommand: "scro setup e2b",
   script: e2bShimScript,
-  previousShipped: [],
+  previousShipped: [e2bShimScriptV1],
   outsideScroNote:
     "Without the managed shim, running plain `e2b` can run outside scro unless the environment is already set up for it (and Node.js `@e2b/cli` ignores HTTPS_PROXY even with the env file loaded).",
   formatManualCommand: formatE2bManualCommand,

@@ -23,6 +23,7 @@ import {
   parseAwsIntent,
 } from "./intent"
 import { awsActions } from "./actions"
+import { acceptedAwsProtocol } from "./model"
 import { awsModels } from "./models.gen"
 import { applyAwsEdits } from "./proposal"
 import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, callCredentialKey, evaluateAws } from "./policy"
@@ -163,7 +164,7 @@ describe("the AWS retry request", () => {
         for (const [name, ref] of Object.entries(shape?.members ?? {})) {
           if (ref.idempotencyToken !== true) continue
           const where = `${model.serviceModel} ${op.name}.${name}`
-          if (ref.location === undefined) assert.include(["json", "rest-json", "ec2"], model.protocols[0], where)
+          if (ref.location === undefined) assert.include(["json", "rest-json", "ec2"], acceptedAwsProtocol(model.protocols), where)
           else assert.strictEqual(ref.location, "header", where)
         }
       }
@@ -435,7 +436,7 @@ describe("the AWS grant offer", () => {
         ["keyPrefix", "warning"],
       ])
       const prefix = offer?.choices[1]
-      assert.strictEqual(prefix?.label, `Any key under s3://my-bucket/reports/2026/ in bucket owner account ${account}`)
+      assert.strictEqual(prefix?.label, `Upload or replace any key under s3://my-bucket/reports/2026/ in bucket owner account ${account}`)
       assert.isTrue(Result.isSuccess(decodeRenderModel(modelOf(intent, text))))
       const action = awsAskedAction(intent)
       if (action === undefined || prefix === undefined) throw new Error("no asked action")

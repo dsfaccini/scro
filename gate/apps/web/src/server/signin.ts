@@ -23,7 +23,7 @@
  * Only hashes of the nonce, the cookie, `signin_tx_binding_id`, and the code are stored.
  */
 import { createHmac } from "node:crypto"
-import { canonicalJson, contextLine, renderModelVersion, type SignInModel, signInView } from "@scro/core"
+import { canonicalJson, contextLine, defaultPrincipalId, effectivePrincipalId, renderModelVersion, type SignInModel, signInView } from "@scro/core"
 import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { Audit } from "./audit"
@@ -58,7 +58,7 @@ import {
   readLocalMeta,
   resolveGateSessionKey,
   sessionCookie,
-  sessionCookieV2,
+  sessionTokenValueV2,
   Sessions,
 } from "./sessions"
 import { signableChange } from "./signed-change"
@@ -97,6 +97,8 @@ const Row = Schema.Struct({
   cookie_hash: Schema.String,
   code_hash: Schema.NullOr(Schema.String),
   passkey_id: Schema.NullOr(Schema.String),
+  principal_id: Schema.String,
+  principal_signout_epoch: Schema.NullOr(Schema.Number),
   expires_at: Schema.Number,
   ceremony_id: Schema.NullOr(Schema.String),
   tx_binding_hash: Schema.NullOr(Schema.String),
@@ -129,6 +131,9 @@ export interface PendingEnforcedSignIn {
 
 export interface RedeemedEnforcedSignIn {
   readonly passkeyId: string
+  readonly principalId: string
+  /** Snapshotted `principal_signout_epochs` value captured at `verifyWithWitness`. */
+  readonly principalSignoutEpoch: number | null
   readonly ceremonyId: string
   readonly deviceId: string
   readonly uiDeviceId: string
@@ -194,10 +199,17 @@ export class SignIns extends Context.Service<
         readonly globalSignoutEpoch: number
         readonly relayAuthId?: string | null
         readonly vaultBindingId?: string | null
+        readonly principalId?: string | undefined
       },
+      principalId?: string,
     ): Effect.Effect<Option.Option<VerifiedSignInWitness>>
     /** Ends the staged sign-in the code and cookie both name and returns its passkey; none for anything else. */
     redeem(code: string, cookie: string): Effect.Effect<Option.Option<string>>
+    /** Ends the staged sign-in and returns its passkey, bound principal id, and snapshotted principal sign-out epoch. */
+    redeemWithPrincipal(
+      code: string,
+      cookie: string,
+    ): Effect.Effect<Option.Option<{ readonly passkeyId: string; readonly principalId: string; readonly principalSignoutEpoch: number | null }>>
     /**
      * Verifies an enforced sign-in row without deleting it so transient Class 2 `503`
      * retries within TTL resume the same durable `pending_commits` row. Any mismatch,
@@ -311,7 +323,7 @@ export class SignIns extends Context.Service<
             })
           }).pipe(Effect.orDie),
 
-        verifyWithWitness: (nonceHash, passkeyId, enforced) =>
+        verifyWithWitness: (nonceHash, passkeyId, enforced, explicitPrincipalId) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const row = yield* byNonce(nonceHash)
@@ -322,12 +334,22 @@ export class SignIns extends Context.Service<
             if (Option.isNone(next) || next.value === "redeemed" || next.value._tag !== "Verified") {
               return Option.none<VerifiedSignInWitness>()
             }
+            const principalId = effectivePrincipalId(explicitPrincipalId ?? enforced?.principalId)
             const updatedRows =
               enforced === undefined
-                ? yield* sql`UPDATE signins SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt}
+                ? yield* sql`UPDATE signins
+                    SET code_hash = ${codeHash},
+                        passkey_id = ${passkeyId},
+                        principal_id = ${principalId},
+                        principal_signout_epoch = COALESCE((SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${principalId}), 0),
+                        expires_at = ${next.value.expiresAt}
                     WHERE nonce_hash = ${nonceHash} AND code_hash IS NULL RETURNING ceremony_id, tx_binding_hash`
                 : yield* sql`UPDATE signins
-                    SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt},
+                    SET code_hash = ${codeHash},
+                        passkey_id = ${passkeyId},
+                        principal_id = ${principalId},
+                        principal_signout_epoch = COALESCE((SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${principalId}), 0),
+                        expires_at = ${next.value.expiresAt},
                         device_id = ${enforced.deviceId},
                         device_revocation_version = ${enforced.deviceRevocationVersion},
                         global_signout_epoch = ${enforced.globalSignoutEpoch},
@@ -363,10 +385,17 @@ export class SignIns extends Context.Service<
             if (Option.isNone(next) || next.value === "redeemed" || next.value._tag !== "Verified") return Option.none<string>()
             const updated =
               enforced === undefined
-                ? yield* sql`UPDATE signins SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt}
+                ? yield* sql`UPDATE signins
+                    SET code_hash = ${codeHash},
+                        passkey_id = ${passkeyId},
+                        principal_signout_epoch = COALESCE((SELECT epoch FROM principal_signout_epochs WHERE principal_id = signins.principal_id), 0),
+                        expires_at = ${next.value.expiresAt}
                     WHERE nonce_hash = ${nonceHash} AND code_hash IS NULL RETURNING nonce_hash`
                 : yield* sql`UPDATE signins
-                    SET code_hash = ${codeHash}, passkey_id = ${passkeyId}, expires_at = ${next.value.expiresAt},
+                    SET code_hash = ${codeHash},
+                        passkey_id = ${passkeyId},
+                        principal_signout_epoch = COALESCE((SELECT epoch FROM principal_signout_epochs WHERE principal_id = signins.principal_id), 0),
+                        expires_at = ${next.value.expiresAt},
                         device_id = ${enforced.deviceId},
                         device_revocation_version = ${enforced.deviceRevocationVersion},
                         global_signout_epoch = ${enforced.globalSignoutEpoch},
@@ -387,6 +416,28 @@ export class SignIns extends Context.Service<
             const state = stateOf(row.value)
             const next = signInTransition(state, { _tag: "Redeem", at: now })
             return Option.isSome(next) && state._tag === "Verified" ? Option.some(state.passkeyId) : Option.none<string>()
+          }).pipe(Effect.orDie),
+
+        redeemWithPrincipal: (code, cookie) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const row = yield* byCode(sha256Base64Url(code))
+            if (Option.isNone(row)) {
+              return Option.none<{ readonly passkeyId: string; readonly principalId: string; readonly principalSignoutEpoch: number | null }>()
+            }
+            const deleted = yield* sql`DELETE FROM signins WHERE nonce_hash = ${row.value.nonce_hash} RETURNING nonce_hash`
+            if (deleted.length !== 1 || row.value.cookie_hash !== sha256Base64Url(cookie)) {
+              return Option.none<{ readonly passkeyId: string; readonly principalId: string; readonly principalSignoutEpoch: number | null }>()
+            }
+            const state = stateOf(row.value)
+            const next = signInTransition(state, { _tag: "Redeem", at: now })
+            return Option.isSome(next) && state._tag === "Verified"
+              ? Option.some({
+                  passkeyId: state.passkeyId,
+                  principalId: effectivePrincipalId(row.value.principal_id),
+                  principalSignoutEpoch: row.value.principal_signout_epoch,
+                })
+              : Option.none<{ readonly passkeyId: string; readonly principalId: string; readonly principalSignoutEpoch: number | null }>()
           }).pipe(Effect.orDie),
 
         peekEnforced: ({ code, ceremonyId, cookie }) =>
@@ -415,6 +466,8 @@ export class SignIns extends Context.Service<
             }
             return Option.some<RedeemedEnforcedSignIn>({
               passkeyId: state.passkeyId,
+              principalId: effectivePrincipalId(r.principal_id),
+              principalSignoutEpoch: r.principal_signout_epoch,
               ceremonyId,
               deviceId: r.device_id,
               uiDeviceId: r.ui_device_id,
@@ -461,6 +514,8 @@ export class SignIns extends Context.Service<
             }
             return Option.some<RedeemedEnforcedSignIn>({
               passkeyId: state.passkeyId,
+              principalId: effectivePrincipalId(r.principal_id),
+              principalSignoutEpoch: r.principal_signout_epoch,
               ceremonyId,
               deviceId: r.device_id,
               uiDeviceId: r.ui_device_id,
@@ -546,8 +601,14 @@ export const startSignIn = (request: Request) =>
         return yield* new ApiError({ status: 503, message: "Vault is not set up yet." })
       }
 
-      // Staged mode (gen === 0): preserve legacy empty-body start.
+      // Staged mode (gen === 0): cookie-free mode strictly requires R21 enforced mode.
       if (meta.enforcementGeneration < 1) {
+        if (config.cookieFreeSession) {
+          return yield* new ApiError({
+            status: 403,
+            message: "cookie_free_requires_enforced: cookie-free sign-in requires R21 enforced mode.",
+          })
+        }
         const parsed = yield* Effect.try({
           try: (): unknown => JSON.parse(rawText),
           catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
@@ -634,6 +695,13 @@ export const startSignIn = (request: Request) =>
         vault_origin: config.vault.origin,
       })
 
+      const headers = new Headers({
+        "cache-control": "no-store",
+        pragma: "no-cache",
+      })
+      if (!config.cookieFreeSession) {
+        headers.set("set-cookie", signInCookie(config.secureCookies, cookie, signInTtlMillis / 1000))
+      }
       return Response.json(
         {
           ceremony_id: body.ceremony_id,
@@ -643,14 +711,9 @@ export const startSignIn = (request: Request) =>
           vaultUrl: config.vaultUrl,
           vault_id: meta.vaultId,
           enforcement_generation: String(meta.enforcementGeneration),
+          ...(config.cookieFreeSession ? { signinToken: cookie } : {}),
         },
-        {
-          headers: {
-            "set-cookie": signInCookie(config.secureCookies, cookie, signInTtlMillis / 1000),
-            "cache-control": "no-store",
-            pragma: "no-cache",
-          },
-        },
+        { headers },
       )
     }),
   )
@@ -671,8 +734,14 @@ export const finishSignIn = (request: Request) =>
         return yield* new ApiError({ status: 503, message: "Vault is not set up yet." })
       }
 
-      // Staged mode (gen === 0): preserve legacy sign-in finish.
+      // Staged mode (gen === 0): cookie-free mode strictly requires R21 enforced mode.
       if (meta.enforcementGeneration < 1) {
+        if (config.cookieFreeSession) {
+          return yield* new ApiError({
+            status: 403,
+            message: "cookie_free_requires_enforced: cookie-free sign-in requires R21 enforced mode.",
+          })
+        }
         const parsed = yield* Effect.try({
           try: (): unknown => JSON.parse(rawText),
           catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
@@ -682,11 +751,25 @@ export const finishSignIn = (request: Request) =>
         )
         const cookie = cookieValue(request, config.secureCookies)
         // Without the cookie the code still burns: a code carried to another browser signs nobody in.
-        const passkeyId = yield* (yield* SignIns).redeem(body.code, cookie ?? "")
-        if (Option.isNone(passkeyId)) {
+        const redeemed = yield* (yield* SignIns).redeemWithPrincipal(body.code, cookie ?? "")
+        if (Option.isNone(redeemed)) {
           return yield* new ApiError({ status: 400, message: "This sign-in is used, expired or from another browser. Sign in again." })
         }
-        const token = yield* (yield* Sessions).start(passkeyId.value)
+        if (redeemed.value.principalSignoutEpoch !== null) {
+          const sql = yield* SqlClient.SqlClient
+          const epochRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.Number })))(
+            yield* sql`SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${redeemed.value.principalId} LIMIT 1`.pipe(Effect.orDie),
+          ).pipe(Effect.orDie)
+          const liveEpoch = epochRows[0]?.epoch ?? 0
+          if (redeemed.value.principalSignoutEpoch < liveEpoch) {
+            return yield* new ApiError({ status: 401, message: "signout_epoch_stale: sign-out occurred during sign-in." })
+          }
+        }
+        const token = yield* (yield* Sessions).start(
+          redeemed.value.passkeyId,
+          redeemed.value.principalId,
+          redeemed.value.principalSignoutEpoch ?? undefined,
+        )
         const headers = new Headers()
         headers.append("set-cookie", yield* sessionCookie(token))
         headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
@@ -730,7 +813,9 @@ export const finishSignIn = (request: Request) =>
         return yield* new ApiError({ status: 401, message: "proof_expired: request proof timestamp outside ±60s window." })
       }
 
-      const cookie = cookieValue(request, config.secureCookies) ?? ""
+      const cookie = config.cookieFreeSession
+        ? (request.headers.get("x-scro-signin")?.trim() ?? "")
+        : (cookieValue(request, config.secureCookies) ?? "")
       const dotIdx = cookie.indexOf(".")
       const signinTxBindingId = dotIdx > 0 ? cookie.slice(dotIdx + 1) : ""
 
@@ -835,6 +920,17 @@ export const finishSignIn = (request: Request) =>
         yield* signIns.burnEnforced(code)
         return yield* new ApiError({ status: 401, message: "signout_epoch_stale: global sign-out occurred during sign-in." })
       }
+      if (redeemed.principalSignoutEpoch !== null) {
+        const sql = yield* SqlClient.SqlClient
+        const epochRows = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.Number })))(
+          yield* sql`SELECT epoch FROM principal_signout_epochs WHERE principal_id = ${redeemed.principalId} LIMIT 1`.pipe(Effect.orDie),
+        ).pipe(Effect.orDie)
+        const liveEpoch = epochRows[0]?.epoch ?? 0
+        if (redeemed.principalSignoutEpoch < liveEpoch) {
+          yield* signIns.burnEnforced(code)
+          return yield* new ApiError({ status: 401, message: "signout_epoch_stale: principal sign-out occurred during sign-in." })
+        }
+      }
 
       // Derive deterministic durable session token & commit ids from the high-entropy ephemeral
       // (code, __Host-scro-signin cookie, ceremonyId) under gateSessionKey so ZERO plaintext token
@@ -880,6 +976,10 @@ export const finishSignIn = (request: Request) =>
           global_signout_epoch: String(redeemed.globalSignoutEpoch),
           op_kind: "signin.finish",
           passkey_id: redeemed.passkeyId,
+          ...(redeemed.principalId === defaultPrincipalId ? {} : { principal_id: redeemed.principalId }),
+          ...(redeemed.principalSignoutEpoch === null
+            ? {}
+            : { principal_signout_epoch: String(redeemed.principalSignoutEpoch) }),
           session_hash: sessionHash,
           ui_device_id: redeemed.uiDeviceId,
         }),
@@ -923,6 +1023,10 @@ export const finishSignIn = (request: Request) =>
             sessions.stageEnforced({
               tokenHash: sessionHash,
               passkeyId: redeemed.passkeyId,
+              principalId: redeemed.principalId,
+              ...(redeemed.principalSignoutEpoch === null
+                ? {}
+                : { principalSignoutEpoch: redeemed.principalSignoutEpoch }),
               deviceId: redeemed.deviceId,
               uiDeviceId: redeemed.uiDeviceId,
               bindingId: gateBindingId,
@@ -954,22 +1058,23 @@ export const finishSignIn = (request: Request) =>
           ),
         )
 
-      // ONLY AFTER Tx #3a commits: emit signed __Host-scro-session v2 cookie and clear __Host-scro-signin!
+      // ONLY AFTER Tx #3a commits: emit signed v2 session token (via JSON in cookie-free mode, else Set-Cookie)!
+      const sessionToken = yield* sessionTokenValueV2({
+        token,
+        deviceId: publishedBinding.device_id,
+        enforcementGeneration: publishedBinding.enforcement_generation,
+        deviceRevocationVersion: publishedBinding.device_revocation_version,
+        globalSignoutEpoch: publishedBinding.global_signout_epoch,
+        gateBindingId: publishedBinding.gate_binding_id,
+      })
       const headers = new Headers()
-      headers.append(
-        "set-cookie",
-        yield* sessionCookieV2({
-          token,
-          deviceId: publishedBinding.device_id,
-          enforcementGeneration: publishedBinding.enforcement_generation,
-          deviceRevocationVersion: publishedBinding.device_revocation_version,
-          globalSignoutEpoch: publishedBinding.global_signout_epoch,
-          gateBindingId: publishedBinding.gate_binding_id,
-        }),
-      )
-      headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
       headers.set("cache-control", "no-store")
       headers.set("pragma", "no-cache")
+      if (config.cookieFreeSession) {
+        return Response.json({ ok: true, sessionBinding: publishedBinding, sessionToken }, { headers })
+      }
+      headers.append("set-cookie", yield* sessionCookie(sessionToken))
+      headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
       return Response.json({ ok: true, sessionBinding: publishedBinding }, { headers })
     }),
   )
@@ -1177,7 +1282,13 @@ export const signInFinish = vaultCall(SignInFinishBody, (body, ctx) =>
       }
     }
 
-    const verified = yield* (yield* SignIns).verifyWithWitness(nonceHash, signer.credentialId, enforcedInfo)
+    const signerPrincipalId = effectivePrincipalId(signer.principalId)
+    const verified = yield* (yield* SignIns).verifyWithWitness(
+      nonceHash,
+      signer.credentialId,
+      enforcedInfo === undefined ? undefined : { ...enforcedInfo, principalId: signerPrincipalId },
+      signerPrincipalId,
+    )
     if (Option.isNone(verified)) {
       return yield* vaultError("not_found", "This sign-in is used or older than 5 minutes. Start again from the scro page.")
     }

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,6 +27,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
@@ -40,6 +43,8 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -191,6 +196,97 @@ func PreviewLimit(gate string) int {
 // maxResponseBytes bounds the authorize response; a deny body is relayed to the agent.
 const maxResponseBytes = 1 << 20
 
+// DefaultWorkspaceID is the solo-mode workspace identifier when unset.
+const DefaultWorkspaceID = "default"
+
+// Actor carries optional proxy-verified caller identity metadata forwarded to
+// the gate process. Excluded from request_hash and omitted on wire when nil.
+type Actor struct {
+	PrincipalID string   `json:"principal_id,omitempty"`
+	Subject     string   `json:"subject,omitempty"`
+	Issuer      string   `json:"issuer,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	AuthMethod  string   `json:"auth_method,omitempty"`
+}
+
+// ValidateWorkspaceID checks an optional workspace_id wire value. Empty is valid.
+func ValidateWorkspaceID(id string) error {
+	if id == "" {
+		return nil
+	}
+	if len(id) > 64 {
+		return errors.New("workspace_id exceeds 64 bytes")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !ok {
+			return fmt.Errorf("workspace_id contains invalid byte %q", c)
+		}
+	}
+	return nil
+}
+
+func hasDisallowedActorRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) ||
+			unicode.Is(unicode.Cs, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks optional Actor fields against strict length and character bounds.
+func (a *Actor) Validate() error {
+	if a == nil {
+		return nil
+	}
+	if a.PrincipalID != "" {
+		if len(a.PrincipalID) > 128 {
+			return errors.New("actor.principal_id exceeds 128 bytes")
+		}
+		for i := 0; i < len(a.PrincipalID); i++ {
+			c := a.PrincipalID[i]
+			ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+				c == '.' || c == '_' || c == ':' || c == '@' || c == '+' || c == '-'
+			if !ok {
+				return fmt.Errorf("actor.principal_id contains invalid byte %q", c)
+			}
+		}
+	}
+	for name, val := range map[string]string{
+		"actor.subject":     a.Subject,
+		"actor.issuer":      a.Issuer,
+		"actor.auth_method": a.AuthMethod,
+	} {
+		if len(val) > 256 {
+			return fmt.Errorf("%s exceeds 256 bytes", name)
+		}
+		if hasDisallowedActorRune(val) {
+			return fmt.Errorf("%s contains invalid UTF-8 or disallowed control/invisible character", name)
+		}
+	}
+	if len(a.Groups) > 64 {
+		return errors.New("actor.groups exceeds 64 entries")
+	}
+	for _, g := range a.Groups {
+		if g == "" || len(g) > 128 {
+			return errors.New("actor.groups entry must be 1 to 128 bytes")
+		}
+		if hasDisallowedActorRune(g) {
+			return errors.New("actor.groups entry contains invalid UTF-8 or disallowed control/invisible character")
+		}
+	}
+	return nil
+}
+
 // Request is one request the proxy is about to send upstream.
 type Request struct {
 	RequestID string
@@ -201,6 +297,12 @@ type Request struct {
 	// AgentID (jwt:<trust_id>:<key>, docs/design/jwt-trust.md §3); empty for
 	// capability tokens from token.mint.
 	InstanceID string
+	// WorkspaceID is the optional logical workspace id (defaults to "default"
+	// when omitted). Excluded from request_hash and omitted on wire when empty.
+	WorkspaceID string
+	// Actor carries optional proxy-verified caller identity metadata.
+	// Excluded from request_hash and omitted on wire when nil.
+	Actor *Actor
 	// DisplayHint is sanitized untrusted display text (WAG nickname,
 	// sandbox_name, or local session label); never matched by policy rules.
 	DisplayHint string
@@ -257,6 +359,18 @@ type Request struct {
 	// body preview; body_sha256 still covers the whole body. It is excluded
 	// from request_hash.
 	Mail *workspace.Mail
+	// HoldMillis overrides the gate's inline proxy hold duration in ms when
+	// non-nil (clamped on the gate to [0 .. module.holdMillis]). Excluded from
+	// request_hash and request records.
+	HoldMillis *int
+	// ReplyTimeoutMillis overrides the approval's Ask agent reply timeout in ms
+	// when non-nil (clamped on the gate to [0 .. orgMaxReplyTimeout]). Excluded
+	// from request_hash and request records.
+	ReplyTimeoutMillis *int
+	// AgentNote is an optional untrusted creation-time note or staged ntk_...
+	// token for the gate UI only. Excluded from request_hash and request
+	// records so agent text never reaches the vault page.
+	AgentNote string
 }
 
 // Decision is the gate's answer. An allow names the candidate to attach;
@@ -289,6 +403,7 @@ type Client struct {
 	endpoint string
 	secret   config.Secret
 	timeout  time.Duration
+	clock    vault.Clock
 	http     *http.Client
 	records  Recorder
 	// bodyKey keys each record's body HMAC.
@@ -325,21 +440,40 @@ func (c *Client) PreviewLimit(gate string) int {
 // gets a 503.
 const GateIdleTimeout = 2 * time.Second
 
-// GateTransport returns a transport for calls to the gate process.
+// GateTransport returns a transport for TCP calls to the gate process.
 func GateTransport() *http.Transport {
 	return &http.Transport{IdleConnTimeout: GateIdleTimeout}
 }
 
+// GateTransportFor returns a transport for calls to the gate process p. When
+// p.UnixSocket is set, it dials only that Unix domain socket with zero TCP
+// fallback, validating directory mode/owner, socket type/mode/owner, and peer
+// EUID on every connection.
+func GateTransportFor(p config.GateProcess) *http.Transport {
+	if p.UnixSocket != "" {
+		sockPath := p.UnixSocket
+		return &http.Transport{
+			IdleConnTimeout: GateIdleTimeout,
+			Proxy:           nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return uds.DialContext(ctx, sockPath)
+			},
+		}
+	}
+	return GateTransport()
+}
+
 // New returns a client for the gate process p. timeout bounds each call. hc
-// carries the transport; nil uses GateTransport, which ignores proxy
-// environment variables. records keeps each call's request record; nil keeps
-// none. The client never follows a redirect.
+// carries the transport; nil uses GateTransportFor(p), which ignores proxy
+// environment variables and dials only p.UnixSocket when set. records keeps
+// each call's request record; nil keeps none. The client never follows a
+// redirect.
 func New(p config.GateProcess, timeout time.Duration, hc *http.Client, records Recorder) *Client {
 	var c http.Client
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u := *p.URL
@@ -353,6 +487,8 @@ type wireRequest struct {
 	Gate          string   `json:"gate"`
 	AgentID       string   `json:"agent_id"`
 	InstanceID    string   `json:"instance_id,omitempty"`
+	WorkspaceID   string   `json:"workspace_id,omitempty"`
+	Actor         *Actor   `json:"actor,omitempty"`
 	DisplayHint   string   `json:"display_hint,omitempty"`
 	AgentAddr     string   `json:"agent_addr"`
 	CredentialIDs []string `json:"credential_ids"`
@@ -380,6 +516,10 @@ type wireRequest struct {
 	// GoogleAccount and Mail are omitted off the gate googleworkspace.
 	GoogleAccount string          `json:"google_account,omitempty"`
 	Mail          *workspace.Mail `json:"mail,omitempty"`
+	// Per-request approval communication options; excluded from request_hash and request records.
+	HoldMillis         *int   `json:"hold_millis,omitempty"`
+	ReplyTimeoutMillis *int   `json:"reply_timeout_millis,omitempty"`
+	AgentNote          string `json:"agent_note,omitempty"`
 }
 
 type wireResponse struct {
@@ -426,6 +566,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	if r.BodyStreamed && len(r.Body) > 0 {
 		return Decision{}, errors.New("authorize call: a streamed call carries no body")
 	}
+	if err := ValidateWorkspaceID(r.WorkspaceID); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: %w", err)
+	}
+	if err := r.Actor.Validate(); err != nil {
+		return Decision{}, fmt.Errorf("authorize call: %w", err)
+	}
 	if r.Headers == nil {
 		r.Headers = map[string]string{}
 	}
@@ -471,28 +617,33 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		signing = &s
 	}
 	payload, err := json.Marshal(wireRequest{
-		RequestID:        r.RequestID,
-		Gate:             r.Gate,
-		AgentID:          r.AgentID,
-		InstanceID:       r.InstanceID,
-		DisplayHint:      r.DisplayHint,
-		AgentAddr:        r.AgentAddr,
-		CredentialIDs:    r.CredentialIDs,
-		CredentialStamps: r.CredentialStamps,
-		Method:           r.Method,
-		URL:              r.URL,
-		Headers:          r.Headers,
-		BodyB64:          base64.RawURLEncoding.EncodeToString(preview),
-		BodyTruncated:    truncated,
-		BodySHA256:       wireSHA,
-		BodyStreamed:     r.BodyStreamed,
-		BodyPreviewLimit: wireLimit,
-		Signing:          signing,
-		AskRule:          r.AskRule,
-		MCPSchemaSHA256:  r.MCPSchemaSHA256,
-		MCPTrimmedFields: r.MCPTrimmedFields,
-		GoogleAccount:    r.GoogleAccount,
-		Mail:             r.Mail,
+		RequestID:          r.RequestID,
+		Gate:               r.Gate,
+		AgentID:            r.AgentID,
+		InstanceID:         r.InstanceID,
+		WorkspaceID:        r.WorkspaceID,
+		Actor:              r.Actor,
+		DisplayHint:        r.DisplayHint,
+		AgentAddr:          r.AgentAddr,
+		CredentialIDs:      r.CredentialIDs,
+		CredentialStamps:   r.CredentialStamps,
+		Method:             r.Method,
+		URL:                r.URL,
+		Headers:            r.Headers,
+		BodyB64:            base64.RawURLEncoding.EncodeToString(preview),
+		BodyTruncated:      truncated,
+		BodySHA256:         wireSHA,
+		BodyStreamed:       r.BodyStreamed,
+		BodyPreviewLimit:   wireLimit,
+		Signing:            signing,
+		AskRule:            r.AskRule,
+		MCPSchemaSHA256:    r.MCPSchemaSHA256,
+		MCPTrimmedFields:   r.MCPTrimmedFields,
+		GoogleAccount:      r.GoogleAccount,
+		Mail:               r.Mail,
+		HoldMillis:         r.HoldMillis,
+		ReplyTimeoutMillis: r.ReplyTimeoutMillis,
+		AgentNote:          r.AgentNote,
 	})
 	if err != nil {
 		return Decision{}, err
@@ -506,7 +657,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		// The record of a call the table already evicted has nothing to mark.
 		defer func() { _ = c.records.Answered(r.RequestID, outcome(d, err)) }()
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -707,7 +858,7 @@ func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string
 	if timeout <= 0 || timeout > 10*time.Second {
 		timeout = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), timeout)
 	defer cancel()
 	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -744,6 +895,13 @@ func recordHeaders(h map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+func (c *Client) clk() vault.Clock {
+	if c != nil && c.clock != nil {
+		return c.clock
+	}
+	return vault.SystemClock()
 }
 
 // outcome is what an authorize call returned, for the request table.

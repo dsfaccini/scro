@@ -132,6 +132,21 @@ describe("the report schema", () => {
     )
   })
 
+  it("accepts laptop deployment and optional UDS seam and cookie-free session flags", () => {
+    const encoded = encodeReport({
+      ...minimal,
+      deployment: "laptop",
+      gate_uds_seam: true,
+      gate_cookie_free_session: true,
+    })
+    assert.isTrue(Result.isSuccess(encoded))
+    if (Result.isSuccess(encoded)) {
+      assert.include(encoded.success, '"deployment":"laptop"')
+      assert.include(encoded.success, '"gate_cookie_free_session":true')
+      assert.include(encoded.success, '"gate_uds_seam":true')
+    }
+  })
+
   const bad: ReadonlyArray<readonly [string, object]> = [
     ["a member it lacks", { hostname: "scro-vm" }],
     ["a gate it lacks", { decisions: { "octo/hello": { "git.push": { allow: 1 } } } }],

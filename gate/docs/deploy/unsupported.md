@@ -196,12 +196,20 @@ The hold wakes held calls in one process (D105), and the policy, approvals and
 grants live in one SQLite file. Run exactly one gate process instance next to one
 proxy process.
 
-## Either process on a machine agents work on
+## Either process on an unconfined agent machine or agent factory
 
 The agent must not reach the proxy process's data, its vault listener, or the
 gate process's database (`docs/ARCHITECTURE.md`, Tamper resistance). Run both
 on a host the agent cannot log into.
 
-One deviation is supported (C127): an agent user on the scro VM, without sudo
-or Docker, which `scro-host install --agent-user` sets up. `README.md`, "An
-agent user on the scro VM", says what it costs and what the kit does for it.
+Two exceptions are defined:
+
+- **An agent user on the scro VM** (C127): without sudo or Docker, set up by
+  `scro-host install --agent-user`. `README.md`, "An agent user on the scro
+  VM", says what it costs and what the kit does for it.
+- **A verified laptop deployment** (`laptop.md`, C-laptop-deployment): on your
+  own machine under a dedicated OS user (`scro` on Linux, `_scro` on macOS)
+  with private `0600` Unix-socket seams, `0700` data directories, and
+  whole-agent confinement (`bwrap --unshare-net` on Linux, deny-default
+  `system.sb` Seatbelt on macOS). An unconfined machine or an agent factory is
+  never supported.

@@ -43,6 +43,18 @@
   change or remove a mapping on the policy page.
 - A grant on AWS covers one key pair. A request with another key, or with a key
   the person stored again, asks again.
+- An S3 upload grant covers the calls the CLI makes for a file, whole or in
+  parts, on that key or key prefix. Each call spends one use: the file's size
+  over 8 MiB, rounded up, plus 2. Tell the person that number before they
+  approve. When it is over the 50 uses a grant allows, first raise the part
+  size, such as `aws configure set default.s3.multipart_chunksize 64MB`.
+- When an approval of an S3 object request offers no grant, add
+  `--expected-bucket-owner <account>` to `aws s3api` calls, or tell the person
+  the stored key needs `s3:GetBucketAcl` on the bucket.
+- An EC2 grant covers only the same request with the same settings. A request
+  with user data, a launch template, an SSM image parameter, an S3 bucket, a
+  URL, several targets or a port open to the internet gets no grant: it asks
+  each time.
 - `scro setup aws` writes S3 path-style addressing to `AWS_CONFIG_FILE` or
   `~/.aws/config` — run it once after an AWS credential is in the vault, and
   again when an S3 call fails on a bucket's own host, such as

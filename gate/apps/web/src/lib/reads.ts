@@ -2,6 +2,7 @@ import { infiniteQueryOptions, isServer, QueryClient, queryOptions } from "@tans
 import { Schema } from "effect"
 import {
   ActivityReply,
+  AuditChainReply,
   AuditReply,
   type AuditFilter,
   type EndedReasonFilter,
@@ -15,6 +16,7 @@ import { ApprovalDetail, PushDeviceList, SettingsResponse } from "./approval-api
 import { getJson, RequestFailed } from "./client"
 import { signInAgain } from "./landing"
 import { NowReply } from "./now-api"
+import { UpdateStatusResponse } from "./update-check-api"
 import { WaitingReply, waitingId } from "./waiting-api"
 
 // The pages' reads, each with its key in the one query cache (C238). A view
@@ -54,7 +56,15 @@ const signedIn =
     try {
       return await read()
     } catch (cause) {
-      if (cause instanceof RequestFailed && cause.status === 401) signInAgain()
+      if (
+        cause instanceof RequestFailed &&
+        cause.status === 401 &&
+        typeof window !== "undefined" &&
+        window.location.pathname !== "/login" &&
+        window.location.pathname !== "/signin"
+      ) {
+        signInAgain()
+      }
       throw cause
     }
   }
@@ -65,6 +75,7 @@ export const reads = {
   waiting: queryOptions({ queryKey: ["waiting"], queryFn: signedIn(() => getJson("/api/waiting", WaitingReply)) }),
   session: queryOptions({ queryKey: ["session"], queryFn: () => getJson("/api/session", SessionStatus) }),
   settings: queryOptions({ queryKey: ["settings"], queryFn: signedIn(() => getJson("/api/settings", SettingsResponse)) }),
+  update: queryOptions({ queryKey: ["update"], queryFn: signedIn(() => getJson("/api/update", UpdateStatusResponse)) }),
   approval: (id: string) =>
     queryOptions({
       queryKey: ["approval", id],
@@ -170,6 +181,10 @@ export const reads = {
         })(),
       getNextPageParam: (last) => last.next,
     }),
+  auditChain: queryOptions({
+    queryKey: ["audit-chain"],
+    queryFn: signedIn(() => getJson("/api/audit/chain", AuditChainReply)),
+  }),
   proposals: queryOptions({ queryKey: ["proposals"], queryFn: signedIn(() => getJson("/api/proposals", ProposalList)) }),
   proposal: (id: string) =>
     queryOptions({

@@ -77,6 +77,39 @@ const secretNames = (fields: ReadonlyArray<Field> = []) => fields.filter((field)
 export const llmTier1Presets = ["openai", "anthropic", "gemini", "openrouter"] as const
 const llmTier1PresetSet: ReadonlySet<string> = new Set(llmTier1Presets)
 
+export const r2Preset = "cloudflare-r2"
+/** A Cloudflare account id, as the proxy process's `sigv4.R2AccountPattern`. */
+export const r2AccountPattern = /^[0-9a-f]{32}$/
+
+/** Validates `account` / `region` parity for `cloudflare-r2`; returns an error message or `undefined`. */
+export const validateOfferAccount = (input: {
+  readonly preset: string
+  readonly account: ReadonlyArray<string>
+  readonly region: ReadonlyArray<string>
+  readonly style: "flag" | "member"
+}): string | undefined => {
+  const accountName = input.style === "flag" ? "--account" : "account"
+  const regionName = input.style === "flag" ? "--region" : "region"
+  if (input.preset === r2Preset) {
+    const [account] = input.account
+    if (account === undefined || input.account.length > 1 || !r2AccountPattern.test(account)) {
+      return input.style === "flag"
+        ? `scro key add cloudflare-r2 needs one ${accountName}: the Cloudflare account ID, 32 lowercase hex digits`
+        : `cloudflare-r2 needs one ${accountName}: the Cloudflare account ID, 32 lowercase hex digits`
+    }
+    if (input.region.length > 0) {
+      return input.style === "flag"
+        ? `scro key add cloudflare-r2 takes ${accountName}, not ${regionName}`
+        : `cloudflare-r2 takes ${accountName}, not ${regionName}`
+    }
+    return undefined
+  }
+  if (input.account.length > 0) {
+    return input.style === "flag" ? `${accountName} goes with scro key add cloudflare-r2` : `${accountName} goes with cloudflare-r2`
+  }
+  return undefined
+}
+
 /** Validates `--gate` before any network call; returns an error message or `undefined`. */
 export const validateOfferGate = (preset: string, gate: string | undefined): string | undefined => {
   if (gate === undefined) return undefined
@@ -89,9 +122,33 @@ export const validateOfferGate = (preset: string, gate: string | undefined): str
   return undefined
 }
 
+/** Presets whose client parser or protocol disambiguation forbids JWT-shaped placeholders. */
+export const jwtIncompatiblePresets: ReadonlySet<string> = new Set([
+  "aws",
+  "cloudflare-r2",
+  "slack",
+  "slack-user",
+  "mcp",
+  "mcp-oauth",
+  "pydantic-ai-gateway",
+])
+
+/** Validates `--placeholder-format` before any network call; returns an error message or `undefined`. */
+export const validatePlaceholderFormat = (preset: string, format: string | undefined): string | undefined => {
+  if (format === undefined || format === "default") return undefined
+  if (format !== "jwt") {
+    return `--placeholder-format accepts "default" or "jwt" (got ${JSON.stringify(format)})`
+  }
+  if (jwtIncompatiblePresets.has(preset)) {
+    return `--placeholder-format jwt is not supported for preset ${preset}`
+  }
+  return undefined
+}
+
 export interface AddKeyInput {
   readonly preset: string
   readonly gate?: string
+  readonly placeholderFormat?: "default" | "jwt"
   readonly for: ReadonlyArray<string>
   readonly label: string
   readonly folder: string
@@ -401,6 +458,7 @@ const sendAndWait = (
           drop_deny: input.dropDeny,
           ...customMembers(input.custom),
           ...(input.gate === undefined ? {} : { gate: input.gate }),
+          ...(input.placeholderFormat === "jwt" ? { placeholder_format: "jwt" } : {}),
           ...(input.env.length === 0 ? {} : { env: input.env }),
           ...root,
           enc: base64Url(sealed.enc),
@@ -437,16 +495,17 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
     const keys = yield* KeyInput
-    const loud = custom !== undefined || input.env.length > 0 || input.gate !== undefined
+    const loud = custom !== undefined || input.env.length > 0 || input.gate !== undefined || input.placeholderFormat === "jwt"
     if (loud) {
       yield* say(custom === undefined ? "Checking the names with scro. Wait for the key prompt." : "Checking the hosts and rules with scro. Wait for the key prompt.")
     }
     const runCheck = (withFor: boolean) => {
       const forField = withFor && input.for.length > 0 ? { for: input.for } : {}
+      const pfField = input.placeholderFormat === "jwt" ? { placeholder_format: "jwt" } : {}
       const body =
         custom === undefined
-          ? { preset: input.preset, allow: [], ...(input.gate === undefined ? {} : { gate: input.gate }), ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
-          : { allow: input.allow, ...customMembers(custom), ...(input.gate === undefined ? {} : { gate: input.gate }), ...forField }
+          ? { preset: input.preset, allow: [], ...(input.gate === undefined ? {} : { gate: input.gate }), ...pfField, ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
+          : { allow: input.allow, ...customMembers(custom), ...(input.gate === undefined ? {} : { gate: input.gate }), ...pfField, ...forField }
       const check = whileLocked(`scro key add ${e(input.preset)}`)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
       // With --stdin, what the person types is the key's line: it must stay.
       return Effect.result(input.stdin ? Effect.map(check, (value) => ({ value, typed: false })) : keys.muted(check))
@@ -474,6 +533,10 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
       if (!loud) return 0
       if (input.gate !== undefined) {
         yield* Console.error("scro key add: this proxy process takes no --gate on credential offers yet. Ask the person to upgrade scro before opting in to --gate llm.")
+        return 1
+      }
+      if (input.placeholderFormat === "jwt") {
+        yield* Console.error("scro key add: this proxy process takes no --placeholder-format on credential offers yet. Ask the person to upgrade scro before opting in to --placeholder-format jwt.")
         return 1
       }
       if (custom === undefined) {
@@ -1077,10 +1140,15 @@ export const addKey = (input: AddKeyInput) =>
       yield* Console.error(`scro key add: ${gateProblem}. Nothing was read or sent.`)
       return 1
     }
+    const pfProblem = validatePlaceholderFormat(input.preset, input.placeholderFormat)
+    if (pfProblem !== undefined) {
+      yield* Console.error(`scro key add: ${pfProblem}. Nothing was read or sent.`)
+      return 1
+    }
     const resolvedFor = yield* checkAgents(input)
     if (typeof resolvedFor === "number") return resolvedFor
     const effective = { ...input, for: resolvedFor.agents }
-    if (effective.custom !== undefined || effective.env.length > 0 || effective.for.length > 0 || effective.gate !== undefined) {
+    if (effective.custom !== undefined || effective.env.length > 0 || effective.for.length > 0 || effective.gate !== undefined || effective.placeholderFormat === "jwt") {
       const checked = yield* checkOffer(effective, effective.custom)
       if (checked !== 0) return checked
     }

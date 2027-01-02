@@ -164,7 +164,7 @@ function Pending({
             }
       }),
     }
-    return <GateApprovalDeciding {...shared} detail={presented} pick={pick} onPick={onPick} />
+    return <GateApprovalDeciding {...shared} detail={presented} pick={pick} onPick={onPick} onApproveGroup={actions.onApproveGroup} />
   }
   return <ApprovalDeciding {...shared} intent={intent} pick={pick} onPick={onPick} onApproveGroup={actions.onApproveGroup} />
 }

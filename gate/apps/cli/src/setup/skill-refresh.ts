@@ -87,18 +87,70 @@ export const recordSkillInstalls = (home: string, dirs: ReadonlyArray<string>) =
     ? Effect.succeed(true)
     : Effect.promise(() => recordInstalls(home, Object.fromEntries(dirs.map((dir) => [dir, installOf(builtSkill)]))))
 
-/** Whether version `a` comes after `b`; a prerelease comes before its release. */
-export const isNewerVersion = (a: string, b: string): boolean => {
-  const parse = (version: string) => {
-    const [core = "", ...pre] = (version.split("+")[0] ?? "").split("-")
-    return { core, pre: pre.join("-") }
-  }
-  const [x, y] = [parse(a), parse(b)]
-  const byCore = x.core.localeCompare(y.core, "en", { numeric: true })
-  if (byCore !== 0) return byCore > 0
-  if (x.pre === "" || y.pre === "") return x.pre === "" && y.pre !== ""
-  return x.pre.localeCompare(y.pre, "en", { numeric: true }) > 0
+const strictSemverRe =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+interface ParsedSemver {
+  readonly major: bigint
+  readonly minor: bigint
+  readonly patch: bigint
+  readonly pre: ReadonlyArray<string>
 }
+
+export const parseSemver = (version: string): ParsedSemver | undefined => {
+  const match = strictSemverRe.exec(version)
+  if (match === null) return undefined
+  const major = match[1]
+  const minor = match[2]
+  const patch = match[3]
+  if (major === undefined || minor === undefined || patch === undefined) return undefined
+  const preRaw = match[4]
+  return {
+    major: BigInt(major),
+    minor: BigInt(minor),
+    patch: BigInt(patch),
+    pre: preRaw === undefined ? [] : preRaw.split("."),
+  }
+}
+
+const comparePreId = (a: string, b: string): number => {
+  const aNum = /^(?:0|[1-9][0-9]*)$/.test(a)
+  const bNum = /^(?:0|[1-9][0-9]*)$/.test(b)
+  if (aNum && bNum) {
+    const x = BigInt(a)
+    const y = BigInt(b)
+    return x < y ? -1 : x > y ? 1 : 0
+  }
+  if (aNum !== bNum) return aNum ? -1 : 1
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Compares two strict SemVer strings (`-1` if `a < b`, `0` if equal, `1` if `a > b`), or `undefined` if either is not valid SemVer. */
+export const compareSemver = (a: string, b: string): -1 | 0 | 1 | undefined => {
+  const x = parseSemver(a)
+  const y = parseSemver(b)
+  if (x === undefined || y === undefined) return undefined
+  for (const [xa, ya] of [
+    [x.major, y.major],
+    [x.minor, y.minor],
+    [x.patch, y.patch],
+  ] as const) {
+    if (xa !== ya) return xa < ya ? -1 : 1
+  }
+  if (x.pre.length === 0 && y.pre.length === 0) return 0
+  if (x.pre.length === 0) return 1
+  if (y.pre.length === 0) return -1
+  const len = Math.min(x.pre.length, y.pre.length)
+  for (let i = 0; i < len; i++) {
+    const cmp = comparePreId(x.pre[i] ?? "", y.pre[i] ?? "")
+    if (cmp !== 0) return cmp < 0 ? -1 : 1
+  }
+  if (x.pre.length === y.pre.length) return 0
+  return x.pre.length < y.pre.length ? -1 : 1
+}
+
+/** Whether strict SemVer `a` comes after `b`; a prerelease comes before its release. Returns `false` for non-semver inputs. */
+export const isNewerVersion = (a: string, b: string): boolean => compareSemver(a, b) === 1
 
 const isLink = (path: string) => lstat(path).then((s) => s.isSymbolicLink(), () => false)
 
@@ -195,20 +247,27 @@ const refreshCopy = async (home: string, dir: string, install: Install | undefin
  */
 export const refreshSkillDirs = async (home: string, dirs: ReadonlyArray<string>, built: BuiltSkill = builtSkill): Promise<ReadonlyArray<string>> => {
   const installs = await readInstalls(home)
-  const due = [...new Set(dirs)].filter((dir) => {
+  const uniqueDirs = [...new Set(dirs)]
+  const linkedFlags = await Promise.all(uniqueDirs.map((dir) => isLinkedDir(dir)))
+  const isLinked = new Map(uniqueDirs.map((dir, i) => [dir, linkedFlags[i] ?? false]))
+  const seenRealDirs = new Set<string>()
+  const isDue = (dir: string) => {
     const install = installs[dir]
     return install?.cli === undefined || isNewerVersion(built.version, install.cli)
-  })
+  }
   const lines: Array<string> = []
-  for (const dir of due) {
-    // A link to another of `dirs` follows that copy.
-    if (await isLinkedDir(dir)) {
+  // Check non-symlink directories first so a link to another of `dirs` follows the real copy,
+  // then deduplicate symlinked directories by canonical target so dual links do not cancel each other out.
+  for (const pass of [false, true]) {
+    for (const dir of uniqueDirs) {
+      if ((isLinked.get(dir) ?? false) !== pass) continue
       const target = await realpath(dir).catch(() => undefined)
-      const others = await Promise.all(dirs.filter((other) => other !== dir).map((other) => realpath(other).catch(() => undefined)))
-      if (target !== undefined && others.includes(target)) continue
+      if (target !== undefined && seenRealDirs.has(target)) continue
+      if (target !== undefined) seenRealDirs.add(target)
+      if (!isDue(dir)) continue
+      const line = await refreshCopy(home, dir, installs[dir], built)
+      if (line !== undefined) lines.push(line)
     }
-    const line = await refreshCopy(home, dir, installs[dir], built)
-    if (line !== undefined) lines.push(line)
   }
   return lines
 }

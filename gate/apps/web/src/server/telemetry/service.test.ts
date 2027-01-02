@@ -11,8 +11,10 @@ import { approve, brokerCall, holding, newAuthenticator, pendingApprovals, runOu
 import { sessionStatus } from "../session-routes"
 import { telemetryRoute } from "./handlers"
 import { LogLine, readLog, writeLog } from "./log"
+import { assembleReport, emptyWeek } from "./assemble"
 import { Telemetry } from "./service"
 import { UsageCounts } from "./usage"
+import { WebConfig } from "../config"
 
 const hour = 60 * 60_000
 const day = 24 * hour
@@ -442,6 +444,49 @@ describe("telemetry", () => {
       assert.include(body, '"credentials":8')
       assert.strictEqual(statSync(join(dir, "telemetry.jsonl")).mode & 0o777, 0o600)
     }).pipe(Effect.scoped),
+  )
+
+  it.effect("sets deployment laptop, gate_uds_seam, and gate_cookie_free_session when configured and omits flags when false", () =>
+    Effect.gen(function* () {
+      const activity = { totals: {}, tallies: {}, decisions: {}, approvals: {}, byGate: {} }
+      const laptopCfg = yield* WebConfig.make({
+        origin: "http://scro-gate.localhost:8444",
+        databasePath: ":memory:",
+        deployment: "laptop",
+        seamSocket: "/run/scro/gate.sock",
+        cookieFreeSession: true,
+      })
+      const laptopReport = assembleReport({
+        installId: "0123456789abcdef0123456789abcdef",
+        week: "2026-W48",
+        described: "v0.14.0",
+        arch: "arm64",
+        config: laptopCfg,
+        counts: emptyWeek,
+        activity,
+      })
+      assert.strictEqual(laptopReport.deployment, "laptop")
+      assert.strictEqual(laptopReport.gate_uds_seam, true)
+      assert.strictEqual(laptopReport.gate_cookie_free_session, true)
+      assert.isTrue(Result.isSuccess(encodeReport(laptopReport)))
+
+      const defaultCfg = yield* WebConfig.make({
+        origin: "https://gate.example.com",
+        databasePath: ":memory:",
+        deployment: "host-kit",
+      })
+      const defaultReport = assembleReport({
+        installId: "0123456789abcdef0123456789abcdef",
+        week: "2026-W48",
+        described: "v0.14.0",
+        arch: "x64",
+        config: defaultCfg,
+        counts: emptyWeek,
+        activity,
+      })
+      assert.notProperty(defaultReport, "gate_uds_seam")
+      assert.notProperty(defaultReport, "gate_cookie_free_session")
+    }),
   )
 
   it.effect("still reports while the proxy process is out of reach", () =>

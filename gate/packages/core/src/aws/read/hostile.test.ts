@@ -8,6 +8,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result } from "effect"
 import { utf8 } from "../../digest"
+import { awsModels } from "../models.gen"
 import { type ReadableCall, readAwsCall } from "./index"
 import { bodyText, call, captured, outcome, readOk, withBody } from "./test-call"
 
@@ -15,6 +16,8 @@ const form = { "content-type": "application/x-www-form-urlencoded; charset=utf-8
 const sm = { "content-type": "application/x-amz-json-1.1", "x-amz-target": "secretsmanager.GetSecretValue" }
 const iam = (body: string, headers: Readonly<Record<string, string>> = form) =>
   call("iam", "POST", "https://iam.amazonaws.com/", { headers, body })
+const ec2 = (body: string, headers: Readonly<Record<string, string>> = form) =>
+  call("ec2", "POST", "https://ec2.us-east-1.amazonaws.com/", { headers, body })
 const secrets = (body: string, headers: Readonly<Record<string, string>> = sm) =>
   call("secretsmanager", "POST", "https://secretsmanager.us-east-1.amazonaws.com/", { headers, body })
 const headers = (c: ReadableCall, extra: Readonly<Record<string, string>>): ReadableCall => ({
@@ -188,11 +191,139 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
   ["object metadata on DeleteObject", headers(captured("s3 DeleteObject"), { "x-amz-meta-a": "b" }), "unknown-member"],
   ["a checksum header on an operation with no ChecksumAlgorithm", headers(captured("s3 GetObject"), { "x-amz-checksum-crc32": "AAAAAA==" }), "unknown-member"],
   ["a guardrail header on Converse, which takes it in the body", headers(captured("bedrock-runtime Converse"), { "x-amzn-bedrock-guardrailidentifier": "g1" }), "unknown-member"],
+
+  // Cross-protocol smuggling guards.
+  ["smithy-protocol on query", headers(captured("iam GetRole"), { "smithy-protocol": "rpc-v2-cbor" }), "unsupported-protocol"],
+  ["smithy-protocol on ec2", ec2("Action=DescribeInstances&Version=2016-11-15", { ...form, "smithy-protocol": "rpc-v2-cbor" }), "unsupported-protocol"],
+  ["smithy-protocol on json", headers(captured("secretsmanager GetSecretValue"), { "smithy-protocol": "rpc-v2-cbor" }), "unsupported-protocol"],
+  ["smithy-protocol on rest-json", headers(captured("bedrock-runtime Converse"), { "smithy-protocol": "rpc-v2-cbor" }), "unsupported-protocol"],
+  ["smithy-protocol on s3", headers(captured("s3 GetObject"), { "smithy-protocol": "rpc-v2-cbor" }), "unsupported-protocol"],
+  ["smithy-protocol-extra on query", headers(captured("iam GetRole"), { "smithy-protocol-extra": "1" }), "unsupported-protocol"],
+  ["undeclared x-amz-trailer on s3", headers(captured("s3 PutObject"), { "x-amz-trailer": "x-amz-checksum-crc32" }), "unknown-member"],
+  ["undeclared x-amz-mfa on s3", headers(captured("s3 DeleteObject"), { "x-amz-mfa": "serial 123456" }), "unknown-member"],
+  ["bare x-amz-meta- prefix on s3", headers(captured("s3 PutObject"), { "x-amz-meta-": "1" }), "unknown-member"],
+  ["x-amzn-target on json", headers(captured("secretsmanager GetSecretValue"), { "x-amzn-target": "secretsmanager.GetSecretValue" }), "unsupported-protocol"],
+  ["x-amzn-query-mode on query", headers(captured("iam GetRole"), { "x-amzn-query-mode": "true" }), "unsupported-protocol"],
+  ["x-amzn-trace-id reaching gate", headers(captured("iam GetRole"), { "x-amzn-trace-id": "Root=1-abc" }), "unsupported-protocol"],
+  ["unknown x-amzn-* header", headers(captured("bedrock-runtime Converse"), { "x-amzn-unknown": "1" }), "unsupported-protocol"],
+  ["accept application/cbor on query", headers(captured("iam GetRole"), { accept: "application/cbor" }), "unsupported-protocol"],
+  ["accept +cbor on json", headers(captured("secretsmanager GetSecretValue"), { accept: "application/json, application/vnd.foo+cbor;q=0.8" }), "unsupported-protocol"],
+  ["accept application/cbor on s3", headers(captured("s3 GetObject"), { accept: "APPLICATION/CBOR" }), "unsupported-protocol"],
+  ["accept escaped backslash then cbor media range", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\\\", application/cbor' }), "unsupported-protocol"],
+  ["accept quoted comma then +cbor media range", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a,b", application/vnd.amazon+cbor' }), "unsupported-protocol"],
+  ["accept unclosed quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="unclosed' }), "unsupported-protocol"],
+  ["accept trailing backslash in quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="trailing\\' }), "unsupported-protocol"],
+  ["accept quoted media type fails closed", headers(captured("s3 GetObject"), { accept: '"application/cbor"' }), "unsupported-protocol"],
+  ["accept malformed unquoted quote smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p=x", application/cbor, text/plain; p=y"' }), "unsupported-protocol"],
+  ["accept malformed bare quote param smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; ", application/cbor, "' }), "unsupported-protocol"],
+  ["accept malformed adjacent quotes smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p="a""b, application/cbor, q="y' }), "unsupported-protocol"],
+  ["accept malformed escaped quote outside quotes smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p=\\"a, application/cbor, q="' }), "unsupported-protocol"],
+  ["content-type malformed unquoted quote smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p=x", application/cbor, text/plain; p=y"' }), "unsupported-protocol"],
+  ["content-type malformed bare quote param smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; ", application/cbor, "' }), "unsupported-protocol"],
+  ["content-type malformed adjacent quotes smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p="a""b, application/cbor, q="y' }), "unsupported-protocol"],
+  ["content-type malformed escaped quote outside quotes smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p=\\"a, application/cbor, q="' }), "unsupported-protocol"],
+  ["accept empty media type before semicolon fails closed", headers(captured("s3 GetObject"), { accept: "; q=0.8" }), "unsupported-protocol"],
+  ["accept semicolon inside quoted param then cbor refused", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a;b", application/cbor' }), "unsupported-protocol"],
+  ["content-type unclosed quote off s3 fails closed", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="unclosed' }), "unsupported-protocol"],
+  ["content-type quoted comma with cbor on bedrock is content-type not unsupported-protocol", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
+  ["content-type quoted comma with cbor on iam is content-type not unsupported-protocol", headers(captured("iam GetRole"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
+  ["accept spaces around slash refused", headers(captured("iam GetRole"), { accept: "application / cbor" }), "unsupported-protocol"],
+  ["accept space after slash refused", headers(captured("iam GetRole"), { accept: "application/ cbor" }), "unsupported-protocol"],
+  ["accept space before slash refused", headers(captured("iam GetRole"), { accept: "application /cbor" }), "unsupported-protocol"],
+  ["accept trailing comment refused", headers(captured("iam GetRole"), { accept: "application/cbor (x)" }), "unsupported-protocol"],
+  ["accept leading comment refused", headers(captured("iam GetRole"), { accept: "(x) application/cbor" }), "unsupported-protocol"],
+  ["accept +cbor with trailing comment refused", headers(captured("bedrock-runtime Converse"), { accept: "application/vnd.amazon+cbor (x)" }), "unsupported-protocol"],
+  ["content-type spaces around slash on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application / cbor" }), "unsupported-protocol"],
+  ["content-type trailing comment on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/cbor (x)" }), "unsupported-protocol"],
+  ["content-type comma list on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, application/cbor" }), "unsupported-protocol"],
+  ["content-type empty on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "" }), "unsupported-protocol"],
+  ["content-type non-CBOR comma list on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, text/plain" }), "unsupported-protocol"],
+  ["content-type application/cbor on query", headers(captured("iam GetRole"), { "content-type": "application/cbor" }), "unsupported-protocol"],
+  ["content-type +cbor on json", headers(captured("secretsmanager GetSecretValue"), { "content-type": "application/vnd.aws+cbor" }), "unsupported-protocol"],
+  ["content-type application/cbor on rest-json", headers(captured("bedrock-runtime Converse"), { "content-type": "application/cbor" }), "unsupported-protocol"],
+  ["content-type application/cbor on non-streaming s3", headers(captured("s3 GetObject"), { "content-type": "application/cbor" }), "content-type"],
+  ["non-XML content-type on non-streaming s3 with empty body", headers(captured("s3 DeleteObject"), { "content-type": "application/json" }), "content-type"],
+  ["CBOR content-type on S3 PutBucketPolicy string payload", headers(captured("s3 PutBucketPolicy"), { "content-type": "application/cbor" }), "content-type"],
+  ["non-JSON content-type on empty-body rest-json", headers(captured("bedrock GetFoundationModel"), { "content-type": "application/cbor" }), "unsupported-protocol"],
+  ["non-JSON content-type on empty-body rest-json (form)", headers(captured("bedrock GetFoundationModel"), { "content-type": "application/x-www-form-urlencoded" }), "content-type"],
+  ["non-JSON content-type on truncated rest-json", truncated(headers(captured("bedrock-runtime Converse"), { "content-type": "text/plain" })), "content-type"],
+  ["RPC v2 path on query", url(captured("iam GetRole"), "https://iam.amazonaws.com/service/IAM/operation/GetRole"), "bad-url"],
+  ["RPC v2 path on json", url(captured("secretsmanager GetSecretValue"), "https://secretsmanager.us-east-1.amazonaws.com/service/SecretsManager/operation/GetSecretValue"), "bad-url"],
+  ["extra declared header x-amz-acl on query", headers(captured("iam GetRole"), { "x-amz-acl": "public-read" }), "unknown-member"],
+  ["extra declared header x-amz-copy-source on ec2", ec2("Action=DescribeInstances&Version=2016-11-15", { ...form, "x-amz-copy-source": "b/k" }), "unknown-member"],
+  ["extra declared header x-amz-meta-a on json", headers(captured("secretsmanager GetSecretValue"), { "x-amz-meta-a": "v" }), "unknown-member"],
+  ["extra declared header x-amz-checksum-crc32 on json", headers(captured("ssm GetParameter"), { "x-amz-checksum-crc32": "AAAAAA==" }), "unknown-member"],
+  ["extra declared header x-amzn-bedrock-trace on query", headers(captured("iam GetRole"), { "x-amzn-bedrock-trace": "ENABLED" }), "unknown-member"],
+  ["x-amz-target with form Action on query", headers(captured("iam GetRole"), { "x-amz-target": "secretsmanager.GetSecretValue" }), "x-amz-target"],
+  ["uppercase header key", headers(captured("iam GetRole"), { "X-Amz-Target": "secretsmanager.GetSecretValue" }), "bad-header"],
+  ["header key with trailing space", headers(captured("iam GetRole"), { "x-amz-meta-a ": "v" }), "bad-header"],
+  ["header value with NUL", headers(captured("s3 PutObject"), { "x-amz-meta-a": "a\x00b" }), "bad-header"],
+  ["header value with SOH", headers(captured("s3 PutObject"), { "x-amz-meta-a": "a\x01b" }), "bad-header"],
+  ["header value with tab", headers(captured("s3 PutObject"), { "x-amz-meta-a": "a\tb" }), "bad-header"],
+  ["header value with DEL", headers(captured("s3 PutObject"), { "x-amz-meta-a": "a\x7fb" }), "bad-header"],
+  ["header value with leading space", headers(captured("s3 PutObject"), { "x-amz-meta-a": " v" }), "bad-header"],
+  ["header value with trailing space", headers(captured("s3 PutObject"), { "x-amz-meta-a": "v " }), "bad-header"],
+  ["aws-chunked on S3 PutObject", headers(captured("s3 PutObject"), { "content-encoding": "gzip, AWS-Chunked" }), "content-encoding"],
+  ["form parameter name with encoded CTL", iam("Action=GetRole&Version=2010-05-08&Role%0AName=ci"), "bad-encoding"],
+  ["form parameter name with encoded space", iam("Action=GetRole&Version=2010-05-08&Role%20Name=ci"), "bad-encoding"],
+  ["form parameter name with + space", iam("Action=GetRole&Version=2010-05-08&Role+Name=ci"), "bad-encoding"],
+  ["form parameter name with DEL", iam("Action=GetRole&Version=2010-05-08&Role%7FName=ci"), "bad-encoding"],
+  ["form parameter value with NUL", iam("Action=GetRole&Version=2010-05-08&RoleName=ci%00x"), "bad-encoding"],
+  ["form parameter case-folded duplicate", iam("Action=GetRole&Version=2010-05-08&RoleName=a&rolename=b"), "case-variant"],
+  ["query parameter name with encoded CTL", s3("GET", "/?list-type=2&pre%09fix=a"), "bad-encoding"],
+  ["query parameter name with encoded space", s3("GET", "/?list-type=2&pre%20fix=a"), "bad-encoding"],
+  ["query parameter value with NUL", s3("GET", "/?list-type=2&prefix=a%00b"), "bad-encoding"],
+  ["query parameter case-folded duplicate", url(captured("bedrock ListFoundationModels"), "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider=a&ByProvider=b"), "case-variant"],
+  ["mismatched signing.service", { ...captured("iam GetRole"), signing: { service: "sts", region: "us-east-1", service_model: "iam" } }, "no-service-model"],
 ]
 
 describe("hostile requests are Unclassified with their rule's code", () => {
   it.each(corpus)("%s", (_, c, code) => {
     assert.strictEqual(outcome(c), code)
+  })
+
+  it("accepts valid RFC 9110 wildcard and AWS media ranges", () => {
+    const ok = readAwsCall(
+      headers(captured("s3 GetObject"), {
+        accept: "*/*, application/*, application/json, application/x-amz-json-1.1, application/vnd.amazon.eventstream, text/xml",
+      }),
+    )
+    assert.isTrue(Result.isSuccess(ok))
+    const okList = readAwsCall(headers(captured("iam GetRole"), { accept: "application/json, text/plain" }))
+    assert.isTrue(Result.isSuccess(okList))
+  })
+
+  it("distinguishes malformed/multi-value media-type guidance from CBOR refusal messages", () => {
+    const cborAccept = readAwsCall(headers(captured("iam GetRole"), { accept: "application/cbor" }))
+    assert.isTrue(Result.isFailure(cborAccept))
+    if (Result.isFailure(cborAccept)) assert.include(cborAccept.failure.message, "CBOR")
+
+    const badAccept = readAwsCall(headers(captured("iam GetRole"), { accept: "application/json (x)" }))
+    assert.isTrue(Result.isFailure(badAccept))
+    if (Result.isFailure(badAccept)) {
+      assert.include(badAccept.failure.message, "RFC 9110 media-range syntax")
+      assert.notInclude(badAccept.failure.message, "CBOR")
+    }
+
+    const cborCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/cbor" }))
+    assert.isTrue(Result.isFailure(cborCt))
+    if (Result.isFailure(cborCt)) assert.include(cborCt.failure.message, "CBOR")
+
+    const listCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": "application/json, text/plain" }))
+    assert.isTrue(Result.isFailure(listCt))
+    if (Result.isFailure(listCt)) {
+      assert.include(listCt.failure.message, "single valid RFC 9110 media type")
+      assert.notInclude(listCt.failure.message, "CBOR")
+    }
+
+    for (const ct of ["application/cbor, application/json", "application/json, application/cbor"]) {
+      const mixedCt = readAwsCall(headers(captured("bedrock-runtime InvokeModel"), { "content-type": ct }))
+      assert.isTrue(Result.isFailure(mixedCt), ct)
+      if (Result.isFailure(mixedCt)) {
+        assert.include(mixedCt.failure.message, "single valid RFC 9110 media type", ct)
+        assert.notInclude(mixedCt.failure.message, "CBOR", ct)
+      }
+    }
   })
 
   it("a refusal on a secret member names the member, never its value (spar-12 §5.5)", () => {
@@ -248,6 +379,82 @@ describe("hostile requests are Unclassified with their rule's code", () => {
     assert.strictEqual(put.operation.name, "PutObject")
     assert.strictEqual(put.members.Body, undefined)
     assert.strictEqual(readOk(truncated(captured("s3 UploadPart"))).operation.name, "UploadPart")
+  })
+
+  it("preserves %0A, %0D and %09 in IAM PolicyDocument form values", () => {
+    const policy = '{"Version":"2012-10-17",\r\n\t"Statement":[]}'
+    const encoded = encodeURIComponent(policy)
+    const m = readOk(iam(`Action=PutRolePolicy&Version=2010-05-08&RoleName=ci&PolicyName=p&PolicyDocument=${encoded}`))
+    assert.strictEqual(m.members.PolicyDocument, policy)
+  })
+
+  it("accepts a single non-CBOR protocol beside smithy-rpc-v2-cbor while still refusing CBOR on the wire", () => {
+    const smModel = awsModels.find((m) => m.serviceModel === "secretsmanager")
+    if (smModel === undefined) throw new Error("missing secretsmanager model")
+    const baseCall = captured("secretsmanager GetSecretValue")
+    for (const protocols of [["smithy-rpc-v2-cbor", "json"], ["json", "smithy-rpc-v2-cbor"]]) {
+      const model = { ...smModel, protocols }
+      const ok = readAwsCall(baseCall, [model])
+      assert.isTrue(Result.isSuccess(ok), protocols.join(","))
+      if (Result.isSuccess(ok)) assert.strictEqual(ok.success.operation.name, "GetSecretValue")
+      for (const bad of [
+        headers(baseCall, { "smithy-protocol": "rpc-v2-cbor" }),
+        headers(baseCall, { accept: "application/cbor" }),
+        headers(baseCall, { "content-type": "application/cbor" }),
+      ]) {
+        const refused = readAwsCall(bad, [model])
+        assert.isTrue(Result.isFailure(refused), protocols.join(","))
+        if (Result.isFailure(refused)) assert.strictEqual(refused.failure.code, "unsupported-protocol")
+      }
+    }
+  })
+
+  it("refuses models with conflicting supported protocols, unknown extra protocols, or only CBOR", () => {
+    const iamModel = awsModels.find((m) => m.serviceModel === "iam")
+    if (iamModel === undefined) throw new Error("missing iam model")
+    for (const protocols of [["json", "query"], ["query", "unknown-protocol"], ["smithy-rpc-v2-cbor"], []]) {
+      const out = readAwsCall(captured("iam GetRole"), [{ ...iamModel, protocols }])
+      assert.isTrue(Result.isFailure(out), protocols.join(","))
+      if (Result.isFailure(out)) assert.strictEqual(out.failure.code, "no-service-model")
+    }
+  })
+
+  it("allows S3 PutBucketPolicy with application/json content-type", () => {
+    const put = readOk(headers(captured("s3 PutBucketPolicy"), { "content-type": "application/json" }))
+    assert.strictEqual(put.operation.name, "PutBucketPolicy")
+  })
+
+  it("allows rest-json application/json; charset=utf-8 content-type", () => {
+    const c = readOk(headers(captured("bedrock-runtime Converse"), { "content-type": "application/json; charset=utf-8" }))
+    assert.strictEqual(c.operation.name, "Converse")
+  })
+
+  it("allows quoted media-type parameters mentioning cbor across RFC 9110 escapes", () => {
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a,application/cbor"' })), "ok:GetObject")
+    assert.strictEqual(
+      outcome(headers(captured("bedrock ListFoundationModels"), { accept: 'application/json; profile="a,application/cbor"' })),
+      "ok:ListFoundationModels",
+    )
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\"b,application/cbor"' })), "ok:GetObject")
+    assert.strictEqual(
+      outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\\\\\",application/cbor"' })),
+      "ok:GetObject",
+    )
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: ", application/json" })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json," })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json, " })), "bad-header")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json; ; q=0.8" })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a;b"' })), "ok:GetObject")
+  })
+
+  it("allows an S3 object key shaped like an RPC v2 path with CBOR content-type", () => {
+    const put = readOk(
+      s3("PUT", "/service/foo/operation/bar", {
+        headers: { "content-type": "application/cbor" },
+        body: "cbor",
+      }),
+    )
+    assert.strictEqual(put.operation.name, "PutObject")
   })
 
   it("a truncated runtime call of bedrock.invoke reads its labels and flags the cut", () => {

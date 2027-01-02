@@ -304,7 +304,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
         ? w.teardown === true
           ? w.stillAsks
           : w.key === "namePrefix"
-          ? ["a create that changes any setting other than the server name (image, SSH keys, user_data, firewalls, networks, labels, type, or location)"]
+          ? ["a create that changes anything but the server name, such as the image, SSH keys, labels or the rest of user_data"]
           : ["a create with any other settings"]
         : w.stillAsks
     return {

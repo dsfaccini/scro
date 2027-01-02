@@ -153,9 +153,12 @@ type offerBody struct {
 	AzureRoot *keybox.AzureRoot `json:"azure_root,omitempty"`
 	// Gate is an opt-in gate requested by the offer ("llm" for Tier-1 direct
 	// LLM presets); absent keeps the preset's gate.
-	Gate       string             `json:"gate,omitempty"`
-	Enc        webauthn.Base64URL `json:"enc"`
-	Ciphertext webauthn.Base64URL `json:"ciphertext"`
+	Gate string `json:"gate,omitempty"`
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); absent
+	// keeps the default placeholder shape.
+	PlaceholderFormat string             `json:"placeholder_format,omitempty"`
+	Enc               webauthn.Base64URL `json:"enc"`
+	Ciphertext        webauthn.Base64URL `json:"ciphertext"`
 }
 
 // replaceOfferBody is POST /v1/credential-offers for an in-place rotation
@@ -192,10 +195,11 @@ type customFields struct {
 // offer's placeholder names and --for overlap, which scro key add checks
 // before it reads the key.
 type offerCheckBody struct {
-	Preset string           `json:"preset,omitempty"`
-	Gate   string           `json:"gate,omitempty"`
-	Allow  []allowlist.Rule `json:"allow"`
-	For    []string         `json:"for,omitempty"`
+	Preset            string           `json:"preset,omitempty"`
+	Gate              string           `json:"gate,omitempty"`
+	PlaceholderFormat string           `json:"placeholder_format,omitempty"`
+	Allow             []allowlist.Rule `json:"allow"`
+	For               []string         `json:"for,omitempty"`
 	customFields
 }
 
@@ -260,13 +264,13 @@ func checkPresetNames(c customFields) string {
 }
 
 // offerWithPreset is the keybox offer a Custom or static-key MCP offer's fields make, for the check.
-func (c customFields) offerWithPreset(preset string, allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields}
+func (c customFields) offerWithPreset(preset, placeholderFormat string, allow []allowlist.Rule) keybox.Offer {
+	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields, PlaceholderFormat: placeholderFormat}
 }
 
 // offer is the keybox offer a Custom offer's fields make, for the check.
 func (c customFields) offer(allow []allowlist.Rule) keybox.Offer {
-	return c.offerWithPreset(presets.Custom, allow)
+	return c.offerWithPreset(presets.Custom, store.PlaceholderFormatDefault, allow)
 }
 
 var (
@@ -285,6 +289,16 @@ func noPreset() intakeRefusal {
 		names = append(names, p.Name)
 	}
 	return intakeRefusal{http.StatusBadRequest, "bad_request", "no such preset. Presets: " + strings.Join(names, ", ")}
+}
+
+func checkOfferPlaceholderFormat(presetName, format string) string {
+	if err := store.ValidatePlaceholderFormat(format); err != nil {
+		return err.Error()
+	}
+	if format == store.PlaceholderFormatJWT && !presets.SupportsJWTPlaceholder(presetName) {
+		return "placeholder_format jwt is not supported for preset " + presetName
+	}
+	return ""
 }
 
 func checkOfferGate(gate string, preset presets.Preset, extraAllow []allowlist.Rule) string {
@@ -411,11 +425,14 @@ func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused 
 		if in.Gate != "" {
 			problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
 		}
+		if problem == "" {
+			problem = checkOfferPlaceholderFormat(in.Preset, in.PlaceholderFormat)
+		}
 		if err := keybox.CheckRoots("", false, in.GoogleRoot, in.AzureRoot); err != nil {
 			problem = err.Error()
 		}
 		if problem == "" {
-			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
+			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.PlaceholderFormat, in.Allow)); err != nil {
 				return nil, nil, &keysBadCustom, err.Error()
 			}
 		}
@@ -428,6 +445,9 @@ func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused 
 		agents, regions, problem = checkOffer(in, preset)
 		if problem == "" {
 			problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
+		}
+		if problem == "" {
+			problem = checkOfferPlaceholderFormat(in.Preset, in.PlaceholderFormat)
 		}
 		if names := checkPresetNames(in.customFields); names != "" {
 			problem = names
@@ -455,7 +475,7 @@ func (in offerBody) proposal(agents, regions []string) keybox.Offer {
 	return keybox.Offer{
 		Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
 		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, Fields: in.Fields,
-		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
+		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate, PlaceholderFormat: in.PlaceholderFormat,
 	}
 }
 
@@ -715,6 +735,9 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if problem := checkOfferGate(in.Gate, preset, in.Allow); problem != "" {
 				return refuse(keysBadBody, problem)
 			}
+			if problem := checkOfferPlaceholderFormat(in.Preset, in.PlaceholderFormat); problem != "" {
+				return refuse(keysBadBody, problem)
+			}
 			if problem := checkPresetNames(in.customFields); problem != "" {
 				return refuse(keysBadNames, problem)
 			}
@@ -732,7 +755,10 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if problem := checkOfferGate(in.Gate, presets.Preset{Name: preset}, in.Allow); problem != "" {
 			return refuse(keysBadBody, problem)
 		}
-		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.Allow)); err != nil {
+		if problem := checkOfferPlaceholderFormat(preset, in.PlaceholderFormat); problem != "" {
+			return refuse(keysBadBody, problem)
+		}
+		if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(preset, in.PlaceholderFormat, in.Allow)); err != nil {
 			return refuse(keysBadCustom, err.Error())
 		}
 		if code, credID, msg := p.cfg.Keys.CheckOfferOverlap(preset, in.Env, forAgents); code != "" {

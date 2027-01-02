@@ -264,3 +264,54 @@ describe("configurable body preview limits", () => {
     assert.strictEqual(formatBodyPreviewLimit(100_000), "100000 bytes")
   })
 })
+
+describe("optional workspace_id and actor wire seams", () => {
+  it.effect("decodes omitted fields cleanly, validates present fields strictly, and keeps requestHash unchanged", () =>
+    Effect.gen(function* () {
+      const legacy = Schema.decodeUnknownSync(AuthorizeRequest)(request)
+      assert.isUndefined(legacy.workspace_id)
+      assert.isUndefined(legacy.actor)
+
+      const withSeams = Schema.decodeUnknownSync(AuthorizeRequest)({
+        ...request,
+        workspace_id: "payments-prod",
+        actor: {
+          principal_id: "alice@example.com",
+          subject: "sub-123",
+          issuer: "https://idp.example.com",
+          groups: ["platform-oncall"],
+          auth_method: "oidc",
+        },
+      })
+      assert.strictEqual(withSeams.workspace_id, "payments-prod")
+      assert.strictEqual(withSeams.actor?.principal_id, "alice@example.com")
+
+      assert.strictEqual(
+        yield* allowRequestHash(legacy, "github-acme"),
+        yield* allowRequestHash(withSeams, "github-acme"),
+      )
+
+      for (const bad of [
+        { ...request, workspace_id: "" },
+        { ...request, workspace_id: "has space" },
+        { ...request, workspace_id: "w".repeat(65) },
+        { ...request, actor: { principal_id: "alice smith" } },
+        { ...request, actor: { issuer: "https://idp\n.example" } },
+        { ...request, actor: { subject: "" } },
+        { ...request, actor: { subject: "alice\u202ebob" } },
+        { ...request, actor: { subject: "alice\u0085bob" } },
+        { ...request, actor: { groups: [""] } },
+      ]) {
+        assert.isFalse(decodes(bad), JSON.stringify(bad))
+      }
+      assert.isTrue(
+        Option.isNone(
+          Schema.decodeUnknownOption(AuthorizeRequest, { onExcessProperty: "error" })({
+            ...request,
+            actor: { extra_untrusted: "x" },
+          }),
+        ),
+      )
+    }),
+  )
+})

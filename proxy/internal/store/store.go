@@ -21,11 +21,29 @@ import (
 // FileName is the state file in the data directory (DECISIONS D3).
 const FileName = "state.json"
 
-// stateVersion is the state.json version this build writes. Version 2 (C492)
-// added the credential key hint (C472), version 3 added jwt_trusts, version 4
-// added native passkey offer status, and version 5 adds R21 known-device
-// confirmation cutover protection. Open accepts prior versions.
-const stateVersion = 5
+// baseStateVersion is the state.json version written when every stored
+// credential fits within the legacy placeholder rules (non-JWT and at most
+// LegacyMaxPlaceholderLen bytes). Version 2 (C492) added the credential key
+// hint (C472), version 3 added jwt_trusts, version 4 added native passkey
+// offer status, and version 5 adds R21 known-device confirmation cutover
+// protection.
+const baseStateVersion = 5
+
+// stateVersion is the highest state.json version this build writes. Version 6
+// is written whenever any stored credential carries a JWT-shaped placeholder
+// or a placeholder longer than LegacyMaxPlaceholderLen bytes. Open accepts
+// prior versions.
+const stateVersion = 6
+
+// requiredVersion returns the minimum state.json version needed for st.
+func (st State) requiredVersion() int {
+	for _, c := range st.Credentials {
+		if IsJWTPlaceholder(c.Placeholder) || len(c.Placeholder) > LegacyMaxPlaceholderLen {
+			return stateVersion
+		}
+	}
+	return baseStateVersion
+}
 
 var ErrInvalidState = errors.New("invalid state")
 
@@ -35,6 +53,62 @@ const (
 	PasskeyUnlocks      = "unlocks"
 	PasskeyApprovesOnly = "approves only"
 )
+
+// DefaultPrincipalID and DefaultRole are the solo-mode defaults for passkeys
+// stored without explicit principal separation fields.
+const (
+	DefaultPrincipalID = "owner"
+	DefaultRole        = "owner"
+)
+
+// ValidRoles is the closed set of recognized principal role assignments.
+var ValidRoles = []string{
+	"owner",
+	"org_admin",
+	"security_owner",
+	"approver",
+	"developer",
+	"auditor",
+}
+
+// ValidatePrincipalID checks an optional passkey principal identifier. Empty is
+// valid and means DefaultPrincipalID.
+func ValidatePrincipalID(id string) error {
+	if id == "" {
+		return nil
+	}
+	if len(id) > 128 {
+		return errors.New("principal_id exceeds 128 bytes")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '@' || c == '+' || c == '-'
+		if !ok {
+			return fmt.Errorf("principal_id contains invalid byte %q", c)
+		}
+	}
+	return nil
+}
+
+// ValidateRoles checks an optional passkey role list. Empty is valid and means
+// [DefaultRole]. Non-empty lists must contain unique entries from ValidRoles.
+func ValidateRoles(roles []string) error {
+	if len(roles) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		if !slices.Contains(ValidRoles, r) {
+			return fmt.Errorf("unknown role %q", r)
+		}
+		if seen[r] {
+			return fmt.Errorf("duplicate role %q", r)
+		}
+		seen[r] = true
+	}
+	return nil
+}
 
 // Passkey is a registered passkey: its verification material plus, for a
 // passkey that unlocks, the vault key wrapped under its KEK. It holds no PRF
@@ -64,8 +138,16 @@ type Passkey struct {
 	// each assertion's BE against it.
 	BackupEligible *bool `json:"backup_eligible,omitempty"`
 	// Recovery is when the recovery role took effect. Absence keeps the legacy record MAC.
-	Recovery  *time.Time `json:"recovery,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	Recovery *time.Time `json:"recovery,omitempty"`
+	// PrincipalID is the durable human principal owning this passkey. Empty
+	// means DefaultPrincipalID ("owner") and is omitted from state.json and
+	// the canonical record MAC so legacy vaults verify unchanged.
+	PrincipalID string `json:"principal_id,omitempty"`
+	// Roles are optional enterprise role assignments bound to this passkey's
+	// principal. Empty means [DefaultRole] (["owner"]) and is omitted from
+	// state.json and the canonical record MAC so legacy vaults verify unchanged.
+	Roles     []string  `json:"roles,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// MAC is the record MAC (docs/formats.md, "Record MAC"). The vault page
 	// computes the first passkey's at setup; the proxy process computes every other.
 	MAC []byte `json:"mac"`
@@ -147,7 +229,7 @@ func (s *Store) SetBeforePersist(fn func(State) error) {
 // so startup stops instead of running on state it misread.
 func Open(dir string) (*Store, error) {
 	path := filepath.Join(dir, FileName)
-	s := &Store{path: path, state: State{Version: stateVersion}}
+	s := &Store{path: path, state: State{Version: baseStateVersion}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -164,8 +246,8 @@ func Open(dir string) (*Store, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("%s: %w: trailing data", FileName, ErrInvalidState)
 	}
-	if st.Version >= 1 && st.Version < stateVersion {
-		st.Version = stateVersion
+	if st.Version >= 1 && st.Version < baseStateVersion {
+		st.Version = baseStateVersion
 	}
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
@@ -430,7 +512,7 @@ func (s *Store) Update(f func(*State) error) error {
 	if err := f(&next); err != nil {
 		return err
 	}
-	next.Version = stateVersion
+	next.Version = next.requiredVersion()
 	if err := next.Validate(); err != nil {
 		return err
 	}
@@ -456,8 +538,9 @@ func (st State) Validate() error {
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalidState, fmt.Sprintf(format, a...))
 	}
-	if st.Version != stateVersion {
-		return fail("version %d is not %d", st.Version, stateVersion)
+	req := st.requiredVersion()
+	if st.Version < req || st.Version > stateVersion {
+		return fail("version %d must be between %d and %d", st.Version, req, stateVersion)
 	}
 	hashes := make(map[string]bool, len(st.HostedClaims))
 	rotations := make(map[string]bool, len(st.HostedClaims))
@@ -502,6 +585,19 @@ func (st State) Validate() error {
 		}
 		if p.Recovery != nil && (!p.RecoveryEligible() || p.Recovery.IsZero()) {
 			return fail("passkey %d has an invalid recovery role", i)
+		}
+		if err := ValidatePrincipalID(p.PrincipalID); err != nil {
+			return fail("passkey %d: %v", i, err)
+		}
+		if err := ValidateRoles(p.Roles); err != nil {
+			return fail("passkey %d: %v", i, err)
+		}
+		if !p.Unlocks() {
+			for _, role := range p.Roles {
+				if role == "owner" || role == "security_owner" || role == "org_admin" {
+					return fail("passkey %d: approves-only passkey cannot hold role %q", i, role)
+				}
+			}
 		}
 		if seen[string(p.CredentialID)] {
 			return fail("passkey %d is a duplicate", i)
@@ -684,6 +780,27 @@ func (p Passkey) Kind() string {
 	return PasskeyApprovesOnly
 }
 
+// EffectivePrincipalID returns p.PrincipalID, or DefaultPrincipalID ("owner")
+// when unset.
+func (p Passkey) EffectivePrincipalID() string {
+	if p.PrincipalID == "" {
+		return DefaultPrincipalID
+	}
+	return p.PrincipalID
+}
+
+// EffectiveRoles returns a copy of p.Roles, or [DefaultRole] (["owner"]) for
+// an unlocking passkey and ["approver"] for an approves-only passkey when unset.
+func (p Passkey) EffectiveRoles() []string {
+	if len(p.Roles) == 0 {
+		if p.Unlocks() {
+			return []string{DefaultRole}
+		}
+		return []string{"approver"}
+	}
+	return slices.Clone(p.Roles)
+}
+
 // SetupOnly reports whether st is exactly what vault.setup writes: state_seq 1,
 // one passkey and nothing else. Only such a state may lack a state MAC.
 func (st State) SetupOnly() bool {
@@ -753,6 +870,7 @@ func (p Passkey) clone() Passkey {
 		at := *p.Recovery
 		p.Recovery = &at
 	}
+	p.Roles = slices.Clone(p.Roles)
 	return p
 }
 

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 )
 
 const testSecret = "seam-secret-0123456789abcdef0123456789"
@@ -695,5 +697,222 @@ func TestNoCallOnAConnectionTheGateClosed(t *testing.T) {
 	time.Sleep(closeAfter)
 	if d, err := c.Authorize(context.Background(), sampleRequest(nil)); err != nil || !d.Allow {
 		t.Fatalf("Authorize after %v idle = %+v, %v; want allow", closeAfter, d, err)
+	}
+}
+
+func testUnixSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "scro-uds-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestGateTransportForUnixSocketFailClosed(t *testing.T) {
+	// Ensure HTTP_PROXY never intercepts UDS calls.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+	dir := testUnixSocketDir(t)
+	sockPath := filepath.Join(dir, "gate.sock")
+
+	ln, err := uds.Listen(sockPath)
+	if err != nil {
+		t.Fatalf("uds.Listen: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/authorize":
+			var req wireRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode authorize: %v", err)
+				http.Error(w, "bad", http.StatusBadRequest)
+				return
+			}
+			allowWithHash(w, req)
+		case "/v1/vault/ping":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	cfg, err := config.Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_GATE_SOCKET=" + sockPath,
+		"SCRO_PROXY_SEAM_SECRET=" + testSecret,
+	})
+	if err != nil {
+		t.Fatalf("config.Parse: %v", err)
+	}
+	gp := *cfg.GateProcess
+
+	// Valid 0700 dir + 0600 socket succeeds for both authorize and relay.
+	client := New(gp, 5*time.Second, nil, nil)
+	if d, err := client.Authorize(context.Background(), sampleRequest(nil)); err != nil || !d.Allow {
+		t.Fatalf("Authorize over UDS failed: %+v %v", d, err)
+	}
+	relay := NewRelay(gp, "https://vault.example.com", 5*time.Second, nil)
+	if status, body, err := relay.Relay(context.Background(), "ping", "application/json", []byte(`{}`)); err != nil || status != http.StatusOK || string(body) != `{"ok":true}` {
+		t.Fatalf("Relay over UDS failed: %d %q %v", status, body, err)
+	}
+
+	// Wrong socket mode 0644 refused.
+	if err := os.Chmod(sockPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uds.DialContext(context.Background(), sockPath); err == nil {
+		t.Fatal("expected dial refusal for mode 0644 socket")
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong parent dir mode 0755 refused.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uds.DialContext(context.Background(), sockPath); err == nil {
+		t.Fatal("expected dial refusal for mode 0755 dir")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink socket refused.
+	symSock := filepath.Join(dir, "sym.sock")
+	if err := os.Symlink(sockPath, symSock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uds.DialContext(context.Background(), symSock); err == nil {
+		t.Fatal("expected dial refusal for symlink socket")
+	}
+
+	// Symlink parent dir refused.
+	symDir := filepath.Join(testUnixSocketDir(t), "link")
+	if err := os.Symlink(dir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uds.DialContext(context.Background(), filepath.Join(symDir, "gate.sock")); err == nil {
+		t.Fatal("expected dial refusal for symlink parent directory")
+	}
+
+	// Regular file refused.
+	regFile := filepath.Join(dir, "regular.sock")
+	if err := os.WriteFile(regFile, []byte("not a socket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uds.DialContext(context.Background(), regFile); err == nil {
+		t.Fatal("expected dial refusal for regular file")
+	}
+
+	// Missing socket refused.
+	if _, err := uds.DialContext(context.Background(), filepath.Join(dir, "missing.sock")); err == nil {
+		t.Fatal("expected dial refusal for missing socket")
+	}
+}
+
+func TestWorkspaceIDAndActorWireOmissionAndValidation(t *testing.T) {
+	t.Parallel()
+	var seen []map[string]json.RawMessage
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Errorf("decode raw: %v", err)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, raw)
+		mu.Unlock()
+		var req wireRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("decode wireRequest: %v", err)
+			return
+		}
+		allowWithHash(w, req)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New(testGateProcess(t, srv.URL), time.Second, nil, nil)
+
+	// 1. Omitted when unset — zero wire change for solo mode.
+	base := sampleRequest(nil)
+	if d, err := c.Authorize(context.Background(), base); err != nil || !d.Allow {
+		t.Fatalf("baseline Authorize = %+v, %v", d, err)
+	}
+	// 2. Included when set, and request_hash still matches (allowWithHash verifies).
+	withActor := sampleRequest(nil)
+	withActor.WorkspaceID = "payments-prod"
+	withActor.Actor = &Actor{
+		PrincipalID: "alice@example.com",
+		Subject:     "sub-123",
+		Issuer:      "https://idp.example.com",
+		Groups:      []string{"platform-oncall"},
+		AuthMethod:  "oidc",
+	}
+	if d, err := c.Authorize(context.Background(), withActor); err != nil || !d.Allow {
+		t.Fatalf("withActor Authorize = %+v, %v", d, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("seen %d requests, want 2", len(seen))
+	}
+	if _, ok := seen[0]["workspace_id"]; ok {
+		t.Errorf("unset workspace_id must be omitted from wire JSON")
+	}
+	if _, ok := seen[0]["actor"]; ok {
+		t.Errorf("nil actor must be omitted from wire JSON")
+	}
+	if got := string(seen[1]["workspace_id"]); got != `"payments-prod"` {
+		t.Errorf("workspace_id = %s, want %q", got, "payments-prod")
+	}
+	var gotActor Actor
+	if err := json.Unmarshal(seen[1]["actor"], &gotActor); err != nil {
+		t.Fatalf("unmarshal actor: %v", err)
+	}
+	if !reflect.DeepEqual(&gotActor, withActor.Actor) {
+		t.Errorf("actor = %+v, want %+v", gotActor, *withActor.Actor)
+	}
+
+	// 3. Invalid workspace_id or actor fails closed before hitting the gate.
+	for name, mutate := range map[string]func(*Request){
+		"workspace space":      func(r *Request) { r.WorkspaceID = "bad space" },
+		"workspace too long":   func(r *Request) { r.WorkspaceID = strings.Repeat("w", 65) },
+		"actor bad principal":  func(r *Request) { r.Actor = &Actor{PrincipalID: "alice smith"} },
+		"actor control issuer": func(r *Request) { r.Actor = &Actor{Issuer: "https://idp\n.example"} },
+		"actor bidi subject":   func(r *Request) { r.Actor = &Actor{Subject: "alice\u202ebob"} },
+		"actor c1 subject":     func(r *Request) { r.Actor = &Actor{Subject: "alice\u0085bob"} },
+		"actor invalid utf8":   func(r *Request) { r.Actor = &Actor{Subject: "alice\xff"} },
+		"actor empty group":    func(r *Request) { r.Actor = &Actor{Groups: []string{""}} },
+		"actor too many groups": func(r *Request) {
+			groups := make([]string, 65)
+			for i := range groups {
+				groups[i] = "g"
+			}
+			r.Actor = &Actor{Groups: groups}
+		},
+	} {
+		bad := sampleRequest(nil)
+		mutate(&bad)
+		if _, err := c.Authorize(context.Background(), bad); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
 	}
 }

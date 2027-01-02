@@ -28,6 +28,8 @@ export interface ObservableDimension<Intent, Scope, Policy> {
   readonly valuePattern: string
   /** The values the intent asks about, which approving it endorses. */
   readonly ofIntent: (intent: Intent) => ReadonlyArray<ObservedValue>
+  /** The values a waiting request offers beside `asked`, another request of its agent; `ofIntent`'s without it. */
+  readonly ofWaiting?: (waiting: Intent, asked: Intent) => ReadonlyArray<ObservedValue>
   /** The values a signed grant scope names. */
   readonly ofScope: (scope: Scope) => ReadonlyArray<ObservedValue>
   /** The values a signed policy's rules name exactly. */

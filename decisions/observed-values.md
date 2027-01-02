@@ -7,7 +7,7 @@
 - `approval.finish` refuses a Worker that is neither endorsed nor stored by `POST /api/approvals/choose`, which takes only what the page offers. A Worker the policy denies or already allows is not offered.
 - A grant ends when a policy version denies any of its Workers, and gives way to a version only when that version allows them all.
 - "From now on" adds one exact rule per Worker, so the rule order, the policy diff and standing denies work as for one.
-- `worker.delete` names one Worker only: a delete cannot be undone. The actions that take several are `cloudflareSeveralWorkersActions`.
+- The actions that take several are `cloudflareSeveralWorkersActions`. `worker.delete` is one of them, each Worker named (C-cloudflare-zone-widths). A Worker that waits to be deleted is offered beside another delete only, and beside a delete no Worker that waits for anything else (`ofWaiting`).
 - The policy page's card "Rules for several Workers" sets no limit: it writes ordinary rules, which the person reviews.
 - `ScopeAxis.observable` (C-composable-scopes) describes a value on screen; only `GateModule.observableDimensions` makes scro keep one.
 - A dispatch namespace's scripts (`worker/<namespace>/<name>`) stay out of the dimension.

@@ -28,8 +28,12 @@ type passkeyView struct {
 	Alg          int                `json:"alg"`
 	Kind         string             `json:"kind"`
 	// BackupEligible is whether it can sync, absent when not recorded.
-	BackupEligible *bool     `json:"backup_eligible,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	BackupEligible *bool `json:"backup_eligible,omitempty"`
+	// PrincipalID is the durable principal owning this passkey, absent for legacy solo passkeys.
+	PrincipalID string `json:"principal_id,omitempty"`
+	// Roles are optional role assignments for this passkey, absent for legacy solo passkeys.
+	Roles     []string  `json:"roles,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // servePasskeys answers GET /v1/passkeys: the public keys the gate process
@@ -56,7 +60,7 @@ func (h *Handler) servePasskeys(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]passkeyView, 0, len(list))
 	for _, p := range list {
-		out = append(out, passkeyView{p.CredentialID, p.Name, p.PublicKey, p.Alg, passkeyKindForGate(p), p.BackupEligible, p.CreatedAt})
+		out = append(out, passkeyView{p.CredentialID, p.Name, p.PublicKey, p.Alg, passkeyKindForGate(p), p.BackupEligible, p.PrincipalID, p.Roles, p.CreatedAt})
 	}
 	body, err := json.Marshal(map[string]any{"passkeys": out})
 	if err != nil {

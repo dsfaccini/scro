@@ -248,7 +248,6 @@ const VIEWS = [["desktop", 1280, 900], ["phone", 390, 844]];
 const axeFindings = {};
 const shots = [];
 const PHONE_TOUCH_WAIVERS = [
-  { selector: ".vault-actions .icon-button", reason: "C507 phone header Extend/Lock 36px width" },
   { selector: "a.dashboard-link", reason: "WCAG 2.5.8 inline link inside prose sentence" },
 ];
 const usedPhoneWaivers = new Set();
@@ -806,6 +805,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
         leadFindings,
         hasGrantReach: Boolean(document.getElementById("grant-reach")),
         notesBar: Boolean(document.querySelector("details.ceremony-notes")),
+        notesText: document.querySelector("details.ceremony-notes")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
         marqueeCount: document.querySelectorAll(".marquee-sm, .marquee-md, .marquee-lg").length,
       };
     });
@@ -819,7 +819,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
       && Boolean(elevated && elevated.hasTriangle && elevated.role === null && elevated.cls.includes("tone-warning") && elevated.text.includes("DB_POOL"))
       && Boolean(cut && cut.hasTriangle && cut.role === null && cut.cls.includes("tone-warning"))
       && cf.leadFindings.length === 1 && cf.leadFindings[0].text.includes("Edge route overlap") && cf.leadFindings[0].role === "alert"
-      && !cf.hasGrantReach && !cf.notesBar && cf.marqueeCount === 0, cf);
+      && !cf.hasGrantReach && cf.notesBar && cf.notesText.includes("Body cut short") && cf.marqueeCount === 0, cf);
     await capture("ceremony-cf-deploy");
     for (const scheme of SCHEMES) {
       await page.setViewportSize({ width: 320, height: 700 });
@@ -920,10 +920,12 @@ expect("group: the screen lists each request with its own checks and fold, the a
   && checks.group.folds === 2 && checks.group.button === "Approve all 2 with passkey" && checks.group.denyHref === "https://scro.example/approvals" && checks.group.warnings === 1, checks.group);
 checks.groupSecondPhone = await atPhone("#ceremony-member-2");
 const groupReview = await text(".group-member .review-facts");
+// A row names the repo of its own head branch, never the shared repo again.
+const besidesHeadRepo = (row) => row.replace(/Head branch's repository\s*octo\/hello/, "");
 const groupShared = (await text(".group-summary"))[0];
 expect("group: shared scope once, both requests and material changes on the first phone screen",
   ["pr.merge", "octo/hello", "github-octo"].every((value) => groupShared.includes(value)) && groupReview.length === 2
-  && groupReview.every((row) => row.includes("3 files") && !row.includes("octo/hello") && !row.includes("github-octo"))
+  && groupReview.every((row) => row.includes("3 files") && !besidesHeadRepo(row).includes("octo/hello") && !row.includes("github-octo"))
   && groupReview[0].includes(".github/workflows/ci.yml") && !groupReview[0].includes("release.yml")
   && groupReview[1].includes(".github/workflows/release.yml") && !groupReview[1].includes("ci.yml")
   && groupReview[0].includes(fullHead.slice(0, 12)) && groupReview[1].includes("1207abc07123")
@@ -1105,6 +1107,10 @@ checks.included = { sentence: await sentenceText(), reach: (await text("#grant-r
 expect("chosen: a grant that lets sensitive paths through says so in the sentence, and says nothing of them still asks",
   checks.included.sentence.includes("PRs that change CI, build or dependency files included") && /^Pull requests from forks still ask\./.test(checks.included.reach)
   && !checks.included.notice.includes("still ask"), checks.included);
+await open("#approval=apr_oldergate0000000");
+checks.olderGate = (await text(".sign-notice"))[0] ?? "";
+expect("chosen: an older gate's grant that would keep out the request it is offered on says so",
+  checks.olderGate.endsWith("You allow it now, but others like it, and ones from forks, still ask."), checks.olderGate);
 // C-policy-grant-durations: a policy's own list, bounded by the cap, with the picked time selected and a typed time beside it.
 await open("#approval=apr_durations0000000");
 checks.policyDurations = await page.locator("#grant-minutes option").evaluateAll((els) => els.map((e) => [e.value, e.textContent, e.selected]));
@@ -1123,8 +1129,8 @@ checks.chosen = await page.evaluate(() => ({
 expect("chosen: the approval page's pick, 4 h of 15 min to 24 h, and no other width", checks.chosen.widths === 0 && checks.chosen.minutes === "240"
   && JSON.stringify(checks.chosen.durations) === JSON.stringify(["15", "60", "240", "480", "1440", "custom"]), checks.chosen);
 expect("chosen: exact grant reach and limits precede the button", /^Let laptop-claude merge any pull request into main of octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText())
-  && /^Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
-  && (await text(".sign-notice"))[0].endsWith("You allow it now, but others like it, and ones from forks, still ask.")
+  && /^Pull requests that change CI, build or dependency files, or come from forks, still ask\.\s*Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
+  && (await text(".sign-notice")).length === 0
   && (await text(".lead-box .pull-link"))[0] === "Open pull request 12 on GitHub"
   && /^Allow until ([^,]+, )?\S+( [AP]M)? with passkey$/.test((await text("#ceremony-approve"))[0]), [await text("#grant-reach"), await text("#ceremony-approve")]);
 checks.chosenPhone = await atPhone("#ceremony-approve");
@@ -1141,6 +1147,7 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+expect("ceremony: static logo visible and drawer trigger hidden", (await visible("#brand-static")) && !(await visible("#menu-trigger")), null);
 for (const scheme of SCHEMES) {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
@@ -1893,7 +1900,7 @@ const offeredBy = async () => {
   return page.evaluate(() => window.scroOffered);
 };
 await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
-await page.click(`${bootRow} .item-actions button[aria-label="Renew laptop-claude"]`);
+await page.click(`${bootRow} button[aria-label="Renew laptop-claude"]`);
 await page.click('#renew-dial .dial-tick[aria-checked="true"]');
 checks.picker = { widening: await offeredBy() };
 await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
@@ -2967,7 +2974,7 @@ const ghRow = (id) => `#credential-list li:has(.credential-id:text-is("${id}"))`
 await page.waitForSelector(ghRow(ghId2));
 checks.ghRows = await page.evaluate((ids) => ids.map((id) => {
   const li = [...document.querySelectorAll("#credential-list li")].find((x) => x.querySelector(".credential-id")?.textContent === id);
-  return li && [li.querySelector(".credential-label")?.textContent, li.querySelector(".row-text > .meta")?.firstChild?.textContent];
+  return li && [li.querySelector(".credential-label")?.textContent, li.querySelector(".mark-box, .surface-tag")?.getAttribute("title")];
 }), [ghId, ghId2]);
 expect("credentials: a label shows with the id beside it, and both under the service GitHub", JSON.stringify(checks.ghRows) === JSON.stringify([
   ["acme org", "GitHub"], ["second owner", "GitHub"]]), checks.ghRows);
@@ -5597,7 +5604,45 @@ await capture("credential-menu");
 await page.keyboard.press("Escape");
 await page.click('#nav a[href="#vault"]');
 await page.waitForSelector("#lock-card:not([hidden])");
-expect("vault: header Extend, Lock and Settings stay visible on the Vault tab (C531)", (await visible("#header-extend")) && (await visible("#header-lock")) && (await visible("#header-settings")), null);
+expect("vault: logo menu trigger, Extend and Lock stay visible on the Vault tab (header settings moved to drawer)", (await visible("#menu-trigger")) && (await visible("#header-extend")) && (await visible("#header-lock")) && !(await visible("#header-settings")), null);
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+expect("vault: drawer opens with animated open brackets and full inventory",
+  await page.evaluate(() => {
+    const trig = document.getElementById("menu-trigger");
+    const open = trig?.getAttribute("aria-expanded") === "true" && Boolean(trig.querySelector(".scro-mark-svg.is-open"));
+    const labels = [...document.querySelectorAll("#drawer-nav .drawer-item:not([hidden])")].map((el) => el.textContent.trim());
+    return open && labels.includes("Vault (Status)") && labels.includes("Proxy CA") && labels.includes("Credentials")
+      && labels.includes("Machines") && labels.includes("Cloud jobs") && labels.includes("Passkeys")
+      && labels.includes("Audit") && labels.includes("Settings") && labels.includes("Approvals");
+  }), null);
+{
+  const vaultStatus = await vaultRead("/v1/status");
+  const drawerInfo = await page.evaluate(() => {
+    const approvals = document.getElementById("drawer-approvals");
+    const ver = document.getElementById("drawer-version");
+    return {
+      approvalsHidden: approvals?.hidden ?? true,
+      approvalsHref: approvals?.getAttribute("href") ?? null,
+      versionText: ver?.textContent?.trim() ?? null,
+    };
+  });
+  expect("vault: drawer Approvals link follows status.ui_origin and footer reflects status.version",
+    !drawerInfo.approvalsHidden && drawerInfo.approvalsHref === "https://scro.example/approvals"
+    && drawerInfo.versionText === `scro ${vaultStatus.version || vaultStatus.build || "dev"}`,
+    { drawerInfo, statusVersion: vaultStatus.version });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nextPaint();
+  const phoneBox = await page.locator("#menu-dialog").boundingBox();
+  expect("vault: phone drawer stays an 85vw slide-out panel with scrim",
+    phoneBox !== null && phoneBox.x === 0 && phoneBox.width > 0 && phoneBox.width < 390,
+    phoneBox);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await nextPaint();
+}
+await capture("vault-drawer");
+await page.keyboard.press("Escape");
+await page.waitForSelector("#menu-dialog:not([open])", { state: "attached" });
 expect("vault: the notice in place of the window's own line", (await text("#window-notice-vault"))[0] === `Locks ${await fmtPage(windowEnd)}, before your machine tokens expire.` && !(await visible("#window-left")), await text("#window-notice-vault"));
 await capture("vault-status-unlocked");
 await page.click("#header-extend");
@@ -6017,7 +6062,9 @@ await clearRoute("https://broker.test/v1/status");
 
 // ---- O2-a: Vault-local Text size in Settings sheet (Small keeps inputs >= 16px & targets px-floored >= 44px) ----
 await openLink("#vault");
-await page.click("#header-settings");
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+await page.click("#drawer-settings");
 await page.waitForSelector("#settings-dialog[open]");
 await page.selectOption("#text-size", "small");
 await capture("settings-sheet");
@@ -7295,6 +7342,199 @@ await page.click('#nav a[href="#vault"]');
   await page.goto("https://broker.test/#vault");
   await page.waitForSelector("#vault:not([hidden])", { timeout: 15000 });
   await checkMobile("vault-tabs-320");
+
+  // Vault Live Matrix (#credentials single-row filter bar + rigid 2-row cards, #tokens rigid 2-row cards + chip jump, #matrix interactive grid).
+  {
+    const captureMatrix = async (name) => {
+      if (!keepShots) return;
+      for (const [vname, wd, ht] of [["desktop", 1280, 800], ["phone", 390, 844]]) {
+        await page.setViewportSize({ width: wd, height: ht });
+        for (const scheme of SCHEMES) {
+          await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+          await nextPaint();
+          const file = `${out}/${name}-${vname}-${scheme}.png`;
+          await page.screenshot({ path: file, fullPage: true });
+          shots.push(file);
+        }
+      }
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.setViewportSize({ width: 1280, height: 900 });
+    };
+
+    // 1. Credentials tab: single-row 390px filter bar + rigid 2-row cards.
+    await page.click('#nav a[href="#credentials"]');
+    await page.waitForSelector("#credentials:not([hidden]) #credential-filter-bar:not([hidden])", { timeout: 15000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextPaint();
+    const filterRow = await page.evaluate(() => {
+      const inpEl = document.getElementById("credential-filter");
+      const selEl = document.getElementById("credential-machine-filter");
+      const inp = inpEl?.getBoundingClientRect();
+      const sel = selEl?.getBoundingClientRect();
+      const bar = document.getElementById("credential-filter-bar")?.getBoundingClientRect();
+      const selStyle = selEl ? getComputedStyle(selEl) : null;
+      const canvas = document.createElement("canvas").getContext("2d");
+      let textW = 0;
+      if (canvas && selStyle) {
+        canvas.font = `${selStyle.fontWeight} ${selStyle.fontSize} ${selStyle.fontFamily}`;
+        textW = canvas.measureText("All machines").width;
+      }
+      const availTextW = sel && selStyle ? sel.width - parseFloat(selStyle.paddingLeft) - parseFloat(selStyle.paddingRight) : 0;
+      const chipBtns = [...document.querySelectorAll("#credential-list button.chip-btn")];
+      const chipsUnclipped = chipBtns.length > 0 && chipBtns.every((b) => getComputedStyle(b).overflow === "visible" && Boolean(b.querySelector(".chip-label")));
+      return {
+        ok: Boolean(inp && sel && bar && Math.abs(inp.top - sel.top) <= 2 && inp.right <= sel.left + 1 && sel.right <= bar.right + 1 && inp.height >= 43.5 && sel.height >= 43.5 && availTextW >= textW),
+        availTextW: Math.round(availTextW),
+        textW: Math.round(textW),
+        chipsUnclipped,
+        inp: inp && { top: Math.round(inp.top), right: Math.round(inp.right), width: Math.round(inp.width), height: Math.round(inp.height) },
+        sel: sel && { top: Math.round(sel.top), left: Math.round(sel.left), right: Math.round(sel.right), width: Math.round(sel.width), height: Math.round(sel.height) },
+      };
+    });
+    expect("credentials filter bar: single rigid row at 390px with >=44px controls and untruncated 'All machines'", filterRow.ok && filterRow.chipsUnclipped, filterRow);
+    await checkMobile("vault-credentials-matrix");
+    await captureMatrix("vault-matrix-credentials");
+
+    // Machine filter <select> narrows credentials accurately and Clear filters restores the full list.
+    const allCredsBefore = (await vaultRead("/v1/credentials")).credentials;
+    const allTokensBefore = (await vaultRead("/v1/tokens")).tokens;
+    const filterTarget = allTokensBefore.find((t) => t.credentials.length > 0 && t.credentials.length < allCredsBefore.length);
+    expect("credentials machine filter fixture: at least one partial token exists", Boolean(filterTarget), allTokensBefore.map((t) => [t.agent_id, t.credentials.length]));
+    const totalCredRows = await page.locator("#credential-list li:not(.folder-row):not(.empty)").count();
+    await page.selectOption("#credential-machine-filter", filterTarget.id);
+    await nextPaint();
+    const filteredCredIds = await page.evaluate(() => [...document.querySelectorAll("#credential-list li:not(.folder-row):not(.empty) .credential-id")].map((el) => el.textContent));
+    expect("credentials machine filter: narrows strictly to selected machine's credentials",
+      filteredCredIds.length > 0 && filteredCredIds.length < totalCredRows && filteredCredIds.every((id) => filterTarget.credentials.includes(id)),
+      { agent: filterTarget.agent_id, filteredCredIds, totalCredRows });
+    await page.fill("#credential-filter", "no-such-cred-filter-zzz");
+    await nextPaint();
+    await page.click("#credential-list li.empty button:has-text('Clear filters')");
+    await nextPaint();
+    const restoredAfterClear = await page.evaluate(() => ({
+      sel: document.getElementById("credential-machine-filter").value,
+      inp: document.getElementById("credential-filter").value,
+      rows: document.querySelectorAll("#credential-list li:not(.folder-row):not(.empty)").length,
+    }));
+    expect("credentials Clear filters: resets machine select, search input, and full list",
+      restoredAfterClear.sel === "all" && restoredAfterClear.inp === "" && restoredAfterClear.rows === totalCredRows,
+      restoredAfterClear);
+
+    // Credentials -> Machines chip jump highlights target machine card.
+    const firstMachineChip = page.locator("#credential-list > li:not(.folder-row) button.chip-btn.machine").first();
+    expect("credentials cards: expose clickable machine chips", (await firstMachineChip.count()) === 1, await firstMachineChip.count());
+    const targetMachineName = await firstMachineChip.textContent();
+    await firstMachineChip.click();
+    await page.waitForSelector("#tokens:not([hidden]) #token-list li.token-card.linked", { timeout: 10000 });
+    const linkedMachine = await page.evaluate(() => document.querySelector("#token-list li.token-card.linked .item-title")?.textContent || "");
+    expect("credentials chip jump: tapping machine chip opens Machines and highlights that machine",
+      Boolean(linkedMachine && targetMachineName.startsWith(linkedMachine)), { targetMachineName, linkedMachine });
+
+    // 2. Machines tab: rigid 2-row cards + expiry pill + pinned right action icons + clickable credential chip jumping to filtered Credentials.
+    await checkMobile("vault-machines-matrix");
+    await captureMatrix("vault-matrix-machines");
+
+    const row2Pinned = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll("#token-list li.token-card")];
+      return cards.length > 0 && cards.every((card) => {
+        const r2 = card.querySelector(".card-row-2");
+        const act = card.querySelector(".card-row-2 > .item-actions");
+        if (!r2 || !act) return false;
+        const rr = r2.getBoundingClientRect();
+        const ar = act.getBoundingClientRect();
+        return getComputedStyle(r2).display === "grid" && Math.abs(ar.right - rr.right) <= 2 && Math.abs(ar.top - rr.top) <= 4;
+      });
+    });
+    expect("machines cards: Row 2 action icons stay pinned top-right on every card", row2Pinned, row2Pinned);
+
+    const firstCredChip = page.locator("#token-list button.chip-btn.cred").first();
+    expect("machines cards: expose clickable credential chips", (await firstCredChip.count()) === 1, await firstCredChip.count());
+    await firstCredChip.click();
+    await page.waitForSelector("#credentials:not([hidden])", { timeout: 10000 });
+    const jumpedFilter = await page.inputValue("#credential-machine-filter");
+    expect("machines chip jump: tapping credential chip opens Credentials filtered to that machine", jumpedFilter !== "all", jumpedFilter);
+    await page.selectOption("#credential-machine-filter", "all");
+
+    // 3. Matrix tab: reachable from top nav & drawer, sticky column, scroll cue at 390px, >=44px .cell-toggle, real passkey tap (cancel + approve + revert).
+    await page.click('#nav a[href="#matrix"]');
+    await page.waitForSelector("#matrix:not([hidden]) table.matrix", { timeout: 15000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextPaint();
+    const matrixScrollCue = await page.evaluate(() => {
+      const wrap = document.querySelector("#matrix-body .matrix-wrap");
+      const cue = document.querySelector("#matrix-body .matrix-scroll-cue");
+      return {
+        overflowing: Boolean(wrap && wrap.scrollWidth > wrap.clientWidth + 1),
+        cueVisible: Boolean(cue && !cue.hidden && cue.textContent.includes("Swipe")),
+      };
+    });
+    expect("matrix tab 390px: displays scroll cue when table overflows horizontally",
+      !matrixScrollCue.overflowing || matrixScrollCue.cueVisible, matrixScrollCue);
+    await checkMobile("vault-matrix-grid");
+    await captureMatrix("vault-matrix-grid");
+
+    const matrixCells = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll("#matrix button.cell-toggle")];
+      const ths = [...document.querySelectorAll("#matrix table.matrix thead th")].slice(1);
+      return {
+        count: btns.length,
+        allLabeled: btns.every((b) => {
+          const p = b.getAttribute("aria-pressed");
+          const l = b.getAttribute("aria-label") || "";
+          return (p === "true" || p === "false") && l.includes(" on ");
+        }),
+        allHeadersSrText: ths.length > 0 && ths.every((th) => Boolean(th.querySelector(".sr-only")?.textContent?.trim())),
+        allEnabled: btns.every((b) => !b.disabled),
+        firstLabel: btns[0]?.getAttribute("aria-label") || "",
+        firstPressed: btns[0]?.getAttribute("aria-pressed") || "",
+      };
+    });
+    expect("matrix tab: renders accessible enabled interactive toggle grid with sr-only headers while unlocked",
+      matrixCells.count > 0 && matrixCells.allLabeled && matrixCells.allHeadersSrText && matrixCells.allEnabled, matrixCells);
+
+    const firstToggle = page.locator("#matrix button.cell-toggle").first();
+    const origPressed = await firstToggle.getAttribute("aria-pressed");
+    const targetLabel = await firstToggle.getAttribute("aria-label");
+
+    // Cancel passkey prompt: state unchanged, no error banner.
+    await firstToggle.click();
+    await page.waitForSelector("#tap[open]", { timeout: 15000 });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 10000 });
+    const afterCancel = await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed");
+    const errHidden = await page.evaluate(() => document.getElementById("matrix-error").hidden);
+    expect("matrix toggle cancel: leaves assignment unchanged without error banner", afterCancel === origPressed && errHidden, { origPressed, afterCancel, errHidden });
+
+    // Approve real passkey mutation, then restore original assignment so subsequent checks see clean state.
+    const toggleAndApprove = async () => {
+      await page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).click();
+      await page.waitForSelector("#tap[open]", { timeout: 15000 });
+      const hasConfirm = await page.locator("#tap label.confirm input").count();
+      if (hasConfirm > 0) await page.check("#tap label.confirm input");
+      await page.click("#tap-approve");
+      await page.waitForSelector("#tap:not([open])", { state: "attached", timeout: 15000 });
+    };
+    await toggleAndApprove();
+    const expectedNext = origPressed === "true" ? "false" : "true";
+    const flipped = await settle(
+      () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+      (val) => val === expectedNext,
+    );
+    expect("matrix toggle approve: commits credential.set_tokens and flips aria-pressed", flipped.ok, { origPressed, expectedNext, flipped });
+    await toggleAndApprove();
+    await settle(
+      () => page.locator(`#matrix button.cell-toggle[aria-label="${targetLabel}"]`).getAttribute("aria-pressed"),
+      (val) => val === origPressed,
+    );
+
+    // Drawer navigation also reaches #matrix.
+    await page.click("#menu-trigger");
+    await page.waitForSelector("#menu-dialog[open]", { timeout: 10000 });
+    const hasDrawerMatrix = await page.locator('#drawer-nav a[href="#matrix"]').count();
+    expect("drawer nav: includes Matrix destination", hasDrawerMatrix === 1, hasDrawerMatrix);
+    await page.click("#menu-close");
+    await page.waitForSelector("#menu-dialog:not([open])", { state: "attached", timeout: 10000 });
+  }
 
   // PG named-ops Vault #approval= (3-slot .lead-box, collapsed More fields & Arguments, Approve above fold on 390x844).
   const pgRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;

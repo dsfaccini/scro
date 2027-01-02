@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -175,8 +176,11 @@ type env struct {
 	relayNames []string
 	// requests and trustedProxy are the request records and
 	// SCRO_PROXY_VAULT_TRUSTED_PROXY.
-	requests     admin.RequestRecords
-	trustedProxy netip.Addr
+	requests         admin.RequestRecords
+	trustedProxy     netip.Addr
+	upstreamCA       *admin.UpstreamCAInfo
+	upstreamProxyURL *url.URL
+	jwksAllowCIDRs   []netip.Prefix
 	// intakes is the intake box the handler and the agent host share; nil
 	// with noIntakes, as without an agent host.
 	intakes   *intake.Box
@@ -195,6 +199,7 @@ type env struct {
 	// CAPEM and CAHash overrides can be tested.
 	ca       *ca.CA
 	staticCA bool
+	version  string
 }
 
 func newEnv(t *testing.T) *env {
@@ -291,6 +296,7 @@ func (e *env) open() {
 		RelyingParty:           rp,
 		Gates:                  e.gates,
 		UIOrigin:               e.uiOrigin,
+		Version:                e.version,
 		ProxyPort:              e.proxyPort,
 		CAHash:                 e.caHash,
 		NoProxy:                e.noProxy,
@@ -298,6 +304,9 @@ func (e *env) open() {
 		RelayNames:             e.relayNames,
 		Requests:               e.requests,
 		TrustedProxy:           e.trustedProxy,
+		UpstreamCA:             e.upstreamCA,
+		UpstreamProxyURL:       e.upstreamProxyURL,
+		JWKSAllowCIDRs:         e.jwksAllowCIDRs,
 		TokenSetCredentialsOff: e.setCredentialsOff,
 		PasskeyOffers:          e.passkeyOffers,
 		Intakes:                intakes,

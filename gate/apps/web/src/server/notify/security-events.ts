@@ -13,7 +13,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { bearerMatches } from "../authorize/authorize"
 import { WebConfig } from "../config"
 import { sha256Base64Url } from "../crypto"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget, fetchProxySeam, withSeamQuery } from "../fetch-listener"
 import { readTextAtMost } from "../http"
 import { UtcSeconds } from "../proxy-vault-state"
 import { createNonce, withSecurityHeaders } from "../security-headers"
@@ -320,27 +320,26 @@ export class SecurityEventsFeed extends Context.Service<
     Effect.gen(function* () {
       const config = yield* WebConfig
       const outbound = yield* OutboundFetch
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return SecurityEventsFeed.of({
           read: () => Effect.succeed(Option.none()),
         })
       }
-      const base = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/security-events").pipe(Effect.orDie)
+      const base = yield* fetchListenerTarget(config.brokerFetch, "/v1/security-events").pipe(Effect.orDie)
       const secret = config.seamSecret
       return SecurityEventsFeed.of({
         read: (afterSeq, limit) => {
           const boundedLimit = Math.max(1, Math.min(securityEventsPageLimit, Math.trunc(limit)))
-          const url = new URL(base.toString())
-          url.searchParams.set("after_seq", afterSeq)
-          url.searchParams.set("limit", String(boundedLimit))
+          const target = withSeamQuery(base, new URLSearchParams({ after_seq: afterSeq, limit: String(boundedLimit) }))
           return Effect.tryPromise({
             try: async (signal) => {
-              const response = await outbound.fetch(url.toString(), {
+              const init: RequestInit = {
                 method: "GET",
                 headers: { authorization: `Bearer ${Redacted.value(secret)}` },
                 redirect: "manual",
                 signal,
-              })
+              }
+              const response = target._tag === "Tcp" ? await outbound.fetch(target.url.toString(), init) : await fetchProxySeam(target, init)
               if (!response.ok) return Option.none<SecurityEventsPage>()
               const text = await response.text()
               return decodeSecurityEventsPage(text)

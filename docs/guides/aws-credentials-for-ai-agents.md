@@ -82,6 +82,18 @@ An error occurred (ScroApprovalPending) when calling the GetSecretValue operatio
 1. Run `scro approval wait apr_…`.
 2. After approval, run the exact same AWS command again within 15 minutes.
 
+A grant on an S3 upload covers a file the CLI sends in parts. Each part spends
+one use, and so do starting and completing the upload. The CLI sends 8 MiB
+parts, so a 100 MiB file needs 15 uses: pick enough when you approve. For large
+files, set a larger `multipart_chunksize` in the AWS config file, or raise the
+cap of `object.put` on the policy page.
+
+For a grant on an S3 object, scro first confirms that your account owns the
+bucket, so give the stored key `s3:GetBucketAcl` on the buckets agents use.
+Without that permission, only a request that names the owner with
+`--expected-bucket-owner` can get a grant.
+A grant on an EC2 request covers only the same request with the same settings.
+
 A denied request fails with `AccessDenied` or `AccessDeniedException` and a
 message starting with `scro:`. Do not retry a denied request unchanged. For
 some requests, such as bucket policy changes, scro reads the current AWS

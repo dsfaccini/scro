@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 )
 
 const (
@@ -80,12 +81,33 @@ type Config struct {
 	// and the socket is created with mode 0660.
 	HostedClaimSocketPath string
 	// FetchAddr is the fetch listener, meant for the compose-internal network
-	// (D43). It defaults to loopback; a compose file sets ":8082" (D99).
+	// (D43). It defaults to loopback; a compose file sets ":8082" (D99). Empty
+	// when FetchUnixSocket is set.
 	FetchAddr string
+	// FetchUnixSocket is the private Unix domain socket path for the fetch
+	// listener (SCRO_PROXY_FETCH_SOCKET), mutually exclusive with an explicit
+	// SCRO_PROXY_FETCH_ADDR. When set, FetchAddr is empty and no TCP fetch
+	// listener is bound.
+	FetchUnixSocket string
+	// BlockedEndpoints are local IP:port endpoints (SCRO_PROXY_BLOCKED_ENDPOINTS)
+	// that proxy, fetch, and hint upstream dialers refuse to connect to, even on
+	// credentialed routes (e.g. a co-located gate process loopback listener).
+	BlockedEndpoints []netip.AddrPort
 	// AdminTLSCert and AdminTLSKey are file paths; both set makes the admin
 	// listener terminate TLS itself (D42). Both empty means plain HTTP.
 	AdminTLSCert string
 	AdminTLSKey  string
+	// UpstreamCAFile is SCRO_PROXY_UPSTREAM_CA_FILE: an optional PEM bundle of
+	// custom root CAs appended to the system pool for upstream TLS connections.
+	UpstreamCAFile string
+	// UpstreamProxyURL is SCRO_PROXY_UPSTREAM_PROXY_URL: an optional outbound
+	// corporate HTTP/HTTPS proxy URL for upstream requests. Credentials inside
+	// userinfo are stripped from every String/log/error output.
+	UpstreamProxyURL *url.URL
+	// JWKSAllowCIDRs is SCRO_PROXY_JWKS_ALLOW_CIDRS: explicit IPv4/IPv6 CIDRs
+	// permitted strictly for OIDC discovery and JWKS fetches. Never widens
+	// general upstream, webhook, or MCP OAuth SSRF checks.
+	JWKSAllowCIDRs []netip.Prefix
 	// AdminPlaintextPrivateNetwork is SCRO_PROXY_VAULT_PLAINTEXT=private-network:
 	// a plain-HTTP vault listener on a non-loopback address is allowed, for a
 	// reverse proxy on a private network (D81). It still answers only loopback
@@ -156,8 +178,8 @@ type Config struct {
 	// pg.scro.agent: true only with SCRO_PROXY_PG_BROKER=on (default off).
 	PGBroker bool
 	// GateProcess is the gate process every gate runs in. Nil without
-	// SCRO_PROXY_GATE_URL: a request that would use a credential with a gate
-	// then fails closed.
+	// SCRO_PROXY_GATE_URL or SCRO_PROXY_GATE_SOCKET: a request that would use a
+	// credential with a gate then fails closed.
 	GateProcess *GateProcess
 	// GatesFile is SCRO_PROXY_GATES_FILE: an env-format file holding the
 	// SCRO_PROXY_GATE_* fetch lists, reloaded on SIGHUP (Q7). Empty when unset.
@@ -194,12 +216,18 @@ type Config struct {
 	Gates map[string]Gate
 }
 
-// GateProcess is the gate process from SCRO_PROXY_GATE_URL,
-// SCRO_PROXY_SEAM_SECRET or SCRO_PROXY_SEAM_SECRET_FILE, and SCRO_PROXY_AGENT_HOST.
+// GateProcess is the gate process from SCRO_PROXY_GATE_URL or
+// SCRO_PROXY_GATE_SOCKET, SCRO_PROXY_SEAM_SECRET or
+// SCRO_PROXY_SEAM_SECRET_FILE, and SCRO_PROXY_AGENT_HOST.
 type GateProcess struct {
 	// URL is the gate process's base URL; the proxy process calls
 	// {URL}/v1/authorize and forwards agent host calls to {URL}/v1/agent/.
+	// When UnixSocket is set, URL is http://gate.invalid (empty Path).
 	URL *url.URL
+	// UnixSocket is the private Unix domain socket path for the gate process
+	// (SCRO_PROXY_GATE_SOCKET). When set, all gate traffic dials this socket
+	// only with zero TCP fallback.
+	UnixSocket string
 	// SeamSecret authenticates the proxy process to the gate process and the
 	// gate process to /v1/fetch, and keys the agent signature.
 	SeamSecret     Secret
@@ -213,6 +241,9 @@ type GateProcess struct {
 func (p GateProcess) HasSeamSecretFile() bool { return p.seamSecretFile != "" }
 
 func (p GateProcess) String() string {
+	if p.UnixSocket != "" {
+		return fmt.Sprintf("{unix_socket=%s seam_secret=%s agent_host=%s}", p.UnixSocket, p.SeamSecret, p.AgentHost)
+	}
 	return fmt.Sprintf("{url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
 }
 
@@ -301,6 +332,16 @@ func (c Config) String() string {
 	}
 	fmt.Fprintf(&b, " proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t pg_broker=%t",
 		c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries, c.PGBroker)
+	if c.FetchUnixSocket != "" {
+		fmt.Fprintf(&b, " fetch_unix_socket=%s", c.FetchUnixSocket)
+	}
+	if len(c.BlockedEndpoints) > 0 {
+		eps := make([]string, len(c.BlockedEndpoints))
+		for i, ap := range c.BlockedEndpoints {
+			eps[i] = ap.String()
+		}
+		fmt.Fprintf(&b, " blocked_endpoints=%s", strings.Join(eps, ","))
+	}
 	if c.BodyPreviewLimit > 0 {
 		fmt.Fprintf(&b, " body_preview_limit=%d", c.BodyPreviewLimit)
 	}
@@ -311,6 +352,19 @@ func (c Config) String() string {
 	}
 	if c.GatesFile != "" {
 		fmt.Fprintf(&b, " gates_file=%s", c.GatesFile)
+	}
+	if c.UpstreamCAFile != "" {
+		fmt.Fprintf(&b, " upstream_ca_file=%s", c.UpstreamCAFile)
+	}
+	if c.UpstreamProxyURL != nil {
+		fmt.Fprintf(&b, " upstream_proxy_url=%s", c.RedactedUpstreamProxyURL())
+	}
+	if len(c.JWKSAllowCIDRs) > 0 {
+		cidrs := make([]string, len(c.JWKSAllowCIDRs))
+		for i, p := range c.JWKSAllowCIDRs {
+			cidrs[i] = p.String()
+		}
+		fmt.Fprintf(&b, " jwks_allow_cidrs=%s", strings.Join(cidrs, ","))
 	}
 	ids := make([]string, 0, len(c.Gates))
 	for id := range c.Gates {
@@ -328,6 +382,25 @@ func (c Config) String() string {
 		}
 	}
 	return b.String()
+}
+
+// RedactedUpstreamProxyURL returns UpstreamProxyURL with any embedded
+// userinfo stripped so credentials never reach logs, errors, or summaries.
+func (c Config) RedactedUpstreamProxyURL() string {
+	return RedactProxyURL(c.UpstreamProxyURL)
+}
+
+// RedactProxyURL formats u with its User, query, and fragment cleared. It returns "" for nil.
+func RedactProxyURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cp := *u
+	cp.User = nil
+	cp.RawQuery = ""
+	cp.ForceQuery = false
+	cp.Fragment = ""
+	return cp.String()
 }
 
 // GoString prints the same as String, so %#v redacts too.
@@ -455,8 +528,25 @@ func Parse(environ []string) (Config, error) {
 	if c.AdminAddr, err = parseAddr(get("SCRO_PROXY_VAULT_ADDR", ":8081")); err != nil {
 		fail("SCRO_PROXY_VAULT_ADDR", err)
 	}
-	if c.FetchAddr, err = parseAddr(get("SCRO_PROXY_FETCH_ADDR", "127.0.0.1:8082")); err != nil {
-		fail("SCRO_PROXY_FETCH_ADDR", err)
+	fetchAddr, hasFetchAddr := lookup("SCRO_PROXY_FETCH_ADDR")
+	fetchSock, hasFetchSock := lookup("SCRO_PROXY_FETCH_SOCKET")
+	switch {
+	case hasFetchAddr && hasFetchSock:
+		fail("SCRO_PROXY_FETCH_SOCKET", errors.New("mutually exclusive with SCRO_PROXY_FETCH_ADDR"))
+	case hasFetchSock:
+		if c.FetchUnixSocket, err = uds.ValidateSocketPath(fetchSock); err != nil {
+			fail("SCRO_PROXY_FETCH_SOCKET", err)
+		}
+		c.FetchAddr = ""
+	case hasFetchAddr:
+		if c.FetchAddr, err = parseAddr(fetchAddr); err != nil {
+			fail("SCRO_PROXY_FETCH_ADDR", err)
+		}
+	default:
+		c.FetchAddr = "127.0.0.1:8082"
+	}
+	if c.BlockedEndpoints, err = parseBlockedEndpoints(get("SCRO_PROXY_BLOCKED_ENDPOINTS", "")); err != nil {
+		fail("SCRO_PROXY_BLOCKED_ENDPOINTS", err)
 	}
 	c.AdminTLSCert, c.AdminTLSKey = get("SCRO_PROXY_VAULT_TLS_CERT", ""), get("SCRO_PROXY_VAULT_TLS_KEY", "")
 	if (c.AdminTLSCert == "") != (c.AdminTLSKey == "") {
@@ -642,6 +732,21 @@ func Parse(environ []string) (Config, error) {
 			fail("SCRO_PROXY_ADMISSION_KEY_FILE", err)
 		}
 	}
+	if v, ok := lookup("SCRO_PROXY_UPSTREAM_CA_FILE"); ok {
+		if c.UpstreamCAFile, err = parseDataDir(v); err != nil {
+			fail("SCRO_PROXY_UPSTREAM_CA_FILE", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_UPSTREAM_PROXY_URL"); ok {
+		if c.UpstreamProxyURL, err = parseUpstreamProxyURL(v); err != nil {
+			fail("SCRO_PROXY_UPSTREAM_PROXY_URL", err)
+		}
+	}
+	if v, ok := lookup("SCRO_PROXY_JWKS_ALLOW_CIDRS"); ok {
+		if c.JWKSAllowCIDRs, err = parseJWKSAllowCIDRs(v); err != nil {
+			fail("SCRO_PROXY_JWKS_ALLOW_CIDRS", err)
+		}
+	}
 	var gateErrs []error
 	c.GateProcess, gateErrs = parseGateProcess(lookup)
 	errs = append(errs, gateErrs...)
@@ -673,6 +778,92 @@ func parseDataDir(v string) (string, error) {
 		return "", errors.New("must be an absolute path")
 	}
 	return filepath.Clean(v), nil
+}
+
+// parseUpstreamProxyURL validates an outbound corporate HTTP/HTTPS proxy URL.
+// Error messages never echo the input value or embedded credentials.
+func parseUpstreamProxyURL(v string) (*url.URL, error) {
+	if v == "" {
+		return nil, errors.New("must be an http or https URL with a host")
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return nil, errors.New("must not contain control characters")
+		}
+	}
+	if strings.TrimSpace(v) != v {
+		return nil, errors.New("must not start or end with whitespace")
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Opaque != "" {
+		return nil, errors.New("must be a valid http or https URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("scheme must be http or https")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("must include a host")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("port must be a number from 1 to 65535")
+		}
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("must not contain a path, query or fragment")
+	}
+	u.Scheme = scheme
+	u.Path = ""
+	u.RawPath = ""
+	return u, nil
+}
+
+var jwksAllowedBlocks = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
+// parseJWKSAllowCIDRs parses a comma-separated list of canonical IPv4/IPv6 CIDR
+// prefixes strictly for OIDC discovery and JWKS fetches. It restricts entries
+// to private/internal address space (RFC 1918, RFC 6598, RFC 4193) and rejects
+// wildcards, loopback, link-local, IMDS, cloud-internal, broad public prefixes,
+// unspecified, multicast, mapped IPv4, zoned addresses, and host bits set.
+func parseJWKSAllowCIDRs(v string) ([]netip.Prefix, error) {
+	if v == "" {
+		return nil, errors.New("must be one or more comma-separated CIDR prefixes")
+	}
+	items := strings.Split(v, ",")
+	out := make([]netip.Prefix, 0, len(items))
+	for i, raw := range items {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return nil, fmt.Errorf("item %d must be a CIDR prefix such as 10.20.0.0/16 or fd00:1::/48", i)
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("item %d must be a CIDR prefix such as 10.20.0.0/16 or fd00:1::/48", i)
+		}
+		if err := validateTrustedRouterPrefix(p, i); err != nil {
+			return nil, err
+		}
+		allowed := false
+		for _, block := range jwksAllowedBlocks {
+			if p.Addr().Is4() == block.Addr().Is4() && p.Bits() >= block.Bits() && block.Contains(p.Addr()) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fmt.Errorf("item %d must fall inside private/internal space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, or fc00::/7)", i)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 func isLowerHex64(v string) bool {
@@ -916,7 +1107,7 @@ func parseUIOrigin(v, rpID string) (string, error) {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if !loopbackHost(host) {
+		if !loopbackHost(host) && host != "scro-gate.localhost" {
 			return "", errors.New("scheme must be https, or http on a loopback host")
 		}
 	default:
@@ -961,28 +1152,55 @@ func parsePositiveDuration(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseGateProcess consumes the gate URL, seam secret source and agent host.
+// parseBlockedEndpoints reads a comma-separated list of IP:port literals.
+// IPv4-mapped IPv6 addresses are unmapped for consistent matching.
+func parseBlockedEndpoints(v string) ([]netip.AddrPort, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []netip.AddrPort
+	for i, item := range strings.Split(v, ",") {
+		ap, err := netip.ParseAddrPort(item)
+		if err != nil || ap.Addr().Zone() != "" || ap.Port() == 0 {
+			return nil, fmt.Errorf("item %d must be an IP:port literal such as 127.0.0.1:3000 or [::1]:3000", i)
+		}
+		out = append(out, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+	}
+	return out, nil
+}
+
+// parseGateProcess consumes the gate URL or Unix socket, seam secret source and agent host.
 func parseGateProcess(lookup func(string) (string, bool)) (*GateProcess, []error) {
 	rawURL, hasURL := lookup("SCRO_PROXY_GATE_URL")
+	rawSock, hasSock := lookup("SCRO_PROXY_GATE_SOCKET")
 	secret, hasSecret := lookup("SCRO_PROXY_SEAM_SECRET")
 	secretFile, hasSecretFile := lookup("SCRO_PROXY_SEAM_SECRET_FILE")
 	agentHost, hasAgentHost := lookup("SCRO_PROXY_AGENT_HOST")
 	var errs []error
-	if !hasURL {
+	if hasURL && hasSock {
+		errs = append(errs, errors.New("SCRO_PROXY_GATE_SOCKET: mutually exclusive with SCRO_PROXY_GATE_URL"))
+		return nil, errs
+	}
+	if !hasURL && !hasSock {
 		if hasSecret {
-			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET: set only with SCRO_PROXY_GATE_URL"))
+			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET: set only with SCRO_PROXY_GATE_URL or SCRO_PROXY_GATE_SOCKET"))
 		}
 		if hasSecretFile {
-			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET_FILE: set only with SCRO_PROXY_GATE_URL"))
+			errs = append(errs, errors.New("SCRO_PROXY_SEAM_SECRET_FILE: set only with SCRO_PROXY_GATE_URL or SCRO_PROXY_GATE_SOCKET"))
 		}
 		if hasAgentHost {
-			errs = append(errs, errors.New("SCRO_PROXY_AGENT_HOST: set only with SCRO_PROXY_GATE_URL"))
+			errs = append(errs, errors.New("SCRO_PROXY_AGENT_HOST: set only with SCRO_PROXY_GATE_URL or SCRO_PROXY_GATE_SOCKET"))
 		}
 		return nil, errs
 	}
 	p := &GateProcess{}
 	var err error
-	if p.URL, err = parseGateURL(rawURL); err != nil {
+	if hasSock {
+		if p.UnixSocket, err = uds.ValidateSocketPath(rawSock); err != nil {
+			errs = append(errs, fmt.Errorf("SCRO_PROXY_GATE_SOCKET: %w", err))
+		}
+		p.URL = &url.URL{Scheme: "http", Host: "gate.invalid"}
+	} else if p.URL, err = parseGateURL(rawURL); err != nil {
 		errs = append(errs, fmt.Errorf("SCRO_PROXY_GATE_URL: %w", err))
 	}
 	switch {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
 )
 
@@ -288,6 +289,7 @@ type ActionClient struct {
 	outcomeURL string
 	secret     config.Secret
 	timeout    time.Duration
+	clock      vault.Clock
 	http       *http.Client
 	records    Recorder
 	bodyKey    []byte
@@ -299,7 +301,7 @@ func NewActionClient(p config.GateProcess, timeout time.Duration, hc *http.Clien
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	au := *p.URL
@@ -317,6 +319,13 @@ func NewActionClient(p config.GateProcess, timeout time.Duration, hc *http.Clien
 		records:    records,
 		bodyKey:    BodyKey(p.SeamSecret.Reveal()),
 	}
+}
+
+func (c *ActionClient) clk() vault.Clock {
+	if c != nil && c.clock != nil {
+		return c.clock
+	}
+	return vault.SystemClock()
 }
 
 // AuthorizeAction records the canonical request in scro-proxy's requests table,
@@ -353,7 +362,7 @@ func (c *ActionClient) AuthorizeAction(ctx context.Context, action ActionV1) (Ac
 		}
 	}()
 
-	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	callCtx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.authURL, bytes.NewReader(canon))
 	if err != nil {
@@ -417,7 +426,7 @@ func (c *ActionClient) ReportOutcome(ctx context.Context, report ActionOutcomeRe
 	if err != nil {
 		return err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	callCtx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.outcomeURL, bytes.NewReader(raw))
 	if err != nil {

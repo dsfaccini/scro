@@ -392,10 +392,10 @@ describe("scro import", () => {
 
   it("takes a value as a placeholder by the proxy process's rule and nothing else", () => {
     // cram: a placeholder written before the scro rename (C147).
-    for (const value of ["scro", "scro-openai", "hf_scro-huggingface", "pylf_v1_us_scro", `${"x".repeat(124)}scro`, "cram", "cram-github-main"]) {
+    for (const value of ["scro", "scro-openai", "hf_scro-huggingface", "pylf_v1_us_scro", `${"x".repeat(252)}scro`, "cram", "cram-github-main"]) {
       assert.isTrue(isPlaceholder(value), value)
     }
-    for (const value of ["", "sk-live-0123456789abcdef", "SCRO", "CRAM", "cra m", "cram openai", "scro\u00e9", "scro\n", `${"x".repeat(125)}scro`, "scro!", "scro$HOME", "scro/x"]) {
+    for (const value of ["", "sk-live-0123456789abcdef", "SCRO", "CRAM", "cra m", "cram openai", "scro\u00e9", "scro\n", `${"x".repeat(253)}scro`, "scro!", "scro$HOME", "scro/x"]) {
       assert.isFalse(isPlaceholder(value), value)
     }
   })

@@ -4,7 +4,7 @@
 // picked there lets the next query through; "from now on" signs a version
 // that settles the waiting query.
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { canonicalJson, sentenceText } from "@scro/core"
+import { canonicalJson, renderBounds, sentenceText, unshownKey, wholeBody } from "@scro/core"
 import { CloudflareGrantScope } from "@scro/core/cloudflare"
 import { Effect, Fiber, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -14,7 +14,7 @@ import { cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate 
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
 import { pickOnce } from "../../ui-flows/approval"
-import { StopAskingReply } from "../../lib/approval-api"
+import { type ApprovalDetail, StopAskingReply } from "../../lib/approval-api"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { cloudflareStateJson, cloudflareStores } from "./pages"
@@ -137,6 +137,41 @@ describe("a Cloudflare approval's options", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  const zoneWidths = [
+    [
+      "a DNS record",
+      { method: "POST", url: `${Z}/dns_records`, body: { name: "pr-12.example.com", type: "A", content: "198.51.100.4" } },
+      [
+        ["recordPrefix", "pr-*", "do dns.record_write (any operation) on any DNS name starting with pr- (example.com) of type A", "write any DNS name starting with pr- (example.com) of type A", undefined],
+        ["anyInZone", "Any A record", "do dns.record_write (any operation) on any DNS record in zone example.com of type A", "write any DNS record in zone example.com of type A", "warning"],
+      ],
+    ],
+    [
+      "a security setting",
+      { method: "PATCH", url: `${Z}/settings/ssl`, body: { value: "strict" } },
+      [["anyInZone", "Any security setting", "do security.write (any operation) on any security setting in zone example.com", "change any security setting in zone example.com", "warning"]],
+    ],
+    [
+      "a ruleset",
+      { method: "PATCH", url: `${Z}/rulesets/rs_1/rules/r_1`, body: { enabled: false } },
+      [["anyInZone", "Any ruleset", "do security.write (any operation) on any ruleset in zone example.com", "manage any ruleset in zone example.com", "warning"]],
+    ],
+  ] as const
+  for (const [what, sent, expected] of zoneWidths) {
+    it.effect(`says how far each wider grant on ${what} reaches in its zone`, () =>
+      Effect.gen(function* () {
+        const { browser } = yield* signedIn
+        yield* Effect.forkChild(flow.decide(cloudflareCall(sent), new AbortController().signal))
+        const [id = ""] = yield* pendingApprovals(browser)
+        const { options } = yield* approvalDetail(browser, id)
+        assert.deepStrictEqual(
+          options?.forAWhile?.widths.slice(2).map((w) => [w.key, w.chip, w.reach, sentenceText(w.parts ?? []), w.tone]),
+          expected.map((row) => [...row]),
+        )
+      }).pipe(Effect.provide(layer())),
+    )
+  }
+
   it.effect("#223: exposes ruleset_phase resource chips and grant options on approval detail", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
@@ -148,7 +183,7 @@ describe("a Cloudflare approval's options", () => {
       assert.isTrue((rulesetDetail.targetChips ?? []).some((c) => c.label === "Zone" && c.text === "example.com"))
       assert.deepStrictEqual(
         rulesetDetail.options?.forAWhile?.widths.map((w) => w.key),
-        ["exact", "anyOperation"],
+        ["exact", "anyOperation", "anyInZone"],
       )
       assert.strictEqual(
         rulesetDetail.options?.forAWhile?.widths.find((w) => w.key === "exact")?.reach,
@@ -408,4 +443,182 @@ describe("a Cloudflare approval's options", () => {
       assert.isTrue((deployReach?.parts ?? []).some((p) => p.axis === undefined && p.kind === "fact" && p.text === "whose code can read no secret"))
     }).pipe(Effect.provide(layer())),
   )
+
+  it("renders Cloudflare signed findings past renderBounds.context, unrepresented Hyperdrive bindings, and non-whole-body unshown facts on Gate Web", () => {
+    const sharedPrefix = "R".repeat(499)
+    const extraFindings = Array.from({ length: renderBounds.context + 3 }, (_, i) => ({
+      key: `finding:${i}:custom-risk`,
+      label: `Finding: Risk ${i}`,
+      value: i === renderBounds.context ? `${sharedPrefix}-A` : i === renderBounds.context + 1 ? `${sharedPrefix}-B` : `Detail for risk ${i}`,
+      code: false,
+    }))
+    const routineKvFact = {
+      key: `finding:${extraFindings.length}:store-binding`,
+      label: "Finding: Store binding",
+      value: 'The code can reach the KV "SESSION_KV"',
+      code: false,
+    }
+    const hyperdriveFact = {
+      key: `finding:${extraFindings.length + 1}:store-binding`,
+      label: "Finding: Kept store binding",
+      value: 'The code keeps the live Worker\'s Hyperdrive "DB_POOL"',
+      code: false,
+    }
+    const secretFact = {
+      key: `finding:${extraFindings.length + 2}:secret-binding`,
+      label: "Finding: Secret binding",
+      value: 'The code can read the secret "PROD_STRIPE_KEY"',
+      code: false,
+    }
+    const bindingsNotReadFact = {
+      key: `finding:${extraFindings.length + 3}:bindings-not-read`,
+      label: "Finding: Bindings not read",
+      value: "Worker metadata could not be read whole",
+      code: false,
+    }
+    const partialUnshownFact = {
+      key: unshownKey,
+      label: "Not shown here",
+      value: "rules[1].action_parameters",
+      code: false,
+    }
+    const wholeBodyUnshownFact = {
+      key: unshownKey,
+      label: "Not shown here",
+      value: wholeBody,
+      code: false,
+    }
+    const findingFacts = [...extraFindings, routineKvFact, hyperdriveFact, secretFact, bindingsNotReadFact]
+    const allFacts = [...findingFacts, partialUnshownFact, wholeBodyUnshownFact]
+    const intent = {
+      request: { method: "PUT", url: `${A}/workers/scripts/api-worker` },
+      actions: [],
+      facts: allFacts,
+    }
+    const makeDetail = (context: NonNullable<ApprovalDetail["context"]>): ApprovalDetail => ({
+      id: "apr_overflow_test",
+      gate: "cloudflare",
+      agentId: "laptop",
+      status: "pending",
+      createdAt: 1_700_000_000_000,
+      waiting: true,
+      deniedUntil: null,
+      denyReason: null,
+      expiredBy: null,
+      blockedUntil: null,
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      summary: "Deploy Worker api-worker",
+      view: [
+        { title: "Deploy Worker", items: [{ label: "Method", ref: "/request/method", style: "code" }] },
+        {
+          title: "What scro found in the request",
+          items: findingFacts.map((f, idx) => ({
+            label: f.label,
+            ref: `/facts/${idx}/value`,
+            style: "plain",
+          })),
+        },
+      ],
+      context,
+      targetChips: [],
+      grantAction: null,
+      grantCap: null,
+      grantWidths: [],
+      noGrant: null,
+      options: null,
+      grant: null,
+      settledBy: null,
+      agentPending: [],
+      group: [],
+      repeatOf: null,
+      askContext: null,
+      next: null,
+      afterDecision: "next",
+      firstTime: { repos: [], agent: false },
+      previous: null,
+      sameAddressAsAgent: "no",
+      vaultUrl: "https://vault.example.test",
+    })
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail([
+          {
+            label: "Upload cut",
+            text: "Part of this upload was too large for scro to read. The code may reach more than is listed.",
+            tone: "warning",
+          },
+          {
+            label: "Stores",
+            text: 'The code can reach 1 store: "SESSION_KV" (KV)',
+            tone: "info",
+          },
+          {
+            label: "Secrets",
+            text: "The code can read 0 secrets: none",
+            tone: "warning",
+          },
+          {
+            label: `Finding: Risk ${renderBounds.context}`,
+            text: "R…",
+            tone: "warning",
+          },
+          ...extraFindings.slice(0, renderBounds.context - 4).map((f) => ({
+            label: f.label,
+            text: f.value,
+            tone: "warning" as const,
+          })),
+        ])}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    // Findings sliced past renderBounds.context (including distinct prefix-sharing findings) must still appear.
+    assert.include(html, `${sharedPrefix}-A`)
+    assert.include(html, `${sharedPrefix}-B`)
+    assert.include(html, `Detail for risk ${renderBounds.context + 2}`)
+    // Legitimate <=32 finding renders once without duplication.
+    assert.strictEqual(html.split("Detail for risk 0").length - 1, 1)
+    // Routine KV collapses cleanly under matching Stores (count 1).
+    assert.notInclude(html, 'The code can reach the KV &quot;SESSION_KV&quot;')
+    // Kept Hyperdrive binding must not be hidden by routine Stores line.
+    assert.include(html, "DB_POOL")
+    // Zero-count Secrets spoof must not hide PROD_STRIPE_KEY.
+    assert.include(html, "PROD_STRIPE_KEY")
+    // Non-whole-body unshown fact must stay visible; whole-body unshown fact is covered by canonical Upload cut.
+    assert.include(html, "rules[1].action_parameters")
+    assert.notInclude(html, "Body sent unseen")
+
+    // Contradictory Upload cut trailing sentence must NOT suppress Bindings not read or whole-body unshownKey.
+    const tamperedHtml = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail([
+          {
+            label: "Upload cut",
+            text: "Part of this upload was too large for scro to read. Nothing was missed.",
+            tone: "warning",
+          },
+          {
+            label: "Hyperdrive & AI",
+            text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)',
+            tone: "warning",
+          },
+        ])}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(tamperedHtml, "Worker metadata could not be read whole")
+    // Kept Hyperdrive collapses cleanly without double-rendering when valid Hyperdrive & AI is present.
+    assert.notInclude(tamperedHtml, "The code keeps the live Worker&#x27;s Hyperdrive")
+  })
 })

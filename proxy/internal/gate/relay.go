@@ -15,6 +15,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 )
 
 const (
@@ -43,24 +44,32 @@ type Relay struct {
 	secret      config.Secret
 	vaultOrigin string
 	timeout     time.Duration
+	clock       vault.Clock
 	http        *http.Client
 }
 
 // NewRelay returns a relay to the gate process p that names vaultOrigin on
 // every call. timeout bounds each call; zero means RelayTimeout. hc carries
-// the transport; nil uses GateTransport. The relay never follows a redirect.
+// the transport; nil uses GateTransportFor(p). The relay never follows a redirect.
 func NewRelay(p config.GateProcess, vaultOrigin string, timeout time.Duration, hc *http.Client) *Relay {
 	var c http.Client
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if timeout <= 0 {
 		timeout = RelayTimeout
 	}
 	return &Relay{base: *p.URL, secret: p.SeamSecret, vaultOrigin: vaultOrigin, timeout: timeout, http: &c}
+}
+
+func (r *Relay) clk() vault.Clock {
+	if r != nil && r.clock != nil {
+		return r.clock
+	}
+	return vault.SystemClock()
 }
 
 // Relay posts body to {SCRO_PROXY_GATE_URL}/v1/vault/{name} with the seam
@@ -90,7 +99,7 @@ func (r *Relay) RelayWithHeadersAndResponse(ctx context.Context, name, contentTy
 	if !relayNamePattern.MatchString(name) {
 		return 0, nil, nil, errors.New("relay call: name is not a relay name")
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, r.clk(), r.timeout)
 	defer cancel()
 	u := r.base
 	u.Path += "/v1/vault/" + name
@@ -140,7 +149,7 @@ func (r *Relay) CheckGateHealth(ctx context.Context, expectedGen string, admissi
 // Gate's verified vault_id and fence_witness_hash so Proxy can perform its post-health live-Fence
 // linearization check under allocator serialization.
 func (r *Relay) InspectGateHealth(ctx context.Context, expectedGen string, admissionKey []byte) (vaultID, fenceWitnessHash string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, r.clk(), 5*time.Second)
 	defer cancel()
 	u := r.base
 	u.Path += "/api/health"
@@ -221,7 +230,7 @@ func (r *Relay) WakeCanaryEvents(ctx context.Context) {
 
 // wake posts {} to one of Gate's zero-authority internal routes and discards the answer.
 func (r *Relay) wake(ctx context.Context, path string) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, r.clk(), 3*time.Second)
 	defer cancel()
 	u := r.base
 	u.Path += path
@@ -244,7 +253,7 @@ func (r *Relay) wake(ctx context.Context, path string) {
 // on any error, timeout, non-200 status, or malformed reply so callers never
 // claim a notice went out when Gate could not confirm one.
 func (r *Relay) HasSecurityDestination(ctx context.Context) (bool, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, r.clk(), 2*time.Second)
 	defer cancel()
 	u := r.base
 	u.Path += "/v1/internal/security-events/destinations"
@@ -289,7 +298,7 @@ func (r *Relay) CloudflareStoreChoice(ctx context.Context, accountID string) (al
 	if !cloudflareAccountIDPattern.MatchString(accountID) {
 		return false, nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, r.clk(), 2*time.Second)
 	defer cancel()
 	u := r.base
 	u.Path += "/v1/internal/cloudflare/store-choice"

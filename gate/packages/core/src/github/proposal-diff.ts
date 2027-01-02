@@ -431,7 +431,7 @@ const exclusionDimension = (key: ExclusionKey): Dimension => ({
   valueLabels: ["no", "yes"],
   absentLabel: unknownDefault,
   classOf: (point) => {
-    const fact = exclusionFact({ action: "git.push", targets: point.targets, unresolved: [] }, key)
+    const fact = exclusionFact(point, key)
     return fact === undefined ? { label: unknownDefault, absent: true } : { label: fact ? "yes" : "no", absent: false }
   },
 })

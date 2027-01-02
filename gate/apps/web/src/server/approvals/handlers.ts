@@ -6,8 +6,32 @@
  * holds every served gate's approvals (C74); each is read with its gate's
  * module.
  */
-import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, maxSelectedValues, renderBounds, stripInvisible } from "@scro/core"
+import {
+  approvalGroupKey,
+  defaultPrincipalId,
+  effectivePrincipalId,
+  type GateTypes,
+  grantExpiresAt,
+  grantGroupMatches,
+  intentActionNames,
+  loopholeText,
+  maxGroupSize,
+  maxSelectedValues,
+  PersonAskBody,
+  renderBounds,
+  sortBatchMembers,
+  stripInvisible,
+} from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
+import {
+  commsJsonError,
+  expireTimedOutTurns,
+  personAsk,
+  personCancelAsk,
+  purgeExpiredComms,
+  readCommsSettings,
+  readCommsSnapshot,
+} from "./comms"
 import { DraftCreated } from "../../lib/api"
 import {
   type ApprovalSummary,
@@ -50,25 +74,43 @@ export const outcomeWaitMillis = 15_000
 const notFound = new ApiError({ status: 404, message: "No such approval" })
 const notPending = new ApiError({ status: 409, message: "This approval is no longer pending" })
 
+const isIntentRequestHighImpact = (gateId: string, intent: unknown): boolean => {
+  if (typeof intent !== "object" || intent === null) return false
+  if ("request" in intent && typeof intent.request === "object" && intent.request !== null) {
+    const req = intent.request
+    if ("bodyTruncated" in req && req.bodyTruncated === true) return true
+    if (gateId === "route" && "method" in req && typeof req.method === "string" && req.method.toUpperCase() === "DELETE") {
+      return true
+    }
+  }
+  return false
+}
+
 /** One approval of `gate` as the queue lists it. */
 export const summaryOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
-  Effect.map(
-    ApprovalSignals.use((signals) => signals.held(record.id)),
-    (waiting): ApprovalSummary => {
-      const targetChips = gate.pages.targetChips?.(record.intent)
-      return {
-        id: record.id,
-        gate: gate.module.id,
-        instanceId: record.instanceId,
-        displayHint: record.displayHint,
-        summary: gate.module.intentSummary(record.intent),
-        ...(targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }),
-        title: gate.pages.intentTitle(record.intent),
-        createdAt: record.state.createdAt,
-        waiting,
-      }
-    },
-  )
+  Effect.gen(function* () {
+    const waiting = yield* ApprovalSignals.use((signals) => signals.held(record.id))
+    const comms = yield* readCommsSnapshot("approval", record.id)
+    const targetChips = gate.pages.targetChips?.(record.intent)
+    const highImpact =
+      intentActionNames(record.intent).some((action) => gate.policyPages.agentGuide.highImpact(action)) ||
+      isIntentRequestHighImpact(gate.module.id, record.intent)
+    return {
+      id: record.id,
+      gate: gate.module.id,
+      instanceId: record.instanceId,
+      displayHint: record.displayHint,
+      summary: gate.module.intentSummary(record.intent),
+      ...(targetChips === undefined || targetChips.length === 0 ? {} : { targetChips }),
+      title: gate.pages.intentTitle(record.intent),
+      createdAt: record.state.createdAt,
+      waiting,
+      turnState: comms.turnState,
+      interactive: comms.interactive,
+      hasAgentNote: comms.agentNote !== null,
+      ...(highImpact ? { highImpact: true } : {}),
+    } satisfies ApprovalSummary
+  })
 
 /** Every served gate's pending approvals, oldest first, each with its agent, as the queue lists them. */
 export const pendingSummaries = Effect.gen(function* () {
@@ -137,7 +179,7 @@ const vaultUrl = WebConfig.useSync((config) => config.vaultUrl ?? null)
  */
 export const listApprovals = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
         yield* expireOverdue
       const now = yield* Clock.currentTimeMillis
@@ -156,7 +198,13 @@ export const listApprovals = (request: Request) =>
       for (const block of yield* blocks.active(now)) {
         if (!byAgent.has(block.agentId)) agents.push({ agentId: block.agentId, blockedUntil: block.until, approvals: [] })
       }
-      return Response.json({ agents, frozen: yield* frozenSummaries, vaultUrl: yield* vaultUrl, approvedOnce: yield* approvedOnce, afterDecision: yield* (yield* PersonSettings).afterDecision })
+      return Response.json({
+        agents,
+        frozen: yield* frozenSummaries,
+        vaultUrl: yield* vaultUrl,
+        approvedOnce: yield* approvedOnce,
+        afterDecision: yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(session.principalId)).afterDecision,
+      })
     }),
     ),
   )
@@ -211,6 +259,7 @@ const detailOf = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   request: Request,
+  principalId = defaultPrincipalId,
 ) =>
   Effect.gen(function* () {
     const store = yield* gate.approvals
@@ -228,6 +277,45 @@ const detailOf = <T extends GateTypes>(
             .toSorted((a, b) => a.state.createdAt - b.state.createdAt)
             .slice(0, maxGroupSize - 1)
             .map((r) => r.id)
+    // Collect all pending approvals for this agent across every gate for generalized burst signing (`approval.batch`).
+    const batchCandidates =
+      record.state._tag !== "Pending"
+        ? []
+        : (
+            yield* everyGate((g) =>
+              Effect.flatMap(g.approvals, (s) =>
+                Effect.map(s.listPending, (rows) =>
+                  rows
+                    .filter((r) => r.agentId.toLowerCase() === record.agentId.toLowerCase())
+                    .map((r) => {
+                      const gKey = approvalGroupKey(r.intent)
+                      return {
+                        id: r.id,
+                        gate: g.module.id,
+                        fullGroupKey: gKey === null ? null : `${g.module.id}\n${gKey}`,
+                        createdAt: r.state.createdAt,
+                        highImpact:
+                          intentActionNames(r.intent).some((action) => g.policyPages.agentGuide.highImpact(action)) ||
+                          isIntentRequestHighImpact(g.module.id, r.intent),
+                      }
+                    }),
+                ),
+              ),
+            )
+          ).flat()
+    const sortedAllBatch = sortBatchMembers(batchCandidates)
+    // Always include the current approval in the bounded `maxGroupSize` slice when more than 10 wait.
+    const sortedBatch = (() => {
+      const top = sortedAllBatch.slice(0, maxGroupSize)
+      if (top.some((m) => m.id === record.id)) return top
+      const current = sortedAllBatch.find((m) => m.id === record.id)
+      return current === undefined ? top : sortBatchMembers([...top.slice(0, Math.max(0, maxGroupSize - 1)), current])
+    })()
+    const batchIds = sortedBatch.length >= 2 ? sortedBatch.map((m) => m.id) : []
+    const batchHasHighImpact = sortedBatch.some((m) => m.highImpact)
+    const firstFullKey = sortedBatch[0]?.fullGroupKey ?? null
+    const batchHeterogeneous =
+      sortedBatch.length >= 2 && (firstFullKey === null || sortedBatch.some((m) => m.fullGroupKey !== firstFullKey))
     const now = yield* Clock.currentTimeMillis
     const blocks = yield* AgentBlocks
     const blockedUntil = yield* blocks.blockedUntil(record.agentId, now)
@@ -269,11 +357,23 @@ const detailOf = <T extends GateTypes>(
             },
           }
     // Attach remembered pick hint to option 2 without ever preselecting option 2 (approval-scopes Q3, Q4 = No).
+    const customShortcuts = yield* (yield* PersonSettings).forPrincipal(principalId).customGrantDurations
     const options = yield* Effect.gen(function* () {
-      if (rawOptions === null || rawOptions.forAWhile === null || gate.pages.rememberedKind === undefined) return rawOptions
+      if (rawOptions === null || rawOptions.forAWhile === null) return rawOptions
+      const withShortcuts =
+        customShortcuts === null
+          ? rawOptions
+          : {
+              ...rawOptions,
+              forAWhile: {
+                ...rawOptions.forAWhile,
+                principalGrantDurations: [...customShortcuts],
+              },
+            }
+      if (gate.pages.rememberedKind === undefined || withShortcuts.forAWhile === null) return withShortcuts
       const rp = yield* RememberedPicks
-      const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now)
-      if (active.length === 0) return rawOptions
+      const active = yield* rp.activeForAgent(gate.module.id, record.agentId, now, principalId)
+      if (active.length === 0) return withShortcuts
       const byKind = new Map(active.map((row) => [row.kind, row]))
       const candidates: Array<{ readonly key: string; readonly minutes: number; readonly uses: number; readonly kind: string; readonly signedAt: number }> = []
       for (const choice of offer?.choices ?? []) {
@@ -288,10 +388,10 @@ const detailOf = <T extends GateTypes>(
         if (hit === undefined) continue
         const rememberedScope = yield* Schema.decodeEffect(gate.pages.grantScopeJson)(hit.scope).pipe(Effect.option)
         if (Option.isNone(rememberedScope)) continue
-        const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === choice.width)
+        const offeredWidth = withShortcuts.forAWhile.widths.find((w) => w.key === choice.width)
         if (offeredWidth === undefined) continue
         const maxMinutes = offeredWidth.cap?.minutes ?? choice.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
-        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
+        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? withShortcuts.forAWhile.uses
         candidates.push({
           key: choice.width,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
@@ -300,12 +400,16 @@ const detailOf = <T extends GateTypes>(
           signedAt: hit.signed_at,
         })
       }
-      if (candidates.length === 0) return rawOptions
+      if (candidates.length === 0) return withShortcuts
       candidates.sort((a, b) => b.signedAt - a.signedAt)
       const [newest] = candidates
-      if (newest === undefined) return rawOptions
-      return { ...rawOptions, forAWhile: { ...rawOptions.forAWhile, rememberedPick: newest } }
+      if (newest === undefined) return withShortcuts
+      return { ...withShortcuts, forAWhile: { ...withShortcuts.forAWhile, rememberedPick: newest } }
     })
+    yield* expireTimedOutTurns(now)
+    yield* purgeExpiredComms(now)
+    const comms = yield* readCommsSnapshot("approval", record.id)
+    const commsSettings = yield* readCommsSettings
     return {
       id: record.id,
       gate: gate.module.id,
@@ -344,12 +448,13 @@ const detailOf = <T extends GateTypes>(
       settledBy,
       agentPending,
       group: others.length === 0 ? [] : [record.id, ...others],
+      ...(batchIds.length === 0 ? {} : { batchIds, batchHasHighImpact, batchHeterogeneous }),
       repeatOf: Option.match(repeated, { onNone: () => null, onSome: (r) => ({ id: r.id, approvedAt: r.approvedAt ?? r.state.createdAt }) }),
       askContext,
       next: nextRequest(pending, record),
-      afterDecision: yield* (yield* PersonSettings).afterDecision,
+      afterDecision: yield* (yield* PersonSettings).forPrincipal(principalId).afterDecision,
       firstTime: { repos: yield* gate.pages.firstTargets(record), agent: !(yield* store.askedBefore(record.agentId, record.state.createdAt)) },
-      sameAddressAsAgent: addressMatch(record.agentAddr, clientAddress(request)),
+      sameAddressAsAgent: addressMatch(record.agentAddr, clientAddress(request, (yield* WebConfig).trustProxy)),
       previous: Option.match(previous, {
         onNone: () => null,
         onSome: (earlier) => ({
@@ -358,6 +463,18 @@ const detailOf = <T extends GateTypes>(
         }),
       }),
       vaultUrl: yield* vaultUrl,
+      turnState: comms.turnState,
+      turnCount: comms.turnCount,
+      turnDeadline: comms.turnDeadline,
+      questionDeliveredAt: comms.questionDeliveredAt,
+      agentNote: comms.agentNote,
+      interactive: comms.interactive,
+      question: comms.question,
+      reply: comms.reply,
+      messages: comms.messages,
+      agentNoteMaxChars: commsSettings.agentNoteMaxChars,
+      defaultReplyTimeoutSeconds: commsSettings.defaultReplyTimeoutSeconds,
+      orgMaxReplyTimeoutSeconds: commsSettings.orgMaxReplyTimeoutSeconds,
     }
   })
 
@@ -369,12 +486,13 @@ const detailOf = <T extends GateTypes>(
  */
 export const getApproval = (request: Request) =>
   respond(
-    protectedRead(request, () =>
+    protectedRead(request, (session) =>
       Effect.gen(function* () {
         yield* expireOverdue
         yield* syncWhileBlocked
         const id = new URL(request.url).searchParams.get("id") ?? ""
-        const detail = yield* findApprovalOn(id, (gate, record) => detailOf(gate, record, request))
+        const principalId = effectivePrincipalId(session.principalId)
+        const detail = yield* findApprovalOn(id, (gate, record) => detailOf(gate, record, request, principalId))
         if (Option.isNone(detail)) return yield* notFound
         return Response.json(detail.value)
       }),
@@ -539,5 +657,53 @@ export const askAgainRoute = (request: Request) =>
       if (Option.isNone(ended)) return yield* notFound
       if (!ended.value) return yield* new ApiError({ status: 409, message: "This deny already ended. Reload the page." })
       return Response.json({ ok: true })
+    }),
+  )
+
+/** POST /api/approvals/{id}/ask: sends a non-destructive question to the agent for this pending approval. */
+export const askApprovalRoute = (request: Request, id: string) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(PersonAskBody, request)
+      const res = yield* Effect.result(
+        personAsk({ targetKind: "approval", targetId: id, text: body.text }),
+      )
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/approvals/{id}/cancel-ask: cancels an active question and returns the approval to `waiting_for_person`. */
+export const cancelAskApprovalRoute = (request: Request, id: string) =>
+  respond(
+    Effect.gen(function* () {
+      yield* readAuthenticatedJson(Schema.Unknown, request)
+      const res = yield* Effect.result(personCancelAsk({ targetKind: "approval", targetId: id }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/bundles/{kind}/{id}/ask: sends a whole-bundle question to the agent. */
+export const askBundleRoute = (request: Request, kind: "proposals" | "activations", id: string) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(PersonAskBody, request)
+      const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+      const res = yield* Effect.result(personAsk({ targetKind, targetId: id, text: body.text }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
+    }),
+  )
+
+/** POST /api/bundles/{kind}/{id}/cancel-ask: cancels an active whole-bundle question. */
+export const cancelAskBundleRoute = (request: Request, kind: "proposals" | "activations", id: string) =>
+  respond(
+    Effect.gen(function* () {
+      yield* readAuthenticatedJson(Schema.Unknown, request)
+      const targetKind = kind === "proposals" ? "bundle_proposal" : "bundle_activation"
+      const res = yield* Effect.result(personCancelAsk({ targetKind, targetId: id }))
+      if (res._tag === "Failure") return commsJsonError(res.failure)
+      return Response.json(res.success)
     }),
   )

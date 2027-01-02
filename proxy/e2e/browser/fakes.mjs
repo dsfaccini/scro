@@ -172,8 +172,17 @@ const autoMergeLabeled = (relabel) => ({
 });
 const named = (label, name) => label.replace("#12 of octo/hello", `#12 from ${name} of octo/hello`);
 
+// A PR that changes a workflow file, on which only an older gate offers a grant.
+function changesWorkflow(_model, intent) {
+  intent.actions[0].targets.sensitive = true;
+  const fact = intent.facts.find((f) => f.key.endsWith(":sensitive-paths"));
+  fact.value = ".github/workflows/ci.yml";
+  fact.code = true;
+}
+
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
-function sensitiveIncluded(model) {
+function sensitiveIncluded(model, intent) {
+  changesWorkflow(model, intent);
   const choice = model.grant.choices[0];
   model.grant.choices = [choice];
   const scope = JSON.parse(choice.scope);
@@ -400,6 +409,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_oldergate0000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: changesWorkflow },
   apr_durations0000000: { vector: "approval-grant-policy-durations", patch: true },
   apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },

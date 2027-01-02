@@ -300,6 +300,12 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if err := store.ValidateFields(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
 		return err
 	}
+	if err := store.ValidatePlacementBounds(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
+		return err
+	}
+	if err := presets.CheckPlaceholderFormatEligibility(o.PlaceholderFormat, gate, o.Allow, o.Ask, deny, o.Inject, o.Fields); err != nil {
+		return err
+	}
 	return checkEnv(env)
 }
 
@@ -328,6 +334,12 @@ func CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject
 	}
 	c.Inject = inject
 	if err := store.ValidateFields(c); err != nil {
+		return err
+	}
+	if err := store.ValidatePlacementBounds(c); err != nil {
+		return err
+	}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(c), c.Gate, allow, ask, deny, inject, c.Fields); err != nil {
 		return err
 	}
 	return checkRules(allow, ask, deny, inject, c.Gate)
@@ -368,6 +380,9 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 	}
 	if err := checkOfferReach(o, a.addFields); err != nil {
 		return keybox.Offer{}, err
+	}
+	if !store.MatchesPlaceholderFormat(a.fields().credential(), o.PlaceholderFormat) {
+		return keybox.Offer{}, badRequest("the action placeholder format does not match the offer's placeholder_format")
 	}
 	if o.MCPOAuth != nil {
 		if a.MCPOAuth == nil ||
@@ -490,12 +505,12 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	if err := h.checkCustomRequest(req.Request); err != nil {
-		return nil, err
-	}
 	st := h.o.Store.Snapshot()
 	offer, err := h.checkAdd(st, body)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.checkCustomRequest(req.Request, body.fields().credential(), offer); err != nil {
 		return nil, err
 	}
 	enc, ciphertext, info := offer.Enc, offer.Ciphertext, vault.OfferInfo(offer.ID, offer.Preset)
@@ -654,9 +669,15 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		if stored.Gate != "" {
 			return store.Credential{}, keybox.Offer{}, badRequest("a custom offer cannot replace a gated credential")
 		}
-		for _, r := range stored.Allow {
+		offerHosts := make(map[string]bool, len(o.Hosts))
+		for _, host := range o.Hosts {
+			if h, err := allowlist.CanonicalHost(host); err == nil {
+				offerHosts[h] = true
+			}
+		}
+		for _, r := range slices.Concat(stored.Allow, stored.Ask) {
 			h, err := allowlist.CanonicalHost(r.Host)
-			if err != nil || !slices.Contains(o.Hosts, h) {
+			if err != nil || !offerHosts[h] {
 				return store.Credential{}, keybox.Offer{}, badRequest("the offer does not cover all hosts of the stored credential")
 			}
 		}
@@ -665,6 +686,9 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		if want == "" || o.Preset != want {
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer's preset does not match the stored credential")
 		}
+	}
+	if o.Replaces == "" && !store.MatchesPlaceholderFormat(stored, o.PlaceholderFormat) {
+		return store.Credential{}, keybox.Offer{}, badRequest("the stored credential's placeholder format does not match the offer's placeholder_format")
 	}
 	sealsGoogle := slices.ContainsFunc(stored.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
 	if err := keybox.CheckRoots(stored.Gate, sealsGoogle, o.GoogleRoot, o.AzureRoot); err != nil {
@@ -848,27 +872,28 @@ type credentialOfferView struct {
 	// Hosts, Ask, Deny and Inject are a Custom offer's; [] for a preset's. Env
 	// is a Custom offer's names, or a preset offer's own; [] for the
 	// preset's.
-	Hosts        []string              `json:"hosts"`
-	Ask          []allowlist.Rule      `json:"ask"`
-	Deny         []allowlist.Rule      `json:"deny"`
-	Inject       []store.Injection     `json:"inject"`
-	Fields       []store.Field         `json:"fields,omitempty"`
-	Env          []string              `json:"env"`
-	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
-	AzureRoot    *keybox.AzureRoot     `json:"azure_root"`
-	Gate         string                `json:"gate,omitempty"`
-	MCPOAuth     *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
-	Replaces     string                `json:"replaces,omitempty"`
-	AgentID      string                `json:"agent_id"`
-	TokenID      string                `json:"token_id"`
-	TokenLabel   string                `json:"token_label"`
-	AgentAddr    string                `json:"agent_addr"`
-	SentAt       time.Time             `json:"sent_at"`
-	ExpiresAt    time.Time             `json:"expires_at"`
-	SealedSHA256 string                `json:"sealed_sha256"`
-	Length       int                   `json:"length"`
-	Answers      *webauthn.Base64URL   `json:"answers"`
-	CredentialID string                `json:"credential_id"`
+	Hosts             []string              `json:"hosts"`
+	Ask               []allowlist.Rule      `json:"ask"`
+	Deny              []allowlist.Rule      `json:"deny"`
+	Inject            []store.Injection     `json:"inject"`
+	Fields            []store.Field         `json:"fields,omitempty"`
+	Env               []string              `json:"env"`
+	GoogleRoot        *keybox.GoogleRoot    `json:"google_root"`
+	AzureRoot         *keybox.AzureRoot     `json:"azure_root"`
+	Gate              string                `json:"gate,omitempty"`
+	PlaceholderFormat string                `json:"placeholder_format,omitempty"`
+	MCPOAuth          *keybox.MCPOAuthOffer `json:"mcp_oauth,omitempty"`
+	Replaces          string                `json:"replaces,omitempty"`
+	AgentID           string                `json:"agent_id"`
+	TokenID           string                `json:"token_id"`
+	TokenLabel        string                `json:"token_label"`
+	AgentAddr         string                `json:"agent_addr"`
+	SentAt            time.Time             `json:"sent_at"`
+	ExpiresAt         time.Time             `json:"expires_at"`
+	SealedSHA256      string                `json:"sealed_sha256"`
+	Length            int                   `json:"length"`
+	Answers           *webauthn.Base64URL   `json:"answers"`
+	CredentialID      string                `json:"credential_id"`
 	// Batch are a batch offer's entries, absent from any other offer.
 	Batch []batchEntryView `json:"batch,omitempty"`
 }
@@ -891,7 +916,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces, Fields: o.Fields,
+		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, PlaceholderFormat: o.PlaceholderFormat, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces, Fields: o.Fields,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

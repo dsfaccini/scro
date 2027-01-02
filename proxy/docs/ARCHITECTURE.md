@@ -51,6 +51,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/allowlist` | Rule type and request matching. Pure. |
 | `internal/ca` | Proxy CA load or create, leaf certificate minting and cache. |
 | `internal/proxy` | Proxy listener, machine token and ephemeral token check, `<agent_id>+<label>` local session label parsing, MITM, blind tunnel, network guard, injection, scrub, the mint guard, the lifetime cap's check, the SIP call check, the E2B sandbox-create check, deny notes in refusals, carried sockets, the agent host's intake, key and `/v1/oidc/exchange` routes. |
+| `internal/redact` | Streaming, multi-encoding, leftmost-longest Aho-Corasick secret redactor with deterministic zeroing. Pure. |
 | `internal/jwttrust` | Inbound cloud job verification (`RS256`, `ES256`, `EdDSA`), OIDC/WAG JWKS discovery and cache, single-use `jti` replay cache, setup-time trust checks, and the in-memory ephemeral token store cleared on lock, restart, trust change or expiry (`docs/design/jwt-trust.md`). |
 | `internal/gate` | Client for the gate process: the authorize call (`docs/seam.md` §1), which leaves a request record, and the relay (§5). |
 | `internal/requests` | The request records of the authorize calls: an in-memory table, bounded, 1 h plus the gate timeout per record. Pure. |
@@ -360,13 +361,30 @@ For each HTTP request inside a terminated connection:
    §8). An answer with status `206` or a `Content-Range` gets the `403` too,
    marker or none (C64). On the S3 rows the transport asks for no encoding
    and decodes none, so the proxy relays the bytes S3 sends (C63).
-9. **Scrub.** Replace any occurrence of the plaintext credential, and of the
-   value the injection sent (`token …`, `Bearer …`, the Basic base64 value;
-   for `fields`, each secret field, each placement that sends one, and their
-   JSON-escaped, base64 (for Basic) and URL-encoded forms, as the common
-   encoders write them;
-   for `sigv4`, the signature, the secret access key and the access key id), in
-   response headers and body with `[scro:redacted]`. A response body
+9. **Scrub.** Replace any leftmost-longest occurrence of the matched patterns
+   in response headers, transport errors, and body with `[scro:redacted]` in
+   two tiers:
+   - **Tier 1 (required, unconditional):** the plaintext credential and exact
+     as-sent wire forms (`token …`, `Bearer …`, `Key …`, `FlyV1 …` and each
+     macaroon, the Basic `{name}:{secret}` pair and its exact base64 value;
+     for `fields`, each secret field, each secret-bearing rendered placement
+     capped at `16 KiB`, exact Basic base64, and exact percent-encoded query
+     wire value; for `sigv4`, the signature, the secret access key and the
+     access key id). If the process-wide `redact.Budget` (`12 MiB` default,
+     bounding both peak construction and retained automaton memory) cannot
+     admit the request, the proxy refuses with `503` before forwarding.
+   - **Tier 2 (derived, bounded best-effort):** for any seed of at least 8
+     bytes, its percent-encoded (RFC 3986, query, and path, upper- and
+     lowercase hex), 3-alignment standard and URL-safe base64 (trimmed
+     boundary-invariant cores plus standalone offset-0 padded and unpadded
+     forms, with `\/` JSON-escaped slash variants), and JSON-escaped forms,
+     plus `fields` language-specific URL, JSON, and base64 variants. Tier 2
+     is capped by `DefaultMaxDerivedPatternBytes` (`64 KiB`; `48 KiB` for
+     `fields` pre-expanded literals) and `DefaultMaxStates` (`65536` states).
+   Both the proxy listener and `/v1/fetch` compile one `internal/redact`
+   Aho-Corasick automaton per request (or WebSocket upgrade), zero its tables
+   on teardown, and fail closed by discarding any buffered tail on non-EOF
+   stream errors. A response body
    that still carries a `Content-Encoding` after the transport → `502`: the
    scrub cannot read it (D84). The one exception is the `2xx` answer to an
    S3 object read: its encoded body is the stored object, relayed as S3 sent
@@ -377,10 +395,14 @@ For each HTTP request inside a terminated connection:
    caught.
    The body streams: each upstream read is scrubbed and flushed to the client
    at once, as a chunk. The scrub holds back only the bytes after the read's
-   last `\n`, at most the longest wire form less one byte: no credential wire
-   form contains `\n`, so no occurrence spans one (a secret that does keeps the
-   fixed count). A server-sent event therefore leaves whole as it arrives
-   (D141). The upstream response headers may take up to 10 minutes (D142).
+   last `\n`, at most the longest compiled pattern less one byte, when no
+   pattern contains `\n` (a secret that contains `\n`, such as a PEM private
+   key, disables early newline release and keeps the full fixed holdback).
+   The holdback length depends only on compiled pattern lengths and newline
+   positions (never on prefix-match state against incoming bytes), so chunk
+   sizes and timing cannot probe for a secret prefix, and server-sent events
+   leave whole as they arrive (D141). The upstream response headers may take up
+   to 10 minutes (D142).
 
 **Client gone.** From the moment the body is read until the response is written,
 the proxy watches the agent connection. A client that closes it cancels the
@@ -505,8 +527,9 @@ log adds the internal detail without header values.
 | 403 | the matching credential does not fit this host: a host of the sigv4 host table takes only a credential with the gate aws and sigv4 injections, and such a credential signs only there; ask the person to store the credential again |
 | 403 | the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it |
 | 400 | the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm |
+| 400 | the request uses an AWS wire protocol, header or RPC path scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, x-amz-target outside a JSON protocol host, or a path other than / on a query, EC2 or JSON host); send the request using the service's standard protocol on / without CBOR headers (REST-JSON and REST-XML hosts instead receive: "the request uses an AWS wire protocol or header scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, or x-amz-target); send the request to its REST operation path using the service's standard protocol without CBOR headers"; malformed `Accept` on any table host receives: "the Accept header is not valid RFC 9110 media-range syntax (each entry must match type/subtype with optional valid parameters); send valid media ranges without comments or malformed parameters"; malformed, empty, or comma-separated `Content-Type` off S3 receives: "the Content-Type header must be a single valid RFC 9110 media type (type/subtype with optional valid parameters, not empty or a comma-separated list); send a single valid Content-Type") |
 | 400 | this AWS host takes no request Content-Encoding; send the body unencoded |
-| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it |
+| 400 | the request carries an x-amz-*, x-amzn-* or smithy-protocol* header the gate does not declare; send the request without it |
 | 400 | the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name |
 | 400 | this AWS host takes no query string, not even a bare ?; send every parameter in the body |
 | 400 | the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form |
@@ -657,12 +680,15 @@ A credential with the gate `aws` also sends the AWS gate's declared headers
 (C5, C41, `docs/seam.md` §1): the 84 names in `internal/sigv4`
 `DeclaredNames` and every name under `x-amz-meta-`, pinned to
 `docs/testdata/aws_headers.json`. The gate sees them and `request_hash`
-covers them. On a host of the sigv4 host table an `x-amz-*` or
-`x-amzn-bedrock-*` header is refused with `400`, not dropped, unless it is
+covers them. On a host of the sigv4 host table an `x-amz-*`, `x-amzn-*` or
+`smithy-protocol*` header is refused with `400`, not dropped, unless it is
 declared, one the signer replaces (`x-amz-date`, `x-amz-content-sha256`,
-`x-amz-security-token`) or `x-amz-user-agent`, which is dropped; so is any
-such name, or one under a declared prefix, that is not an HTTP token (C39,
-C65). Other headers outside the sets are dropped there too.
+`x-amz-security-token`), or one dropped as SDK metadata (`x-amz-user-agent`,
+`x-amzn-trace-id`); so is any such name, or one under a declared prefix, that
+is not an HTTP token (C39, C65), as well as `smithy-protocol`, `x-amz-target`
+off a `json` row, CBOR `Accept` media ranges on any table host, CBOR
+`Content-Type` off S3, and any path other than `/` on a `query`, `ec2` or
+`json` host. Other headers outside the sets are dropped there too.
 
 On `api.cloudflare.com` a credential with the gate `cloudflare` or none sends
 Cloudflare's declared headers instead of the provider headers
@@ -1874,7 +1900,7 @@ credential offers and credential requests in memory only.
   (`hf_scro` for Hugging Face, else `scro`), and a comment
   for a credential with no names. The page prints a name only by the D150
   rule, and never one the form refuses, which a credential stored before
-  the refusal may hold; a value only as `[A-Za-z0-9_.-]{1,128}` and a preset line only as
+  the refusal may hold; a value only as `[A-Za-z0-9_.-]{1,256}` and a preset line only as
   `export NAME=word` or `export NAME="$NAME"`, so a pasted line is one
   assignment; the setup command leaves out a line that could end its heredoc.
   After mint they follow the `HTTPS_PROXY` line with the token in the env file,
@@ -2212,7 +2238,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
+| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `version`, `build` and `started_at`: release version, binary build id and UTC start time, included only with a read cookie; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
 | `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, fields, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`; `fields` is absent for a single secret, and a secret field has no `value`) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
@@ -2752,7 +2778,9 @@ Authorization: Bearer {seam secret}
   `retry-after`, `x-amz-request-id`, `x-amzn-errortype`, `x-amzn-requestid`,
   `x-github-request-id` and `x-ratelimit-*`, lowercase, repeated
   fields joined with `, `. The body is at most 8 MiB after decompression, else
-  `502`. The secret and the injected wire forms are scrubbed from both. An
+  `502`. The secret, the injected wire forms, and their multi-encoding variants
+  are scrubbed from both with `internal/redact`, using the same Aho-Corasick
+  rules as step 9 ("Scrub"). An
   upstream response that still carries a `Content-Encoding` → `502`.
 - The mint guard applies to fetch answers on the IAM, STS and SSM rows: an
   answer with status `206` or a `Content-Range`, or whose body carries a
@@ -2861,7 +2889,8 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   ephemeral token (`docs/design/jwt-trust.md`).
 - The proxy drops every client `X-Scro-*` header, adds the machine name, the
   agent address (`X-Scro-Agent-Addr`, the connection's peer IP), the
-  machine token's stored credentials with a gate
+  machine token's stored credentials with a gate plus `route:id` for stored
+  ungated credentials with ask rules
   (`X-Scro-Agent-Credentials`, sorted `gate:id` pairs), for an ephemeral
   token its instance id (`X-Scro-Instance-Id`), a timestamp and an
   HMAC signature keyed with the seam secret over all of them

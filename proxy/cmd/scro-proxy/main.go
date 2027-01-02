@@ -115,6 +115,7 @@ func serve() int {
 		return 1
 	}
 	logger.Info("starting scro-proxy", "version", version, "build", build, "config", cfg.String())
+	opts.Version = version
 	opts.Build = build
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

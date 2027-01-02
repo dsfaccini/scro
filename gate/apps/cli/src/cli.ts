@@ -12,28 +12,68 @@ import {
 } from "./attestation/live"
 import { verifyAttestation } from "./attestation/verify"
 import { makeBundleCommand } from "./bundles"
+import {
+  cliConfigDisplayPath,
+  cliConfigKeys,
+  cliKeyToField,
+  defaultPostReplyWaitTimeoutMs,
+  defaultWaitTimeoutMs,
+  parseCliConfigKey,
+  readCliConfig,
+  resolveWaitTimeout,
+  standingRequestOptionsFromConfig,
+  updateCliConfig,
+  validateCliConfigValue,
+} from "./cli-config"
+import {
+  ackApproval,
+  approvalReplyExitCode,
+  clampAckTimeoutSeconds,
+  formatApprovalReplyOutcome,
+  isQuestionPending,
+  listApprovalsComms,
+  replyToApproval,
+  waitForApprovalComms,
+  waitForApprovalsComms,
+} from "./comms"
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
+  buildConfinementPolicy,
+  CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_AGENT_ID_ENV,
+  CONFINEMENT_PROFILE_ENV,
   confinementConfigDisplayPath,
+  defaultDarwinLeasePoolEnd,
+  defaultDarwinLeasePoolStart,
+  deriveSandboxTempDirFromEnv,
   detectConfinementBackend,
   detectNetworkBoundary,
+  evaluatePolicyHost,
+  evaluatePolicyPath,
+  parseConfinementRoBindsFromEnv,
+  type PolicyContext,
   readConfinementConfig,
+  resolveEnvFileForPreflight,
   runConfinementPreflight,
   writeConfinementConfig,
 } from "./confinement"
+import { readForwarderStatus } from "./forwarder/store"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
 import {
   endForwarderSession,
+  isForwarderSessionUrl,
   listForwarderSessions,
   mintForwarderSession,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
+  setForwarderStandingDefaults,
 } from "./forwarder/session-client"
-import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
-import { proxyUrlOf, readEnvFile } from "./keys/env-file"
+import { detectActiveConfinedSession, envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import { proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
-import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import { type ServiceCheck, checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import { setupLaptop } from "./laptop/setup"
 import {
   formatActions,
   formatActionsTable,
@@ -62,7 +102,17 @@ import {
 import { type AskError } from "./intake/ask"
 import { runImport } from "./intake/flow"
 import { sourceIds } from "./intake/sources"
-import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey, validateOfferGate } from "./keys/add-key"
+import {
+  addKeyWithEnvFile,
+  askAgents,
+  type CustomOffer,
+  noTokenText,
+  r2Preset,
+  replaceKey,
+  validateOfferAccount,
+  validateOfferGate,
+  validatePlaceholderFormat,
+} from "./keys/add-key"
 import { addBatch } from "./keys/add-batch"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
@@ -108,7 +158,6 @@ import {
   getPolicy,
   isGitHubGate,
   listActions,
-  listApprovals,
   listBlocks,
   listGateActions,
   listGrants,
@@ -127,7 +176,6 @@ import {
   type TargetOption,
   targetOptions,
   UsageError,
-  waitForApproval,
   waitForAuditExport,
   waitForScro,
   whoamiWithToken,
@@ -135,6 +183,7 @@ import {
   withdrawAuditExport,
   withdrawProposal,
 } from "./operations"
+import { makeDefaultSelfUpgradeDeps, runSelfUpgrade } from "./self-upgrade"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
 
@@ -168,10 +217,10 @@ export const doctorFoundExitCode = 2
  * stop; and `restart`, an approval scro ended because it restarted before
  * the person decided, which the agent sends again.
  */
-export const waitExitCodes = { approved: 0, consumed: 0, pending: 2, denied: 3, expired: 3, withdrawn: 3, restart: 4 } as const
+export const waitExitCodes = { approved: 0, consumed: 0, pending: 2, denied: 3, expired: 3, withdrawn: 3, restart: 4, question: 5 } as const
 
 /** The exit code of `scro wait` for `approval`. */
-export const waitExitCode = (approval: AgentApproval): number =>
+export const waitExitCode = (approval: Pick<AgentApproval, "status" | "expiredBy">): number =>
   approval.status === "expired" && approval.expiredBy === "restart" ? waitExitCodes.restart : waitExitCodes[approval.status]
 
 const printLines = (lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
@@ -694,7 +743,7 @@ const makeApprovalsCommand = <const Name extends string>(name: Name) =>
             }
             limitNum = Number(limit.value.trim())
           }
-          const reply = yield* listApprovals({
+          const reply = yield* listApprovalsComms({
             pending,
             gate: Option.getOrUndefined(gate),
             since: sinceMs,
@@ -725,32 +774,147 @@ const stillUnanswered = (command: string) => (error: ClientError): Effect.Effect
       ).pipe(Effect.andThen(Effect.fail(new ExitCode({ code: waitExitCodes.pending }))))
     : Effect.fail(error)
 
+const resolveCliWaitTimeout = (flagTimeout: Option.Option<string>, defaultMs: number) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const inSandbox = yield* Effect.promise(() => detectActiveConfinedSession(machine))
+    let fileTimeout: string | undefined
+    if (!inSandbox) {
+      const loaded = yield* Effect.tryPromise({
+        try: () => readCliConfig(machine.home),
+        catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+      })
+      fileTimeout = loaded.config.waitTimeout
+    }
+    return yield* resolveWaitTimeout({
+      flag: Option.getOrUndefined(flagTimeout),
+      env: machine.env["SCRO_WAIT_TIMEOUT"],
+      file: fileTimeout,
+      defaultMs,
+    })
+  })
+
 const waitTimeoutFlag = Flag.String("timeout").pipe(
-  Flag.withDescription("How long to wait: 90s, 5m, 1h (at most 1h). The default stays under common 2 min command limits."),
-  Flag.withDefault("90s"),
+  Flag.withDescription("How long to wait: 90s, 5m, 1h (1s..1h; precedence: flag > SCRO_WAIT_TIMEOUT > ~/.config/scro/cli.json > 90s)."),
+  Flag.optional,
 )
+
+const formatWaitWithSiblings = (currentId: string, approval: Pick<AgentApproval, "id" | "summary" | "message"> & { readonly sessionPendingIds?: ReadonlyArray<string> | undefined }): ReadonlyArray<string> => {
+  const lines = [...formatApproval(approval)]
+  const others = (approval.sessionPendingIds ?? []).filter((sid) => sid !== currentId)
+  if (others.length > 0) {
+    lines.push(`Other pending approvals in this session: ${others.map(escapeTerminal).join(" ")} — wait with: scro approval wait ${others.map(escapeTerminal).join(" ")}`)
+  }
+  return lines
+}
 
 const approvalWaitCommand = Command.make(
   "wait",
   {
-    id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id from scro's answer, e.g. apr_…")),
+    ids: Argument.String("approval-id").pipe(
+      Argument.withDescription("One or more approval ids from scro's answer, e.g. apr_…"),
+      Argument.atLeast(1),
+    ),
     timeout: waitTimeoutFlag,
   },
-  ({ id, timeout }) =>
+  ({ ids, timeout }) =>
     reported(
       Effect.gen(function* () {
-        const millis = yield* parseDuration(timeout)
-        const approval = yield* waitForApproval(id, millis, sayWaiting).pipe(
-          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)),
+        const millis = yield* resolveCliWaitTimeout(timeout, defaultWaitTimeoutMs)
+        if (ids.length === 1) {
+          const id = ids[0] ?? ""
+          const approval = yield* waitForApprovalComms(id, millis, sayWaiting).pipe(
+            Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)),
+          )
+          if (isQuestionPending(approval)) {
+            yield* output(approval, (a) => formatApprovalReplyOutcome(id, a))
+            return yield* new ExitCode({ code: waitExitCodes.question })
+          }
+          yield* output(approval, (a) => formatWaitWithSiblings(id, a))
+          const code = waitExitCode(approval)
+          if (code !== 0) return yield* new ExitCode({ code })
+          return
+        }
+        const approvals = yield* waitForApprovalsComms(ids, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${ids.join(" ")}`)),
         )
-        yield* output(approval, formatApproval)
-        const code = waitExitCode(approval)
-        if (code !== 0) return yield* new ExitCode({ code })
+        const asking = approvals.find(isQuestionPending)
+        if (asking !== undefined) {
+          const remaining = approvals.filter((a) => a.status === "pending" && a.id !== asking.id).map((a) => a.id)
+          const merged = { ...asking, sessionPendingIds: [...new Set([...(asking.sessionPendingIds ?? []), ...remaining])] }
+          yield* output({ approvals }, () => formatApprovalReplyOutcome(asking.id, merged))
+          return yield* new ExitCode({ code: waitExitCodes.question })
+        }
+        yield* output({ approvals }, (r) => r.approvals.flatMap((a) => formatApproval(a)))
+        if (approvals.some((a) => a.status === "pending")) return yield* new ExitCode({ code: waitExitCodes.pending })
+        if (approvals.some((a) => a.status === "expired" && a.expiredBy === "restart")) return yield* new ExitCode({ code: waitExitCodes.restart })
+        if (approvals.some((a) => waitExitCode(a) !== 0)) return yield* new ExitCode({ code: waitExitCodes.denied })
       }),
     ),
 ).pipe(
   Command.withDescription(
-    "Wait until the person decides a pending approval, through a restart of scro. Exit 0 approved (send the request again now), 2 still pending, 3 denied, expired or withdrawn, 4 ended because scro restarted (send the same request again; it asks again), 1 error.",
+    "Wait until the person decides one or more pending approvals, through a restart of scro. Exit 0 approved (send the request again now), 2 still pending, 3 denied, expired or withdrawn, 4 ended because scro restarted (send the same request again; it asks again), 5 person asked a question (answer with scro approval reply), 1 error.",
+  ),
+)
+
+const approvalReplyCommand = Command.make(
+  "reply",
+  {
+    id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id with a pending question, e.g. apr_…")),
+    message: Argument.String("message").pipe(Argument.withDescription("Plain-text answer to the person's question (up to 280 characters; no secrets or URLs)")),
+    noWait: Flag.Boolean("no-wait").pipe(
+      Flag.withDescription("Post the reply and return immediately without waiting for the person's decision"),
+      Flag.withDefault(false),
+    ),
+    timeout: Flag.String("timeout").pipe(
+      Flag.withDescription("How long to wait after replying (1s..1h; precedence: flag > SCRO_WAIT_TIMEOUT > ~/.config/scro/cli.json > 15m)."),
+      Flag.optional,
+    ),
+  },
+  ({ id, message, noWait, timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const millis = yield* resolveCliWaitTimeout(timeout, defaultPostReplyWaitTimeoutMs)
+        const res = yield* replyToApproval({
+          id,
+          message,
+          wait: !noWait,
+          timeoutMillis: millis,
+          say: sayWaiting,
+        }).pipe(Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${id}`)))
+        yield* output(res, (r) => formatApprovalReplyOutcome(id, r))
+        const code = approvalReplyExitCode(res)
+        if (code !== 0 && !(noWait && res.status === "pending")) return yield* new ExitCode({ code })
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Reply in plain text to a question the person asked on a pending approval. Blocks waiting for their decision by default (--wait) so control returns in the same turn when approved. Exit 0 approved/consumed (re-run the original command now), 1 denied/expired/withdrawn, 2 still pending (run scro approval wait to keep waiting), 4 ended because scro restarted, 5 follow-up question.",
+  ),
+)
+
+const approvalAckCommand = Command.make(
+  "ack",
+  {
+    id: Argument.String("approval-id").pipe(Argument.withDescription("The approval id with a pending question, e.g. apr_…")),
+    timeout: Flag.String("timeout").pipe(
+      Flag.withDescription("Requested working deadline extension while gathering context (1s..15m, e.g. 2m)"),
+      Flag.optional,
+    ),
+  },
+  ({ id, timeout }) =>
+    reported(
+      Effect.gen(function* () {
+        const timeoutSeconds = Option.isSome(timeout)
+          ? clampAckTimeoutSeconds((yield* parseDuration(timeout.value)) / 1000)
+          : undefined
+        const res = yield* ackApproval({ id, timeoutSeconds })
+        yield* output(res, () => [`acknowledged ${escapeTerminal(id)}${timeoutSeconds === undefined ? "" : ` (${timeoutSeconds}s)`}`])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Acknowledge a pending question and extend its reply deadline while checking context (use when preparing a reply takes longer than 15s).",
   ),
 )
 
@@ -760,7 +924,7 @@ const vaultWaitCommand = Command.make(
   ({ timeout }) =>
     reported(
       Effect.gen(function* () {
-        const millis = yield* parseDuration(timeout)
+        const millis = yield* resolveCliWaitTimeout(timeout, defaultWaitTimeoutMs)
         const me = yield* waitForScro(millis, sayWaiting).pipe(
           Effect.catchTag("ClientError", stillUnanswered("scro vault wait")),
         )
@@ -777,31 +941,51 @@ const vaultCommand = Command.make("vault").pipe(
 const waitCommand = Command.make(
   "wait",
   {
-    id: Argument.String("approval-id").pipe(
-      Argument.withDescription("The approval id from scro's answer, e.g. apr_…; without one, wait until scro answers again"),
-      Argument.optional,
+    ids: Argument.String("approval-id").pipe(
+      Argument.withDescription("Approval id(s) from scro's answer, e.g. apr_…; without one, wait until scro answers again"),
+      Argument.variadic(),
     ),
     timeout: waitTimeoutFlag,
   },
-  ({ id, timeout }) =>
+  ({ ids, timeout }) =>
     reported(
       Effect.gen(function* () {
-        const millis = yield* parseDuration(timeout)
-        if (Option.isNone(id)) {
+        const millis = yield* resolveCliWaitTimeout(timeout, defaultWaitTimeoutMs)
+        if (ids.length === 0) {
           const me = yield* waitForScro(millis, sayWaiting).pipe(Effect.catchTag("ClientError", stillUnanswered("scro vault wait")))
           return yield* output(me, formatWhoami)
         }
-        const approval = yield* waitForApproval(id.value, millis, sayWaiting).pipe(
-          Effect.catchTag("ClientError", stillUnanswered("scro approval wait")),
+        if (ids.length === 1) {
+          const id = ids[0] ?? ""
+          const approval = yield* waitForApprovalComms(id, millis, sayWaiting).pipe(
+            Effect.catchTag("ClientError", stillUnanswered("scro approval wait")),
+          )
+          if (isQuestionPending(approval)) {
+            yield* output(approval, (a) => formatApprovalReplyOutcome(id, a))
+            return yield* new ExitCode({ code: waitExitCodes.question })
+          }
+          yield* output(approval, (a) => formatWaitWithSiblings(id, a))
+          const code = waitExitCode(approval)
+          if (code !== 0) return yield* new ExitCode({ code })
+          return
+        }
+        const approvals = yield* waitForApprovalsComms(ids, millis, sayWaiting).pipe(
+          Effect.catchTag("ClientError", stillUnanswered(`scro approval wait ${ids.join(" ")}`)),
         )
-        yield* output(approval, formatApproval)
-        const code = waitExitCode(approval)
-        if (code !== 0) return yield* new ExitCode({ code })
+        const asking = approvals.find(isQuestionPending)
+        if (asking !== undefined) {
+          yield* output({ approvals }, () => formatApprovalReplyOutcome(asking.id, asking))
+          return yield* new ExitCode({ code: waitExitCodes.question })
+        }
+        yield* output({ approvals }, (r) => r.approvals.flatMap((a) => formatApproval(a)))
+        if (approvals.some((a) => a.status === "pending")) return yield* new ExitCode({ code: waitExitCodes.pending })
+        if (approvals.some((a) => a.status === "expired" && a.expiredBy === "restart")) return yield* new ExitCode({ code: waitExitCodes.restart })
+        if (approvals.some((a) => waitExitCode(a) !== 0)) return yield* new ExitCode({ code: waitExitCodes.denied })
       }),
     ),
 ).pipe(
   Command.withDescription(
-    "Wait until the person decides a pending approval, through a restart of scro. Without an approval id, wait until scro answers again.",
+    "Wait until the person decides pending approval(s), through a restart of scro. Without an approval id, wait until scro answers again.",
   ),
   Command.unlisted,
 )
@@ -826,9 +1010,9 @@ const withdrawCommand = makeWithdrawCommand("withdraw").pipe(Command.unlisted)
 
 const approvalCommand = Command.make("approval").pipe(
   Command.withDescription(
-    "Work with approval requests: list lists your approvals, wait waits for the person's decision, withdraw takes back a pending or unused approval.",
+    "Work with approval requests: list lists your approvals, wait waits for the person's decision (exit 5 on question_pending), reply answers a question (waits by default), ack extends the reply deadline, withdraw takes back a pending or unused approval.",
   ),
-  Command.withSubcommands([approvalListCommand, approvalWaitCommand, approvalWithdrawCommand]),
+  Command.withSubcommands([approvalListCommand, approvalWaitCommand, approvalReplyCommand, approvalAckCommand, approvalWithdrawCommand]),
 )
 
 const grantListCommand = Command.make(
@@ -983,7 +1167,7 @@ const setupAwsCommand = Command.make(
       "For a credential with the preset aws: write S3 path-style addressing (addressing_style = path under s3) to the AWS config file, AWS_CONFIG_FILE or ~/.aws/config,",
       "in [default] and in the profile AWS_DEFAULT_PROFILE or AWS_PROFILE names (every other line stays as it is; a second run changes nothing), and offer an optional",
       "managed aws shim on PATH (default ~/.local/bin/aws) that runs the real AWS CLI through scro run. Bare noninteractive runs update only the AWS config file; pass --shim or --no-shim noninteractively to manage the shim (required with --dir), or --remove to",
-      "uninstall an unmodified managed shim without changing the AWS config file.",
+      "uninstall an unmodified managed shim without changing the AWS config file. The managed shim accepts leading --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, and --scro-- flags before the first subcommand or tool flag.",
     ].join(" "),
   ),
   Command.withExamples([
@@ -1080,7 +1264,7 @@ const setupGcloudCommand = Command.make(
       "through the proxy process, and gcloud's access token file, ~/.config/scro/gcloud-access-token, holding the placeholder. In gcloud's active configuration it sets",
       "auth/access_token_file to that file, core/custom_ca_certs_file to the proxy CA bundle, storage/upload_chunk_size to 32Mi, under the proxy process's body limit, storage/resumable_threshold to 0, so every upload is resumable and the gate reads its metadata,",
       "and with --project core/project and the ADC file's quota project. Every other line stays. It refuses to replace an ADC file that holds a real Google credential.",
-      "Also offers an optional managed gcloud shim on PATH (default ~/.local/bin/gcloud) that runs the real gcloud CLI through scro run. Bare noninteractive runs update only gcloud's config, ADC file and token file; pass --shim or --no-shim noninteractively to manage the shim (required with --dir), or --remove to uninstall an unmodified managed shim without needing a gcp credential and without changing gcloud's config, ADC file or token file. Both install and --remove preserve pre-existing wrappers, unrelated executables, symlinks and user edits.",
+      "Also offers an optional managed gcloud shim on PATH (default ~/.local/bin/gcloud) that runs the real gcloud CLI through scro run. Bare noninteractive runs update only gcloud's config, ADC file and token file; pass --shim or --no-shim noninteractively to manage the shim (required with --dir), or --remove to uninstall an unmodified managed shim without needing a gcp credential and without changing gcloud's config, ADC file or token file. Both install and --remove preserve pre-existing wrappers, unrelated executables, symlinks and user edits. The managed shim accepts leading --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, and --scro-- flags before the first subcommand or tool flag.",
     ].join(" "),
   ),
   Command.withExamples([
@@ -1612,7 +1796,7 @@ const makeShimSetupCommand = (input: {
         }),
       ),
   ).pipe(
-    Command.withDescription(input.description),
+    Command.withDescription(`${input.description}${shimLeadingFlagsNote}`),
     Command.withExamples([
       { command: `scro setup ${input.subcommand}`, description: `Prompt to install the managed ${input.command} shim in ~/.local/bin/${input.command}` },
       { command: `scro setup ${input.subcommand} --shim`, description: `Install the managed ${input.command} shim noninteractively` },
@@ -1620,6 +1804,9 @@ const makeShimSetupCommand = (input: {
       { command: `scro setup ${input.subcommand} --remove`, description: `Remove the managed ${input.command} shim` },
     ]),
   )
+
+const shimLeadingFlagsNote =
+  " The managed shim accepts leading --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, and --scro-- flags before the first subcommand or tool flag."
 
 const setupE2bCommand = makeShimSetupCommand({
   subcommand: "e2b",
@@ -1691,7 +1878,7 @@ const setupCloudflareCommand = Command.make(
       "installed Wrangler CLI through scro run, forwarding arguments and exit status without re-selecting the shim. Intentionally withholds a",
       "managed cf shim (preserving non-Cloudflare cf binaries such as Cloud Foundry cf and avoiding cf's local node_modules/cf delegation).",
       "Pass --shim or --no-shim noninteractively, or --remove to uninstall an unmodified managed wrangler shim while preserving pre-existing",
-      "wrappers, unrelated executables, symlinks and user edits.",
+      "wrappers, unrelated executables, symlinks and user edits. The managed shim accepts leading --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, and --scro-- flags before the first subcommand or tool flag.",
     ].join(" "),
   ),
   Command.withExamples([
@@ -1794,7 +1981,7 @@ const setupFlyCommand = Command.make(
       "~/.local/bin/flyctl) that run the real installed Fly.io CLI through scro run, forwarding arguments and exit status without re-selecting",
       "the shims. The fly shim prefers a non-shim flyctl on PATH and falls back to fly; flyctl resolves only flyctl. Pass --shim or --no-shim",
       "noninteractively, or --remove to uninstall unmodified managed shims while preserving pre-existing wrappers, unrelated executables, symlinks",
-      "and user edits.",
+      "and user edits. The managed shims accept leading --scro-note, --scro-hold-timeout, --scro-reply-timeout, --scro-label, --scro-help, and --scro-- flags before the first subcommand or tool flag.",
     ].join(" "),
   ),
   Command.withExamples([
@@ -1805,9 +1992,152 @@ const setupFlyCommand = Command.make(
   ]),
 )
 
+const setupLaptopCommand = Command.make(
+  "laptop",
+  {
+    user: Flag.String("user").pipe(
+      Flag.withDescription("The OS user whose agents connect to the local proxy listener (cannot be root or _scro/scro)"),
+      Flag.optional,
+    ),
+    bundle: Flag.String("bundle").pipe(
+      Flag.withDescription("Directory holding scro-proxy and scro-gate (or gate/dist/server/server.js)"),
+      Flag.optional,
+    ),
+    magicDns: Flag.Boolean("magicdns").pipe(
+      Flag.withDescription("Use zero-custom-domain Tailscale MagicDNS mode (https://<host>.ts.net vault + loopback cookie-free http://scro-gate.localhost:<ui-port> UI)"),
+      Flag.withDefault(false),
+    ),
+    renewCert: Flag.Boolean("renew-cert").pipe(
+      Flag.withDescription("In --magicdns mode, re-issue the vault TLS certificate via tailscale cert even when existing files are present"),
+      Flag.withDefault(false),
+    ),
+    vaultOrigin: Flag.String("vault-origin").pipe(
+      Flag.withDescription("Dedicated HTTPS origin for the vault page (rejects localhost, *.localhost, IP literals, single labels)"),
+      Flag.optional,
+    ),
+    uiOrigin: Flag.String("ui-origin").pipe(
+      Flag.withDescription("HTTPS origin for the gate UI (must differ from and not sit under the vault host)"),
+      Flag.optional,
+    ),
+    proxyPort: Flag.Int("proxy-port").pipe(
+      Flag.withDescription("Loopback port for the proxy listener (1024..65535, default 8080)"),
+      Flag.optional,
+    ),
+    vaultPort: Flag.Int("vault-port").pipe(
+      Flag.withDescription("Port for the vault HTTPS listener (443 or 1024..65535, default 8443)"),
+      Flag.optional,
+    ),
+    uiPort: Flag.Int("ui-port").pipe(
+      Flag.withDescription("Port for the gate UI HTTPS listener (443 or 1024..65535, default 8444)"),
+      Flag.optional,
+    ),
+    tailnetIp: Flag.String("tailnet-ip").pipe(
+      Flag.withDescription("Optional tailnet IPv4/IPv6 address to bind browser listeners for phone approvals (never loopback or unspecified)"),
+      Flag.optional,
+    ),
+    vaultTlsCert: Flag.String("vault-tls-cert").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    vaultTlsKey: Flag.String("vault-tls-key").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    uiTlsCert: Flag.String("ui-tls-cert").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    uiTlsKey: Flag.String("ui-tls-key").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    caPath: Flag.String("ca-path").pipe(
+      Flag.withDescription("Public proxy CA path recorded in laptop-launch.json"),
+      Flag.optional,
+    ),
+    gateRuntime: Flag.String("gate-runtime").pipe(
+      Flag.withDescription("Root-owned Node 24+ binary path when --bundle provides gate/dist/server/server.js (auto-detected if omitted; reused from laptop.json on --upgrade)"),
+      Flag.optional,
+    ),
+    upgrade: Flag.Boolean("upgrade").pipe(
+      Flag.withDescription("Replace staged binaries from --bundle while keeping existing seam secret and data directories"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Stop and remove laptop deployment services, preserving _scro/scro when the forwarder is still installed"),
+      Flag.withDefault(false),
+    ),
+    purgeData: Flag.Boolean("purge-data").pipe(
+      Flag.withDescription("With --remove: also delete the vault data directory and gate database"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({
+    user,
+    bundle,
+    magicDns,
+    renewCert,
+    vaultOrigin,
+    uiOrigin,
+    proxyPort,
+    vaultPort,
+    uiPort,
+    tailnetIp,
+    vaultTlsCert,
+    vaultTlsKey,
+    uiTlsCert,
+    uiTlsKey,
+    caPath,
+    gateRuntime,
+    upgrade,
+    remove,
+    purgeData,
+  }) =>
+    reported(
+      Effect.gen(function* () {
+        const result = yield* setupLaptop({
+          user: Option.getOrUndefined(user),
+          bundle: Option.getOrUndefined(bundle),
+          magicDns,
+          renewCert,
+          vaultOrigin: Option.getOrUndefined(vaultOrigin),
+          uiOrigin: Option.getOrUndefined(uiOrigin),
+          proxyPort: Option.getOrUndefined(proxyPort),
+          vaultPort: Option.getOrUndefined(vaultPort),
+          uiPort: Option.getOrUndefined(uiPort),
+          tailnetIp: Option.getOrUndefined(tailnetIp),
+          vaultTlsCert: Option.getOrUndefined(vaultTlsCert),
+          vaultTlsKey: Option.getOrUndefined(vaultTlsKey),
+          uiTlsCert: Option.getOrUndefined(uiTlsCert),
+          uiTlsKey: Option.getOrUndefined(uiTlsKey),
+          caPath: Option.getOrUndefined(caPath),
+          gateRuntime: Option.getOrUndefined(gateRuntime),
+          upgrade,
+          remove,
+          purgeData,
+        })
+        if (!(yield* Json)) yield* warn(result.warnings)
+        yield* output(result, (r) => r.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run as root from your own terminal: installs, upgrades, or removes scro-proxy and scro-gate system services for laptop deployment sharing _scro (macOS) / scro (Linux). Refuses to run inside confinement (SCRO_CONFINEMENT_ACTIVE=1).",
+  ),
+  Command.withExamples([
+    {
+      command:
+        "sudo scro setup laptop --user alice --bundle /usr/local/lib/scro-releases/v0.14.0 --gate-runtime /usr/local/bin/node --vault-origin https://vault.example.com:8443 --ui-origin https://gate.example.com:8444 --vault-tls-cert /usr/local/lib/scro-tls/vault.crt --vault-tls-key /usr/local/lib/scro-tls/vault.key --ui-tls-cert /usr/local/lib/scro-tls/ui.crt --ui-tls-key /usr/local/lib/scro-tls/ui.key",
+      description: "Install laptop deployment services from a root-owned verified bundle and root-owned Node 24 runtime",
+    },
+    { command: "sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0", description: "Upgrade binaries while keeping the seam secret, runtime path, and data" },
+    { command: "sudo scro setup laptop --remove", description: "Remove laptop services while keeping vault data (add --purge-data to delete it)" },
+  ]),
+)
+
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder, laptop scro-proxy and scro-gate system services for laptop deployment. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -1824,12 +2154,9 @@ const setupCommand = Command.make("setup").pipe(
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
+    setupLaptopCommand,
   ]),
 )
-
-const r2Preset = "cloudflare-r2"
-/** A Cloudflare account id, as the proxy process's `sigv4.R2AccountPattern`. */
-const r2AccountPattern = /^[0-9a-f]{32}$/
 
 /**
  * The members `scro add-key custom` names beside its allow rules; refuses them on a preset's key,
@@ -1850,13 +2177,8 @@ const customOffer = (input: {
 }) =>
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
-    if (input.preset === r2Preset) {
-      const [account] = input.account
-      if (account === undefined || input.account.length > 1 || !r2AccountPattern.test(account)) {
-        return yield* usage("scro key add cloudflare-r2 needs one --account: the Cloudflare account ID, 32 lowercase hex digits")
-      }
-      if (input.region.length > 0) return yield* usage("scro key add cloudflare-r2 takes --account, not --region")
-    } else if (input.account.length > 0) return yield* usage("--account goes with scro key add cloudflare-r2")
+    const accountProblem = validateOfferAccount({ preset: input.preset, account: input.account, region: input.region, style: "flag" })
+    if (accountProblem !== undefined) return yield* usage(accountProblem)
     if (input.preset === "ss-broker") {
       const [host] = input.host
       if (host === undefined || input.host.length > 1 || !isSsbrokerHost(host.toLowerCase())) {
@@ -2036,6 +2358,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.optional,
         notAsked,
       ),
+      placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
+        Flag.withDescription("Placeholder shape for this credential: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.optional,
+        notAsked,
+      ),
       region: Flag.String("region").pipe(
         Flag.withDescription("For the preset aws, which needs one: a region the key signs for, such as us-east-1. Repeat for several."),
         Flag.atLeast(0),
@@ -2132,6 +2459,9 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             const gate = Option.getOrUndefined(input.gate)
             const gateProblem = validateOfferGate(input.preset, gate)
             if (gateProblem !== undefined) return yield* new UsageError({ message: gateProblem })
+            const placeholderFormat = Option.getOrUndefined(input.placeholderFormat)
+            const pfProblem = validatePlaceholderFormat(input.preset, placeholderFormat)
+            if (pfProblem !== undefined) return yield* new UsageError({ message: pfProblem })
             const allow = yield* rules("--allow", input.allow)
             const dropDeny = yield* rules("--drop-deny", input.dropDeny)
             const custom = yield* customOffer(input)
@@ -2158,6 +2488,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               label,
               ...(input.folder === "" ? [] : ["--folder", input.folder]),
               ...(gate === undefined ? [] : ["--gate", gate]),
+              ...(placeholderFormat === "jwt" ? ["--placeholder-format", "jwt"] : []),
               ...input.region.flatMap((region) => ["--region", region]),
               ...input.location.flatMap((location) => ["--location", location]),
               ...input.vault.flatMap((vault) => ["--vault", vault]),
@@ -2183,6 +2514,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
             const offer = {
               preset: input.preset,
               ...(gate === undefined ? {} : { gate }),
+              ...(placeholderFormat === undefined ? {} : { placeholderFormat }),
               for: input.for,
               label,
               env: custom === undefined ? [...new Set(input.env)].sort() : [],
@@ -2242,11 +2574,11 @@ const keyAddBatchCommand = Command.make(
   {
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        'A JSON file that describes the credentials and holds no key: {"credentials": [...]}, 2 to 32 of them. Each has preset and label, and takes the other flags of scro key add by name: for, env, folder, region, allow, drop_deny, gate, and for custom host, inject, ask and deny. Give credentials that store the same key one key_name: you paste that key once.',
+        'A JSON file that describes the credentials and holds no key: {"credentials": [...]}, 2 to 32 of them. Each has preset and label, and takes the other flags of scro key add by name: for, env, folder, region, account, allow, drop_deny, gate, and for custom host, inject, ask and deny. Give credentials that store the same key one key_name: you paste that key once.',
       ),
     ),
     stdin: Flag.Boolean("stdin").pipe(
-      Flag.withDescription("Read the keys from stdin, one line for each key in the file's order, a shared key once; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+      Flag.withDescription("Read the keys from stdin, one line for each key in the file's order, a shared key once; for the presets aws and cloudflare-r2, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
       Flag.withDefault(false),
     ),
   },
@@ -2447,14 +2779,20 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
         Flag.atLeast(0),
       ),
       label: Flag.String("label").pipe(Flag.withDescription("For custom: the name the vault page shows for the key, such as the service's. The person can change it."), Flag.optional),
+      placeholderFormat: Flag.Literals("placeholder-format", ["default", "jwt"]).pipe(
+        Flag.withDescription("Placeholder shape for the requested key: default or jwt (newly generated jwt placeholders use an unsigned 3-segment alg:none JWT with canonical RFC 4648 base64url segment 3 for RFC 7519 header/payload claim and segment decoders; not for strict RFC 7519 §6 empty-signature validators or signature verification)"),
+        Flag.optional,
+      ),
       timeout: requestTimeoutFlag,
     },
-    ({ targets, release, permission, env, host, allow, ask, deny, inject, label, timeout }) =>
+    ({ targets, release, permission, env, host, allow, ask, deny, inject, label, placeholderFormat, timeout }) =>
       reported(
         exited(
           Effect.gen(function* () {
             const timeoutMillis = yield* parseRequestTimeout(timeout)
+            const pf = Option.getOrUndefined(placeholderFormat)
             const first = targets[0] ?? ""
+            const pfFlags = pf === "jwt" ? ["--placeholder-format", "jwt"] : []
             const customFlags = [
               ...host.flatMap((x) => ["--host", x]),
               ...allow.flatMap((x) => ["--allow", x]),
@@ -2465,9 +2803,18 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
             ]
             if (first === "custom" && targets.length === 1) {
               if (release.length > 0 || permission.length > 0) return yield* new UsageError({ message: "scro key request custom takes no --release or --permission" })
-              const request = yield* validateCustomRequest({ host, allow, ask, deny, inject, env, label: Option.getOrElse(label, () => host[0] ?? "") })
+              const request = yield* validateCustomRequest({
+                host,
+                allow,
+                ask,
+                deny,
+                inject,
+                env,
+                label: Option.getOrElse(label, () => host[0] ?? ""),
+                ...(pf === undefined ? {} : { placeholderFormat: pf }),
+              })
               return yield* withEnvFileLoaded(
-                [...argvPrefix, "custom", ...customFlags, ...env.flatMap((n) => ["--env", n]), "--timeout", timeout],
+                [...argvPrefix, "custom", ...customFlags, ...env.flatMap((n) => ["--env", n]), ...pfFlags, "--timeout", timeout],
                 requestCustom(request, timeoutMillis),
               )
             }
@@ -2476,21 +2823,23 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
             }
             const byIds = release.length > 0 || targets.length > 1 || (permission.length === 0 && env.length === 0 && !presetSet.has(first))
             if (byIds) {
-              if (permission.length > 0 || env.length > 0) {
-                return yield* new UsageError({ message: "--permission and --env are for asking for a new key of a preset, not for stored credential ids" })
+              if (permission.length > 0 || env.length > 0 || pf !== undefined) {
+                return yield* new UsageError({ message: "--permission, --env and --placeholder-format are for asking for a new key of a preset, not for stored credential ids" })
               }
               const flags = [...release.flatMap((r) => ["--release", r]), "--timeout", timeout]
               return yield* withEnvFileLoaded([...argvPrefix, ...targets, ...flags], requestCredentials(targets, release, timeoutMillis))
             }
             const preset = first
+            const pfProblem = validatePlaceholderFormat(preset, pf)
+            if (pfProblem !== undefined) return yield* new UsageError({ message: pfProblem })
             if (permission.length > 0 && preset !== "cloudflare") return yield* new UsageError({ message: "--permission is for the preset cloudflare only" })
             const parsed = parsePermissions(permission, false)
             if (parsed._tag === "Refused") return yield* new UsageError({ message: parsed.reason })
             const names = [...new Set(env)].sort()
-            const flags = [...permission.flatMap((p) => ["--permission", p]), ...names.flatMap((n) => ["--env", n])]
+            const flags = [...permission.flatMap((p) => ["--permission", p]), ...names.flatMap((n) => ["--env", n]), ...pfFlags]
             return yield* withEnvFileLoaded(
               [...argvPrefix, preset, ...flags, "--timeout", timeout],
-              Effect.andThen(warn(parsed.warnings), requestKey(preset, timeoutMillis, { permissions: parsed.permissions, env: names, flags })),
+              Effect.andThen(warn(parsed.warnings), requestKey(preset, timeoutMillis, { permissions: parsed.permissions, env: names, flags, ...(pf === undefined ? {} : { placeholderFormat: pf }) })),
             )
           }),
         ),
@@ -3007,6 +3356,133 @@ const sessionCommand = Command.make("session").pipe(
   Command.withSubcommands([sessionInitCommand, sessionForkCommand, sessionSpawnCommand, sessionListCommand, sessionEndCommand]),
 )
 
+const configGetCommand = Command.make(
+  "get",
+  {
+    key: Argument.String("key").pipe(
+      Argument.withDescription("Optional config key: wait-timeout, hold-timeout, or reply-timeout"),
+      Argument.optional,
+    ),
+  },
+  ({ key }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const loaded = yield* Effect.tryPromise({
+          try: () => readCliConfig(machine.home),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        if (Option.isSome(key)) {
+          const parsedKey = yield* parseCliConfigKey(key.value)
+          const value = loaded.config[cliKeyToField[parsedKey]]
+          yield* output(
+            { key: parsedKey, value: value ?? null, source: value === undefined ? "default" : loaded.source },
+            (r) => [r.value === null ? `${r.key}: unset (default)` : `${r.key}: ${escapeTerminal(r.value)}`],
+          )
+          return
+        }
+        yield* output(loaded.config, (c) => [
+          `wait-timeout: ${c.waitTimeout === undefined ? "unset (default 90s; 15m after reply)" : escapeTerminal(c.waitTimeout)}`,
+          `hold-timeout: ${c.holdTimeout === undefined ? "unset (default)" : escapeTerminal(c.holdTimeout)}`,
+          `reply-timeout: ${c.replyTimeout === undefined ? "unset (default)" : escapeTerminal(c.replyTimeout)}`,
+        ])
+      }),
+    ),
+).pipe(Command.withDescription(`Read one or all standing timeout defaults from ${cliConfigDisplayPath}`))
+
+const syncStandingToForwarderBestEffort = (
+  machine: { readonly home: string; readonly env: Readonly<Record<string, string>> },
+  config: { readonly version: 1; readonly holdTimeout?: string; readonly replyTimeout?: string },
+) =>
+  Effect.gen(function* () {
+    const ambient = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+    const envPath = yield* envFileOf(machine)
+    const envText = ambient !== undefined ? undefined : yield* readEnvFile(envPath)
+    const proxyRaw = ambient ?? (envText === undefined ? undefined : proxyUrlOf(envText))
+    const endpoint = parseForwarderProxyUrl(proxyRaw)
+    if (endpoint === undefined) return
+    const opts = standingRequestOptionsFromConfig(config)
+    yield* Effect.tryPromise(() =>
+      setForwarderStandingDefaults(endpoint, {
+        hold_millis: opts?.hold_millis ?? null,
+        reply_timeout_millis: opts?.reply_timeout_millis ?? null,
+      }),
+    ).pipe(Effect.ignore)
+  })
+
+const configSetCommand = Command.make(
+  "set",
+  {
+    key: Argument.String("key").pipe(Argument.withDescription("Config key: wait-timeout, hold-timeout, or reply-timeout")),
+    value: Argument.String("value").pipe(Argument.withDescription("Duration value (wait-timeout 1s..1h, hold-timeout 0s..90s or default, reply-timeout 0s..15m)")),
+  },
+  ({ key, value }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const parsedKey = yield* parseCliConfigKey(key)
+        const validated = yield* validateCliConfigValue(parsedKey, value)
+        const updated = yield* Effect.tryPromise({
+          try: () =>
+            updateCliConfig(machine.home, (current) => ({
+              ...current,
+              [cliKeyToField[parsedKey]]: validated,
+            })),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        if (parsedKey === "hold-timeout" || parsedKey === "reply-timeout") {
+          yield* syncStandingToForwarderBestEffort(machine, updated)
+        }
+        yield* output(
+          { key: parsedKey, value: validated, path: cliConfigDisplayPath, config: updated },
+          () => [`set ${parsedKey}=${escapeTerminal(validated)} in ${cliConfigDisplayPath}`],
+        )
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    `Save a standing timeout default in ${cliConfigDisplayPath} (mode 0600, atomic write). Precedence: flag > SCRO_* env var > cli.json > built-in default.`,
+  ),
+)
+
+const configUnsetCommand = Command.make(
+  "unset",
+  {
+    key: Argument.String("key").pipe(Argument.withDescription(`Config key to clear: ${cliConfigKeys.join(", ")}`)),
+  },
+  ({ key }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const parsedKey = yield* parseCliConfigKey(key)
+        const updated = yield* Effect.tryPromise({
+          try: () =>
+            updateCliConfig(machine.home, (current) => ({
+              version: 1 as const,
+              ...(parsedKey === "wait-timeout" || current.waitTimeout === undefined ? {} : { waitTimeout: current.waitTimeout }),
+              ...(parsedKey === "hold-timeout" || current.holdTimeout === undefined ? {} : { holdTimeout: current.holdTimeout }),
+              ...(parsedKey === "reply-timeout" || current.replyTimeout === undefined ? {} : { replyTimeout: current.replyTimeout }),
+            })),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        if (parsedKey === "hold-timeout" || parsedKey === "reply-timeout") {
+          yield* syncStandingToForwarderBestEffort(machine, updated)
+        }
+        yield* output(
+          { key: parsedKey, unset: true, path: cliConfigDisplayPath, config: updated },
+          () => [`unset ${parsedKey} in ${cliConfigDisplayPath}`],
+        )
+      }),
+    ),
+).pipe(Command.withDescription(`Remove a standing timeout default from ${cliConfigDisplayPath}`))
+
+const configCommand = Command.make("config").pipe(
+  Command.withDescription(
+    `Manage standing local timeout defaults in ${cliConfigDisplayPath} (wait-timeout, hold-timeout, reply-timeout). Precedence: flag > SCRO_* env var > cli.json > built-in default.`,
+  ),
+  Command.withSubcommands([configGetCommand, configSetCommand, configUnsetCommand]),
+)
+
 const runCommand = Command.make(
   "run",
   {
@@ -3017,6 +3493,21 @@ const runCommand = Command.make(
     label: Flag.String("label").pipe(
       Flag.withDescription("Session display hint shown on approvals and History (e.g. ios-app-24); also read from SCRO_SESSION_LABEL. Display-only, never matched by policy."),
       Flag.optional,
+    ),
+    note: Flag.String("note").pipe(
+      Flag.withDescription("Creation-time plain-text agent note shown on approval requests (also read from SCRO_NOTE; no secrets or URLs)."),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    holdTimeout: Flag.String("hold-timeout").pipe(
+      Flag.withDescription("Override proxy inline hold timeout for this command (0s..90s or default; flag > SCRO_HOLD_TIMEOUT > cli.json > provider default)."),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    replyTimeout: Flag.String("reply-timeout").pipe(
+      Flag.withDescription("Override Ask agent reply timeout for this command (0s..15m; 0s marks non-interactive; flag > SCRO_REPLY_TIMEOUT > cli.json > server default)."),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
     ),
     session: Flag.Boolean("session").pipe(
       Flag.withDescription("Start or fork a local forwarder session for this command"),
@@ -3038,8 +3529,8 @@ const runCommand = Command.make(
       Flag.withDescription("Hard lifetime for this command's session (e.g. 30m, 2h)"),
       Flag.optional,
     ),
-    confinement: Flag.Literals("confinement", ["none", "sandbox"]).pipe(
-      Flag.withDescription("Override saved local confinement mode for this run only (none or sandbox)"),
+    confinement: Flag.Literals("confinement", ["none", "sandbox", "whole-agent"]).pipe(
+      Flag.withDescription("Override saved local confinement mode for this run only (none, sandbox, or whole-agent)"),
       Flag.optional,
       Param.annotate(Question, { need: () => "skip" }),
     ),
@@ -3049,7 +3540,7 @@ const runCommand = Command.make(
       Param.annotate(Question, { about: "The command to run, one word at a time, such as gh, then pr, then list" }),
     ),
   },
-  ({ agent, label, session, isolated, only, noCredentials, ttl, confinement, command }) =>
+  ({ agent, label, note, holdTimeout, replyTimeout, session, isolated, only, noCredentials, ttl, confinement, command }) =>
     reported(
       Effect.gen(function* () {
         const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
@@ -3062,8 +3553,18 @@ const runCommand = Command.make(
           noCredentials,
           ttlSeconds,
           confinement: Option.getOrUndefined(confinement),
+          note: Option.getOrUndefined(note),
+          holdTimeout: Option.getOrUndefined(holdTimeout),
+          replyTimeout: Option.getOrUndefined(replyTimeout),
         })
-        if (outcome._tag === "Refused") return yield* new UsageError({ message: outcome.reason })
+        if (outcome._tag === "Refused") {
+          const code = "exitCode" in outcome ? outcome.exitCode : undefined
+          if (code !== undefined && code !== 1) {
+            yield* Effect.forEach(escapeLines(`scro: ${outcome.reason}`), (line) => Console.error(line), { discard: true })
+            return yield* new ExitCode({ code })
+          }
+          return yield* new UsageError({ message: outcome.reason })
+        }
         // The command's exit code, 0 too: a signal scro got while it waited would make a 0 into 130.
         return yield* new ExitCode({ code: outcome.code })
       }),
@@ -3075,6 +3576,7 @@ const runCommand = Command.make(
       "its environment on to, go through the proxy process. No other shell changes.",
       "With --agent ID it loads ID's env file; without, the one of the machine token scro runs under when it has one, else ~/.config/scro/env.",
       "With --label NAME (or SCRO_SESSION_LABEL), attaches a display-only session label to requests for approval and History screens.",
+      "With --note TEXT (or SCRO_NOTE), attaches a plain-text creation note to approvals; --hold-timeout DUR (or SCRO_HOLD_TIMEOUT) and --reply-timeout DUR (or SCRO_REPLY_TIMEOUT) override timeouts with precedence flag > SCRO_* env var > ~/.config/scro/cli.json > default.",
       "On a key-bound forwarded machine, --session, --isolated, --only, --no-credentials, and --ttl run the command inside a locally minted forwarder session that can only narrow — never widen — credentials or expiry.",
       "First it rewrites the env file as scro setup env does (skipped inside a scoped session), and says so on stderr only when the file changed.",
       "After an upgrade of the CLI, it also replaces each installed copy of the agent skill that an older CLI wrote and nobody edited, and names an edited copy once.",
@@ -3084,6 +3586,7 @@ const runCommand = Command.make(
   Command.withExamples([
     { command: "scro run -- claude", description: "Claude Code" },
     { command: "scro run --label ios-app-24 -- claude", description: "Claude Code with a session label on approvals" },
+    { command: 'scro run --note "Deleting stale preview" --hold-timeout 0s -- curl -X DELETE https://api.example.com/item', description: "Pass a creation note and instant async hold override" },
     { command: "scro run --session --only github-main --ttl 1h -- claude", description: "Run inside a 1-hour session limited to github-main" },
     { command: "scro run --isolated --no-credentials -- ./untrusted.sh", description: "Run an isolated zero-credential session" },
     { command: "scro run -- codex", description: "Codex" },
@@ -3248,12 +3751,195 @@ const forwarderConfinementSetCommand = Command.make(
     ),
 ).pipe(Command.withDescription("Save the default local confinement mode (none or sandbox) without touching machine keys."))
 
+const looksLikePathTarget = async (target: string, cwd: string): Promise<boolean> => {
+  if (
+    target === "~" ||
+    target.startsWith("~/") ||
+    target.startsWith("/") ||
+    target.startsWith("./") ||
+    target.startsWith("../")
+  ) {
+    return true
+  }
+  if (target.includes("/") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
+    return true
+  }
+  const { lstat } = await import("node:fs/promises")
+  const { resolve } = await import("node:path")
+  return lstat(resolve(cwd, target)).then(
+    () => true,
+    () => false,
+  )
+}
+
+const forwarderConfinementWhyCommand = Command.make(
+  "why",
+  {
+    target: Argument.String("target").pipe(
+      Argument.withDescription("Path, host, host:port, [::1]:port, or URL to explain against the confinement policy"),
+    ),
+    kind: Flag.Literals("kind", ["path", "host"]).pipe(
+      Flag.withDescription("Treat target as a path or host (auto-detected when omitted)"),
+      Flag.optional,
+    ),
+    op: Flag.Literals("op", ["read", "write"]).pipe(
+      Flag.withDescription("Filesystem operation to evaluate for path targets (default: read)"),
+      Flag.withDefault("read"),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription(
+        "Machine name whose forwarder configuration to inspect (defaults to active session agent or active env file)",
+      ),
+      Flag.optional,
+    ),
+    cwd: Flag.String("cwd").pipe(
+      Flag.withDescription("Working directory to evaluate against (defaults to current working directory)"),
+      Flag.optional,
+    ),
+    profile: Flag.Literals("profile", ["command", "whole-agent"]).pipe(
+      Flag.withDescription(
+        "Confinement profile to evaluate (command or whole-agent; defaults to the active session profile inside confinement, or command outside a session)",
+      ),
+      Flag.optional,
+    ),
+    namespace: Flag.Literals("namespace", ["host", "sandbox"]).pipe(
+      Flag.withDescription("Loopback namespace for host targets under Linux whole-agent (host or sandbox; default: host)"),
+      Flag.withDefault("host"),
+    ),
+  },
+  ({ target, kind, op, agent, cwd, profile, namespace }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const forwarderSys = yield* ForwarderSystem
+        const explicitAgentId = Option.getOrUndefined(agent)
+        if (explicitAgentId !== undefined && !storedAgentIdShape.test(explicitAgentId)) {
+          return yield* new UsageError({
+            message: "--agent takes a machine name: 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit",
+          })
+        }
+        const effectiveCwd = Option.getOrUndefined(cwd) ?? machine.cwd
+        const resolvedKind: "path" | "host" = Option.isSome(kind)
+          ? kind.value
+          : (yield* Effect.promise(() => looksLikePathTarget(target, effectiveCwd)))
+            ? "path"
+            : "host"
+        const backend = detectConfinementBackend(forwarderSys.platform)
+        const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find(
+          (v) => v !== undefined && v !== "",
+        )
+        const inheritedEndpoint = parseForwarderProxyUrl(inheritedProxy)
+        const rawActiveProfile = machine.env[CONFINEMENT_PROFILE_ENV]?.trim()
+        const activeProfile: "command" | "whole-agent" | undefined =
+          rawActiveProfile === "whole-agent"
+            ? "whole-agent"
+            : rawActiveProfile === "command"
+              ? "command"
+              : undefined
+        const inActiveSession =
+          machine.env[CONFINEMENT_ACTIVE_ENV]?.trim() === "1" ||
+          activeProfile !== undefined ||
+          (inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy))
+        const inferredActiveProfile: "command" | "whole-agent" | undefined = inActiveSession
+          ? (activeProfile ?? "command")
+          : undefined
+        const rawActiveAgentId = machine.env[CONFINEMENT_AGENT_ID_ENV]?.trim()
+        const activeAgentId: string | undefined = inActiveSession
+          ? rawActiveAgentId !== undefined && rawActiveAgentId !== "" && storedAgentIdShape.test(rawActiveAgentId)
+            ? rawActiveAgentId
+            : inheritedEndpoint !== undefined && storedAgentIdShape.test(inheritedEndpoint.agentId)
+              ? inheritedEndpoint.agentId
+              : undefined
+          : undefined
+        const targetAgentId = explicitAgentId ?? activeAgentId
+        const explicitProfile = Option.getOrUndefined(profile)
+        const effectiveProfile: "command" | "whole-agent" =
+          explicitProfile ?? inferredActiveProfile ?? "command"
+        const agentMatchesActive =
+          inActiveSession &&
+          (explicitAgentId === undefined || (activeAgentId !== undefined && explicitAgentId === activeAgentId))
+        const matchesActiveSession =
+          inferredActiveProfile !== undefined &&
+          effectiveProfile === inferredActiveProfile &&
+          agentMatchesActive
+        const context: PolicyContext = matchesActiveSession ? "active-session" : "prospective"
+        const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, targetAgentId))
+        const envText = yield* readEnvFile(envPath)
+        const envEndpoint = parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText))
+        const endpoint = matchesActiveSession ? (inheritedEndpoint ?? envEndpoint) : envEndpoint
+        const managementPort =
+          endpoint !== undefined && !endpoint.isSession && !matchesActiveSession ? endpoint.port : undefined
+        const status =
+          backend === "darwin-seatbelt"
+            ? yield* readForwarderStatus(forwarderSys.paths.statusPath)
+            : undefined
+        const leasePool =
+          backend === "darwin-seatbelt"
+            ? (status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd })
+            : undefined
+        const bridgePort =
+          effectiveProfile === "whole-agent" && matchesActiveSession && endpoint !== undefined
+            ? endpoint.port
+            : undefined
+        const sandboxTempDir =
+          backend === "darwin-seatbelt" && effectiveProfile === "whole-agent" && matchesActiveSession
+            ? deriveSandboxTempDirFromEnv(machine.env)
+            : undefined
+        const extraRoBinds =
+          effectiveProfile === "whole-agent" && matchesActiveSession
+            ? parseConfinementRoBindsFromEnv(machine.env)
+            : []
+        const policy = yield* Effect.tryPromise({
+          try: () =>
+            buildConfinementPolicy({
+              home: machine.home,
+              cwd: effectiveCwd,
+              backend,
+              profile: effectiveProfile,
+              ...(bridgePort === undefined ? {} : { bridgePort }),
+              ...(managementPort === undefined ? {} : { managementPort }),
+              ...(leasePool === undefined ? {} : { leasePool }),
+              ...(sandboxTempDir === undefined ? {} : { sandboxTempDir }),
+              ...(extraRoBinds.length === 0 ? {} : { extraRoBinds }),
+            }),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        const rawResult =
+          resolvedKind === "path"
+            ? yield* Effect.promise(() => evaluatePolicyPath(policy, target, op))
+            : evaluatePolicyHost(policy, target, { namespace })
+        const result = { ...rawResult, profile: effectiveProfile, context }
+        yield* output(result, (r) => [
+          `Allowed: ${r.allowed ? "yes" : "no"}`,
+          `Kind: ${r.kind}`,
+          `Profile: ${r.profile}`,
+          `Target: ${escapeTerminal(r.target)}`,
+          `Resolved: ${escapeTerminal(r.resolved)}`,
+          ...(r.op === undefined ? [] : [`Operation: ${r.op}`]),
+          ...(r.namespace === undefined ? [] : [`Namespace: ${r.namespace}`]),
+          r.context === "active-session"
+            ? "Context: active-session"
+            : "Context: prospective (no matching active sandbox session; ephemeral sandbox HOME/TMPDIR, runtime launcher binds, and leased port are assigned at launch)",
+          `Backend: ${r.backend}`,
+          `Network boundary: ${r.network_boundary}`,
+          `Category: ${r.category}`,
+          `Reason: ${escapeTerminal(r.reason)}`,
+        ])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Explain whether local confinement allows or denies a path or host/port/URL and why.",
+  ),
+)
+
 const forwarderConfinementCommand = Command.make("confinement").pipe(
-  Command.withDescription("Inspect, check, or set opt-in local confinement mode for scro run."),
+  Command.withDescription("Inspect, check, set, or explain opt-in local confinement policy for scro run."),
   Command.withSubcommands([
     forwarderConfinementStatusCommand,
     forwarderConfinementCheckCommand,
     forwarderConfinementSetCommand,
+    forwarderConfinementWhyCommand,
   ]),
 )
 
@@ -3331,9 +4017,9 @@ const writeCollectedExport = (id: string, outPath: Option.Option<string>) =>
 const auditExportExitForStatus = (status: string): number =>
   status === "pending" ? waitExitCodes.pending : status === "approved" ? 0 : waitExitCodes.denied
 
-const waitAndCollectAuditExport = (id: string, timeoutText: string, outPath: Option.Option<string>) =>
+const waitAndCollectAuditExport = (id: string, timeoutFlag: Option.Option<string>, outPath: Option.Option<string>) =>
   Effect.gen(function* () {
-    const timeoutMillis = yield* parseDuration(timeoutText)
+    const timeoutMillis = yield* resolveCliWaitTimeout(timeoutFlag, defaultWaitTimeoutMs)
     const result = yield* waitForAuditExport(id, timeoutMillis, sayWaiting)
     if (result.status === "approved") {
       yield* writeCollectedExport(id, outPath)
@@ -3572,6 +4258,88 @@ const pgCommand = Command.make("pg", {}).pipe(
   Command.withSubcommands([pgTargetCommand]),
 )
 
+const selfUpgradeCommand = Command.make(
+  "upgrade",
+  {
+    check: Flag.Boolean("check").pipe(
+      Flag.withDescription("Check current vs target version and install method without downloading or modifying files"),
+      Flag.withDefault(false),
+    ),
+    targetVersion: Flag.String("version").pipe(
+      Flag.withDescription("Target a specific version tag (vX.Y.Z, X.Y.Z, vX.Y.Z-rc.N, or X.Y.Z-rc.N); required for prereleases or non-latest versions"),
+      Flag.optional,
+    ),
+    dryRun: Flag.Boolean("dry-run").pipe(
+      Flag.withDescription("Run preflight, install-method detection, version resolution, and standalone checksum fetch without modifying anything"),
+      Flag.withDefault(false),
+    ),
+    yes: Flag.Boolean("yes").pipe(
+      Flag.withDescription("Skip confirmation prompt (required for non-interactive mutating upgrades)"),
+      Flag.withDefault(false),
+    ),
+    allowDowngrade: Flag.Boolean("allow-downgrade").pipe(
+      Flag.withDescription("Permit downgrading to an older release specified with --version"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ check, targetVersion, dryRun, yes, allowDowngrade }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          const { asJson } = yield* validateOutputFlags()
+          const machine = yield* AgentMachine
+          const keyInput = yield* KeyInput
+          const forwarder = yield* ForwarderSystem
+          const deps = makeDefaultSelfUpgradeDeps({
+            currentVersion: version,
+            machine,
+            platform: forwarder.platform,
+            forwarderPaths: forwarder.paths,
+            confirm: (message) => Effect.runPromise(keyInput.confirm(message)).catch(() => false),
+            isTTY: keyInput.isTTY,
+            checkGateway: () =>
+              Effect.runPromise(
+                checkGatewayServices.pipe(
+                  Effect.provideService(AgentMachine, machine),
+                  Effect.orElseSucceed((): ReadonlyArray<ServiceCheck> => []),
+                ),
+              ),
+          })
+          const result = yield* Effect.promise(() =>
+            runSelfUpgrade(
+              {
+                check,
+                version: Option.getOrUndefined(targetVersion),
+                dryRun,
+                yes,
+                allowDowngrade,
+                json: asJson,
+              },
+              deps,
+            ),
+          )
+          if (result.ok) {
+            if (asJson) yield* Console.log(terminalJson(result))
+            else yield* printLines(result.lines.map(escapeTerminal))
+            return result.exitCode
+          }
+          if (asJson) yield* Console.log(terminalJson(result))
+          else yield* Effect.forEach(escapeLines(result.lines.join("\n")), (line) => Console.error(line), { discard: true })
+          return result.exitCode
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Never runs sudo.",
+  ),
+)
+
+const selfCommand = Command.make("self", {}).pipe(
+  Command.withDescription("Manage this scro CLI installation: upgrade checks for and installs newer releases."),
+  Command.withSubcommands([selfUpgradeCommand]),
+)
+
 const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
   Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md with its references"),
   Command.withSubcommands([mcpWrapCommand, mcpAdoptCommand]),
@@ -3600,6 +4368,7 @@ export const scro = Command.make("scro").pipe(
     githubCommand,
     cloudflareCommand,
     sessionCommand,
+    configCommand,
     runCommand,
     gatewayCommand,
     forwarderCommand,
@@ -3607,6 +4376,7 @@ export const scro = Command.make("scro").pipe(
     skillCommand,
     mcpCommand,
     pgCommand,
+    selfCommand,
     attestCommand,
     // Hidden top-level aliases kept for one release
     actionsCommand,

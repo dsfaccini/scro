@@ -55,6 +55,7 @@ import { SignIns } from "./signin"
 import { ProxyCounters } from "./telemetry/proxy-counters"
 import { Telemetry, TelemetryEndpoint } from "./telemetry/service"
 import { UsageCounts } from "./telemetry/usage"
+import { UpdateCheck } from "./update-check"
 import { WorkflowScan } from "./github/workflow-scan"
 
 /** The services that reach outside scro or that tests pin. */
@@ -200,7 +201,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     signedNoticeStore,
     edges.ordinaryNotifyLocal ?? preferOuterOrDefault(OrdinaryNotifyLocalSeam, OrdinaryNotifyLocalSeam.layer),
   )
-  return Layer.merge(WorkflowScan.layer, Telemetry.layer).pipe(
+  return Layer.mergeAll(WorkflowScan.layer, Telemetry.layer, UpdateCheck.layer).pipe(
     Layer.provideMerge(SilentSettlementEmitter.layer),
     Layer.provideMerge(Layer.merge(ApprovalNotices.layer, ProposalNotices.layer)),
     Layer.provideMerge(Notifier.layer),

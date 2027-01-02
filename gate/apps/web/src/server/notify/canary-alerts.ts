@@ -10,7 +10,7 @@ import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Redacted, Sc
 import { SqlClient, SqlSchema } from "effect/sql"
 import { bearerMatches } from "../authorize/authorize"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget, fetchProxySeam, withSeamQuery } from "../fetch-listener"
 import { readTextAtMost } from "../http"
 import { UtcSeconds } from "../proxy-vault-state"
 import { createNonce, withSecurityHeaders } from "../security-headers"
@@ -196,30 +196,30 @@ export class CanaryEventsFeed extends Context.Service<
     Effect.gen(function* () {
       const config = yield* WebConfig
       const fetchFn = yield* OutboundFetch
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return CanaryEventsFeed.of({
           read: () => Effect.succeed(Option.none()),
         })
       }
-      const base = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/canary-events").pipe(Effect.orDie)
+      const base = yield* fetchListenerTarget(config.brokerFetch, "/v1/canary-events").pipe(Effect.orDie)
       const secret = config.seamSecret
       return CanaryEventsFeed.of({
         read: (afterSeq, limit) =>
           Effect.gen(function* () {
             const clamped = Math.max(1, Math.min(canaryEventsPageLimit, Math.trunc(limit)))
-            const url = new URL(base.toString())
-            url.searchParams.set("after_seq", afterSeq)
-            url.searchParams.set("limit", String(clamped))
+            const target = withSeamQuery(base, new URLSearchParams({ after_seq: afterSeq, limit: String(clamped) }))
             const response = yield* Effect.tryPromise({
-              try: () =>
-                fetchFn.fetch(url.toString(), {
+              try: () => {
+                const init: RequestInit = {
                   method: "GET",
                   headers: {
                     authorization: `Bearer ${Redacted.value(secret)}`,
                     accept: "application/json",
                   },
                   signal: AbortSignal.timeout(feedReadTimeoutMillis),
-                }),
+                }
+                return target._tag === "Tcp" ? fetchFn.fetch(target.url.toString(), init) : fetchProxySeam(target, init)
+              },
               catch: () => new Error("canary events feed unreachable"),
             }).pipe(Effect.option)
             if (Option.isNone(response) || response.value.status !== 200) return Option.none()

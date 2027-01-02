@@ -8,8 +8,8 @@
  */
 import { execFile } from "node:child_process"
 import { X509Certificate } from "node:crypto"
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
-import { access, open, readdir, realpath, stat } from "node:fs/promises"
+import { closeSync, constants, fstatSync, openSync, readSync, type Stats } from "node:fs"
+import { access, lstat, open, readdir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { parse as parseYaml } from "yaml"
@@ -25,10 +25,12 @@ import { dotenvSource } from "./intake/sources/dotenv"
 import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sources/gh"
 import { cargoSource, npmSource, pypiSource } from "./intake/sources/registries"
 import { isPlaceholder } from "./intake/wire"
+import { LaptopConfigSchema, readLaptopLaunchConfig } from "./laptop/store"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
 import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { envFileOf, sessionLabelShape } from "./run"
+import { defaultLaptopPaths, type LaptopPaths } from "./system-services"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { workspaceTokenNames } from "./setup/google-workspace"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
@@ -54,6 +56,7 @@ export interface Finding {
 export const doctorPlaces: ReadonlyArray<string> = [
   "the environment",
   "~/.config/scro permissions",
+  "laptop deployment service units and permissions",
   "shell rc files",
   ".env files here",
   "~/.aws",
@@ -291,6 +294,43 @@ const flyTokenNames = new Set(["FLY_ACCESS_TOKEN", "FLY_API_TOKEN"])
 
 /** A Fly.io macaroon token, with or without the `FlyV1 ` scheme word: `fm2_…`, or the older `fm1r_` and `fm1a_`. */
 const flyToken = /^(FlyV1\s+)?fm(2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+const slackWebhookInText = /https:\/\/hooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/\S+/i
+const flyTokenInText = /(?:^|[^A-Za-z0-9_-])(?:FlyV1\s+)?fm(?:2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
+const pemPrivateKeyInText = /-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/
+const scroTokenInText = /(?:^|[^A-Za-z0-9_-])scro(?:fw|gw)?_[A-Za-z0-9_-]{12,}/
+const authHeaderSecretInText = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{20,}/i
+const jwtInText = /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/
+const stripeKeyInText = /(?:^|[^A-Za-z0-9_-])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:^|[^A-Za-z0-9_-])whsec_[A-Za-z0-9]{16,}/
+const jsonSecretInText = /"(?:api[_-]?key|secret|token|password|passwd|access[_-]?token|client[_-]?secret)"\s*:\s*"[^"\s]{12,}"/i
+const prefixInTextPatterns: ReadonlyArray<readonly [RegExp, string]> = prefixes.map(([prefix, what]) => [
+  new RegExp(`(?:^|[^A-Za-z0-9_-])(${escapeRegExp(prefix)}[A-Za-z0-9_.-]+)`),
+  what,
+])
+
+/**
+ * Checks free text (such as an approval reply or creation-time agent note) for
+ * credential-shaped substrings. Returns a plain description of the match or
+ * `undefined` when none is found. Never returns the matched value.
+ */
+export const secretShape = (text: string): string | undefined => {
+  if (text === "") return undefined
+  if (pemPrivateKeyInText.test(text)) return "a private key"
+  if (slackWebhookInText.test(text)) return slackWebhookWhat
+  if (flyTokenInText.test(text)) return "a Fly.io token"
+  if (scroTokenInText.test(text)) return "a scro token or forwarder secret"
+  if (stripeKeyInText.test(text)) return "a Stripe key or webhook secret"
+  if (jwtInText.test(text)) return "a JWT token"
+  if (jsonSecretInText.test(text)) return "a JSON-formatted secret"
+  if (authHeaderSecretInText.test(text)) return "an authorization credential"
+  for (const [pattern, what] of prefixInTextPatterns) {
+    const match = pattern.exec(text)
+    if (match?.[1] !== undefined && match[1].length >= 20) return what
+  }
+  return undefined
+}
 
 /** The finding of a variable whose name, or whose value `what`, says how scro replaces it, or `undefined`. */
 const knownFinding = (name: string, what: string) => {
@@ -3795,8 +3835,8 @@ const confinementNotes = (machine: { readonly home: string; readonly env: Readon
           .catch(() => false)
         if (!ok) problems.push(`${SEATBELT_BINARY} is missing or not executable`)
       } else if (process.platform === "linux") {
-        const bwrap = await resolveBwrapBinary(machine.env["PATH"])
-        if (bwrap === undefined) problems.push("bubblewrap (bwrap) was not found on PATH")
+        const bwrap = await resolveBwrapBinary()
+        if (bwrap === undefined) problems.push("root-owned bubblewrap (bwrap) was not found at /usr/bin/bwrap or /bin/bwrap")
       } else {
         problems.push(`platform ${process.platform} is not supported for local confinement`)
       }
@@ -3823,6 +3863,465 @@ const confinementNotes = (machine: { readonly home: string; readonly env: Readon
     }
   })
 
+export interface LaptopDoctorDeps {
+  readonly platform?: string
+  readonly paths?: LaptopPaths
+  readonly runTmutil?: (dir: string) => Promise<{ readonly code: number; readonly stdout: string } | undefined>
+  readonly resolveBwrap?: () => Promise<string | undefined>
+  readonly checkSeatbelt?: () => Promise<boolean>
+  readonly lstat?: (path: string) => Promise<Stats>
+}
+
+type LstatResult =
+  | { readonly _tag: "Ok"; readonly stat: Stats }
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "Inaccessible" }
+  | { readonly _tag: "Error"; readonly code: string }
+
+const lstatClassified = async (path: string, lstatFn: (p: string) => Promise<Stats> = lstat): Promise<LstatResult> => {
+  try {
+    const st = await lstatFn(path)
+    return { _tag: "Ok", stat: st }
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+    if (code === "ENOENT" || code === "ENOTDIR") return { _tag: "Missing" }
+    if (code === "EACCES" || code === "EPERM") return { _tag: "Inaccessible" }
+    return { _tag: "Error", code: code ?? "unknown" }
+  }
+}
+
+const runTmutilDefault = (dir: string): Promise<{ readonly code: number; readonly stdout: string } | undefined> =>
+  new Promise((resolveRun) => {
+    const child = execFile(
+      "/usr/bin/tmutil",
+      ["isexcluded", dir],
+      { env: { PATH: "/usr/bin:/bin" }, timeout: 5_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      (error, stdout) => {
+        if (error !== null && "code" in error && error.code === "ENOENT") {
+          resolveRun(undefined)
+          return
+        }
+        const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1
+        resolveRun({ code, stdout })
+      },
+    )
+    child.stdin?.end()
+  })
+
+const checkSeatbeltDefault = (): Promise<boolean> =>
+  access(SEATBELT_BINARY, constants.X_OK)
+    .then(() => stat(SEATBELT_BINARY).then((s) => s.isFile(), () => false))
+    .catch(() => false)
+
+/**
+ * Passive checks for an installed laptop deployment (`sudo scro setup laptop`).
+ * Never writes, never escalates, never reads `0600` secret files (such as
+ * `laptop.json`, `laptop-seam.secret`, or TLS private keys), and returns no
+ * notes when no laptop deployment is installed.
+ */
+export const laptopNotes = (
+  _machine: { readonly home: string; readonly env: Readonly<Record<string, string>> },
+  deps: LaptopDoctorDeps = {},
+) =>
+  Effect.promise(async (): Promise<ReadonlyArray<Finding>> => {
+    const platform = deps.platform ?? process.platform
+    const paths = deps.paths ?? defaultLaptopPaths(platform)
+    const lstatFn = deps.lstat ?? lstat
+    const [launchRes, proxyUnitRes, gateUnitRes] = await Promise.all([
+      lstatClassified(paths.launchConfigPath, lstatFn),
+      lstatClassified(paths.proxyServicePath, lstatFn),
+      lstatClassified(paths.gateServicePath, lstatFn),
+    ])
+    const launchSt = launchRes._tag === "Ok" ? launchRes.stat : undefined
+    if (
+      launchRes._tag === "Missing" &&
+      proxyUnitRes._tag === "Missing" &&
+      gateUnitRes._tag === "Missing"
+    ) {
+      return []
+    }
+
+    const out: Array<Finding> = []
+    const inaccessiblePrivatePaths: Array<string> = []
+    const noteInaccessible = (path: string) => {
+      if (!inaccessiblePrivatePaths.includes(path)) inaccessiblePrivatePaths.push(path)
+    }
+    const upgradeHint = "sudo scro setup laptop --upgrade --bundle <dir>"
+
+    // Read non-secret 0644 laptop-launch.json (when present as a regular non-symlink file)
+    // to determine deployment mode and verify ca_path.
+    if (launchSt !== undefined && (launchSt.isSymbolicLink() || !launchSt.isFile())) {
+      out.push({
+        source: paths.launchConfigPath,
+        what: launchSt.isSymbolicLink()
+          ? "laptop-launch.json is a symlink (expected a regular file)"
+          : "laptop-launch.json is not a regular file",
+        fix: `Run ${upgradeHint} to regenerate laptop-launch.json.`,
+        note: true,
+      })
+    }
+    const launchConfig =
+      launchSt !== undefined && !launchSt.isSymbolicLink() && launchSt.isFile()
+        ? await readLaptopLaunchConfig(paths.launchConfigPath)
+        : undefined
+    if (launchSt !== undefined && !launchSt.isSymbolicLink() && launchSt.isFile() && launchConfig === undefined) {
+      out.push({
+        source: paths.launchConfigPath,
+        what: "laptop-launch.json is malformed or unreadable",
+        fix: `Run ${upgradeHint} to regenerate laptop-launch.json.`,
+        note: true,
+      })
+    }
+    if (launchConfig !== undefined) {
+      const caRes = await lstatClassified(launchConfig.ca_path, lstatFn)
+      if (caRes._tag === "Missing") {
+        out.push({
+          source: launchConfig.ca_path,
+          what: "laptop deployment ca_path in laptop-launch.json does not exist",
+          fix: `Start scro-proxy to generate ca.pem in ${paths.proxyDataDir}, or run ${upgradeHint}.`,
+          note: true,
+        })
+      } else if (caRes._tag === "Inaccessible") {
+        noteInaccessible(launchConfig.ca_path)
+      } else if (caRes._tag === "Ok" && (caRes.stat.isSymbolicLink() || !caRes.stat.isFile())) {
+        out.push({
+          source: launchConfig.ca_path,
+          what: caRes.stat.isSymbolicLink()
+            ? "laptop deployment ca_path is a symlink (expected a regular file)"
+            : "laptop deployment ca_path is not a regular file",
+          fix: `Run ${upgradeHint} to point ca_path at a regular CA certificate file.`,
+          note: true,
+        })
+      }
+    }
+
+    // 1. Expected directories must exist, be real non-symlink directories, and have exact mode 0700.
+    const dirStats = new Map<string, Stats>()
+    for (const dir of [paths.proxyDataDir, paths.gateDataDir, paths.runDir, paths.tlsDir]) {
+      const res = await lstatClassified(dir, lstatFn)
+      if (res._tag === "Missing") {
+        out.push({
+          source: dir,
+          what: "laptop deployment directory is missing",
+          fix: `Run ${upgradeHint} to recreate the missing directory with mode 0700.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Inaccessible") {
+        out.push({
+          source: dir,
+          what: "laptop deployment directory parent is inaccessible to the current user",
+          fix: `Re-run sudo scro doctor to inspect permissions on ${dir}.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: dir,
+          what: `could not inspect laptop deployment directory (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect permissions on ${dir}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        out.push({
+          source: dir,
+          what: st.isSymbolicLink()
+            ? "laptop deployment directory path is a symlink (expected a real directory)"
+            : "laptop deployment directory path is not a regular directory",
+          fix: `Remove the unexpected entry and run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      dirStats.set(dir, st)
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o700) {
+        const mode = modeBits.toString(8).padStart(4, "0")
+        out.push({
+          source: dir,
+          what: `laptop deployment directory has mode ${mode} (expected 0700)`,
+          fix: `Run ${upgradeHint} (or sudo chmod 0700 ${shellArg(dir)}).`,
+          note: true,
+        })
+      }
+    }
+
+    // 2. Private 0600 files (metadata only via lstat; never read secret contents).
+    const privateFileChecks: Array<readonly [string, string, boolean]> = [
+      ["config", paths.configPath, true],
+      ["seam secret", paths.seamSecretPath, true],
+      ["vault TLS private key", paths.vaultTlsKeyPath, true],
+      ["UI TLS private key", paths.uiTlsKeyPath, launchConfig?.mode === "two-domain"],
+    ]
+    for (const [label, filePath, required] of privateFileChecks) {
+      if (launchConfig?.mode === "magicdns" && filePath === paths.uiTlsKeyPath) continue
+      const res = await lstatClassified(filePath, lstatFn)
+      if (res._tag === "Inaccessible") {
+        noteInaccessible(filePath)
+        continue
+      }
+      if (res._tag === "Missing") {
+        if (required) {
+          out.push({
+            source: filePath,
+            what: `laptop deployment ${label} file is missing`,
+            fix: `Run ${upgradeHint} to restore ${label}.`,
+            note: true,
+          })
+        }
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: filePath,
+          what: `could not inspect laptop deployment ${label} file (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${filePath}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
+      if (st.isSymbolicLink() || !st.isFile()) {
+        out.push({
+          source: filePath,
+          what: st.isSymbolicLink()
+            ? `laptop deployment ${label} file is a symlink (expected a regular file)`
+            : `laptop deployment ${label} file is not a regular file`,
+          fix: `Run ${upgradeHint} to replace it with a regular mode 0600 file.`,
+          note: true,
+        })
+        continue
+      }
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o600) {
+        const mode = modeBits.toString(8).padStart(4, "0")
+        out.push({
+          source: filePath,
+          what: `laptop deployment ${label} file has mode ${mode} (expected 0600)`,
+          fix: `Run sudo chmod 0600 ${shellArg(filePath)} or ${upgradeHint}.`,
+          note: true,
+        })
+      }
+      // Validate laptop.json structure when readable by the current user (e.g. under sudo)
+      // without ever printing its contents; record EACCES/EPERM as an inaccessible private path.
+      if (filePath === paths.configPath) {
+        try {
+          const handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+          let raw: string
+          try {
+            const handleStat = await handle.stat()
+            if (handleStat.size > maxConfigBytes) {
+              out.push(tooLargeFinding(filePath))
+              continue
+            }
+            raw = await handle.readFile("utf8")
+          } finally {
+            await handle.close()
+          }
+          if (Option.isNone(Schema.decodeUnknownOption(Schema.fromJsonString(LaptopConfigSchema))(raw))) {
+            out.push({
+              source: filePath,
+              what: "laptop.json is malformed",
+              fix: `Run ${upgradeHint} to rewrite laptop.json.`,
+              note: true,
+            })
+          }
+        } catch (error) {
+          const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
+          if (code === "EACCES" || code === "EPERM") {
+            noteInaccessible(filePath)
+          } else {
+            out.push({
+              source: filePath,
+              what: `could not read laptop.json (${code ?? "unknown"})`,
+              fix: `Re-run sudo scro doctor to inspect ${filePath}.`,
+              note: true,
+            })
+          }
+        }
+      }
+    }
+
+    // 3. Seam Unix domain sockets (metadata only via lstat; record EACCES/EPERM inside 0700 runDir).
+    const socketChecks: ReadonlyArray<readonly [string, string]> = [
+      ["gate seam socket", paths.gateSeamSocketPath],
+      ["proxy fetch socket", paths.proxyFetchSocketPath],
+    ]
+    for (const [label, socketPath] of socketChecks) {
+      const res = await lstatClassified(socketPath, lstatFn)
+      if (res._tag === "Inaccessible") {
+        noteInaccessible(socketPath)
+        continue
+      }
+      if (res._tag === "Missing") {
+        out.push({
+          source: socketPath,
+          what: `laptop deployment ${label} is missing`,
+          fix: `Start the laptop deployment services or run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      if (res._tag === "Error") {
+        out.push({
+          source: socketPath,
+          what: `could not inspect laptop deployment ${label} (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${socketPath}.`,
+          note: true,
+        })
+        continue
+      }
+      const st = res.stat
+      if (st.isSymbolicLink() || !st.isSocket()) {
+        out.push({
+          source: socketPath,
+          what: st.isSymbolicLink()
+            ? `laptop deployment ${label} is a symlink (expected a Unix socket)`
+            : `laptop deployment ${label} is not a Unix socket`,
+          fix: `Remove the unexpected entry and run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      const modeBits = st.mode & 0o7777
+      if (modeBits !== 0o600) {
+        const mode = modeBits.toString(8).padStart(4, "0")
+        out.push({
+          source: socketPath,
+          what: `laptop deployment ${label} has mode ${mode} (expected 0600)`,
+          fix: `Run ${upgradeHint} to recreate ${label} with mode 0600.`,
+          note: true,
+        })
+      }
+    }
+
+    // 4. Service units (and Linux socket units) present, regular non-symlink files, and not group/world-writable.
+    const unitChecks: Array<readonly [string, string, LstatResult]> = [
+      ["proxy", paths.proxyServicePath, proxyUnitRes],
+      ["gate", paths.gateServicePath, gateUnitRes],
+    ]
+    if (platform === "linux") {
+      const socketCandidates: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["proxy listener socket", paths.proxyProxySocketUnitPath],
+        ["vault listener socket", paths.proxyVaultSocketUnitPath],
+        ["proxy fetch socket", paths.proxyFetchSocketUnitPath],
+        ["gate UI socket", paths.gateUiSocketUnitPath],
+        ["gate seam socket", paths.gateSeamSocketUnitPath],
+      ]
+      for (const [label, unitPath] of socketCandidates) {
+        if (unitPath === undefined) continue
+        const res = await lstatClassified(unitPath, lstatFn)
+        unitChecks.push([label, unitPath, res])
+      }
+    }
+    for (const [label, unitPath, res] of unitChecks) {
+      if (res._tag === "Missing") {
+        out.push({
+          source: unitPath,
+          what: `laptop deployment ${label} unit is missing`,
+          fix: `Run ${upgradeHint} to reinstall the missing unit.`,
+          note: true,
+        })
+      } else if (res._tag === "Inaccessible") {
+        out.push({
+          source: unitPath,
+          what: `laptop deployment ${label} unit is inaccessible to the current user`,
+          fix: `Re-run sudo scro doctor to inspect ${unitPath}.`,
+          note: true,
+        })
+      } else if (res._tag === "Error") {
+        out.push({
+          source: unitPath,
+          what: `could not inspect laptop deployment ${label} unit (${res.code})`,
+          fix: `Re-run sudo scro doctor to inspect ${unitPath}.`,
+          note: true,
+        })
+      } else if (res.stat.isSymbolicLink() || !res.stat.isFile()) {
+        out.push({
+          source: unitPath,
+          what: res.stat.isSymbolicLink()
+            ? `laptop deployment ${label} unit is a symlink (expected a regular file)`
+            : `laptop deployment ${label} unit is not a regular file`,
+          fix: `Run ${upgradeHint} to replace it with a regular root-owned unit file.`,
+          note: true,
+        })
+      } else if ((res.stat.mode & 0o022) !== 0) {
+        const mode = (res.stat.mode & 0o777).toString(8).padStart(4, "0")
+        out.push({
+          source: unitPath,
+          what: `laptop deployment ${label} unit is writable by group or other users (mode ${mode})`,
+          fix: `Run sudo chmod 0644 ${shellArg(unitPath)} or ${upgradeHint}.`,
+          note: true,
+        })
+      }
+    }
+
+    // 5. macOS Time Machine exclusion check on stat-able data directories.
+    if (platform === "darwin") {
+      const runTmutil = deps.runTmutil ?? runTmutilDefault
+      for (const dir of [paths.proxyDataDir, paths.gateDataDir]) {
+        if (!dirStats.has(dir)) continue
+        try {
+          const res = await runTmutil(dir)
+          if (res !== undefined && res.code === 0 && /\[Included\]/i.test(res.stdout)) {
+            out.push({
+              source: dir,
+              what: "laptop deployment data directory is included in Time Machine backups",
+              fix: `Run sudo tmutil addexclusion ${shellArg(dir)} to keep CA keys and vault data out of backups.`,
+              note: true,
+            })
+          }
+        } catch {
+          // Ignore passive tmutil failures.
+        }
+      }
+    }
+
+    // 6. Confinement readiness check.
+    if (platform === "linux") {
+      const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
+      const bwrap = await resolveBwrap().catch(() => undefined)
+      if (bwrap === undefined) {
+        out.push({
+          source: "whole-agent confinement",
+          what: "root-owned bubblewrap (bwrap) was not found at /usr/bin/bwrap or /bin/bwrap",
+          fix: "Laptop deployments require whole-agent confinement (scro run --confinement=whole-agent). Install bubblewrap (e.g. sudo apt-get install -y bubblewrap).",
+          note: true,
+        })
+      }
+    } else if (platform === "darwin") {
+      const checkSeatbelt = deps.checkSeatbelt ?? checkSeatbeltDefault
+      const ok = await checkSeatbelt().catch(() => false)
+      if (!ok) {
+        out.push({
+          source: "whole-agent confinement",
+          what: `${SEATBELT_BINARY} is missing or not executable`,
+          fix: `Laptop deployments require whole-agent confinement (scro run --confinement=whole-agent). Ensure ${SEATBELT_BINARY} is present and executable.`,
+          note: true,
+        })
+      }
+    }
+
+    if (inaccessiblePrivatePaths.length > 0) {
+      const count = inaccessiblePrivatePaths.length
+      out.push({
+        source: paths.baseDir,
+        what: `could not verify ${count} private laptop deployment path${count === 1 ? "" : "s"} without root (${inaccessiblePrivatePaths.join(", ")})`,
+        fix: "Run sudo scro doctor to verify 0600 key, config, and socket permissions.",
+        note: true,
+      })
+    }
+
+    return out
+  })
+
+export const checkLaptopDeployment = laptopNotes
+
 /** Every bypass and note scro doctor finds, in the order it reads the places. */
 export const runDoctor = Effect.gen(function* () {
   const machine = yield* AgentMachine
@@ -3838,6 +4337,7 @@ export const runDoctor = Effect.gen(function* () {
     ...fromEnvironment(machine.env),
     ...(yield* scroDirNotes(machine.home)),
     ...(yield* confinementNotes(machine)),
+    ...(yield* laptopNotes(machine)),
     ...(yield* fromRcFiles),
     ...imported.findings,
     ...ghHosts,

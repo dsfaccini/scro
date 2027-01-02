@@ -161,6 +161,21 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
     assert.lengthOf(await refreshSkillDirs(f.home, [skillDir(f, ".claude"), dir], newer), 1)
     assert.deepStrictEqual(read(dir), newFiles)
 
+    const f2 = machine()
+    const dir2 = install(f2, oldFiles)
+    record(f2, dir2, older.version, oldFiles)
+    mkdirSync(join(f2.home, ".claude", "skills"), { recursive: true })
+    symlinkSync("../../.agents/skills/scro", skillDir(f2, ".claude"))
+    assert.lengthOf(await refreshSkillDirs(f2.home, [dir2, skillDir(f2, ".claude")], newer), 1)
+    assert.deepStrictEqual(read(dir2), newFiles)
+
+    const f3 = machine()
+    const dir3 = install(f3, newFiles)
+    record(f3, dir3, newer.version, newFiles)
+    mkdirSync(join(f3.home, ".claude", "skills"), { recursive: true })
+    symlinkSync("../../.agents/skills/scro", skillDir(f3, ".claude"))
+    assert.deepStrictEqual(await refreshSkillDirs(f3.home, [skillDir(f3, ".claude"), dir3], older), [])
+
     const g = machine()
     const outside = join(g.root, "checkout")
     g.write("checkout/SKILL.md", "released before the record\n", 0o644)
@@ -168,6 +183,19 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
     symlinkSync(outside, skillDir(g))
     assert.lengthOf(await refreshSkillDirs(g.home, [skillDir(g)], newer), 1)
     assert.deepStrictEqual(read(outside), { "SKILL.md": "released before the record\n" })
+
+    const h = machine()
+    const shared = join(h.root, "shared-skill")
+    h.write("shared-skill/SKILL.md", "released before the record\n", 0o644)
+    mkdirSync(join(h.home, ".agents", "skills"), { recursive: true })
+    mkdirSync(join(h.home, ".claude", "skills"), { recursive: true })
+    symlinkSync(shared, skillDir(h, ".agents"))
+    symlinkSync(shared, skillDir(h, ".claude"))
+    const dualLines = await refreshSkillDirs(h.home, [skillDir(h, ".claude"), skillDir(h, ".agents")], newer)
+    assert.lengthOf(dualLines, 1)
+    assert.include(dualLines[0], "~/.claude/skills/scro/SKILL.md is not the one of scro v0.15.0")
+    assert.deepStrictEqual(read(shared), { "SKILL.md": "released before the record\n" })
+    assert.deepStrictEqual(await refreshSkillDirs(h.home, [skillDir(h, ".claude"), skillDir(h, ".agents")], newer), [])
   })
 
   it("stays silent where it can record nothing, so no command repeats the line", async () => {
@@ -215,6 +243,9 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
     ordered.forEach((a, i) => ordered.forEach((b, j) => assert.strictEqual(isNewerVersion(a, b), i > j, `${a} after ${b}`)))
     assert.isFalse(isNewerVersion("0.14.0+build.1", "0.14.0"))
     assert.isFalse(isNewerVersion("0.14.0", "0.14.0+build.1"))
+    assert.isFalse(isNewerVersion("v0.15.0", "0.14.0"))
+    assert.isFalse(isNewerVersion("latest", "0.14.0"))
+    assert.isFalse(isNewerVersion("01.2.3", "0.14.0"))
   })
 
   it.effect("scro run refreshes what scro setup skill wrote, before the command, and a confined run does not", () =>

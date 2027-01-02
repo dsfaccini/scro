@@ -352,5 +352,23 @@ describe("AWS payloadVisibility absent default and policy diff", () => {
       awsChangeLines(raised)[0]?.text ?? "",
       "Approval payload visibility: redacted → summary — prompt text previews will appear on approvals and in History",
     )
+
+    // AWS legacy "redacted" maps to "tool_names" (rank 1), so downgrading to "counts_only" (rank 0) loosens,
+    // and switching between "redacted" and "tool_names" is a semantic no-op.
+    const countsOnly: AwsPolicy = { ...awsDefaultPolicy, payloadVisibility: "counts_only" }
+    const toolNames: AwsPolicy = { ...awsDefaultPolicy, payloadVisibility: "tool_names" }
+    const downgraded = awsPolicyDiff(redacted, countsOnly)
+    assert.strictEqual(downgraded.payloadVisibility?.loosens, true)
+    assert.isTrue(awsPolicyChange(redacted, countsOnly).summary.loosens)
+    assert.isUndefined(awsPolicyDiff(redacted, toolNames).payloadVisibility)
+    assert.isUndefined(awsPolicyDiff(toolNames, redacted).payloadVisibility)
+
+    // Raising counts_only -> tool_names describes tool names only (no prompt previews).
+    const toToolNames = awsPolicyDiff(countsOnly, toolNames)
+    assert.strictEqual(toToolNames.payloadVisibility?.loosens, false)
+    assert.include(
+      awsChangeLines(toToolNames)[0]?.text ?? "",
+      "declared tool names will appear on approvals and in History (no prompt previews)",
+    )
   })
 })

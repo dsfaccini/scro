@@ -420,6 +420,94 @@ describe("gate web approval UX", () => {
     }
   })
 
+  it("truncated agent-payload summary header aligns left with preview and keeps truncated tag inline", async () => {
+    const truncatedBody = `${`You are a careful assistant. Check every boundary before acting. `.repeat(66)}`.slice(0, 4095) + "…"
+    const base = makePayloadDetail("apr_payload_truncated")
+    const intent = {
+      actions: [{ action: "llm.invoke", facts: {}, mode: "ask", targets: { model: { name: "claude-sonnet", region: "us-east-1" } } }],
+      agentId: "laptop-claude",
+      agentText: [],
+      credential: { id: "llm-main" },
+      documents: [],
+      facts: [
+        { key: "llm:latest-user", label: "Latest user prompt", value: "Summarize the staging deploy checklist before I merge PR 42.", code: false },
+        { key: "llm:system", label: "System prompt", value: truncatedBody, code: false },
+      ],
+      request: { method: "POST", operation: "messages", userAgent: "sdk/1.0" },
+      version: 3,
+    }
+    const detail: ApprovalDetail = {
+      ...base,
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      view: [
+        { title: "Send message", items: [{ ref: "/agentId", label: "Machine name", style: "code" }] },
+        {
+          title: "What the request carries",
+          items: [
+            { ref: "/facts/0/value", label: "Latest user prompt", style: "agent" },
+            { ref: "/facts/1/value", label: "System prompt", style: "agent" },
+          ],
+        },
+      ],
+    }
+    const read = /\/api\/approval\?id=apr_payload_truncated/
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
+    try {
+      const checkAlignment = async (label: string) => {
+        const metrics = await page.locator("details.agent-payload").first().evaluate((el) => {
+          const meta = el.querySelector(".agent-payload-meta")
+          const metaText = meta?.querySelector("span:not(.agent-payload-tag)")
+          const tag = el.querySelector(".agent-payload-tag")
+          const preview = el.querySelector(".agent-payload-preview")
+          if (!meta || !metaText || !tag || !preview) return null
+          const metaRect = meta.getBoundingClientRect()
+          const metaTextRect = metaText.getBoundingClientRect()
+          const tagRect = tag.getBoundingClientRect()
+          const previewRect = preview.getBoundingClientRect()
+          return {
+            metaLeft: metaRect.left,
+            previewLeft: previewRect.left,
+            tagTop: tagRect.top,
+            metaTextTop: metaTextRect.top,
+          }
+        })
+        assert.isNotNull(metrics, `missing agent-payload summary elements on ${label}`)
+        assert.isAtMost(
+          Math.abs(metrics.metaLeft - metrics.previewLeft),
+          2,
+          `agent-payload meta left (${metrics.metaLeft}) misaligned with preview left (${metrics.previewLeft}) on ${label}`,
+        )
+        assert.isAtMost(
+          Math.abs(metrics.tagTop - metrics.metaTextTop),
+          8,
+          `agent-payload truncated tag top (${metrics.tagTop}) wrapped away from meta text top (${metrics.metaTextTop}) on ${label}`,
+        )
+      }
+
+      await page.setViewportSize(desktop)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.goto(`${origin}/approvals/${detail.id}`)
+      await page.locator("summary.payload-section-summary").click()
+      await page.locator("details.agent-payload .agent-payload-tag").waitFor()
+      await page.evaluate(() => document.fonts.ready)
+      await checkAlignment("desktop")
+      await saveShot(page, "agent-payload-truncated-light-1280x800.png")
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "agent-payload-truncated-dark-1280x800.png")
+
+      await page.setViewportSize(phone)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.evaluate(() => document.fonts.ready)
+      await checkAlignment("390px")
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok, "horizontal overflow on truncated agent-payload at 390px")
+      await saveShot(page, "agent-payload-truncated-light-390x844.png")
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "agent-payload-truncated-dark-390x844.png")
+    } finally {
+      await clearRoute(page, read)
+    }
+  })
+
   it("Now shows unified caller surfaces (brand marks, KEY/MCP tags, and PG touch meta)", async () => {
     const now = Date.now()
     const waitingReply = {
@@ -544,13 +632,13 @@ describe("gate web approval UX", () => {
       await saveShot(page, "now-surfaces-dark-390x844.png")
       // Capture open sidebar drawer on /now too.
       await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
-      await page.getByRole("button", { name: "Menu" }).click()
-      await page.getByRole("dialog", { name: "Menu" }).waitFor({ state: "visible" })
+      await page.getByRole("button", { name: "Open menu" }).click()
+      await page.getByRole("dialog", { name: "Navigation menu" }).waitFor({ state: "visible" })
       await saveShot(page, "now-sidebar-light-390x844.png", false)
       await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
       await saveShot(page, "now-sidebar-dark-390x844.png", false)
       await page.keyboard.press("Escape")
-      await page.getByRole("dialog", { name: "Menu" }).waitFor({ state: "hidden" })
+      await page.getByRole("dialog", { name: "Navigation menu" }).waitFor({ state: "hidden" })
       await page.setViewportSize(desktop)
       await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
       await saveShot(page, "now-surfaces-light-1280x800.png")
@@ -558,6 +646,79 @@ describe("gate web approval UX", () => {
       await saveShot(page, "now-surfaces-dark-1280x800.png")
     } finally {
       await clearRoute(page, readWaiting)
+    }
+  })
+
+  it("Cloudflare DNS zone widths (recordPrefix and anyInZone) pass phone-width decision screen checks", async () => {
+    const cfPolicy: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [...cloudflareDefaultPolicy.rules, { action: "dns.record_delete", account: cloudflareAccount.id, mode: "ask" }],
+    }
+    const zoneId = "023e105f4ecef8ad9ca31a8372d0c354"
+    const recordId = "372e67954025e0ba6aaa6d586b9e0b59"
+    const intent: CloudflareIntent = {
+      version: 3,
+      agentId: "laptop-claude",
+      credential: { id: "cloudflare-main" },
+      request: {
+        method: "DELETE",
+        url: `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${recordId}`,
+        sentUrl: `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${recordId}`,
+        operationId: "dns-records-for-a-zone-delete-dns-record",
+        bodyHmac: "0".repeat(64),
+        bodyTruncated: false,
+      },
+      actions: [
+        {
+          action: "dns.record_delete",
+          mode: "ask",
+          operationId: "dns-records-for-a-zone-delete-dns-record",
+          account: cloudflareAccount.id,
+          zoneId,
+          zone: "example.com",
+          resource: "record/pr-12.example.com",
+          before: { id: recordId, name: "pr-12.example.com", type: "A", content: "198.51.100.4", proxied: true },
+          unknown: [],
+        },
+      ],
+      facts: [{ key: "cloudflare:operation", label: "Cloudflare operation", value: "dns-records-for-a-zone-delete-dns-record", code: true }],
+      agentText: [],
+    }
+    const detail: ApprovalDetail = {
+      ...makeDenseCloudflareDetail("apr_cf_dns_zone", true),
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      summary: cloudflareIntentSummary(intent),
+      parts: cloudflareApprovalPages.requestSentence?.(intent) ?? [],
+      targetChips: cloudflareApprovalPages.targetChips?.(intent) ?? [],
+      view: cloudflarePresenter.approval(intent),
+      context: cloudflareApprovalContext(cfPolicy, intent, null),
+      options: cloudflareApprovalPages.options(cfPolicy, intent),
+    }
+    const read = /\/api\/approval\?id=apr_cf_dns_zone/
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
+    try {
+      await page.setViewportSize(phone)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.goto(`${origin}/approvals/${detail.id}`)
+      await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+      await page.evaluate(() => document.fonts.ready)
+
+      await pickWord(page, "How long", /^for /)
+      await pickWord(page, "On what", /any DNS name starting with pr-/)
+      assert.deepStrictEqual(await checkDecisionScreen(page), [])
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
+      assert.deepStrictEqual(await checkNoTextOverlap(page), { ok: true, failures: [] })
+      assert.deepStrictEqual(await checkNoNestedInteractive(page), [])
+      assert.deepStrictEqual((await checkTouchTargets(page, { minSize: 43.5 })).failures, [])
+
+      await pickWord(page, "On what", /any DNS record in zone example\.com/)
+      assert.deepStrictEqual(await checkDecisionScreen(page), [])
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
+      assert.deepStrictEqual(await checkNoTextOverlap(page), { ok: true, failures: [] })
+      assert.deepStrictEqual(await checkNoNestedInteractive(page), [])
+      assert.deepStrictEqual((await checkTouchTargets(page, { minSize: 43.5 })).failures, [])
+    } finally {
+      await clearRoute(page, read)
     }
   })
 })

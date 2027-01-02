@@ -4,9 +4,10 @@
  * secret. The gate process reads it for every verification and fails closed
  * when the read fails (`passkeys_unavailable`).
  */
+import { PrincipalId, PrincipalRole } from "@scro/core"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schedule, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 import { Sessions } from "./sessions"
 import { countUsage } from "./telemetry/usage"
 
@@ -22,6 +23,10 @@ export const ProxyPasskey = Schema.Struct({
   kind: Schema.Literals(["unlocks", "approves only"]),
   /** Whether it can sync: the BE flag of its registration, absent for a passkey stored before the proxy process read it. */
   backup_eligible: Schema.optionalKey(Schema.Boolean),
+  /** Optional durable principal id owning this passkey (defaults to `"owner"` when omitted). */
+  principal_id: Schema.optionalKey(PrincipalId),
+  /** Optional enterprise roles bound to this passkey's principal (defaults to `["owner"]` when omitted). */
+  roles: Schema.optionalKey(Schema.Array(PrincipalRole)),
   created_at: Schema.String,
 })
 export type ProxyPasskey = typeof ProxyPasskey.Type
@@ -49,18 +54,18 @@ export class ProxyPasskeys extends Context.Service<
     ProxyPasskeys,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyPasskeys.of({
           list: Effect.fail(
             new PasskeysUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the passkey list" }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/passkeys").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/passkeys").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,

@@ -1,6 +1,6 @@
 # scro proxy process
 
-A remote proxy that attaches stored credentials only to requests that match that credential's allowlist. At rest the proxy stores ciphertext. A passkey unwraps the vault key for a window the person chooses. A machine never stores a real credential. The vault key is unwrapped only on a device where the person completes a passkey prompt: their phone or one of their own machines, never an agent factory (C153).
+A proxy that attaches stored credentials only to requests that match that credential's allowlist. At rest the proxy stores ciphertext. A passkey unwraps the vault key for a window the person chooses. An agent never holds a real credential on disk or in its environment. The vault key is unwrapped only on a device where the person completes a passkey prompt: their phone or one of their own machines, never an agent factory (C153).
 
 ## Goal
 
@@ -11,7 +11,7 @@ A remote proxy that attaches stored credentials only to requests that match that
 
 ## Proxy
 
-- The proxy runs on a VM where no agent holds root or the admin account; agents log in there only as the agent user, if one exists (C127).
+- The proxy runs on a VM where no agent holds root or the admin account; agents log in there only as the agent user, if one exists (C127). On the person's own machine, a verified laptop deployment (`gate/docs/deploy/laptop.md`, C-laptop-deployment) may host the proxy and gate processes under a dedicated OS user (`_scro` on macOS, `scro` on Linux) with private `0600` Unix-socket seams, `0700` data directories, and no proxy CA in OS keychains, paired with verified whole-agent confinement (`bwrap --unshare-net` on Linux, deny-default `system.sb` Seatbelt on macOS). An unconfined agent machine or an agent factory never hosts the proxy.
 - The proxy accepts a raw TCP connection and speaks HTTP `CONNECT`.
 - The proxy terminates TLS with its own CA, checks the allowlist, attaches the credential, and opens its own connection to the upstream host.
 - Cloudflare Workers do not host the proxy. A Worker cannot accept `CONNECT` or mint a certificate for an upstream host.
@@ -22,8 +22,8 @@ A remote proxy that attaches stored credentials only to requests that match that
 
 ## Machine
 
-- The machine runs no service that holds a credential, and no port on it hands one out. A local process may hold a machine token: the loopback gateway and the token forwarder.
-- The machine sets `HTTPS_PROXY` to the VM, or to the local token forwarder on loopback, which connects to the VM.
+- The machine runs no service that holds a credential, and no port on it hands one out. A local process may hold a machine token: the loopback gateway and the token forwarder. The sole exception for the vault itself is a verified laptop deployment under a dedicated OS user (`_scro` or `scro`) with whole-agent confinement (`gate/docs/deploy/laptop.md`), which still exposes no credential to the agent's OS user or sandbox.
+- The machine sets `HTTPS_PROXY` to the VM, or to the local token forwarder on loopback (or its isolated UDS bridge in whole-agent confinement), which connects to the proxy.
 - The machine trusts the proxy CA only through the process environment (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`). The system keychain does not trust that CA.
 - The machine holds a machine token and, after sequester, placeholder credential files.
 - An agent that unsets `HTTPS_PROXY` gets a failed call. The agent does not get a credential.
@@ -84,14 +84,14 @@ A remote proxy that attaches stored credentials only to requests that match that
 
 ## Custodian
 
-- During an open window, whoever controls the VM can read the credentials.
-- At rest, control of the VM does not reveal the credentials. The vault key is not on the disk.
+- During an open window, whoever controls the VM (or holds root on a laptop deployment host) can read the credentials.
+- At rest, control of the VM (or laptop host) does not reveal the credentials. The vault key is not on the disk.
 - An agent on the machine cannot open a window.
 
 ## Out of scope
 
 - SSH keys, `git+ssh`, and browser cookies.
 - A sandbox runner, a conversation store, or any other part of OneCLI beyond the CONNECT proxy, the vault, and scro's policy and approval UI.
-- A local MITM, a local service that holds or watches for credentials, or a local uploader other than `scro key import`, `scro key add`, `scro key add-batch` and `scro key replace`.
+- A local MITM, a local service that holds or watches for credentials (outside a verified laptop deployment under a dedicated OS user with whole-agent confinement), or a local uploader other than `scro key import`, `scro key add`, `scro key add-batch` and `scro key replace`.
 - Using an OIDC login as the vault unlock.
 - Writing a vaulted key into another platform's secrets, such as a Worker secret or `fly secrets set`, for a deployed service. That service sends its requests through scro with its own machine token and placeholder, or holds an API key of its own (C568).

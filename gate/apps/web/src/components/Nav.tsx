@@ -14,9 +14,34 @@ import {
   shouldGuardLeftEdge,
   updateOpenSwipe,
 } from "../lib/sidebar-swipe"
+import { scroVersion } from "../lib/version"
+import { useWaitingEvents } from "../lib/waiting-events"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { Icon, type IconName } from "./icons"
 import { Modal } from "./ui"
+
+/** The scro SVG logo mark. When `open` is true, its brackets slide outward (scro-loader Assemble geometry). */
+export function ScroLogoMark({ open = false, size = 30 }: { readonly open?: boolean; readonly size?: number }) {
+  return (
+    <svg
+      className={open ? "scro-mark-svg is-open" : "scro-mark-svg"}
+      width={size}
+      height={size}
+      viewBox="0 0 512 512"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect className="scro-mark-tile" width="512" height="512" rx="128" />
+      <g transform="translate(256 256) scale(1.22)">
+        <g transform="rotate(45)">
+          <polygon className="scro-b1" points="-112,-60 -82,-60 -82,60 38,60 38,90 -112,90" />
+          <polygon className="scro-b2" points="112,60 82,60 82,-60 -38,-60 -38,-90 112,-90" />
+        </g>
+        <circle className="scro-dot" r="24" />
+      </g>
+    </svg>
+  )
+}
 
 /** How often the header reads the waiting list while the page is in view; a push makes it read at once too. */
 export const waitingReadEveryMillis = 30_000
@@ -60,12 +85,16 @@ function ViewLink({
  * puts on the app's icon.
  */
 export function Nav() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
   const waiting = useQuery({ ...reads.waiting, refetchInterval: waitingReadEveryMillis })
   const count = waiting.data?.count
   useReads(onReturn, () => waiting.refetch())
   useEffect(() => {
     if (count !== undefined) badgeHere(count)
   }, [count])
+  useWaitingEvents(() => {
+    void waiting.refetch()
+  }, pathname === "/approvals")
   return (
     <nav className="nav" aria-label="Main">
       <ViewLink to="/approvals" icon="inbox" name="Now" count={count ?? 0} />
@@ -76,16 +105,27 @@ export function Nav() {
 }
 
 /**
- * The burger and the menu it opens, a panel at the left (C228): the views
- * the person opens now and then, History, Passkeys and Settings (C506), and
- * the vault page once the session read names its address. Escape, a tap beside it or Close
- * closes it, and focus goes back to the burger.
+ * The scro logo trigger and the navigation drawer it opens at the left: the
+ * primary views (with Now's waiting count), the secondary views, the vault
+ * page link when the session read names its HTTP(S) address, and the version
+ * footer. Escape, a tap beside it, Close, or a left swipe closes it, and focus
+ * goes back to the logo trigger.
  */
 export function Menu() {
   const [open, setOpen] = useState(false)
+  const [host, setHost] = useState("")
   const navigated = useRef(false)
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const onNow = pathname === "/approvals" || pathname === "/approvals/"
+  const waiting = useQuery({ ...reads.waiting, refetchInterval: waitingReadEveryMillis })
+  const waitingCount = waiting.data?.count ?? 0
+  useReads(onReturn, () => waiting.refetch())
+  useEffect(() => {
+    if (waiting.data?.count !== undefined) badgeHere(waiting.data.count)
+  }, [waiting.data?.count])
+  useEffect(() => {
+    setHost(window.location.host)
+  }, [])
   const rawVaultUrl = useQuery(reads.session).data?.vaultUrl ?? null
   const vaultLink = httpVaultUrl(rawVaultUrl) === null ? null : rawVaultUrl
 
@@ -208,69 +248,117 @@ export function Menu() {
   }
   return (
     <>
-      <button type="button" className="burger" aria-label="Menu" aria-haspopup="dialog" title="Menu" onClick={() => setOpen(true)}>
-        <Icon name="menu" />
+      <button
+        type="button"
+        className="logo-menu-btn"
+        aria-label={open ? "Close menu, scro.dev" : "Open menu, scro.dev"}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={open ? "Close menu" : "Open menu"}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <ScroLogoMark open={open} />
+        <span className="brand-domain" translate="no">
+          scro.dev
+        </span>
       </button>
-      <Modal open={open} title="Menu" side onClose={close}>
-        <div className="stack">
-          <nav aria-label="More">
-            <ul className="side-nav">
-              <li>
-                <Link to="/approvals" replace onClick={pick}>
-                  <Icon name="inbox" />
-                  Now
-                </Link>
-              </li>
-              <li>
-                <Link to="/policy" replace onClick={pick}>
-                  <Icon name="policy" />
-                  Policy
-                </Link>
-              </li>
-              <li>
-                <Link to="/proposals" replace onClick={pick}>
-                  <Icon name="proposal" />
-                  Proposals
-                </Link>
-              </li>
-              <li className="side-nav-group">
-                <Link to="/bundles" onClick={pick}>
-                  <Icon name="policy" />
-                  Bundles
-                </Link>
-              </li>
-              <li>
-                <Link to="/history" onClick={pick}>
-                  <Icon name="history" />
-                  History
-                </Link>
-              </li>
-              <li>
-                <Link to="/passkeys" onClick={pick}>
-                  <Icon name="key" />
-                  Passkeys
-                </Link>
-              </li>
-              <li>
-                <Link to="/settings" onClick={pick}>
-                  <Icon name="settings" />
-                  Settings
-                </Link>
-              </li>
-              {vaultLink !== null && (
-                <li className="side-nav-group">
-                  <a href={vaultLink}>
-                    <Icon name="lock" />
-                    <span>Vault page</span>
-                    <span className="side-nav-trailing">
-                      <Icon name="external" />
-                    </span>
-                  </a>
-                </li>
+      <Modal
+        open={open}
+        title="Navigation menu"
+        ariaLabel="Navigation menu"
+        side
+        onClose={close}
+        header={
+          <button
+            type="button"
+            className="drawer-brand-btn"
+            aria-label={host !== "" ? `Close menu, scro.dev ${host}` : "Close menu, scro.dev"}
+            title="Close menu"
+            onClick={close}
+          >
+            <ScroLogoMark open={open} />
+            <span className="drawer-brand-text">
+              <span className="drawer-domain" translate="no">
+                scro.dev
+              </span>
+              {host !== "" && (
+                <span className="drawer-host" translate="no">
+                  {host}
+                </span>
               )}
-            </ul>
-          </nav>
-        </div>
+            </span>
+          </button>
+        }
+        footer={
+          <>
+            <span translate="no">scro {scroVersion}</span>
+            <span>© 2026 David Sanchez</span>
+          </>
+        }
+      >
+        <nav aria-label="Sidebar navigation">
+          <ul className="side-nav">
+            <li>
+              <Link to="/approvals" replace onClick={pick}>
+                <Icon name="inbox" />
+                <span>Now</span>
+                {waitingCount > 0 && (
+                  <span className="side-nav-trailing">
+                    <span className="nav-count">{waitingCount > 9 ? "9+" : waitingCount}</span>
+                    <span className="visually-hidden"> waiting</span>
+                  </span>
+                )}
+              </Link>
+            </li>
+            <li>
+              <Link to="/policy" replace onClick={pick}>
+                <Icon name="policy" />
+                <span>Policy</span>
+              </Link>
+            </li>
+            <li>
+              <Link to="/proposals" replace onClick={pick}>
+                <Icon name="proposal" />
+                <span>Proposals</span>
+              </Link>
+            </li>
+            <li className="side-nav-group">
+              <Link to="/bundles" onClick={pick}>
+                <Icon name="bundles" />
+                <span>Bundles</span>
+              </Link>
+            </li>
+            <li>
+              <Link to="/history" onClick={pick}>
+                <Icon name="history" />
+                <span>History</span>
+              </Link>
+            </li>
+            <li>
+              <Link to="/passkeys" onClick={pick}>
+                <Icon name="key" />
+                <span>Passkeys</span>
+              </Link>
+            </li>
+            <li>
+              <Link to="/settings" onClick={pick}>
+                <Icon name="settings" />
+                <span>Settings</span>
+              </Link>
+            </li>
+            {vaultLink !== null && (
+              <li className="side-nav-group">
+                <a href={vaultLink} rel="noreferrer" className="side-nav-cross">
+                  <Icon name="lock" />
+                  <span>Vault page</span>
+                  <span className="side-nav-trailing">
+                    <Icon name="external" />
+                  </span>
+                </a>
+              </li>
+            )}
+          </ul>
+        </nav>
       </Modal>
     </>
   )

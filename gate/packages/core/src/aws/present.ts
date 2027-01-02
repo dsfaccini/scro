@@ -10,6 +10,7 @@
  * agent was not held, and why no grant is offered.
  */
 import { Result } from "effect"
+import { utf8 } from "../digest"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
@@ -47,7 +48,7 @@ import {
 } from "./grant"
 import { type AwsIntent, type AwsIntentAction, type AwsIntentCredential, awsIntentCallAction } from "./intent"
 import { awsPolicyChange } from "./policy-diff"
-import { type AwsCallAction, type AwsPolicy, type AwsRule, type AwsTargetKey, awsGrantCapFor, awsTargetKinds } from "./policy"
+import { type AwsCallAction, type AwsPolicy, type AwsRule, type AwsTargetKey, awsGrantCapFor, awsTargetKinds, bucketOwnerKey } from "./policy"
 import type { AwsSignedAction } from "./recheck"
 
 /** The types the AWS gate module is built on: its lookups go through `AwsResolver` (§8). */
@@ -111,6 +112,7 @@ const actionFactLabels: Readonly<Record<keyof AwsIntentAction["facts"], string>>
   parameterVersion: "Parameter version or label",
   selectorKinds: "Also picked by a selector, unnamed",
   dryRun: "Dry run (permission check only)",
+  settings: "Same setting",
 }
 
 const scalarFacts = ["createsOnly", "unplacedRole", "bypassesGovernance", "decrypts", "versionId", "versionStage", "recursive", "parameterVersion", "dryRun"] as const
@@ -177,6 +179,8 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 }
 
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
+/** A bucket owner check, which shows with the action, not among the policy documents. */
+const isOwnerCheck = (key: string) => key.startsWith("lookup:") && key.endsWith(`:${bucketOwnerKey}`)
 const isCarried = (key: string) =>
   key.startsWith("llm:") || key.startsWith("member:") || key.startsWith("document:") || key.startsWith("secret:")
 
@@ -204,6 +208,9 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
         ...policyRedactedItem(intent.facts),
         ...truncatedItem(intent.facts),
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
+        ...intent.documents.flatMap((d, i): ReadonlyArray<ViewItem> =>
+          isOwnerCheck(d.key) ? [{ ref: `/documents/${i}/document`, label: label(d.label), style: "code" }] : [],
+        ),
         { ref: "/request/operation", label: "SDK operation", style: "code" },
         ...factItems(intent, (key) => key === "aws:iam-actions"),
         ...(intent.request.signing === null
@@ -221,7 +228,9 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
     {
       title: "Policy documents",
-      items: intent.documents.map((d, i): ViewItem => ({ ref: `/documents/${i}/document`, label: label(d.label), style: "document" })),
+      items: intent.documents.flatMap((d, i): ReadonlyArray<ViewItem> =>
+        isOwnerCheck(d.key) ? [] : [{ ref: `/documents/${i}/document`, label: label(d.label), style: "document" }],
+      ),
     },
     { title: "What the request carries", items: factItems(intent, isCarried) },
     { title: "Other actions in this request", items: others },
@@ -287,10 +296,12 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
   const prefix = scope.keyPrefix
   const m = effectiveMatchers(scope)
   const isBedrock = isBedrockComposableAction(scope.action)
+  const upload = m.operationMatch === "upload"
+  const createsOnly = scope.facts.createsOnly === true
   const shown: { readonly label: string; readonly tone: Tone } =
     width === "keyPrefix" && prefix !== undefined
       ? {
-          label: label(`Any key under s3://${scope.targets.bucket?.name ?? ""}/${prefix} in bucket owner account ${scope.account}`),
+          label: label(`${!upload ? "Any key" : createsOnly ? "Create any new key" : "Upload or replace any key"} under s3://${scope.targets.bucket?.name ?? ""}/${prefix} in bucket owner account ${scope.account}`),
           tone: "warning",
         }
       : isBedrock && isWidth(width)
@@ -299,7 +310,16 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
             tone: width === "exact" ? "info" : "warning",
           }
         : width === "exact"
-          ? { label: "This operation on these targets only", tone: "info" }
+          ? {
+              label: upload
+                ? createsOnly
+                  ? "Create this object, never replace it"
+                  : "Upload or replace this object, in one call or in parts"
+                : scope.facts.settings === undefined
+                  ? "This operation on these targets only"
+                  : "This operation with the same settings only",
+              tone: "info",
+            }
           : { label: label(isWidth(width) ? width : `Width ${width}`), tone: "danger" }
   return {
     label: shown.label,
@@ -326,6 +346,7 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
         ? []
         : [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem]),
       ...actionFactItems("/facts", scope.facts, "Each call: "),
+      ...(scope.facts.settings ?? []).map((_, j): ViewItem => ({ ref: `/facts/settings/${j}`, label: actionFactLabels.settings, style: "agent" })),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },
     ],
@@ -363,8 +384,9 @@ export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer 
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
-    if (Result.isFailure(text)) return []
+    if (Result.isFailure(text) || utf8(text.success).length > renderBounds.grantScope) return []
     const shown = grant(intent, width, scope)
+    if (shown.items.length > renderBounds.choiceItems) return []
     return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
   return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })

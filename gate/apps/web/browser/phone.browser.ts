@@ -376,9 +376,12 @@ describe("phone layout", () => {
       const warning = await page.locator(".approval-fact-paths.attention").getByText(path, { exact: true }).boundingBox()
       const decision = await approve.boundingBox()
       assert.isBelow((warning?.y ?? Infinity) + (warning?.height ?? 0), decision?.y ?? 0)
-      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
       const link = page.getByRole("link", { name: "Changes up to aaaaaaa on GitHub" })
       assert.strictEqual(await link.getAttribute("href"), `https://github.com/${repo}/compare/${base}...${sha}`)
+      await page.locator(".comms-orb").click()
+      await page.getByRole("tab", { name: "Payload" }).click()
+      assert.isTrue(await page.getByText("Request details", { exact: true }).isVisible())
+      await page.keyboard.press("Escape")
       await fitsWidth("a push with a sensitive workflow path")
       assert.deepStrictEqual(errors, [])
     } finally {
@@ -931,26 +934,20 @@ describe("phone layout", () => {
     const title = await page.getByRole("heading", { name: "Policy", level: 1 }).boundingBox()
     assert.isAtMost(title?.height ?? 0, 1)
     const search = page.getByRole("searchbox", { name: "Find in the policy" })
-    const middle = (box: { y: number; height: number } | null) => (box?.y ?? 0) + (box?.height ?? 0) / 2
-    assert.approximately(middle(await search.boundingBox()), middle(await page.locator(".gate-pick").boundingBox()), 2)
-    // The gate shows in small type; the select itself keeps 16 px, so opening it does not zoom a phone in.
+    assert.isTrue(await page.locator(".gate-picker").isVisible())
+    // The gate select keeps 16 px so opening it on a phone does not zoom in; the toolbar stays single-row with no overlap.
     assert.strictEqual(await pick.evaluate((select) => getComputedStyle(select).fontSize), "16px")
-    // While the search has focus it grows over the gate and the hint, so a long find shows; the Edit FAB stays visible,
-    // and pressing Tab from Search reaches Gate select and Hint cleanly (G3).
-    const narrow = (await search.boundingBox())?.width ?? 0
-    await search.focus()
-    assert.isFalse(await page.locator(".gate-pick").isVisible())
-    assert.isAtLeast((await search.boundingBox())?.width ?? 0, narrow + 100)
+    assert.isTrue(await page.getByRole("button", { name: "Add GitHub rule" }).isVisible())
     assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible())
-    await page.keyboard.press("Tab")
-    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Gate")
-    assert.isTrue(await page.locator(".gate-pick").isVisible())
-    await page.keyboard.press("Tab")
-    assert.strictEqual(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "About Policy")
+    await search.focus()
+    assert.isTrue(await page.locator(".gate-picker").isVisible())
     await page.keyboard.press("Escape")
     await pick.waitFor()
     // C506: a pick opens that gate's policy.
-    assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    const options = await pick.locator("option").allTextContents()
+    for (const name of ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"]) {
+      assert.isTrue(options.some((t) => t.startsWith(name)), `missing option starting with ${name} in ${options.join(", ")}`)
+    }
     // Header stability: scrollbar-gutter: stable keeps nav width constant between short and tall views.
     assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter), "stable")
     // #173: Copy policy button copies the in-force policy JSON and shows immediate feedback.
@@ -1011,7 +1008,7 @@ describe("phone layout", () => {
         assert.strictEqual(await page.locator(".policy-panel-pending").count(), 0, "switching from GitHub must not flash pending fallback")
         assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible(), "previous GitHub panel stays visible while AWS chunk loads")
         releaseAwsChunk.resolve()
-        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        await page.getByRole("button", { name: "Add AWS rule" }).waitFor()
         assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
         assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
       } finally {
@@ -1040,7 +1037,7 @@ describe("phone layout", () => {
         // Re-enable Fly and switch back without clicking Retry: onReset must have evicted the failed entry.
         failFly = false
         await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
-        await page.getByRole("button", { name: "Edit the Fly.io policy" }).waitFor()
+        await page.getByRole("button", { name: "Add Fly.io rule" }).waitFor()
         // Also verify direct in-place Retry recovery on a failed chunk.
         const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
         let failGcp = true
@@ -1056,12 +1053,12 @@ describe("phone layout", () => {
           await page.getByText("Could not load this policy panel.").waitFor()
           failGcp = false
           await page.getByRole("button", { name: "Retry" }).click()
-          await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
+          await page.getByRole("button", { name: "Add Google Cloud rule" }).waitFor()
         } finally {
           await clearRoute(page, gcpChunkRoute)
         }
         await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
-        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        await page.getByRole("button", { name: "Add AWS rule" }).waitFor()
       } finally {
         await clearRoute(page, flyChunkRoute)
       }
@@ -1105,7 +1102,7 @@ describe("phone layout", () => {
       ),
     )(copiedAws)
     assert.strictEqual(parsedAws.gate, "aws")
-    await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1124,7 +1121,7 @@ describe("phone layout", () => {
     })
     try {
       await page.goto(`${origin}/policy?gate=aws`)
-      await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+      await page.getByRole("button", { name: "Advanced JSON" }).click()
       const editor = page.locator("textarea.policy-json")
       const current = Schema.decodeUnknownSync(JsonRecord)(await editor.inputValue())
       await editor.fill(
@@ -1140,7 +1137,7 @@ describe("phone layout", () => {
           2,
         ),
       )
-      await page.getByRole("button", { name: "Review changes" }).click()
+      await page.getByRole("button", { name: "Review & sign" }).click()
       const euRegion = page.getByLabel("Region to check aws-eu in")
       assert.strictEqual(await euRegion.evaluate((el) => el.tagName), "SELECT")
       assert.strictEqual(await euRegion.inputValue(), "us-east-2")
@@ -1194,7 +1191,7 @@ describe("phone layout", () => {
 
   it("the Google Cloud policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=gcp`)
-    await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1249,7 +1246,7 @@ describe("phone layout", () => {
     await domains.getByRole("button", { name: "Remove internal domain example.com" }).waitFor()
     assert.strictEqual(await field.inputValue(), "")
     await checkTargets("the Google Workspace policy with an internal domain")
-    await page.getByRole("button", { name: "Edit the Google Workspace policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the Google Workspace policy editor")
@@ -1290,7 +1287,7 @@ describe("phone layout", () => {
 
   it("the Cloudflare policy editor and the five gate tabs fit the phone", async () => {
     await page.goto(`${origin}/policy?gate=cloudflare`)
-    await page.getByRole("button", { name: "Edit the Cloudflare policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1300,7 +1297,7 @@ describe("phone layout", () => {
 
   it("the Railway policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=railway`)
-    await page.getByRole("button", { name: "Edit the Railway policy" }).click()
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
@@ -1308,51 +1305,51 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
-  it("the Hetzner Cloud policy editor edits rules with a form, keeps raw JSON behind a disclosure, and shows review failures in the draft bar", async () => {
+  it("the Hetzner Cloud policy editor edits rules with the 3-step builder, supports Advanced JSON, and shows review failures in the draft bar", async () => {
     await page.goto(`${origin}/policy?gate=hetzner`)
-    await page.getByRole("button", { name: "Edit the Hetzner Cloud policy" }).click()
-    await fitsWidth("the Hetzner policy rule form")
-    await checkTargets("the Hetzner policy rule form")
+    await page.getByRole("button", { name: "Add Hetzner Cloud rule" }).waitFor()
+    await fitsWidth("the Hetzner policy rule list")
+    await checkTargets("the Hetzner policy rule list")
 
-    // Add a bltest-* rule via the form (no JSON required on a phone).
-    await page.getByRole("button", { name: "Add rule" }).click()
-    await page.getByLabel("Action").selectOption("server.delete")
-    await page.getByLabel("Server name or prefix").fill("bltest-*")
-    await page.getByLabel("Machine", { exact: true }).selectOption("specific")
-    await page.getByLabel("Machine name", { exact: true }).fill("laptop-claude")
-    await page.getByLabel("Mode").selectOption("allow")
-    await page.locator(".hz-rule-actions").getByRole("button", { name: "Add rule" }).click()
-    await page.getByText("server.delete on server bltest-*, machine laptop-claude").waitFor()
-    await fitsWidth("the Hetzner policy rule form with added rule")
-    await checkTargets("the Hetzner policy rule form with added rule")
+    // Add a bltest-* rule via the 3-step progressive sentence builder sheet.
+    await page.getByRole("button", { name: "Add Hetzner Cloud rule" }).click()
+    const sheet = page.getByRole("dialog", { name: "New rule" })
+    await sheet.waitFor()
+    await sheet.getByRole("button", { name: /server\.delete/ }).click()
+    await sheet.getByLabel("Server name / prefix").fill("bltest-*")
+    await sheet.getByLabel("Machine").fill("laptop-claude")
+    await sheet.getByRole("button", { name: "Next →" }).click()
+    await sheet.getByRole("button", { name: /Allow/ }).click()
+    await sheet.getByRole("button", { name: "Save to draft" }).click()
+    await page.locator(".rule-card", { hasText: "bltest-*" }).waitFor()
+    await fitsWidth("the Hetzner policy rule builder with added rule")
+    await checkTargets("the Hetzner policy rule builder with added rule")
 
-    // Check 320px narrow width and dark color scheme on the form editor.
+    // Check 320px narrow width and dark color scheme on the structured editor.
     await page.emulateMedia({ colorScheme: "dark" })
     await page.setViewportSize({ width: 320, height: 568 })
-    await fitsWidth("the Hetzner policy rule form at 320px dark")
+    await fitsWidth("the Hetzner policy rule builder at 320px dark")
     await page.setViewportSize(phone)
     await page.emulateMedia({ colorScheme: "light" })
 
     // Edit the added rule.
-    await page.getByRole("button", { name: /Edit rule allow server\.delete on server bltest-\*/ }).click()
-    await page.getByLabel("Server name or prefix").fill("scro-ci")
-    await page.getByLabel("Machine", { exact: true }).selectOption("every")
-    await page.getByRole("button", { name: "Save rule" }).click()
-    await page.getByText("server.delete on server scro-ci").waitFor()
+    await page.locator(".rule-card", { hasText: "bltest-*" }).getByRole("button", { name: "Edit server.delete" }).click()
+    const editSheet = page.getByRole("dialog", { name: "Edit rule" })
+    await editSheet.getByRole("button", { name: "2 Scope" }).click()
+    await editSheet.getByLabel("Server name / prefix").fill("scro-ci")
+    await editSheet.getByLabel("Machine").fill("")
+    await editSheet.getByRole("button", { name: "3 Decision" }).click()
+    await editSheet.getByRole("button", { name: "Save to draft" }).click()
+    await page.locator(".rule-card", { hasText: "scro-ci" }).waitFor()
 
-    // Remove and Undo.
-    await page.getByRole("button", { name: /Remove rule allow server\.delete on server scro-ci/ }).click()
-    await page.getByRole("button", { name: "Undo" }).click()
-    await page.getByText("server.delete on server scro-ci").waitFor()
-
-    // Review changes from the form edit.
-    const review = page.getByRole("button", { name: "Review changes" })
+    // Review changes from the structured edit.
+    const review = page.getByRole("button", { name: "Review & sign" })
     await review.click()
     await page.getByText("server.delete on server scro-ci: ask → allow").waitFor()
     await page.getByRole("button", { name: "Back to the draft" }).click()
 
-    // Open raw JSON secondary disclosure and verify failure UX stays in the draft bar.
-    await page.getByText("Edit raw JSON").click()
+    // Switch to Advanced JSON and verify failure UX stays in the draft bar.
+    await page.getByRole("button", { name: "Advanced JSON" }).click()
     const json = page.locator("textarea.policy-json")
     const text = await json.inputValue()
 
@@ -1397,7 +1394,7 @@ describe("phone layout", () => {
     await page.locator(".field-error").getByText("The draft is not JSON.").waitFor()
     assert.strictEqual(await invalid(), "true")
     assert.strictEqual(await barFailure.count(), 0)
-    await page.getByRole("button", { name: "Discard draft" }).click()
+    await page.getByRole("button", { name: "Discard" }).click()
     assert.deepStrictEqual(errors, [])
   })
 
@@ -1462,32 +1459,29 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
-  it("the header: the burger, the brand, the scro version and the copyright, and the bell in one row, the views as tabs under it (C228, C506)", async () => {
+  it("the header: the logo menu trigger, the bell, and the primary tabs below; version and copyright live in the drawer footer", async () => {
     await page.goto(`${origin}/approvals`)
-    const version = page.locator(".app-version")
-    await version.waitFor()
-    assert.deepStrictEqual(await version.locator("span").allInnerTexts(), ["dev", "© 2026 David Sanchez"])
-    const [brand, shown, nav] = await Promise.all([page.locator(".brand").boundingBox(), version.boundingBox(), page.locator(".nav").boundingBox()])
-    if (brand === null || shown === null || nav === null) return assert.fail("the brand, the version or the nav has no box")
-    assert.isAtLeast(shown.x, brand.x + brand.width)
-    assert.isAtMost(shown.x + shown.width, phone.width)
-    assert.isAtLeast(shown.y, brand.y)
-    assert.isAtMost(shown.y + shown.height, brand.y + brand.height)
-    assert.strictEqual(nav.y, brand.y + brand.height)
+    const trigger = page.locator("header button.logo-menu-btn")
+    await trigger.waitFor()
+    assert.strictEqual(await page.locator("button.burger").count(), 0)
+    assert.strictEqual(await page.locator(".app-version").count(), 0)
+    assert.strictEqual(await trigger.getAttribute("aria-haspopup"), "dialog")
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "false")
+    assert.strictEqual((await trigger.textContent())?.trim(), "scro.dev")
+    const [logoBox, nav] = await Promise.all([trigger.boundingBox(), page.locator(".nav").boundingBox()])
+    if (logoBox === null || nav === null) return assert.fail("the logo trigger or the nav has no box")
+    assert.isAtLeast(logoBox.width, 44)
+    assert.isAtLeast(logoBox.height, 44)
+    assert.isAtLeast(nav.y, logoBox.y + logoBox.height)
     const bell = page.getByRole("button", { name: /^Notifications/ })
     const ring = await bell.boundingBox()
     if (ring === null) return assert.fail("the bell has no box")
-    assert.isAtLeast(ring.x, shown.x + shown.width)
+    assert.isAtLeast(ring.x, logoBox.x + logoBox.width)
     assert.isAtMost(ring.x + ring.width, phone.width)
-    assert.isAtLeast(ring.y, brand.y)
-    assert.isAtMost(ring.y + ring.height, brand.y + brand.height)
-    const burger = page.getByRole("button", { name: "Menu" })
-    const bars = await burger.boundingBox()
-    if (bars === null) return assert.fail("the burger has no box")
-    assert.isAtLeast(bars.x, 0)
-    assert.isAtMost(bars.x + bars.width, brand.x)
-    assert.isAtLeast(bars.y, brand.y)
-    assert.isAtMost(bars.y + bars.height, brand.y + brand.height)
+    assert.isAtLeast(ring.y, logoBox.y - 4)
+    assert.isAtMost(ring.y + ring.height, logoBox.y + logoBox.height + 4)
+    // No Vault pill in the Gate topbar.
+    assert.strictEqual(await page.locator("header").getByRole("link", { name: /Vault/i }).count(), 0)
     // The views are tabs, each its icon and its name and a tap high; Now's carries how many items wait (C262).
     const waiting = Schema.decodeUnknownSync(Schema.Struct({ count: Schema.Int }))(await page.evaluate(() => fetch("/api/waiting").then((r) => r.json())))
     const nowName = waiting.count > 0 ? `Now ${waiting.count > 9 ? "9+" : waiting.count} waiting` : "Now"
@@ -1502,24 +1496,31 @@ describe("phone layout", () => {
     for (const box of await views.evaluateAll((links) => links.map((a) => a.getBoundingClientRect().height))) assert.isAtLeast(box, 44)
     // The count sits inside the link, so the header never moves when it lands.
     if (waiting.count > 0) {
-      const [link, count] = await Promise.all([views.first().boundingBox(), page.locator(".nav-count").boundingBox()])
+      const [link, count] = await Promise.all([views.first().boundingBox(), page.locator(".nav .nav-count").boundingBox()])
       if (link === null || count === null) return assert.fail("the Now link or its count has no box")
       assert.isAtLeast(count.y, link.y)
       assert.isAtMost(count.x + count.width, link.x + link.width)
     }
     await fitsWidth("the header")
-    // The menu opens at the left edge, the phone's full height, and fits its width.
-    await burger.click()
-    const menu = page.getByRole("dialog", { name: "Menu" })
+    // The menu opens at the left edge, the phone's full height, animates the brackets open, and fits its width.
+    await trigger.click()
+    const menu = page.getByRole("dialog", { name: "Navigation menu" })
     await menu.getByRole("link", { name: "Passkeys" }).waitFor()
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "true")
+    assert.strictEqual(await page.locator(".logo-menu-btn .scro-mark-svg.is-open").count(), 1)
     await page.waitForFunction(() => {
       const el = document.querySelector("dialog.modal.modal-side[open]")
       if (!el) return false
       const t = getComputedStyle(el).transform
       return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
     })
-    // The vault page opens from the menu too (C228), at the address the session read names.
+    // Full Gate drawer inventory and footer.
+    for (const name of ["Policy", "Proposals", "Bundles", "History", "Passkeys", "Settings"]) {
+      await menu.getByRole("link", { name, exact: true }).waitFor()
+    }
+    assert.strictEqual(await menu.getByRole("link", { name: /^Now/ }).count(), 1)
     assert.strictEqual(await menu.getByRole("link", { name: "Vault page" }).getAttribute("href"), vaultOrigin)
+    assert.deepStrictEqual(await menu.locator(".drawer-foot span").allInnerTexts(), ["scro dev", "© 2026 David Sanchez"])
     const panel = await menu.boundingBox()
     if (panel === null) return assert.fail("the menu has no box")
     assert.strictEqual(panel.x, 0)
@@ -1528,13 +1529,14 @@ describe("phone layout", () => {
     await fitsWidth("the menu")
     await page.keyboard.press("Escape")
     await menu.waitFor({ state: "hidden" })
+    assert.strictEqual(await trigger.getAttribute("aria-expanded"), "false")
     // C506: Now's title is for a screen reader only, since its tab names it.
     const title = await page.getByRole("heading", { name: "Now", level: 1 }).boundingBox()
     assert.isAtMost(title?.height ?? 0, 1)
     // C506: Settings opens from the menu, omits primary nav tabs, and fits the phone; text sizes take at once,
     // Small keeps >= 16px inputs and 44px touch targets (G2), and Menu → Now returns to Now.
-    await burger.click()
-    assert.strictEqual(await menu.getByRole("link", { name: "Now" }).count(), 1)
+    await trigger.click()
+    assert.strictEqual(await menu.getByRole("link", { name: /^Now/ }).count(), 1)
     await menu.getByRole("link", { name: "Settings" }).click()
     await page.getByLabel("After a decision").waitFor()
     assert.strictEqual(await page.locator(".nav").count(), 0)
@@ -1555,8 +1557,8 @@ describe("phone layout", () => {
     await page.getByLabel("Text size").selectOption("default")
     assert.strictEqual(await rootSize(), "16px")
     // Return to Now via Menu → Now.
-    await burger.click()
-    await menu.getByRole("link", { name: "Now" }).click()
+    await trigger.click()
+    await menu.getByRole("link", { name: /^Now/ }).click()
     await page.waitForURL(/\/approvals/)
     await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
     // The bell's dialog fits the phone's first screen.
@@ -1593,12 +1595,12 @@ describe("phone layout", () => {
         target.dispatchEvent(ev)
         return ev.defaultPrevented
       }
-      const burger = document.querySelector("button.burger")
+      const trigger = document.querySelector("button.logo-menu-btn")
       const main = document.getElementById("main")
       return {
         edgeOnMain: main !== null ? dispatch(main, 12) : false,
         midOnMain: main !== null ? dispatch(main, 60) : true,
-        edgeOnButton: burger !== null ? dispatch(burger, 12) : true,
+        edgeOnButton: trigger !== null ? dispatch(trigger, 12) : true,
       }
     })
     assert.isTrue(guard.edgeOnMain, "left-edge touchstart on /approvals main must call preventDefault")
@@ -1618,7 +1620,7 @@ describe("phone layout", () => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
     }
 
-    const menu = page.getByRole("dialog", { name: "Menu" })
+    const menu = page.getByRole("dialog", { name: "Navigation menu" })
     // Vertical scroll gesture near left edge must NOT open Menu.
     await swipe(16, 300, 20, 440)
     assert.isFalse(await menu.isVisible(), "vertical swipe must not open Menu")
@@ -1684,8 +1686,8 @@ describe("phone layout", () => {
     // Mark approval finished as the vault hand-off return flow does.
     await page.evaluate((id) => sessionStorage.setItem(`scro.approval-finished.${id}`, "1"), approvalId)
     // Navigate forward via Menu -> History (push) so the finished approval sits one step behind in SPA history.
-    await page.getByRole("button", { name: "Menu" }).click()
-    await page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "History" }).click()
+    await page.getByRole("button", { name: "Open menu" }).click()
+    await page.getByRole("dialog", { name: "Navigation menu" }).getByRole("link", { name: "History" }).click()
     await page.waitForURL(/\/history/)
     // SPA Back (popstate) must skip the finished approval and replace straight to /approvals.
     await page.goBack()
@@ -1817,7 +1819,7 @@ describe("phone layout", () => {
     await page.getByRole("button", { name: "Edit the policy" }).click()
     await page.locator(".policy-filter input").focus()
     assert.isTrue((await checkActiveFocusNotObscured(page, [".top-edge", ".draft-bar", ".policy-fab"])).ok)
-    await page.getByRole("button", { name: "Discard draft" }).click()
+    await page.getByRole("button", { name: "Discard" }).click()
 
     // G20: view-switch cache check — revisiting Now and Policy via SPA tabs never flashes Loading.
     await page.goto(`${origin}/approvals`)
@@ -2365,9 +2367,9 @@ describe("phone layout", () => {
         await runAxe("Cloudflare browser-rendering light")
         await saveShot("14-cloudflare-browser-no-model-light-390x844.png")
 
-        // Direct LLM gate (#86 Slice 1) Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
+        // Direct LLM gate Policy panel, llm.invoke composable scopes, and additive llm.tool_invoke at 390x844.
         await page.goto(`${origin}/policy?gate=llm`)
-        await page.getByText("Default on Direct LLM").waitFor()
+        await page.getByText("Passkey-signed policy", { exact: true }).waitFor()
         assert.include(await page.locator("main").innerText(), "llm.invoke")
         await fitsWidth("Direct LLM policy panel at 390px")
         await checkTargets("Direct LLM policy panel at 390px")
@@ -2569,6 +2571,171 @@ describe("phone layout", () => {
         await clearRoute(page, pgApprovalRoute)
         await clearRoute(page, pgExecRoute)
       }
+    }
+
+    // Policy rule builder & Active Grants bridge: 44px targets, Custom cap clamping, Promote hand-off, BundleDraftModal (201 & 409).
+    await page.goto(`${origin}/policy?gate=cloudflare`)
+    await page.getByRole("button", { name: "Add Cloudflare rule" }).waitFor()
+    await page.getByRole("button", { name: "Add Cloudflare rule" }).click()
+    const rbSheet = page.getByRole("dialog", { name: "New rule" })
+    await rbSheet.waitFor()
+    await fitsWidth("RuleBuilderSheet step 1")
+    await checkTargets("RuleBuilderSheet step 1")
+    await rbSheet.getByRole("button", { name: /worker\.deploy/ }).first().click()
+    await rbSheet.getByText("2. Narrow the scope").waitFor()
+    await fitsWidth("RuleBuilderSheet step 2")
+    await checkTargets("RuleBuilderSheet step 2")
+    await rbSheet.getByRole("button", { name: "Next →" }).click()
+    await rbSheet.getByText("3. What should scro do?").waitFor()
+    assert.strictEqual(await rbSheet.getByRole("button", { name: "Default", exact: true }).getAttribute("aria-pressed"), "true")
+    assert.strictEqual(await rbSheet.getByRole("button", { name: "Once", exact: true }).getAttribute("aria-pressed"), "false")
+    await fitsWidth("RuleBuilderSheet step 3")
+    await checkTargets("RuleBuilderSheet step 3")
+    await rbSheet.getByRole("button", { name: "Custom…" }).click()
+    await rbSheet.getByLabel("Custom duration").fill("999")
+    await rbSheet.getByRole("button", { name: "h", exact: true }).click()
+    await rbSheet.getByText(/Clamped to worker\.deploy safety cap/).waitFor()
+    await rbSheet.getByRole("button", { name: "m", exact: true }).click()
+    assert.strictEqual(await rbSheet.locator('input[type="number"]').count(), 0)
+    await fitsWidth("RuleBuilderSheet step 3 custom cap")
+    await checkTargets("RuleBuilderSheet step 3 custom cap")
+    await rbSheet.getByRole("button", { name: "Close" }).click()
+    await rbSheet.waitFor({ state: "hidden" })
+
+    const bridgeNowRoute = "**/api/now"
+    const bridgeBundleRoute = "**/api/bundles/proposals"
+    await setRoute(page, bridgeNowRoute, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          allowed: [
+            {
+              kind: "until",
+              id: "gr_bridge_1",
+              gate: "cloudflare",
+              agentId: "devbox",
+              reach: "deploy worker/sift",
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_bridge_1",
+              action: "worker.deploy",
+              stillAsks: [],
+              used: 1,
+              uses: 10,
+              loopholes: [],
+              onHold: null,
+              targets: {
+                agent: "devbox",
+                account: "cf-staging",
+                resource: "worker/sift",
+                secretBindings: "false",
+              },
+            },
+            {
+              kind: "until",
+              id: "gr_bridge_2",
+              gate: "cloudflare",
+              agentId: "ci-runner",
+              reach: "write kv/cache",
+              until: Date.now() + 30 * 60_000,
+              approvalId: "apr_bridge_2",
+              action: "kv.write",
+              stillAsks: [],
+              used: 0,
+              uses: 5,
+              loopholes: [],
+              onHold: null,
+              targets: { agent: "ci-runner", account: "cf-staging", resource: "kv/cache" },
+            },
+          ],
+          blocked: [],
+          vaultUrl: vaultOrigin,
+          approvedOnce: true,
+        }),
+      }),
+    )
+    try {
+      await page.goto(`${origin}/approvals?section=allowed`)
+      await page.locator(".allowed-grant-card").first().waitFor()
+      await fitsWidth("AllowedGrantCard list")
+      await checkTargets("AllowedGrantCard list")
+
+      // Mixed-machine selection disables submit and surfaces clear warning.
+      await page.locator(".allowed-grant-card").nth(0).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".allowed-grant-card").nth(1).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".selection-bar").getByText("2 selected").waitFor()
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const mixedModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await mixedModal.getByText(/Selected grants span multiple machines/).waitFor()
+      assert.isTrue(await mixedModal.getByRole("button", { name: "Review & save on Vault →" }).isDisabled())
+      await fitsWidth("BundleDraftModal mixed machines")
+      await checkTargets("BundleDraftModal mixed machines")
+      await mixedModal.getByRole("button", { name: "Close" }).click()
+      await mixedModal.waitFor({ state: "hidden" })
+
+      // Single-machine 409 refusal keeps error banner visible.
+      await page.locator(".allowed-grant-card").nth(1).locator(".allowed-grant-check-wrap").click()
+      await page.locator(".selection-bar").getByText("1 selected").waitFor()
+      await setRoute(page, bridgeBundleRoute, (route) =>
+        route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "cloudflare worker.deploy: denied by policy", violations: [] }),
+        }),
+      )
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const refuseModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await refuseModal.getByRole("button", { name: "Review & save on Vault →" }).click()
+      await refuseModal.getByRole("alert").getByText(/denied by policy/).waitFor()
+      await refuseModal.getByRole("button", { name: "Close" }).click()
+      await refuseModal.waitFor({ state: "hidden" })
+      await clearRoute(page, bridgeBundleRoute)
+
+      // Single-machine 201 happy path persists created state after onCreated() clears selectedIds.
+      await setRoute(page, bridgeBundleRoute, (route) =>
+        route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            proposalId: `bdp_${"A".repeat(22)}`,
+            vaultUrl: vaultOrigin,
+            name: "cf-worker-deploy",
+            memberCount: 1,
+            gates: ["cloudflare"],
+            highImpact: false,
+          }),
+        }),
+      )
+      await page.locator(".selection-bar").getByRole("button", { name: "Save as bundle…" }).click()
+      const okModal = page.getByRole("dialog", { name: "Save grants as bundle" })
+      await okModal.getByRole("button", { name: "Review & save on Vault →" }).click()
+      await okModal.getByRole("status").getByText(/Bundle template proposal/).waitFor()
+      await okModal.getByRole("link", { name: "Open on Vault page →" }).waitFor()
+      const doneBtn = okModal.getByRole("button", { name: "Done", exact: true })
+      const vaultLink = okModal.getByRole("link", { name: "Open on Vault page →" })
+      const [doneBox, linkBox] = await Promise.all([doneBtn.boundingBox(), vaultLink.boundingBox()])
+      assert.isAtMost(doneBox?.y ?? Infinity, (linkBox?.y ?? 0) + (linkBox?.height ?? 0))
+      await fitsWidth("BundleDraftModal created")
+      await checkTargets("BundleDraftModal created")
+      await okModal.getByRole("button", { name: "Done", exact: true }).click()
+      await okModal.waitFor({ state: "hidden" })
+
+      // Promote-to-Policy hand-off opens Step 2 (Scope review) with mode "ask" and preserved agent/bounds + warning.
+      await page.locator(".allowed-grant-card", { hasText: "worker.deploy" }).getByRole("link", { name: /Promote worker\.deploy to policy rule/ }).click()
+      const promotedSheet = page.getByRole("dialog", { name: "New rule" })
+      await promotedSheet.waitFor()
+      assert.strictEqual(await promotedSheet.getByRole("button", { name: "2 Scope" }).getAttribute("aria-current"), "step")
+      await promotedSheet.getByText(/secretBindings/).waitFor()
+      assert.strictEqual(await promotedSheet.getByLabel("Machine").inputValue(), "devbox")
+      assert.strictEqual(await promotedSheet.getByLabel("Account").inputValue(), "cf-staging")
+      assert.strictEqual(await promotedSheet.getByLabel("Worker / Resource").inputValue(), "worker/sift")
+      await promotedSheet.getByRole("button", { name: "Next →" }).click()
+      assert.strictEqual(await promotedSheet.locator(".decision-cards").getByRole("button", { name: /^Ask/ }).getAttribute("aria-pressed"), "true")
+      await promotedSheet.getByRole("button", { name: "Close" }).click()
+      await promotedSheet.waitFor({ state: "hidden" })
+    } finally {
+      await clearRoute(page, bridgeNowRoute)
+      await clearRoute(page, bridgeBundleRoute)
     }
 
     // G20: 320px narrow-viewport reflow smoke on core routes.

@@ -3,6 +3,7 @@
 # is read at run time, so Caddy's autosaved config never holds the token.
 # The sites are deploy/Caddyfile, which tailnet.yml mounts next to this file.
 {
+	key_type p384
 	acme_dns cloudflare {env.CF_API_TOKEN}
 }
 

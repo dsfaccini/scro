@@ -8,12 +8,12 @@ import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
+  gatewayKeyHost, gatewayPlaceholder, gatewayRegion, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
-  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
+  LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning, isJwtPlaceholder, supportsJwtPlaceholder,
 } from "./dotenv.js";
 
 // LINKED_VIEW names the view a link leaves in the address bar in place of its
@@ -2333,6 +2333,77 @@ function caSummaryText(s) {
 const legacyCA = (s) => Boolean(s) && s.ca_curve === "P-256";
 const LEGACY_CA = "Older P-256 CA. Replace to move to P-384.";
 
+function renderNetworkSubstrate(s) {
+  const card = $("network-substrate-card");
+  if (!card) return;
+  const sub = s && s.network_substrate;
+  const hasCA = Boolean(sub && sub.upstream_ca && sub.upstream_ca.cert_count > 0);
+  const hasProxy = Boolean(sub && typeof sub.upstream_proxy_url === "string" && sub.upstream_proxy_url.length > 0);
+  const cidrs = sub && Array.isArray(sub.jwks_allow_cidrs) ? sub.jwks_allow_cidrs.filter((c) => typeof c === "string" && c.length > 0) : [];
+  const hasCIDRs = cidrs.length > 0;
+  if (!hasCA && !hasProxy && !hasCIDRs) {
+    card.hidden = true;
+    fill(card);
+    return;
+  }
+  const rows = [];
+  if (hasCA) {
+    const ca = sub.upstream_ca;
+    const sha = typeof ca.sha256 === "string" ? ca.sha256 : "";
+    const fp = sha.length >= 12 ? `sha256:${sha.slice(0, 8)}…${sha.slice(-4)}` : sha ? `sha256:${sha}` : "";
+    const parts = [
+      ca.label || "custom CA bundle",
+      count(ca.cert_count, "cert"),
+      fp,
+    ].filter(Boolean);
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Custom upstream CA"),
+          h("span", { class: "substrate-v mono", translate: "no" }, parts.join(" · "))),
+        h("span", { class: "badge ok" }, "Loaded")),
+    );
+  }
+  if (hasProxy) {
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Upstream egress proxy"),
+          h("span", { class: "substrate-v mono", translate: "no" }, sub.upstream_proxy_url)),
+        h("span", { class: "badge" }, "Chained")),
+    );
+  }
+  if (hasCIDRs) {
+    rows.push(
+      h("li", { class: "substrate-row" },
+        h("div", { class: "substrate-info" },
+          h("span", { class: "substrate-k" }, "Internal OIDC / JWKS allowlist"),
+          h("span", { class: "substrate-v mono", translate: "no" }, cidrs.join(", ")),
+          h("span", { class: "meta" }, "OIDC/JWKS fetchers only — general SSRF guard intact")),
+        h("span", { class: "badge outline" }, "Scoped")),
+    );
+  }
+  const cmdRow = (caption, command) => {
+    const [copyBtn] = copyButton(`Copy ${caption}`, () => command, { tip: "Copy command" });
+    copyBtn.className = "secondary substrate-copy";
+    return h("div", { class: "substrate-cmd-item" },
+      h("span", { class: "substrate-cmd-caption" }, caption),
+      h("div", { class: "substrate-cmd-box" },
+        h("code", { translate: "no" }, command),
+        copyBtn));
+  };
+  card.hidden = false;
+  fill(card,
+    h("div", { class: "substrate-head" },
+      h("h2", null, "Upstream egress & trust"),
+      h("span", { class: "badge outline" }, "Read-only")),
+    h("ul", { class: "substrate-list", "aria-label": "Corporate network overrides" }, ...rows),
+    h("div", { class: "substrate-cmds" },
+      cmdRow("Agent machine", "scro doctor"),
+      cmdRow("Vault host", "SCRO_PROXY_DATA_DIR=/var/lib/scro scro-proxy audit verify")),
+  );
+}
+
 function renderCA(s) {
   const card = $("ca-card");
   if (!card) return;
@@ -2529,9 +2600,10 @@ async function saveJwtTrust(ev) {
   const algs = form.algorithms.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const claims = parseJwtTrustClaims(form.claims.value);
   const creds = [...form.querySelectorAll('input[name="credential"]:checked')].map((el) => el.value).sort();
-  const ttlS = Number(form.ttl_s.value);
-  if (!Number.isSafeInteger(ttlS) || ttlS < 60) {
-    throw new PageError("bad_ttl", "ephemeral token lifetime must be at least 60 seconds");
+  const rawTTL = form.ttl_s.value.trim();
+  const ttlS = /^\d+$/.test(rawTTL) ? Number(rawTTL) : Number.NaN;
+  if (!Number.isSafeInteger(ttlS) || ttlS < 60 || ttlS > 3600) {
+    throw new PageError("bad_ttl", "ephemeral token lifetime must be a whole number from 60 to 3600 seconds");
   }
   const action = {
     kind: "jwt_trust.put",
@@ -2868,7 +2940,14 @@ async function putCredential(ev) {
     }
     throw new PageError("bad_request", "paste the secret");
   }
-  const placeholder = proposePlaceholder(rules, id, stored ? presetsOf(stored)[0]?.name : credentialChoice);
+  syncJwtPlaceholderOptin();
+  const jwtFormat = !stored && form.jwt_placeholder && form.jwt_placeholder.checked && !form.jwt_placeholder.disabled ? "jwt" : "";
+  if (!stored && jwtFormat === "jwt" && jwtPlaceholderIncompatibility(credentialChoice, gate, rules)) {
+    throw new PageError("bad_request", jwtPlaceholderIncompatibility(credentialChoice, gate, rules));
+  }
+  const placeholder = stored && stored.placeholder && v.placeholderValid(stored.placeholder)
+    ? stored.placeholder
+    : proposePlaceholder(rules, id, stored ? presetsOf(stored)[0]?.name : credentialChoice, jwtFormat);
   const slackProblem = gate === "slack" ? slackTokenProblem(placeholder, secret) : "";
   if (slackProblem) {
     markField(form.secret, "cred-secret-error", slackProblem, true);
@@ -3895,6 +3974,7 @@ function saveCredentialDraft() {
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
+    ...(!credentialReplacing && f.jwt_placeholder && !f.jwt_placeholder.disabled ? { jwt_placeholder: f.jwt_placeholder.checked } : {}),
   });
 }
 
@@ -4101,6 +4181,10 @@ function fillCredentialDialog(c) {
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
   $("rules-details").open = credentialChoice === "custom";
+  syncJwtPlaceholderOptin();
+  if (!c && draft && typeof draft.fields.jwt_placeholder === "boolean" && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
+    form.jwt_placeholder.checked = draft.fields.jwt_placeholder;
+  }
   $("credential-dialog-title").textContent = c ? `Edit the secret of ${c.id}` : "Add a credential";
   $("credential-chosen").hidden = Boolean(c);
   showCredentialStep(c || draft ? "form" : "choose");
@@ -4174,8 +4258,10 @@ function chooseCredential(p) {
     form.env.value = (p.env || []).join(" ");
   }
   if (form.llm_gate) form.llm_gate.checked = false;
+  if (form.jwt_placeholder) form.jwt_placeholder.checked = false;
   setGate(p ? p.gate || "" : "");
   syncLlmOptin();
+  syncJwtPlaceholderOptin();
   setChosenText(credentialChoice);
   showAgents(null);
   credChoiceCheckSeq++;
@@ -5006,7 +5092,13 @@ function importProblem(row, ids, p, uses) {
   if (!stored && row.id !== row.newId) return `${row.id} is no longer stored. Store this one as a new credential.`;
   const labelProblem = textProblem("label", rowLabel(row), 100);
   if (labelProblem) return `Label: ${labelProblem}.`;
-  const holder = heldBy(proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id), row.id);
+  let proposed = "";
+  try {
+    proposed = proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id);
+  } catch (err) {
+    return err.message;
+  }
+  const holder = heldBy(proposed, row.id);
   if (holder) return `The stored ${holder.id} holds the placeholder the page builds from the preset and this id.`;
   if (hasTemplates(p)) {
     const regions = words(row.regions);
@@ -6905,9 +6997,12 @@ const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 // (import-and-mint.md §1), or "" for none when that breaks the proxy
 // process's rule. chosen names the preset the person picked, if any. The
 // person never types one.
-function proposePlaceholder(rules, id, chosen) {
-  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id);
-  return v.placeholderValid(p) ? p : "";
+function proposePlaceholder(rules, id, chosen, format = "") {
+  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id, format);
+  if (!v.placeholderValid(p)) {
+    throw new PageError("bad_request", `the proposed placeholder for ${id} is invalid (must be 1 to 256 of A-Z, a-z, 0-9, '_', '.' and '-', holding scro)`);
+  }
+  return p;
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
 // null: the proxy process refuses a put that leaves one placeholder held twice.
@@ -9414,6 +9509,7 @@ const isChangeRequest = (r) => (r.credentials || []).length + (r.release || []).
 
 function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
+  renderTabBadges();
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${offerNoun(o)} from ${senderName(o)}`),
@@ -9610,7 +9706,10 @@ async function readKey(flow) {
   }
   if (!o && k.request.custom) k.label = k.request.custom.label;
   if (o) await takeOffer(k, o);
-  else if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
+  else {
+    k.placeholderFormat = (k.request && k.request.placeholder_format) || "";
+    if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
+  }
   k.picked = new Set(k.proposed);
   if (!live()) return;
   sendKey(o ? "offer" : "request");
@@ -9622,6 +9721,7 @@ async function takeOffer(k, o) {
   k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
+  k.placeholderFormat = o.placeholder_format || "";
   if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
 }
 
@@ -9710,7 +9810,7 @@ function keyAction(k) {
   } : undefined;
   return addAction({
     id: k.id, sealed_sha256: k.offer.sealed_sha256, ...rules, gate, group: credentialGroup(gate, null), env: keyEnv(k),
-    placeholder: proposePlaceholder(rules, k.id, k.preset.name), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
+    placeholder: proposePlaceholder(rules, k.id, k.preset.name, k.placeholderFormat || (k.offer && k.offer.placeholder_format) || ""), folder: k.folder, label: k.label, tokens: [...k.picked], offer: k.offer.sealed ? null : k.offer.offer_id,
     mcp_oauth: mo,
   });
 }
@@ -9785,6 +9885,7 @@ function findKeyClash(k) {
 function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
+  if (isJwtPlaceholder(old.placeholder) !== ((k.offer.placeholder_format || "") === "jwt")) return false;
   const names = presetsOf(old);
   return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
@@ -10262,6 +10363,8 @@ function renderKeyReady(k) {
     ] : null,
     o.preset !== CUSTOM_PRESET && o.preset !== "mcp" && (o.env || []).length
       ? factList([["Placeholder names", h("ul", { class: "plain danger", id: "key-env" }, o.env.map((n) => h("li", null, mono(n))))]]) : null,
+    (k.placeholderFormat || o.placeholder_format) === "jwt"
+      ? factList([["Placeholder format", mono("jwt")]]) : null,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
     wide.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
       h("h2", { id: "key-danger-title" }, o.preset === CUSTOM_PRESET || o.preset === "mcp" ? "Everything this key reaches" : "Changes that widen access"),
@@ -10369,6 +10472,10 @@ function openManualKeyEntry(k) {
     form.llm_gate.checked = true;
     setGate(LLM_GATE);
     syncLlmOptin();
+  }
+  syncJwtPlaceholderOptin();
+  if ((k.placeholderFormat === "jwt" || k.offer.placeholder_format === "jwt") && form.jwt_placeholder && !form.jwt_placeholder.disabled) {
+    form.jwt_placeholder.checked = true;
   }
   if (!preset || widenings(k.offer).length > 0) $("rules-details").open = true;
   showAgents(null, [...k.picked]);
@@ -10917,8 +11024,10 @@ function storedOfPreset(p, r, token) {
   if (hasTemplates(p)) return null;
   const hosts = new Set(allowAndAsk(p).map((x) => x.host));
   const env = requestEnv(r);
+  const wantJWT = r.placeholder_format === "jwt";
   return credentials.find((c) => allowAndAsk(c).some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
-    && env.every((n) => (c.env || []).includes(n))) || null;
+    && env.every((n) => (c.env || []).includes(n))
+    && isJwtPlaceholder(c.placeholder) === wantJWT) || null;
 }
 
 // The request's screen reads it every 2 s while visible: an offer that
@@ -10982,6 +11091,7 @@ async function pasteKey(k, field) {
   const r = k.request;
   k.offer = { pasted: true, sealed: { enc: v.b64u(enc), ciphertext: v.b64u(ciphertext) }, sealed_sha256: await v.sealedSha256(enc, ciphertext),
     length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id],
+    placeholder_format: k.placeholderFormat || "",
     ...(r.custom ? customOffer(r.custom) : {}) };
   if (ak && ak.data === k && ak.state === "waitingForKey") sendKey("pasted");
 }
@@ -11008,7 +11118,13 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [
+    `scro key add ${p.name}`,
+    ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []),
+    `--label ${label ? shellWord(label) : "LABEL"}`,
+    ...requestEnv(r).map((n) => `--env ${n}`),
+    ...(r.placeholder_format === "jwt" ? ["--placeholder-format", "jwt"] : []),
+  ].join(" ");
 
 // rejectKeyRequest ends a change, custom or delete request. It needs no tap: nothing changes.
 const rejectKeyRequest = (id) => api("DELETE", `/v1/credential-requests/${id}`);
@@ -11023,6 +11139,7 @@ function renderCustomWaiting(k) {
   fill($("key-main"),
     h("p", null, `${requesterName(r)} proposed all of this at ${clock(r.asked_at)}.`),
     uncheckedText(rm.reveal(r.custom.label), "Label from the agent"),
+    r.placeholder_format === "jwt" ? factList([["Placeholder format", mono("jwt")]]) : null,
     h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
       h("h2", { id: "key-danger-title" }, "Everything this key reaches"),
       factList(widenings({ ...customOffer(r.custom), env: requestEnv(r) }))),
@@ -11094,6 +11211,7 @@ function renderKeyWaiting(k) {
   showCommand();
   fill($("key-main"),
     h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
+    r.placeholder_format === "jwt" ? factList([["Placeholder format", mono("jwt")]]) : null,
     h("div", { class: "field" }, h("label", { for: "key-request-label" }, "Label"), label),
     copy.warning ? h("div", { class: "banner warn", id: "key-request-warning" }, h("p", null, copy.warning), h("p", null, copy.instead.request)) : null,
     h("p", null, "On your computer, make a key at ", page, ", then run"),
@@ -11223,8 +11341,13 @@ const CEREMONY_TEXT = {
     lede: "",
     approve: "Approve once with passkey",
   },
-  // An approval group (C487): its title and button name the count.
+  // An approval group (C487) or generalized batch: its title and button name the count.
   "approval.group": {
+    title: "Approve requests",
+    lede: "",
+    approve: "Approve all with passkey",
+  },
+  "approval.batch": {
     title: "Approve requests",
     lede: "",
     approve: "Approve all with passkey",
@@ -11273,6 +11396,7 @@ const CEREMONY_TEXT = {
 const AFTER_UNLOCK = {
   approval: "approve",
   "approval.group": "approve them",
+  "approval.batch": "approve them",
   "policy.version": "change the policy",
   "branch.unfreeze": "unfreeze",
   "audit.export": "approve this audit export",
@@ -11615,8 +11739,111 @@ const isChangedSinceLine = (c) => c.label === "Changed since your last approval"
 const isElevatedGroupedLabel = (label) =>
   label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
 const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const TRUNCATED_UPLOAD_MESSAGE = "Part of this upload was too large for scro to read. The code may reach more than is listed.";
 const isVerifiedUploadCut = (c) =>
-  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+  c?.label === "Upload cut" && isWarnOrDanger(c) && String(c?.text ?? "") === TRUNCATED_UPLOAD_MESSAGE;
+const GROUPED_STORES_RE = /^The code can reach ([1-9]\d*) stores?: ([\s\S]+)$/;
+const GROUPED_ELEVATED_RE = /^The code can use ([1-9]\d*) elevated bindings?: ([\s\S]+)$/;
+const GROUPED_SECRETS_RE = /^The code can read ([1-9]\d*) secrets?: ([\s\S]+)$/;
+const parseGroupedEntries = (body, includeType) => {
+  let rest = body;
+  let moreCount = 0;
+  const moreMatch = /, and ([1-9]\d*) more$/.exec(rest);
+  if (moreMatch) {
+    moreCount = Number(moreMatch[1]);
+    rest = rest.slice(0, moreMatch.index);
+  }
+  const entries = [];
+  let pos = 0;
+  while (pos < rest.length) {
+    let name = "";
+    if (rest.startsWith("(unnamed)", pos)) {
+      pos += "(unnamed)".length;
+    } else if (rest[pos] === '"') {
+      let end = pos + 1;
+      let escaped = false;
+      while (end < rest.length) {
+        const ch = rest[end];
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          break;
+        }
+        end++;
+      }
+      if (end >= rest.length || rest[end] !== '"') return null;
+      try {
+        const parsed = JSON.parse(rest.slice(pos, end + 1));
+        if (typeof parsed !== "string") return null;
+        name = parsed;
+      } catch {
+        return null;
+      }
+      pos = end + 1;
+    } else {
+      return null;
+    }
+    let type = null;
+    if (includeType) {
+      if (!rest.startsWith(" (", pos)) return null;
+      const close = rest.indexOf(")", pos + 2);
+      if (close < 0) return null;
+      type = rest.slice(pos + 2, close);
+      if (type === "" || type.length > 42) return null;
+      pos = close + 1;
+    }
+    entries.push({ name, type });
+    if (pos === rest.length) break;
+    if (!rest.startsWith(", ", pos)) return null;
+    pos += 2;
+  }
+  return entries.length > 0 ? { entries, moreCount } : null;
+};
+const extractBindingRowName = (row) => {
+  const value = String(row?.value ?? "");
+  const match = /(?:^|\s)"((?:[^"\\]|\\.)*)"$/.exec(value);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(`"${match[1]}"`);
+    return typeof parsed === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+const isVerifiedGroupedSummary = (contextLine, rows, { label, prefixRe, requireWarn, includeType, allowAiEntries = false, revealFn = rm.reveal }) => {
+  if (!rows.length || contextLine?.label !== label) return false;
+  if (requireWarn && !isWarnOrDanger(contextLine)) return false;
+  const text = String(contextLine?.text ?? "");
+  const match = prefixRe.exec(text);
+  if (!match) return false;
+  const listedCount = Number(match[1]);
+  const parsed = parseGroupedEntries(match[2], includeType);
+  if (!parsed || parsed.entries.length + parsed.moreCount !== listedCount) return false;
+  if (parsed.moreCount > 0 && parsed.entries.length < 5) return false;
+  const rowNames = rows.map(extractBindingRowName);
+  if (rowNames.some((n) => n === null)) return false;
+  const used = new Array(rowNames.length).fill(false);
+  let nonAiShown = 0;
+  let aiShown = 0;
+  for (const entry of parsed.entries) {
+    if (allowAiEntries && entry.type?.toLowerCase() === "ai") {
+      aiShown++;
+      continue;
+    }
+    nonAiShown++;
+    const normEntry = normalizeFindingText(entry.name, revealFn);
+    const idx = rowNames.findIndex((name, i) => !used[i] && normEntry === normalizeFindingText(name, revealFn));
+    if (idx < 0) return false;
+    used[idx] = true;
+  }
+  if (allowAiEntries) {
+    if (nonAiShown < rows.length && aiShown > 0) return false;
+    return listedCount >= rows.length && nonAiShown <= rows.length && rows.length <= nonAiShown + parsed.moreCount;
+  }
+  return listedCount === rows.length;
+};
 const isGroupedBindingLine = (c) =>
   c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
@@ -11763,6 +11990,7 @@ function recordFacts(record) {
     h("dl", { class: "facts-dl" },
       h("dt", null, "Asked at"), h("dd", null, fmtTime(record.arrived_at)),
       h("dt", null, "Agent waiting now"), h("dd", null, record.held ? "Yes, the agent's request is held for your answer." : "No, the agent stopped waiting; approving lets its retry through."),
+      record.body_truncated ? [h("dt", null, "Body truncated"), h("dd", null, "Yes, the proxy could read only the start of the request body.")] : null,
       headers.length ? [h("dt", null, "Headers"), h("dd", null, h("ul", { class: "plain mono", translate: "no" }, headers.map(([k, val]) => h("li", null, `${k}: ${rm.reveal(val)}`))))] : null));
 }
 
@@ -12211,7 +12439,7 @@ async function beginHandoff(flow) {
     if (status.setup_needed || !passkeyIds().length) return refuse("The vault is not set up, so no passkey can sign.");
     if (ho0.kind === "unlock" && status.vault === "unlocked") return sendHandoff("unlocked");
     if (ho0.kind === "unlock" || !status.passkeys_verified) return sendHandoff("locked");
-    if (ho0.ceremony === "approval.group") {
+    if (ho0.ceremony === "approval.group" || ho0.ceremony === "approval.batch") {
       const why = await beginGroup(c, live);
       if (!live()) return;
       if (why) return refuse(why);
@@ -12333,16 +12561,19 @@ function renderHandoffSignIn(c) {
   prepare().finally(() => { button.disabled = false; });
 }
 
-// beginGroup runs an approval group's begin (vault-relay.md §3, C487): each
-// member a valid approval model to approve once, in the hand-off's order,
-// all of one group key, each checked against its request record as an
-// approval is; then the approval group challenge. It returns why the page refuses the
-// tap, or null, and puts a member's failed check in c.refusals.
+// beginGroup runs an approval group or generalized batch begin (vault-relay.md §3, C487):
+// each member a valid approval model to approve once, each checked against its
+// proxy request record across all gates; then the canonical group or batch challenge.
+// Returns why the page refuses the tap, or null, and puts a member's failed check in c.refusals.
 async function beginGroup(c, live) {
   const ids = c.handoff.body.approval_ids;
-  const begun = rm.groupBeginAnswer(await relayCall(c.handoff.begin, c.handoff.body), ids);
+  const begun = rm.groupBeginAnswer(await relayCall(c.handoff.begin, c.handoff.body), ids, c.handoff.body.mode);
   if (!live()) return null;
+  const isBatch = begun.batch_kind === "approval.batch";
   c.id = begun.ceremony_id;
+  c.batchKind = isBatch ? "approval.batch" : "approval.group";
+  c.heterogeneous = false;
+  c.autoReturnAllowed = true;
   c.members = [];
   for (const m of begun.members) {
     let val;
@@ -12353,21 +12584,52 @@ async function beginGroup(c, live) {
       throw err;
     }
     if (val.ceremony !== "approval" || m.model.grant !== null) return "The gate process answered a request that is not to approve once.";
-    c.members.push({ id: m.approval_id, model: m.model, v: val, checks: null, record: null });
+    if (isBatch && m.gate !== m.model.gate) return "The gate process sent a member gate that does not match its signed model.";
+    c.members.push({
+      id: m.approval_id,
+      model: m.model,
+      v: val,
+      checks: null,
+      record: null,
+      highImpact: isBatch ? Boolean(m.high_impact) : false,
+    });
   }
-  const key = rm.groupKey(c.members[0].v.change);
-  if (key === null || c.members.some((m) => rm.groupKey(m.v.change) !== key)) {
-    return "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them.";
+  if (isBatch) {
+    const agentKey = (intent) => (intent && typeof intent.agentId === "string" && intent.agentId.trim() !== "" ? intent.agentId.trim().toLowerCase() : null);
+    const firstAgent = agentKey(c.members[0].v.change);
+    if (firstAgent === null || c.members.some((m) => agentKey(m.v.change) !== firstAgent)) {
+      return "These requests are not all from the same agent, so one batch tap cannot approve them.";
+    }
+    c.v = { ceremony: "approval.batch" };
+  } else {
+    const key = rm.groupKey(c.members[0].v.change);
+    if (key === null || c.members.some((m) => rm.groupKey(m.v.change) !== key)) {
+      return "These requests are not all the same action of the same agent on the same repo, so one tap cannot approve them.";
+    }
+    c.v = { ceremony: "approval.group" };
   }
-  c.v = { ceremony: "approval.group" };
   for (const [i, m] of c.members.entries()) {
     await approvalChecks(c, m, `Request ${i + 1}: `);
     if (!live()) return null;
   }
   if (c.refusals.length) return null;
+  // Derive highImpact, heterogeneous, top-pinning order, and autoReturnAllowed
+  // independently on Vault Web after Proxy records are fetched.
+  if (isBatch) {
+    const verified = rm.verifyBatchSummary(c.members, begun.auto_return_allowed);
+    if (!verified.ok) return verified.reason;
+    c.members = verified.members;
+    c.heterogeneous = verified.heterogeneous;
+    c.highImpactNeeded = verified.hasHighImpact;
+    c.autoReturnAllowed = verified.autoReturnAllowed;
+  } else {
+    const groupHasHighImpact = c.members.some((m) => rm.isMemberHighImpact(m.model, m.v.change, m.record, false));
+    c.highImpactNeeded = false;
+    c.autoReturnAllowed = !groupHasHighImpact;
+  }
   const digests = [];
   for (const m of c.members) digests.push({ id: m.id, digest: await rm.digest(m.model, null) });
-  c.digest = await rm.approvalGroupChallenge(digests);
+  c.digest = isBatch ? await rm.approvalBatchChallenge(digests) : await rm.approvalGroupChallenge(digests);
   return null;
 }
 
@@ -12469,6 +12731,17 @@ function bundleTargetSummary(scope) {
   return parts.join(" · ");
 }
 
+function renderBundleReplaces(ids, escalated = false) {
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const heading = escalated
+    ? "Linked pending approvals — scope expands beyond them"
+    : `Replaces ${ids.length} pending ${ids.length === 1 ? "approval" : "approvals"}`;
+  return h("section", { class: escalated ? "signed-box bundle-replaces is-escalation" : "signed-box bundle-replaces", "aria-label": heading },
+    h("h2", null, heading),
+    h("ul", { class: "plain bundle-replaces-list" },
+      ids.map((id) => h("li", null, h("code", { translate: "no" }, rm.reveal(id))))));
+}
+
 function renderBundleTemplate(c, unlocked, rows) {
   const ch = c.v.change;
   const isNew = ch.baseVersion === null;
@@ -12478,6 +12751,7 @@ function renderBundleTemplate(c, unlocked, rows) {
   );
   c.confirmNeeded = Boolean(isNew || c.model.summary.loosens || !c.baseVerified);
   c.highImpactNeeded = Boolean(ch.highImpact);
+  c.escalationNeeded = Boolean(c.model.summary.requires_escalation_confirm === true);
   const memberItems = ch.members.map((m, i) =>
     h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
       h("div", { class: "bundle-member-head" },
@@ -12488,11 +12762,14 @@ function renderBundleTemplate(c, unlocked, rows) {
       m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
   );
   const hiCount = ch.members.filter((m) => m.highImpact).length;
-  const confirmBox = (c.confirmNeeded || c.highImpactNeeded)
+  const confirmBox = (c.confirmNeeded || c.highImpactNeeded || c.escalationNeeded)
     ? h("div", { class: "bundle-confirms" },
+        c.escalationNeeded ? h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-escalation", onchange: () => updateTap(c) }),
+          h("span", null, "I confirm the widened or added actions beyond the replaced request(s)")) : null,
         c.highImpactNeeded ? h("label", { class: "check bundle-hi-check" },
           h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
-          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)) : null,
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact member" : `all ${hiCount} high\u2011impact members`}`)) : null,
         c.confirmNeeded ? h("label", { class: "check" },
           h("input", { type: "checkbox", id: "ceremony-confirm", onchange: () => updateTap(c) }),
           h("span", null, isNew ? "I reviewed this new bundle template" : "I reviewed this bundle template change")) : null)
@@ -12502,6 +12779,7 @@ function renderBundleTemplate(c, unlocked, rows) {
   fill($("ceremony-main"),
     unlocked,
     c.checks ? checkList(c.checksTitle, c.checks) : null,
+    renderBundleReplaces(ch.replacesApprovalIds, c.escalationNeeded),
     h("section", { class: "signed-box", "aria-label": "Bundle template members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),
@@ -12552,6 +12830,7 @@ function renderBundleActivate(c, unlocked, rows) {
   );
   c.confirmNeeded = false;
   c.highImpactNeeded = Boolean(ch.highImpact);
+  c.escalationNeeded = Boolean(c.model.requires_escalation_confirm === true);
   const memberItems = ch.members.map((m, i) =>
     h("li", { class: "group-member bundle-member", id: `bundle-member-${i + 1}` },
       h("div", { class: "bundle-member-head" },
@@ -12566,16 +12845,20 @@ function renderBundleActivate(c, unlocked, rows) {
       m.highImpact ? h("p", { class: "bundle-high-impact" }, "Only you can make this change") : null),
   );
   const hiCount = ch.members.filter((m) => m.highImpact).length;
-  const confirmBox = c.highImpactNeeded
+  const confirmBox = (c.highImpactNeeded || c.escalationNeeded)
     ? h("div", { class: "bundle-confirms" },
-        h("label", { class: "check bundle-hi-check" },
+        c.escalationNeeded ? h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-escalation", onchange: () => updateTap(c) }),
+          h("span", null, "I confirm the widened or added actions beyond the replaced request(s)")) : null,
+        c.highImpactNeeded ? h("label", { class: "check bundle-hi-check" },
           h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
-          h("span", null, `I confirm ${hiCount === 1 ? "the high-impact member" : `all ${hiCount} high-impact members`}`)))
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact member" : `all ${hiCount} high\u2011impact members`}`)) : null)
     : null;
   const details = foldDialog("ceremony-signed", "Everything the passkey signs",
     h("div", { class: "signed-box" }, signedRows(rows)));
   fill($("ceremony-main"),
     unlocked,
+    renderBundleReplaces(ch.replacesApprovalIds, c.escalationNeeded),
     h("section", { class: "signed-box", "aria-label": "Bundle activation members" },
       ch.description ? h("p", { class: "meta" }, rm.reveal(ch.description)) : null,
       h("ol", { class: "plain bundle-members" }, memberItems)),
@@ -12811,8 +13094,11 @@ function buildFindingItem(row, { contextTone = null } = {}) {
   return { tier: toneTier, title: rest || label, label, body };
 }
 
+const ELEVATED_STORE_BINDING_RE = /^(?:The code can reach the|The code keeps the live Worker's) (?:"(?:hyperdrive|ai_search_namespace|ai_search|agent_memory|ai)"|Hyperdrive|AI Search namespace|AI Search|AI|Agent Memory)(?:\s|$)/i;
 const isStoreBindingLabel = (label) =>
   label === "Finding: Store binding" || label === "Finding: Kept store binding";
+const isElevatedStoreBindingRow = (row) =>
+  isStoreBindingLabel(row.label) && ELEVATED_STORE_BINDING_RE.test(String(row?.value ?? ""));
 const isSecretBindingLabel = (label) =>
   label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
 const isUploadCutFindingLabel = (label) =>
@@ -12844,9 +13130,6 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       || row.label === "Region" || / region$/i.test(row.label));
 
   const isCloudflare = gate === "cloudflare";
-  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
-  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
-  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
   const hasIndividualFallback = (row) => {
     const normLabel = normalizeFindingText(row.label, revealFn);
     const normValue = normalizeFindingText(row.value, revealFn);
@@ -12856,6 +13139,17 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
     });
   };
+  const findingCandidates = rows.filter((row) => row.style !== "document" && isFindingLeadRow(row) && !hasIndividualFallback(row));
+  const routineStoreRows = findingCandidates.filter((row) => isStoreBindingLabel(row.label) && !isElevatedStoreBindingRow(row));
+  const elevatedStoreRows = findingCandidates.filter((row) => isElevatedStoreBindingRow(row));
+  const secretRows = findingCandidates.filter((row) => isSecretBindingLabel(row.label));
+  const hasGroupedStores = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, routineStoreRows, { label: "Stores", prefixRe: GROUPED_STORES_RE, requireWarn: false, includeType: true, revealFn }));
+  const hasGroupedElevated = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, elevatedStoreRows, { label: "Hyperdrive & AI", prefixRe: GROUPED_ELEVATED_RE, requireWarn: true, includeType: true, allowAiEntries: true, revealFn }));
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, secretRows, { label: "Secrets", prefixRe: GROUPED_SECRETS_RE, requireWarn: true, includeType: false, revealFn }));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
 
   const slot1Candidates = [];
   const findingRows = [];
@@ -12865,7 +13159,10 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      if (((hasGroupedStores && isStoreBindingLabel(row.label))
+      const suppressedStore = isElevatedStoreBindingRow(row)
+        ? hasGroupedElevated
+        : isStoreBindingLabel(row.label) && hasGroupedStores;
+      if ((suppressedStore
         || (hasGroupedSecrets && isSecretBindingLabel(row.label))
         || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
         && !hasIndividualFallback(row)) {
@@ -12964,7 +13261,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -12977,8 +13274,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
-  if (truncated && !hasVerifiedUploadCut) {
+  // Proxy-attested body_truncated must never be suppressed by unsigned gate context.
+  if (truncated) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -13111,7 +13408,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
@@ -13532,11 +13829,12 @@ function renderReady(c) {
   const unlocked = c.unlockedFor
     ? h("p", { class: "banner ok", role: "status", id: "ceremony-unlocked" }, `The vault is unlocked for ${fmtDuration(c.unlockedFor)}. Next: ${AFTER_UNLOCK[kind]}.`)
     : null;
+  const isGroupOrBatch = kind === "approval.group" || kind === "approval.batch";
   const changed = c.changed
     ? h("p", { class: "banner warn", role: "alert", tabindex: "-1", id: "ceremony-changed" },
-      kind === "approval.group" ? "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." : "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again.")
+      isGroupOrBatch ? "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." : "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again.")
     : null;
-  if (kind === "approval.group") {
+  if (isGroupOrBatch) {
     renderGroup(c, [changed, unlocked]);
     updateTap(c);
     return;
@@ -13645,33 +13943,33 @@ function renderReady(c) {
   updateTap(c);
 }
 
-// A group shares source and action eligibility. Other facts move out of a
-// member only when each request shows the same value.
+// A group shares source and action eligibility. A generalized batch shares the
+// agent identity and may span heterogeneous gates and actions, with high-impact
+// members pinned to the top and zero agent-written text rendered on the vault origin.
 function renderGroup(c, notices) {
   const n = c.members.length;
-  ceremonyHeading(CEREMONY_TEXT["approval.group"].title);
+  const isBatch = c.batchKind === "approval.batch";
+  ceremonyHeading(CEREMONY_TEXT[isBatch ? "approval.batch" : "approval.group"].title);
   const reviews = c.members.map((m) => requestReview(m, rm.rowsOf(m.v.change, "change", m.v.sections)));
   const first = reviews[0];
   const sameTitle = reviews.every((r) => r.title === first.title);
   const sameAddressNotice = reviews.every((r) => r.address?.textContent === first.address?.textContent);
-  const shared = first.facts.filter((row) => [`${first.prefix}/targets/repo`, `${first.prefix}/targets/base`].includes(row.ref)
+  const shared = isBatch ? [] : first.facts.filter((row) => [`${first.prefix}/targets/repo`, `${first.prefix}/targets/base`].includes(row.ref)
     && reviews.every((r) => r.facts.some((f) => f.ref === r.prefix + row.ref.slice(first.prefix.length)
       && f.value === row.value && f.label === row.label && f.style === row.style)));
-  const sharedCredentials = first.facts.filter((row) => ["/credential/id", "/credential/owner"].includes(row.ref)
+  const sharedCredentials = isBatch ? [] : first.facts.filter((row) => ["/credential/id", "/credential/owner"].includes(row.ref)
     && reviews.every((r) => r.facts.some((f) => f.ref === row.ref && f.value === row.value)));
   const sharedFirstTime = first.warnings.find((w) => w.label === "First time" && reviews.every((r) =>
     r.warnings.some((x) => x.label === w.label && x.tone === w.tone && x.text === w.text)));
-  const pulls = sameTitle && reviews.every((r) => r.change.actions.length === 1
+  const pulls = !isBatch && sameTitle && reviews.every((r) => r.change.actions.length === 1
     && Number.isSafeInteger(r.change.actions[0]?.targets?.pr)) && ["repo", "base"].every((key) => reviews.every((r) =>
     r.change.actions[0].targets[key] === first.change.actions[0].targets[key]));
-  // One member's words stand for all only when every member's are the same: a
-  // group shares its action and repo, not its branch, base or label.
   const each = c.members.map((m, i) => requestWords(m, reviews[i], pulls ? n : null));
   const spoken = (parts) => h("span", null, parts).textContent;
-  const same = each.every((parts) => spoken(parts) === spoken(each[0]));
+  const same = !isBatch && each.every((parts) => spoken(parts) === spoken(each[0]));
   const words = same ? each[0] : titleOnly(c.members[0], first);
   const counted = same && pulls && ["pr.merge", "pr.auto_merge"].includes(first.actionId);
-  const sentence = sentenceOf(first.machine, sameTitle ? words : [said(`make these ${n} requests`)], !sameTitle || counted ? ", each once" : `, once for each of these ${n} requests`);
+  const sentence = sentenceOf(first.machine, sameTitle && !isBatch ? words : [said(`make these ${n} requests`)], !sameTitle || isBatch || counted ? ", each once" : `, once for each of these ${n} requests`);
   const sharedUnsaid = shared.filter((row) => !sameTitle || !saidRow(c.members[0], first, row, words));
   const items = c.members.map((m, i) => {
     const r = reviews[i];
@@ -13679,13 +13977,18 @@ function renderGroup(c, notices) {
     const facts = r.facts.filter((f) => f !== pr
       && !shared.some((row) => f.ref === r.prefix + row.ref.slice(first.prefix.length))
       && !sharedCredentials.some((row) => f.ref === row.ref));
-    // A shared repo can cover many distinct resources, such as comments.
     if (!pr) includeRequestDestination(facts, m.v.change);
     const warnings = r.warnings.filter((w) => !sharedFirstTime || w.label !== sharedFirstTime.label
       || w.tone !== sharedFirstTime.tone || w.text !== sharedFirstTime.text);
-    return h("li", { class: "group-member", id: `ceremony-member-${i + 1}` },
-      h("h2", null, pr ? `Pull request ${pr.value}` : `Request ${i + 1} of ${n}`),
-      sameTitle ? null : h("p", null, r.title),
+    const memberHead = isBatch
+      ? h("div", { class: "batch-member-head" },
+          h("h2", null, `${i + 1}. `, h("code", { translate: "no" }, rm.reveal(m.model.gate)), " · ", pr ? `Pull request ${pr.value}` : r.title),
+          m.highImpact ? h("span", { class: "batch-hi-pill" }, "high\u2011impact") : null)
+      : h("h2", null, pr ? `Pull request ${pr.value}` : `Request ${i + 1} of ${n}`);
+    return h("li", { class: m.highImpact ? "group-member is-high-impact" : "group-member", id: `ceremony-member-${i + 1}` },
+      memberHead,
+      sameTitle || isBatch ? null : h("p", null, r.title),
+      isBatch ? h("p", { class: "meta sign-meta" }, callerSurfacePrefix(m.model.gate, m.record, r.change), requestAction(r.actionId)) : null,
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
@@ -13695,24 +13998,38 @@ function renderGroup(c, notices) {
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
   const groupGate = c.members[0]?.model?.gate;
   const homogeneousGate = Boolean(groupGate) && c.members.every((m) => m?.model?.gate === groupGate);
+  const hiCount = c.members.filter((m) => m.highImpact).length;
+  const batchHiConfirm = isBatch && c.highImpactNeeded
+    ? h("div", { class: "bundle-confirms" },
+        h("label", { class: "check bundle-hi-check" },
+          h("input", { type: "checkbox", id: "bundle-confirm-hi", onchange: () => updateTap(c) }),
+          h("span", null, `I confirm ${hiCount === 1 ? "the high\u2011impact request" : `all ${hiCount} high\u2011impact requests`} in this batch`)))
+    : null;
   fill($("ceremony-main"), notices,
-    h("section", { class: "group-summary", "aria-label": "Shared request facts" },
+    h("section", { class: "group-summary", "aria-label": isBatch ? "Batch request summary" : "Shared request facts" },
       sentence,
       sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
-      h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
+      isBatch
+        ? h("p", { class: "meta sign-meta" }, `${n} requests · ${c.heterogeneous ? "multiple actions" : "same action"}${c.highImpactNeeded ? " · includes high\u2011impact" : ""}`)
+        : h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
       requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),
     sameAddressNotice ? first.address : null,
     sharedFirstTime ? gateLines([sharedFirstTime]) : null,
+    batchHiConfirm,
     tapFoot(c, { denyHref }));
 }
 
-// tapReady: the digest is computed and the loosening confirm, if any, ticked.
+// tapReady: the digest is computed and every required confirmation checkbox ticked.
 function tapReady(c) {
   const confirm = $("ceremony-confirm");
   const confirmHi = $("bundle-confirm-hi");
-  return Boolean(c.digest) && !(c.confirmNeeded && !(confirm && confirm.checked)) && !(c.highImpactNeeded && !(confirmHi && confirmHi.checked));
+  const confirmEscalation = $("bundle-confirm-escalation");
+  return Boolean(c.digest)
+    && !(c.confirmNeeded && !(confirm && confirm.checked))
+    && !(c.highImpactNeeded && !(confirmHi && confirmHi.checked))
+    && !(c.escalationNeeded && !(confirmEscalation && confirmEscalation.checked));
 }
 
 function updateTap(c) {
@@ -13929,6 +14246,7 @@ async function tapCeremony() {
   const { digest, grant } = c;
   const confirmed = Boolean(c.confirmNeeded && $("ceremony-confirm") && $("ceremony-confirm").checked);
   const confirmedHi = Boolean(c.highImpactNeeded && $("bundle-confirm-hi") && $("bundle-confirm-hi").checked);
+  const confirmedEscalation = Boolean(c.escalationNeeded && $("bundle-confirm-escalation") && $("bundle-confirm-escalation").checked);
   c.error = null;
   sendHandoff("tap");
   let cred;
@@ -13945,13 +14263,18 @@ async function tapCeremony() {
   sendHandoff("signed");
   const body = { ceremony_id: c.id, assertion: relayAssertionJSON(cred) };
   if (ho0.kind === "approval") body.grant = grant;
+  if (ho0.kind === "approvals" && c.batchKind === "approval.batch" && c.highImpactNeeded) {
+    body.confirm_high_impact = confirmedHi;
+  }
   if (ho0.kind === "policy") body.confirm_loosening = confirmed;
   if (ho0.kind === "bundle-template") {
     body.confirm_loosening = confirmed;
     body.confirm_high_impact = confirmedHi;
+    if (c.escalationNeeded) body.confirm_escalation = confirmedEscalation;
   }
   if (ho0.kind === "bundle-activate") {
     body.confirm_high_impact = confirmedHi;
+    if (c.escalationNeeded) body.confirm_escalation = confirmedEscalation;
   }
   if (ho0.kind === "signin" && ho0.gateCeremonyMac) {
     body.gate_ceremony_mac = ho0.gateCeremonyMac;
@@ -14011,7 +14334,7 @@ async function tapCeremony() {
   // Sign-in always returns at once to /signin; approval signings return at once
   // to /approvals/<id>/next when the person enabled skip_approval_done.
   const isApproval = ho0.kind === "approval" || ho0.kind === "approvals";
-  if (ho0.kind === "signin" || (isApproval && c.res?.auto_return === true)) sendHandoff("back");
+  if (ho0.kind === "signin" || (isApproval && c.res?.auto_return === true && c.autoReturnAllowed !== false)) sendHandoff("back");
 }
 
 // backHref is where the hand-off goes back to on SCRO_PROXY_UI_ORIGIN, never
@@ -14228,7 +14551,7 @@ function showStepError(c, id, code = null) {
 
 // ---- rendering ----
 
-const VIEWS = ["vault", "credentials", "tokens", "passkeys", "audit"];
+const VIEWS = ["vault", "credentials", "tokens", "matrix", "passkeys", "audit"];
 // SUB_TABS are the hashes of the views with sub-tabs, the one each opens on
 // first; that one is the view's own hash.
 const SUB_TABS = { vault: ["vault", "proxy-ca"], tokens: ["tokens", "cloud-jobs"] };
@@ -14292,19 +14615,40 @@ function showView() {
   for (const id of VIEWS) $(id).hidden = ceremony || setupNeeded || signedOut || subView || id !== view;
   $("nav").hidden = ceremony || setupNeeded || signedOut || subView;
   const noShell = ceremony || enrollView || reviewView || resetView || setupNeeded || signedOut;
+  const menuDialog = $("menu-dialog");
+  if (noShell && menuDialog?.open) cancelDialog(menuDialog);
+  if ($("menu-trigger")) $("menu-trigger").hidden = noShell;
+  if ($("brand-static")) $("brand-static").hidden = !noShell;
   $("header-unlock").hidden = noShell || sub === "vault" || status.vault === "unlocked";
   $("header-extend").hidden = noShell || status.vault !== "unlocked";
   $("header-lock").hidden = noShell || status.vault !== "unlocked";
-  $("header-settings").hidden = noShell;
+  const drawerVer = $("drawer-version");
+  if (drawerVer) drawerVer.textContent = `scro ${status?.version || status?.build || "dev"}`;
+  const approvalsHref = !noShell && status && status.ui_origin ? rm.returnHref(status.ui_origin, "/approvals") : null;
+  const approvalsEl = $("drawer-approvals");
+  const crossSep = $("drawer-cross-sep");
+  if (approvalsEl && crossSep) {
+    if (approvalsHref) {
+      approvalsEl.setAttribute("href", approvalsHref);
+      approvalsEl.hidden = false;
+      crossSep.hidden = false;
+    } else {
+      approvalsEl.removeAttribute("href");
+      approvalsEl.hidden = true;
+      crossSep.hidden = true;
+    }
+  }
   for (const nav of document.querySelectorAll(".subtabs")) nav.hidden = $(nav.dataset.view).hidden;
   for (const part of document.querySelectorAll("[data-sub]")) part.hidden = part.dataset.sub !== sub;
-  for (const a of document.querySelectorAll("#nav a, .subtabs a")) {
+  for (const a of document.querySelectorAll("#nav a, .subtabs a, #drawer-nav a[href^='#']")) {
     const open = a.closest("#nav") ? view : sub;
     if (a.getAttribute("href") === `#${open}`) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   renderReadNeeded();
   renderPendingDevices(pendingDevicesList);
+  renderTabBadges();
+  if (view === "matrix" && !noShell && !signedOut) renderMatrix();
 }
 
 // ---- durations ----
@@ -14553,6 +14897,7 @@ function updateRulesSummary() {
   const el = $("rules-summary");
   syncFields();
   updateGateRefused();
+  syncJwtPlaceholderOptin();
   if (![form.allow, form.ask, form.deny, form.inject].some((f) => f && f.value.trim())) {
     el.className = "rules-summary empty";
     el.textContent = credentialTemplate ? "No hosts yet: name a region above." : "No rules yet. Pick a preset, or write them under Edit hosts and rules.";
@@ -14615,6 +14960,7 @@ function setGate(gate) {
   syncFields();
   renderGateHelp();
   showGroup();
+  syncJwtPlaceholderOptin();
 }
 
 // syncLlmOptin keeps the opt-in llm gate checkbox, disclosures, WebSocket
@@ -14643,6 +14989,71 @@ function syncLlmOptin() {
   wsEl.hidden = !ws;
   if (ws) fill(wsEl, h("strong", null, "WebSockets disabled while gated: "), `${ws} are refused on gated credentials. Keep this key ungated if your tools use WebSocket Realtime.`);
   $("cred-llm-downgrade-warn").hidden = !(credentialReplacing && credentialReplacing.gate === LLM_GATE && !checked);
+}
+
+// jwtPlaceholderIncompatibility returns a concise reason when presetName,
+// effective gate, injection schemes, or rules forbid JWT-shaped placeholders,
+// or "" when allowed.
+function jwtPlaceholderIncompatibility(presetName, gate, rules) {
+  if (presetName && !supportsJwtPlaceholder(presetName)) {
+    return `Not available for ${presetName}.`;
+  }
+  if (["aws", "slack", "mcp", "pg"].includes(gate || "")) {
+    return `Not available for gate ${gate}.`;
+  }
+  const inject = (rules && rules.inject) || [];
+  for (const inj of inject) {
+    if (["sigv4", "mcp_oauth", "pg_password"].includes(inj && inj.scheme)) {
+      return `Not available for ${inj.scheme} credentials.`;
+    }
+  }
+  const allow = (rules && rules.allow) || [];
+  const ask = (rules && rules.ask) || [];
+  const deny = (rules && rules.deny) || [];
+  for (const p of presetsNaming(presetCache, { allow, ask, deny, inject, gate: gate || "" })) {
+    if (!supportsJwtPlaceholder(p.name)) {
+      return `Not available for ${p.name}.`;
+    }
+  }
+  const hosts = [
+    ...allow.map((r) => r && r.host),
+    ...ask.map((r) => r && r.host),
+    ...deny.map((r) => r && r.host),
+    ...inject.map((i) => i && i.host),
+  ].filter(Boolean);
+  if (hosts.some((host) => gatewayRegion(host) !== null)) {
+    return "Not available for pydantic-ai-gateway.";
+  }
+  return "";
+}
+
+// syncJwtPlaceholderOptin disables the collapsed JWT placeholder toggle for
+// presets, gates, or injection schemes that require a non-JWT placeholder shape.
+function syncJwtPlaceholderOptin() {
+  const form = $("credential-form");
+  const hint = $("cred-jwt-placeholder-hint");
+  if (!form || !form.jwt_placeholder) return;
+  const presetName = credentialReplacing ? (presetsOf(credentialReplacing)[0]?.name || "custom") : credentialChoice;
+  let reason = "";
+  if (credentialReplacing) {
+    reason = "Replacement keeps the existing placeholder.";
+  } else if (presetName) {
+    let rules = null;
+    try {
+      rules = readRules(form);
+    } catch {
+      const p = (presetCache || []).find((x) => x.name === presetName);
+      if (p) rules = { allow: p.allow || [], ask: p.ask || [], inject: p.inject || [] };
+    }
+    reason = jwtPlaceholderIncompatibility(presetName, credentialGate, rules);
+  }
+  const ok = !credentialReplacing && Boolean(presetName) && !reason;
+  form.jwt_placeholder.disabled = !ok;
+  if (!ok) form.jwt_placeholder.checked = false;
+  if (hint) {
+    hint.textContent = reason;
+    hint.hidden = !reason;
+  }
 }
 
 // enableLlmGate runs the one-way C366 credential.set_rules ceremony adding
@@ -15101,10 +15512,12 @@ function renderStatus() {
   el.className = `status ${s.setup_needed ? "setup" : s.vault}`;
   if (s.setup_needed) fill(el, "Not set up");
   else if (showReadState && unlocked && s.window_ends_at) {
-    fill(el, h("span", { class: "sr-only" }, "Unlocked, "), h("span", { class: "status-detail" }, `${roundedLeft(s.window_ends_at)} left`));
+    fill(el, h("span", { class: "status-detail" }, `Unlocked · ${roundedLeft(s.window_ends_at)}`));
   } else fill(el, s.vault.charAt(0).toUpperCase() + s.vault.slice(1));
   if (!showReadState) {
     pendingDevicesList = [];
+    clearSyncToast();
+    lastSyncSnapshot = null;
     for (const id of ["state-warning", "security-changes", "pending-devices"]) fill($(id)).hidden = true;
     showView();
     return;
@@ -15137,6 +15550,7 @@ function renderStatus() {
   }
   renderWindowNotice();
   renderCA(s);
+  renderNetworkSubstrate(s);
   document.body.classList.toggle("unlocked", unlocked);
   for (const b of document.querySelectorAll(".needs-unlock-button")) b.disabled = !unlocked;
   syncFolderDestination();
@@ -15169,11 +15583,11 @@ function renderStatus() {
     );
   }));
   renderOverview();
+  renderTabBadges();
+  renderMatrix();
   const r21Mode = r21Ctx()?.mode;
   if (!r21Review && !r21Enroll && !ho && (r21Mode === "enforced" || r21Mode === "staged")) loadKnownDevices().catch(() => undefined);
 }
-
-// renderWindowNotice says, beside the window and on the tokens view, when a
 // machine token outlives the open window: when the vault locks, the latest
 // expiry, and that the tokens stop at the lock and work again after the next
 // unlock. A token's lifetime reads as a promise the window does not keep.
@@ -15259,6 +15673,309 @@ const agentsOf = (c) => [
 ];
 
 const credentialFilter = { timer: 0, hadQuery: false };
+let selectedMachineFilter = "all";
+let matrixPendingKey = null;
+let lastSyncSnapshot = null;
+let syncToastTimer = 0;
+
+function gateMarkFor(gate) {
+  if (gate === "mcp") return h("span", { class: "surface-tag", title: "MCP server" }, "MCP");
+  if (gate && gate !== "route" && gate !== "llm" && Object.hasOwn(GATE_SURFACE_ICONS, gate)) {
+    const label = Object.hasOwn(GATE_SURFACE_LABELS, gate) ? GATE_SURFACE_LABELS[gate] : gate;
+    return h("span", { class: "mark-box", title: label }, surfaceIcon(GATE_SURFACE_ICONS[gate]));
+  }
+  const title = gate === "llm" ? "Direct LLM · API key" : "API key";
+  return h("span", { class: "surface-tag", title }, surfaceIcon("icon-key"), h("span", null, "KEY"));
+}
+
+function expiryShort(expiresAt) {
+  const left = Math.floor((Date.parse(expiresAt) - Date.now()) / 1000);
+  if (left <= 0) return { expired: true, soon: false, short: "Expired", full: "Expired" };
+  const d = Math.floor(left / 86400);
+  const hr = Math.floor(left / 3600);
+  const m = Math.max(1, Math.floor(left / 60));
+  const short = d ? `${d}d` : hr ? `${hr}h` : `${m}m`;
+  const full = expiry(expiresAt).text;
+  return { expired: false, soon: left < 86400, short, full };
+}
+
+function renderTabBadges() {
+  const credBadge = $("nav-cred-badge");
+  if (credBadge) {
+    const pending = keyOffers.length + keyRequests.length;
+    credBadge.hidden = pending === 0;
+    if (pending > 0) {
+      const label = `${pending} pending ${pending === 1 ? "offer" : "offers"}`;
+      credBadge.title = label;
+      fill(credBadge, String(pending), h("span", { class: "sr-only" }, pending === 1 ? " pending offer" : " pending offers"));
+    } else fill(credBadge);
+  }
+  const machBadge = $("nav-machine-badge");
+  if (machBadge) {
+    const expSoon = tokens.filter((t) => {
+      const e = expiryShort(t.expires_at);
+      return !e.expired && e.soon;
+    }).length;
+    machBadge.hidden = expSoon === 0;
+    if (expSoon > 0) {
+      const label = `${expSoon} expiring soon`;
+      machBadge.title = label;
+      fill(machBadge, String(expSoon), h("span", { class: "sr-only" }, " expiring soon"));
+    } else fill(machBadge);
+  }
+}
+
+function clearSyncToast() {
+  clearTimeout(syncToastTimer);
+  syncToastTimer = 0;
+  const el = $("sync-toast");
+  if (el) el.hidden = true;
+}
+
+function showSyncToast(text) {
+  const el = $("sync-toast");
+  const msg = $("sync-toast-text");
+  if (!el || !msg || !text) return;
+  msg.textContent = `✓ ${text}`;
+  el.hidden = false;
+  clearTimeout(syncToastTimer);
+  syncToastTimer = setTimeout(() => { el.hidden = true; syncToastTimer = 0; }, 6000);
+}
+
+function buildSyncSnapshot(creds, toks) {
+  return {
+    creds: new Map(creds.map((c) => [c.id, `${c.updated_at || ""}|${c.label || ""}`])),
+    toks: new Map(toks.map((t) => [t.id, `${t.expires_at || ""}|${[...(t.credentials || [])].sort().join(",")}`])),
+  };
+}
+
+function diffSyncSnapshot(prev, creds, toks) {
+  if (!prev) return "";
+  const addedCreds = creds.filter((c) => !prev.creds.has(c.id));
+  if (addedCreds.length) return `Live sync: ${addedCreds[0].id} added`;
+  const removedCredIds = [...prev.creds.keys()].filter((id) => !creds.some((c) => c.id === id));
+  if (removedCredIds.length) return `Live sync: ${removedCredIds[0]} removed`;
+  const updatedCred = creds.find((c) => prev.creds.get(c.id) !== `${c.updated_at || ""}|${c.label || ""}`);
+  if (updatedCred) return `Live sync: ${updatedCred.id} updated`;
+  const addedToks = toks.filter((t) => !prev.toks.has(t.id));
+  if (addedToks.length) return `Live sync: ${addedToks[0].agent_id} added`;
+  const removedTokIds = [...prev.toks.keys()].filter((id) => !toks.some((t) => t.id === id));
+  if (removedTokIds.length) return "Live sync: machine list updated";
+  const changedTok = toks.find((t) => prev.toks.get(t.id) !== `${t.expires_at || ""}|${[...(t.credentials || [])].sort().join(",")}`);
+  if (changedTok) {
+    const oldVal = prev.toks.get(changedTok.id) || "";
+    const oldExp = oldVal.split("|")[0];
+    if (oldExp !== (changedTok.expires_at || "")) return `Live sync: ${changedTok.agent_id} updated`;
+    return `Live sync: ${changedTok.agent_id} assignments updated`;
+  }
+  return "";
+}
+
+function syncMachineFilterOptions() {
+  const sel = $("credential-machine-filter");
+  if (!sel) return;
+  if (selectedMachineFilter !== "all" && !tokens.some((t) => t.id === selectedMachineFilter)) {
+    selectedMachineFilter = "all";
+  }
+  const currentOpts = [
+    h("option", { value: "all" }, "All machines"),
+    ...tokens.map((t) => h("option", { value: t.id }, machineName(t))),
+  ];
+  fill(sel, ...currentOpts);
+  sel.value = selectedMachineFilter;
+}
+
+function jumpToMachine(tokenId) {
+  selectTab("#tokens");
+  const list = $("token-list");
+  const card = list ? [...list.querySelectorAll("li[data-token-id]")].find((el) => el.dataset.tokenId === tokenId) : null;
+  if (card) {
+    for (const prev of list.querySelectorAll("li.linked")) prev.classList.remove("linked");
+    card.classList.add("linked");
+    card.scrollIntoView({ block: "center" });
+    setTimeout(() => card.classList.remove("linked"), 2200);
+  }
+}
+
+function jumpToCredsFor(tokenId) {
+  selectedMachineFilter = tokens.some((t) => t.id === tokenId) ? tokenId : "all";
+  const sel = $("credential-machine-filter");
+  if (sel) sel.value = selectedMachineFilter;
+  selectTab("#credentials");
+  renderCredentialList({ announce: true });
+}
+
+function matrixErrorBox() {
+  return $("matrix-error");
+}
+
+function showMatrixError(err) {
+  const box = matrixErrorBox();
+  if (!box) {
+    showError(err);
+    return;
+  }
+  const code = err instanceof PageError ? err.code : "error";
+  const msg = err instanceof Error ? err.message : String(err);
+  fill(box, h("p", null, h("strong", null, errorLead(code)), ` ${sentence(msg)}`));
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest" });
+  box.focus({ preventScroll: true });
+}
+
+function clearMatrixError() {
+  const box = matrixErrorBox();
+  if (box) {
+    fill(box);
+    box.hidden = true;
+  }
+}
+
+function matrixColumnLabel(t, allTokens) {
+  const baseOf = (tok) => tok.agent_id || tok.id;
+  const firstOf = (base) => (base.includes("-") ? base.split("-")[0] : base);
+  const firstCounts = new Map();
+  for (const tok of allTokens) {
+    const f = firstOf(baseOf(tok));
+    firstCounts.set(f, (firstCounts.get(f) || 0) + 1);
+  }
+  const shortOf = (tok) => {
+    const b = baseOf(tok);
+    const f = firstOf(b);
+    return (firstCounts.get(f) || 0) > 1 && b.includes("-") ? b.slice(f.length + 1) : f;
+  };
+  const label = shortOf(t);
+  let dupes = 0;
+  for (const tok of allTokens) {
+    if (shortOf(tok) === label) dupes++;
+  }
+  return dupes > 1 ? `${label} (${t.id.slice(0, 4)})` : label;
+}
+
+function updateMatrixScrollCue() {
+  const wrap = $("matrix-body")?.querySelector(".matrix-wrap");
+  const cue = $("matrix-body")?.querySelector(".matrix-scroll-cue");
+  if (!wrap || !cue) return;
+  const overflowing = wrap.scrollWidth > wrap.clientWidth + 1;
+  wrap.classList.toggle("is-overflowing", overflowing);
+  cue.hidden = !overflowing;
+}
+
+async function toggleMatrixCell(c, t) {
+  if (busy || matrixPendingKey || !setCredentialsOn() || status.vault !== "unlocked") return;
+  clearMatrixError();
+  const adding = !t.credentials.includes(c.id);
+  const key = `${c.id}:${t.id}`;
+  busy = true;
+  matrixPendingKey = key;
+  document.body.classList.add("busy");
+  setBusyNotes(true);
+  renderMatrix();
+  const action = { kind: "credential.set_tokens", id: c.id };
+  const ref = [{ id: t.id, stamp: t.stamp }];
+  if (adding) action.add = ref;
+  else action.remove = ref;
+  let needStatusRefresh = false;
+  try {
+    await signed(action, {
+      dangerRows: adding ? [["Machines that gain it", h("ul", { class: "plain danger" }, h("li", null, tokenTitle(t)))]] : [],
+      danger: adding,
+      title: adding ? `Give ${c.id} to ${machineName(t)}` : `Remove ${c.id} from ${machineName(t)}`,
+      needsUnlocks: adding ? WIDENING[action.kind] : false,
+    });
+    notice(adding ? `${machineName(t)} can now use ${c.id}.` : `${machineName(t)} can no longer use ${c.id}.`);
+    needStatusRefresh = true;
+  } catch (err) {
+    if (err instanceof Cancelled || (err instanceof PageError && (err.code === "cancelled" || err.code === "passkey_cancelled")) || err?.name === "NotAllowedError" || err?.name === "AbortError") {
+      // User dismissed or timed out the passkey prompt; leave state unchanged without an error banner.
+      return;
+    }
+    if (err instanceof PageError && err.code === "vault_locked") {
+      needStatusRefresh = true;
+    }
+    if (err instanceof PageError && err.code === "token_changed") {
+      const read = await readList("/v1/tokens").catch(() => null);
+      if (read) renderTokens(read.tokens);
+    }
+    showMatrixError(err);
+  } finally {
+    busy = false;
+    matrixPendingKey = null;
+    document.body.classList.remove("busy");
+    setBusyNotes(false);
+    if (needStatusRefresh) await refreshAfterAction();
+    renderMatrix();
+  }
+}
+
+function renderMatrix() {
+  const body = $("matrix-body");
+  if (!body || !status || status.setup_needed) return;
+  const off = !setCredentialsOn();
+  const locked = status.vault !== "unlocked";
+  const offEl = $("matrix-off");
+  const lockEl = $("matrix-locked");
+  if (offEl) offEl.hidden = !off;
+  if (lockEl) lockEl.hidden = off || !locked || canRead === false;
+  if (canRead === false) {
+    fill(body);
+    return;
+  }
+  if (!credentials.length) {
+    fill(body, h("div", { class: "matrix-empty" },
+      h("p", null, "No credentials yet."),
+      h("p", { class: "hint" }, "Add a credential to assign it across machines."),
+      h("a", { class: "button secondary small", href: "#credentials" }, "Go to Credentials")));
+    return;
+  }
+  if (!tokens.length) {
+    fill(body, h("div", { class: "matrix-empty" },
+      h("p", null, "No machines yet."),
+      h("p", { class: "hint" }, "Add a machine to control which credentials it may use."),
+      h("a", { class: "button secondary small", href: "#tokens" }, "Go to Machines")));
+    return;
+  }
+  const headRow = h("tr", null,
+    h("th", { scope: "col" }, "Credential"),
+    ...tokens.map((t) => {
+      const e = expiryShort(t.expires_at);
+      const name = machineName(t);
+      const short = matrixColumnLabel(t, tokens);
+      return h("th", { scope: "col", class: "cell-center", title: `${name} (${e.full})` },
+        h("span", { class: "matrix-machine-head", "aria-hidden": "true" },
+          e.soon || e.expired ? h("span", { class: "matrix-warn-dot" }, "⚠") : null,
+          h("span", { translate: "no" }, short)),
+        h("span", { class: "sr-only" }, `${name}, ${e.full}`));
+    }));
+  const rows = credentials.map((c) => h("tr", null,
+    h("th", { scope: "row" },
+      h("div", { class: "card-id" },
+        gateMarkFor(c.gate),
+        h("span", { class: "matrix-cred-title", title: c.id, translate: "no" }, c.id))),
+    ...tokens.map((t) => {
+      const on = t.credentials.includes(c.id);
+      const key = `${c.id}:${t.id}`;
+      const isBusy = matrixPendingKey === key;
+      const disabled = locked || off || busy || matrixPendingKey !== null;
+      return h("td", { class: "cell-center" },
+        h("button", {
+          type: "button",
+          class: `cell-toggle${on ? " on" : ""}`,
+          "aria-pressed": String(on),
+          "aria-label": `${c.id} on ${machineName(t)}`,
+          "aria-busy": isBusy ? "true" : null,
+          disabled,
+          onclick: () => { toggleMatrixCell(c, t).catch(showMatrixError); },
+        }, isBusy ? "…" : on ? "✓" : "—"));
+    })));
+  fill(body,
+    h("p", { class: "matrix-scroll-cue", hidden: true }, `Swipe → to see all ${tokens.length} machines`),
+    h("div", { class: "matrix-wrap" },
+      h("table", { class: "matrix", "aria-label": "Credential and machine access matrix" },
+        h("thead", null, headRow),
+        h("tbody", null, ...rows))));
+  updateMatrixScrollCue();
+}
 
 function credentialInfo(c) {
   const llmProvider = !c.gate ? llmProviderOfAllow(c.allow, c.ask || []) : null;
@@ -15316,30 +16033,53 @@ function renderCredentialList({ announce = false } = {}) {
   const live = $("credential-filter-count");
   const query = input ? input.value.trim() : "";
   const searching = query.length > 0;
-  const shown = searching ? credentialMatches(presetCache, credentials, query) : credentials;
-  // A label is a note that decides nothing, so the id is always beside it (C149).
+  const activeToken = selectedMachineFilter !== "all" ? tokens.find((t) => t.id === selectedMachineFilter) : null;
+  const machineFiltered = Boolean(activeToken);
+  const pool = activeToken ? credentials.filter((c) => activeToken.credentials.includes(c.id)) : credentials;
+  const shown = searching ? credentialMatches(presetCache, pool, query) : pool;
+  // Rigid 2-row credential cards: Row 1 = provider mark + id + machine count; Row 2 = clickable machine chips + actions.
   const row = (c) => {
     const [copy, copyState] = copyButton(`Copy ${c.id}`, () => c.id, { tip: "Copy id", failed: "Not copied: open the credential and select its id." });
+    const usingTokens = tokens.filter((t) => t.credentials.includes(c.id));
+    const usingTrusts = trustsUsing(c);
+    const totalMachines = usingTokens.length + usingTrusts.length;
+    const hint = keyHint(c);
+    const skipped = skippedGate(c);
+    const hasSubmeta = Boolean(c.label || hint || skipped);
     return h("li", null,
-      h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
-        h("span", { class: "row-mark", "aria-hidden": "true" }, icon("icon-key")),
-        h("span", { class: "row-text" },
-          h("span", { class: "item-title mono credential-id", translate: "no" }, c.id),
-          h("span", { class: "meta" }, serviceOf(c), c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null),
-          keyHint(c),
-          skippedGate(c) ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skippedGate(c).gate), ". Edit rules or Edit secret stores it with the gate.") : null)),
-      // A sibling of the row's open button, so a copy opens nothing.
-      h("div", { class: "item-actions icon-actions" },
-        copy,
-        rowMenu(`Edit ${c.id}`, [
-          ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
-          [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
-          ["Edit rules", () => openRulesDialog(c)],
-          ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
-          ["Edit secret", () => openCredentialDialog(c)],
-          ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
-        ]),
-        h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder"))),
+      h("div", { class: "card-row-1" },
+        h("button", { type: "button", class: "item-main row-open", onclick: () => credentialInfo(c) },
+          h("span", { class: "card-id" },
+            gateMarkFor(c.gate),
+            h("span", { class: "item-title mono credential-id", translate: "no" }, c.id))),
+        h("span", { class: "card-right card-count" }, `${totalMachines} ${totalMachines === 1 ? "machine" : "machines"}`)),
+      h("div", { class: "card-row-2" },
+        h("div", { class: "card-chips" },
+          ...(totalMachines > 0 ? [
+            ...usingTokens.map((t) => h("button", {
+              type: "button",
+              class: "chip-btn machine",
+              title: expiry(t.expires_at).expired ? `${machineName(t)} (expired)` : `View ${machineName(t)}`,
+              onclick: () => jumpToMachine(t.id),
+            }, h("span", { class: "chip-label" }, machineName(t)))),
+            ...usingTrusts.map((jt) => h("span", { class: "cloud-chip", title: `Cloud job: ${jt.id}` }, jt.id)),
+          ] : [h("span", { class: "meta" }, "Unassigned")])),
+        // Sibling of the row's open button, so actions never trigger rowInfo.
+        h("div", { class: "item-actions icon-actions" },
+          copy,
+          rowMenu(`Edit ${c.id}`, [
+            ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
+            [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
+            ["Edit rules", () => openRulesDialog(c)],
+            ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
+            ["Edit secret", () => openCredentialDialog(c)],
+            ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
+          ]),
+          h("button", { type: "button", class: "icon-button", "aria-label": `Move ${c.id} to a folder`, "data-tip": "Folder", onclick: () => openFolderDialog(null, c.id) }, icon("icon-folder")))),
+      hasSubmeta ? h("div", { class: "card-submeta" },
+        c.label ? h("span", { class: "label-chip credential-label" }, c.label) : null,
+        hint,
+        skipped ? h("span", { class: "meta warn-text" }, "Skips the gate ", mono(skipped.gate), ". Edit rules or Edit secret stores it with the gate.") : null) : null,
       copyState,
       presetAskUpdatePrompt(c),
       presetSocketUpdatePrompt(c),
@@ -15349,23 +16089,30 @@ function renderCredentialList({ announce = false } = {}) {
   const { folders, loose } = byFolder(shown);
   fill($("credential-list"), ...(shown.length ? [
     ...folders.map(([name, cs]) => h("li", { class: "folder-row" }, folderGroup("credentials", name, cs.length, h("ul", { class: "rows" }, cs.map(row)), {
-      forceOpen: searching,
+      forceOpen: searching || machineFiltered,
       actions: [h("button", { type: "button", class: "icon-button", "aria-label": `Rename ${name}`, "data-tip": "Rename", onclick: () => openFolderDialog(name) }, icon("icon-pencil"))],
     }))),
     ...loose.map(row),
-  ] : searching ? [h("li", { class: "empty" },
-    h("p", null, `No credentials match “${query}”.`),
+  ] : searching || machineFiltered ? [h("li", { class: "empty" },
+    h("p", null, searching && machineFiltered
+      ? `No credentials on ${machineName(activeToken)} match “${query}”.`
+      : machineFiltered
+        ? `No credentials assigned to ${machineName(activeToken)}.`
+        : `No credentials match “${query}”.`),
     h("button", { type: "button", class: "secondary small", onclick: () => {
       input.value = "";
+      selectedMachineFilter = "all";
+      const sel = $("credential-machine-filter");
+      if (sel) sel.value = "all";
       renderCredentialList({ announce: true });
       input.focus();
-    } }, "Clear search"))]
+    } }, machineFiltered ? "Clear filters" : "Clear search"))]
   : [h("li", { class: "empty" },
     h("p", null, "No credentials yet."),
     h("p", { class: "hint" }, "Add one for each token or API key an agent needs: GitHub, an LLM provider, or any other API."))]));
   if (announce && live) {
     clearTimeout(credentialFilter.timer);
-    if (searching) {
+    if (searching || machineFiltered) {
       credentialFilter.hadQuery = true;
       const said = shown.length
         ? `${count(shown.length, "credential")} ${shown.length === 1 ? "matches" : "match"}.`
@@ -15391,6 +16138,15 @@ function initCredentialFilter() {
       renderCredentialList({ announce: true });
     }
   });
+  const sel = $("credential-machine-filter");
+  if (sel) {
+    sel.addEventListener("change", () => {
+      selectedMachineFilter = sel.value || "all";
+      renderCredentialList({ announce: true });
+    });
+  }
+  $("sync-toast-close")?.addEventListener("click", clearSyncToast);
+  window.addEventListener("resize", updateMatrixScrollCue);
 }
 
 function renderCredentials(creds) {
@@ -15400,12 +16156,16 @@ function renderCredentials(creds) {
   if (bar) bar.hidden = creds.length === 0;
   if (!creds.length && input && input.value) {
     input.value = "";
+    selectedMachineFilter = "all";
     credentialFilter.hadQuery = false;
     clearTimeout(credentialFilter.timer);
     const live = $("credential-filter-count");
     if (live) live.textContent = "";
   }
+  syncMachineFilterOptions();
   renderCredentialList();
+  renderTabBadges();
+  renderMatrix();
 
   const box = $("token-credentials");
   const checked = new Set([...box.querySelectorAll("input[name=credential]:checked")].map((i) => i.value));
@@ -15453,49 +16213,74 @@ function renderTokens(items) {
   const locked = status.vault !== "unlocked";
   const max = status.max_token_ttl_s;
   fill($("token-list"), ...(items.length ? items.map((t) => {
-    const e = expiry(t.expires_at);
+    const e = expiryShort(t.expires_at);
+    const urgent = e.soon || e.expired;
     const renewable = t.id === renewLinked || Date.parse(t.expires_at) - Date.now() < (max / 2) * 1000;
     const live = storedIds(t);
     const gone = deletedIds(t);
-    const uses = live.length > 2 ? [live.slice(0, 2), ` and ${live.length - 2} more`] : [live, ""];
     const unbound = !t.key_tier && !t.bind_first_use && (!t.source_cidrs.length || t.source_cidrs.some((c) => UNBOUND.has(c)));
     const twin = items.some((o) => o.id !== t.id && o.agent_id === t.agent_id);
     const tierBadge = t.key_tier ? h("span", { class: "badge outline key-tier-badge" }, v.keyTierLabel(t.key_tier) || t.key_tier) : null;
-    const renewIcon = renewable ? iconButton("icon-renew", `Renew ${t.agent_id}`, "Renew", () => openRenewDial(t), { id: `renew-${t.id}`, disabled: locked, "aria-haspopup": "dialog" }) : null;
+    const renewIcon = renewable ? iconButton("icon-renew", `Renew ${t.agent_id}`, "Renew", () => openRenewDial(t), {
+      id: `renew-${t.id}`,
+      class: urgent ? "icon-button ico-btn primary" : "icon-button ico-btn",
+      disabled: locked,
+      "aria-haspopup": "dialog",
+    }) : null;
     const mBadge = h("span", { class: "badge warn block-badge", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id, hidden: true });
     const mBlockBtn = iconButton("icon-block", "", "", () => tapBlock(t.agent_id, null, t),
       { class: "icon-button block-button", "data-agent": t.agent_id, "data-trust": "", "data-token-id": t.id });
-    return h("li", { class: cardClass("token-card", t.agent_id) },
-      h("button", { type: "button", class: "item-main row-open", onclick: () => tokenInfo(t) },
-        h("span", { class: "row-text" },
-          h("span", { class: "item-title" }, mono(t.agent_id)),
-          // The token label tells tokens apart; the agent id stays the token's identity (C96).
-          h("span", { class: "meta" }, h("span", { class: `expiry-badge ${e.expired ? "badge danger" : e.soon ? "badge warn" : "badge"}` }, e.text),
-            tierBadge,
-            mBadge,
-            t.label ? h("span", { class: "label-chip token-label" }, t.label) : null),
-          h("span", { class: "meta token-uses" }, live.length ? h("span", null, idNames(uses[0]), uses[1]) : "No credentials"),
-          gone.length ? h("span", { class: "meta warn-text" }, mono(gone.join(", ")), " deleted") : null,
-          unbound ? h("span", { class: "meta" }, "From ", whereNodes(t)) : null,
-          // The mint time tells apart tokens with one agent id (C176).
-          twin ? h("span", { class: "meta" }, `Added ${fmtTime(t.created_at)}`) : null)),
-      h("div", { class: "item-actions icon-actions" },
-        renewIcon,
-        rowMenu(`Edit ${t.agent_id}`, [
-          ["Show setup lines", () => showSetup(t)],
-          ["New token like this", () => mintAgain(t)],
-          setCredentialsOn() ? ["Edit credentials", () => openEditTokenDialog(t)] : null,
-          [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
-          ["Edit source CIDRs", () => openCidrsDialog(t)],
-          ["Edit alerts", () => openAlertsDialog(t)],
-          breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
-        ].filter(Boolean)),
-        mBlockBtn,
-        iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked })));
+    const hasSubmeta = Boolean(tierBadge || t.label || gone.length || unbound || twin);
+    return h("li", { class: cardClass("token-card", t.agent_id), "data-token-id": t.id },
+      h("div", { class: "card-row-1" },
+        h("button", { type: "button", class: "item-main row-open", onclick: () => tokenInfo(t) },
+          h("span", { class: "card-id" },
+            h("span", { class: "item-title" }, mono(t.agent_id)))),
+        h("div", { class: "card-right" },
+          h("span", { class: `expiry-badge expiry-pill ${e.expired ? "danger" : e.soon ? "warn" : "ok"}`, title: e.full },
+            e.soon ? "⚠ " : "",
+            e.short),
+          mBadge,
+          renewIcon)),
+      h("div", { class: "card-row-2" },
+        h("div", { class: "card-chips token-uses" },
+          ...(live.length
+            ? live.map((credId) => h("button", {
+              type: "button",
+              class: "chip-btn cred",
+              title: `Filter credentials to ${machineName(t)}`,
+              onclick: () => jumpToCredsFor(t.id),
+            }, h("span", { class: "chip-label" }, credId)))
+            : [h("span", { class: "meta" }, "No credentials")])),
+        h("div", { class: "item-actions icon-actions" },
+          rowMenu(`Edit ${t.agent_id}`, [
+            ["Show setup lines", () => showSetup(t)],
+            ["New token like this", () => mintAgain(t)],
+            setCredentialsOn() ? ["Edit credentials", () => openEditTokenDialog(t)] : null,
+            [t.label ? "Edit label" : "Add a label", () => openLabelDialog(t)],
+            ["Edit source CIDRs", () => openCidrsDialog(t)],
+            ["Edit alerts", () => openAlertsDialog(t)],
+            breachCanariesEnabled() ? ["Breach detection", () => openCanaryPolicyDialog(t)] : null,
+          ].filter(Boolean)),
+          mBlockBtn,
+          iconButton("icon-trash", `Revoke ${t.agent_id}`, "Revoke", run(() => revokeToken(t)), { disabled: locked }))),
+      hasSubmeta ? h("div", { class: "card-submeta" },
+        tierBadge,
+        t.label ? h("span", { class: "label-chip token-label" }, t.label) : null,
+        gone.length ? h("span", { class: "meta warn-text" }, mono(gone.join(", ")), " deleted") : null,
+        unbound ? h("span", { class: "meta" }, "From ", whereNodes(t)) : null,
+        // The mint time tells apart tokens with one agent id (C176).
+        twin ? h("span", { class: "meta" }, `Added ${fmtTime(t.created_at)}`) : null) : null);
   }) : [h("li", { class: "empty" },
     h("p", null, "No machines yet."),
     h("p", { class: "hint" }, "Add one for each machine your agents work on."))]));
   fill($("token-count"), items.length ? String(items.length) : "");
+  syncMachineFilterOptions();
+  if (credentials.length && !$("credential-list")?.querySelector(".row-menu[open]")) {
+    keepListFocus("credential-list", () => renderCredentialList());
+  }
+  renderTabBadges();
+  renderMatrix();
   renderBlocks();
   $("set-credentials-off").hidden = setCredentialsOn() || !items.length;
   const linkedRenew = renewFocus && !locked ? items.find((t) => t.id === renewLinked) : null;
@@ -15793,16 +16578,18 @@ async function refresh() {
     clearStartupWait();
     return true;
   }
-  const [{ credentials, retired_credential_ids: retired }, { tokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
+  const [{ credentials: loadedCredentials, retired_credential_ids: retired }, { tokens: loadedTokens }, { jwt_trusts: trusts, presets: trustPresets }, { blocks: blocksNow }, canariesNow] = lists;
   retiredIds = retired || [];
   jwtTrusts = trusts || [];
   jwtTrustPresets = trustPresets || [];
   blocks = blocksNow;
   canaryState = canariesNow || { incidents: [], policies: [], decoys: [], diagnostics: {} };
   renderSecurityIncidents();
-  keepListFocus("credential-list", () => renderCredentials(credentials));
-  keepListFocus("token-list", () => renderTokens(tokens));
+  tokens = loadedTokens;
+  keepListFocus("credential-list", () => renderCredentials(loadedCredentials));
+  keepListFocus("token-list", () => renderTokens(loadedTokens));
   keepListFocus("jwt-trust-list", renderJwtTrusts);
+  lastSyncSnapshot = buildSyncSnapshot(loadedCredentials, loadedTokens);
   showLinkedMachine();
   renderDrafts();
   dashboardDrawn();
@@ -15989,6 +16776,7 @@ function sheetCloseButton(d) {
 // inside the dialog (V4, V12).
 function prepareDialog(d) {
   attachDialog(d);
+  if (d.id === "menu-dialog") return;
   const isSheet = d.dataset.presentation === "sheet";
   d.classList.toggle("as-sheet", isSheet);
   const head = d.querySelector(".dialog-head, .tap-head");
@@ -17830,6 +18618,7 @@ function init() {
     showError(new PageError("webauthn_unavailable", "this browser has no passkey support, or the page is not on HTTPS"));
   }
   $("brand-host").textContent = location.host;
+  $("drawer-logo-close")?.setAttribute("aria-label", `Close menu, scro.dev ${location.host}`);
   unlockField = durationField($("unlock-duration"), {
     choices: WINDOW_CHOICES,
     start: WINDOW_START_S,
@@ -17906,9 +18695,41 @@ function init() {
     chip.focus();
   });
   $("header-lock").addEventListener("click", run(lock));
-  $("header-settings").addEventListener("click", () => {
-    showDialog($("settings-dialog"));
-  });
+  const menuTrigger = $("menu-trigger");
+  const menuDialog = $("menu-dialog");
+  const syncMenuTrigger = (open) => {
+    if (!menuTrigger) return;
+    menuTrigger.setAttribute("aria-expanded", String(open));
+    menuTrigger.setAttribute("aria-label", open ? "Close menu, scro.dev" : "Open menu, scro.dev");
+    menuTrigger.title = open ? "Close menu" : "Open menu";
+    const svg = menuTrigger.querySelector(".scro-mark-svg");
+    if (svg) svg.classList.toggle("is-open", open);
+  };
+  if (menuTrigger && menuDialog) {
+    menuTrigger.addEventListener("click", () => {
+      if (menuDialog.open) {
+        cancelDialog(menuDialog);
+      } else {
+        showDialog(menuDialog);
+        syncMenuTrigger(true);
+      }
+    });
+    menuDialog.addEventListener("close", () => syncMenuTrigger(false));
+    let menuBackdropDown = false;
+    menuDialog.addEventListener("pointerdown", (ev) => {
+      menuBackdropDown = ev.target === menuDialog;
+    });
+    menuDialog.addEventListener("click", (ev) => {
+      if (menuBackdropDown && ev.target === menuDialog) cancelDialog(menuDialog);
+      menuBackdropDown = false;
+    });
+    $("menu-close")?.addEventListener("click", () => cancelDialog(menuDialog));
+    $("drawer-logo-close")?.addEventListener("click", () => cancelDialog(menuDialog));
+    $("drawer-settings")?.addEventListener("click", () => {
+      cancelDialog(menuDialog);
+      showDialog($("settings-dialog"));
+    });
+  }
   initLongPressTips();
   initTapColours();
   initTextSize();
@@ -18111,12 +18932,19 @@ function init() {
   $("audit-more").addEventListener("click", run(loadOlderAudit, { refreshAfter: false }));
   $("read-button").addEventListener("click", run(readVault, { refreshAfter: false }));
   $("audit-view").addEventListener("change", run(refreshAudit));
-  for (const nav of document.querySelectorAll("#nav, .subtabs")) nav.addEventListener("click", (e) => {
+  for (const nav of document.querySelectorAll("#nav, .subtabs, #drawer-nav")) nav.addEventListener("click", (e) => {
     const a = e.target.closest("a[href^='#']");
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const hash = a.getAttribute("href");
     if (!hash) return;
     e.preventDefault();
+    const menu = $("menu-dialog");
+    if (a.closest("#drawer-nav") && menu?.open) {
+      hashAfterPop = null;
+      tabAfterPop = hash;
+      cancelDialog(menu);
+      return;
+    }
     if (traversing) {
       // Replace the root entry after Back leaves the dialog's entry.
       hashAfterPop = null;
@@ -18177,7 +19005,29 @@ function init() {
       if (startupRetry.state() === "exhausted") return refresh();
       const r21Mode = r21Ctx()?.mode;
       const devicesTask = (r21Mode === "enforced" || r21Mode === "staged") ? loadKnownDevices() : Promise.resolve();
-      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks(), devicesTask]);
+      const canSync = () => canRead && hasReadStatus(status) && status?.vault === "unlocked" && !status?.setup_needed && !busy && !matrixPendingKey && !document.querySelector("dialog[open]") && !isDedicatedR21OrCeremonyView();
+      const syncGen = vaultReadGeneration;
+      const syncConfirmed = changesConfirmed;
+      const syncTask = canSync()
+        ? readCurrent(() => Promise.all([readList("/v1/credentials"), readList("/v1/tokens")])).then(([credRes, tokRes]) => {
+          if (!credRes || !tokRes || syncGen !== vaultReadGeneration || syncConfirmed !== changesConfirmed || !canSync()) return;
+          const nextCreds = credRes.credentials || [];
+          const nextToks = tokRes.tokens || [];
+          const credMenuOpen = Boolean($("credential-list")?.querySelector(".row-menu[open]"));
+          const tokMenuOpen = Boolean($("token-list")?.querySelector(".row-menu[open]"));
+          if (credMenuOpen || tokMenuOpen) return;
+          retiredIds = credRes.retired_credential_ids || [];
+          const msg = diffSyncSnapshot(lastSyncSnapshot, nextCreds, nextToks);
+          if (msg) {
+            tokens = nextToks;
+            keepListFocus("credential-list", () => renderCredentials(nextCreds));
+            keepListFocus("token-list", () => renderTokens(nextToks));
+            lastSyncSnapshot = buildSyncSnapshot(nextCreds, nextToks);
+            showSyncToast(msg);
+          }
+        }).catch(() => undefined)
+        : Promise.resolve();
+      return Promise.all([loadOffers(), loadMachineOffers(), loadKeys(), loadBlocks(), devicesTask, syncTask]);
     }).catch(showDashboardError);
   }, 15000);
   const onReturnToView = () => {

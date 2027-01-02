@@ -98,7 +98,7 @@ var (
 	Windows = []string{"15m", "1h", "4h", "12h", "24h", "3d", "7d", "longer"}
 	// RefusalKinds are the proxy process's own refusals, sorted.
 	RefusalKinds = []string{
-		"agent_encoding", "agent_path", "agent_unavailable", "aws_chunked", "aws_credentials",
+		"agent_encoding", "agent_path", "agent_unavailable", "aws_chunked", "aws_credentials", "aws_protocol",
 		"azure_auxiliary", "azure_bearer", "azure_content_encoding", "azure_exchange", "azure_mint_guard",
 		"azure_query", "azure_query_auth", "azure_real_secret", "azure_root_refused", "azure_scope",
 		"azure_token", "azure_unnamed_vault", "blocked", "body_budget", "body_stalled", "body_too_large",

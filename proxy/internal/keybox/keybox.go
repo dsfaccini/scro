@@ -154,6 +154,9 @@ type Offer struct {
 	// Gate is an opt-in gate requested by the offer (currently "llm" for
 	// Tier-1 direct LLM presets); "" keeps the preset's gate.
 	Gate string
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); ""
+	// keeps the default placeholder shape.
+	PlaceholderFormat string
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer
@@ -294,7 +297,7 @@ type StoredResult struct {
 
 // Options wires a Box. Unlocked is required.
 type Options struct {
-	// Now is the clock; nil means time.Now.
+	// Now is the clock; nil means time.Now().Round(0).
 	Now func() time.Time
 	// Unlocked reports whether the vault is unlocked: offers and requests
 	// live only while it is.
@@ -321,7 +324,7 @@ func New(o Options) (*Box, error) {
 		return nil, errors.New("keybox: Options.Unlocked is required")
 	}
 	if o.Now == nil {
-		o.Now = time.Now
+		o.Now = func() time.Time { return time.Now().Round(0) }
 	}
 	if o.Rand == nil {
 		o.Rand = rand.Reader
@@ -333,7 +336,7 @@ func New(o Options) (*Box, error) {
 // them while the vault is locked, and drops the closed ones. The caller holds
 // b.mu.
 func (b *Box) sweepLocked() {
-	now, unlocked := b.o.Now(), b.o.Unlocked()
+	now, unlocked := b.o.Now().Round(0), b.o.Unlocked()
 	b.offers = slices.DeleteFunc(b.offers, func(o *Offer) bool {
 		if unlocked && now.Before(o.ExpiresAt) {
 			return false
@@ -454,12 +457,12 @@ func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer
 	if waiting >= MaxOffers {
 		return Offer{}, ErrOffersFull
 	}
-	now := b.o.Now()
+	now := b.o.Now().Round(0)
 	n := copyOffer(&o)
 	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
 	n.Code = code(n.ID, n.SealedSHA256)
 	if n.Replaces == "" && n.Batch == nil {
-		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
+		n.Answers, n.For = b.answersLocked(n)
 	}
 	b.offers = append(b.offers, &n)
 	return copyOffer(&n), nil
