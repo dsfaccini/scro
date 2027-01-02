@@ -4270,7 +4270,7 @@ const selfUpgradeCommand = Command.make(
       Flag.optional,
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
-      Flag.withDescription("Run preflight, install-method detection, version resolution, and standalone checksum fetch without modifying anything"),
+      Flag.withDescription("Run preflight, install-method detection, version resolution, and standalone checksum/Sigstore verification without modifying anything"),
       Flag.withDefault(false),
     ),
     yes: Flag.Boolean("yes").pipe(
@@ -4331,7 +4331,7 @@ const selfUpgradeCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Warns when the release does not support rollback. After an upgrade it refreshes the agent skill and the unmodified managed shims in ~/.local/bin, and prints the upgrade command of an older token forwarder or laptop deployment. Never runs sudo.",
+    "Check for or install an upgrade of the scro CLI (uv-tool, npm-global, or standalone). Standalone upgrades verify SHA256SUMS offline against SHA256SUMS.sigstore.json and the pinned Sigstore Public Good trust root before parsing checksums. Refuses active confined sessions, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades. Warns when the release does not support rollback. After an upgrade it refreshes the agent skill and the unmodified managed shims in ~/.local/bin, and prints the upgrade command of an older token forwarder or laptop deployment. Never runs sudo.",
   ),
 )
 

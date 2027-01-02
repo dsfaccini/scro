@@ -253,29 +253,29 @@ jobs:
             needs_cf: false
             needs_chromium: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: gate/.node-version
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: gate/package.json
       - id: go
         run: echo "version=$(sed -n 's/^go //p' ../proxy/go.mod)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
           key: go-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-seam-e2e-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proxy/go.mod', 'proxy/go.sum') }}
           restore-keys: go-seam-e2e-build-${{ runner.os }}-${{ runner.arch }}-
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: proxy/go.mod
           cache: false
@@ -294,7 +294,7 @@ jobs:
           fi
           /usr/bin/gh --version
       # The fake AWS, Cloudflare R2 boto3, fake Google, and Slack Python SDK clients use uv.
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         if: matrix.needs_uv
         with:
           version: "0.13.5"
@@ -304,7 +304,7 @@ jobs:
         if: matrix.needs_cf
         run: bun install --frozen-lockfile --cwd e2e/cloudflare-clients
       # mcp-oauth.test.ts drives the vault offer page in headless Chromium.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.needs_chromium
         with:
           path: |

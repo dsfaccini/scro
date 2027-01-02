@@ -11,8 +11,10 @@
  * - Uses manual redirect handling (max 5 hops), validating every hop URL for
  *   HTTPS, default port, zero userinfo, zero IP literals, and exact host
  *   allowlists, with minimal `User-Agent: scro` and zero auth/cookie headers.
- * - Streams tarball downloads directly to disk with cumulative byte caps and
- *   verifies `SHA256SUMS` using `timingSafeEqual` before extraction.
+ * - Streams tarball downloads directly to disk with cumulative byte caps,
+ *   cryptographically verifies `SHA256SUMS` against `SHA256SUMS.sigstore.json`
+ *   using the embedded Sigstore Public Good trust root before parsing it, and
+ *   verifies the archive digest using `timingSafeEqual` before extraction.
  * - Decompresses via streaming `createGunzip()` with a cumulative uncompressed
  *   byte cap and extracts strictly allowlisted flat regular ustar files inside
  *   a mode-`0700` staging directory on the target filesystem.
@@ -36,12 +38,21 @@ import { readLaptopLaunchConfig } from "./laptop/store"
 import { detectActiveConfinedSession, selfArgv } from "./run"
 import { compareSemver } from "./setup/skill-refresh"
 import { refreshManagedShims, type ShimRefresh } from "./shims/refresh"
+import {
+  MAX_SIGSTORE_BUNDLE_BYTES,
+  SIGSTORE_GITHUB_OIDC_ISSUER,
+  SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT,
+  type SigstoreTrustedRoot,
+  verifySigstoreBundle,
+} from "./sigstore-verify"
 import { defaultLaptopPaths, type LaptopPaths } from "./system-services"
 import { escapeTerminal } from "./terminal"
 
 export const LATEST_MANIFEST_URL = "https://scro.dev/releases/latest.json"
 export const LATEST_MANIFEST_HOST = "scro.dev"
 export const RELEASE_DOWNLOAD_BASE = "https://github.com/dsfaccini/scro/releases/download"
+export const RELEASE_WORKFLOW_IDENTITY_PREFIX =
+  "https://github.com/dsfaccini/scro/.github/workflows/cli-release.yml@refs/tags/"
 export const RELEASE_INITIAL_HOSTS: ReadonlySet<string> = new Set(["github.com"])
 export const RELEASE_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
   "github.com",
@@ -208,6 +219,7 @@ export interface SelfUpgradeDeps {
   readonly renameFile: (src: string, dst: string) => Promise<void>
   readonly maxDecompressedBytes: number
   readonly maxTarballBytes: number
+  readonly sigstoreTrustedRoot?: SigstoreTrustedRoot
 }
 
 export class SelfUpgradeError extends Error {
@@ -1103,10 +1115,13 @@ const manualDownloadLines = (platformLabel: string, ver: string, execReal: strin
   const archive = `scro-${ver}-${platformLabel}.tar.gz`
   const shaTool = platformLabel.startsWith("darwin-") ? "shasum -a 256 -c" : "sha256sum -c"
   const base = `${RELEASE_DOWNLOAD_BASE}/v${ver}`
+  const identity = `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v${ver}`
   return [
     "Manual upgrade:",
     `  curl -fsSLO ${base}/${archive}`,
     `  curl -fsSLO ${base}/SHA256SUMS`,
+    `  curl -fsSLO ${base}/SHA256SUMS.sigstore.json`,
+    `  cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity ${identity} --certificate-oidc-issuer ${SIGSTORE_GITHUB_OIDC_ISSUER} SHA256SUMS`,
     `  grep "  ${archive}$" SHA256SUMS | ${shaTool}`,
     `  tar -xzf ${archive} && install -m 0755 scro ${escapeTerminal(execReal)}`,
   ]
@@ -1694,7 +1709,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       const platformLabel = await resolveReleasePlatform(deps.platform, deps.arch, deps.isMuslLinux).catch(() => undefined)
       const manual =
         platformLabel === undefined
-          ? ["Download the matching release archive and SHA256SUMS from GitHub Releases."]
+          ? ["Download the matching release archive, SHA256SUMS, and SHA256SUMS.sigstore.json from GitHub Releases."]
           : manualDownloadLines(platformLabel, target.bare, execReal)
       return makeRefusal(
         deps.currentVersion,
@@ -1721,14 +1736,33 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       platformLabel = await resolveReleasePlatform(deps.platform, deps.arch, deps.isMuslLinux)
       const archiveName = `scro-${target.bare}-${platformLabel}.tar.gz`
       const sumsUrl = `${RELEASE_DOWNLOAD_BASE}/${target.tag}/SHA256SUMS`
-      const sumsBytes = await safeFetchBytes({
-        url: sumsUrl,
-        initialAllowedHosts: RELEASE_INITIAL_HOSTS,
-        redirectAllowedHosts: RELEASE_REDIRECT_HOSTS,
-        maxBytes: MAX_CHECKSUMS_BYTES,
-        timeoutMs: METADATA_TIMEOUT_MS,
-        fetchImpl: deps.fetchImpl,
-        env: deps.machine.env,
+      const bundleUrl = `${RELEASE_DOWNLOAD_BASE}/${target.tag}/SHA256SUMS.sigstore.json`
+      const [sumsBytes, bundleBytes] = await Promise.all([
+        safeFetchBytes({
+          url: sumsUrl,
+          initialAllowedHosts: RELEASE_INITIAL_HOSTS,
+          redirectAllowedHosts: RELEASE_REDIRECT_HOSTS,
+          maxBytes: MAX_CHECKSUMS_BYTES,
+          timeoutMs: METADATA_TIMEOUT_MS,
+          fetchImpl: deps.fetchImpl,
+          env: deps.machine.env,
+        }),
+        safeFetchBytes({
+          url: bundleUrl,
+          initialAllowedHosts: RELEASE_INITIAL_HOSTS,
+          redirectAllowedHosts: RELEASE_REDIRECT_HOSTS,
+          maxBytes: MAX_SIGSTORE_BUNDLE_BYTES,
+          timeoutMs: METADATA_TIMEOUT_MS,
+          fetchImpl: deps.fetchImpl,
+          env: deps.machine.env,
+        }),
+      ])
+      verifySigstoreBundle({
+        artifact: sumsBytes,
+        bundleBytes,
+        expectedIdentity: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}${target.tag}`,
+        expectedIssuer: SIGSTORE_GITHUB_OIDC_ISSUER,
+        trustedRoot: deps.sigstoreTrustedRoot ?? SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT,
       })
       const sumsText = new TextDecoder("utf-8", { fatal: true }).decode(sumsBytes)
       expectedChecksum = parseSha256Sums(sumsText, archiveName)

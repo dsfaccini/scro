@@ -1130,6 +1130,154 @@ h12_sv = make_tar(standard_entries(tag="v0.12.0", migs=["0001_init.sql", "0042_k
 with open(os.path.join(out_dir, "scro-deploy-v0.12.0-sv.tar.gz.sha256"), "w") as f:
     f.write(f"{h12_sv}  scro-deploy-v0.12.0.tar.gz\n")
 
+# Ephemeral Sigstore PKI (Fulcio root + intermediate + leaf + Rekor ECDSA P-256 key) and signed bundles.
+import base64, datetime, subprocess, tempfile, time
+
+def run_ssl(args, cwd):
+    return subprocess.run(["openssl"] + args, cwd=cwd, check=True, capture_output=True).stdout
+
+def asn1_time(ts):
+    return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
+
+def der_utf8(val):
+    b = val.encode("utf-8")
+    return f"DER:0c{len(b):02x}{b.hex()}" if len(b) < 0x80 else f"DER:0c81{len(b):02x}{b.hex()}"
+
+def pem_to_der_b64(pem_bytes):
+    txt = pem_bytes.decode("ascii")
+    body = "".join(ln.strip() for ln in txt.splitlines() if ln and not ln.startswith("-----"))
+    return body
+
+now_sec = int(time.time()) + 60
+with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
+    root_cnf = os.path.join(pki_dir, "root.cnf")
+    with open(root_cnf, "w") as f:
+        f.write("[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\nprompt=no\n[dn]\nO=sigstore-test.dev\nCN=sigstore-test\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
+    run_ssl(["ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", "root.key"], pki_dir)
+    run_ssl(["req", "-new", "-x509", "-sha384", "-key", "root.key", "-config", root_cnf, "-days", "3650", "-out", "root.pem"], pki_dir)
+    int_cnf = os.path.join(pki_dir, "int.cnf")
+    with open(int_cnf, "w") as f:
+        f.write("[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nO=sigstore-test.dev\nCN=sigstore-test-int\n[v3_int]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nextendedKeyUsage=codeSigning\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
+    run_ssl(["ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", "int.key"], pki_dir)
+    run_ssl(["req", "-new", "-sha384", "-key", "int.key", "-config", int_cnf, "-out", "int.csr"], pki_dir)
+    run_ssl(["x509", "-req", "-in", "int.csr", "-CA", "root.pem", "-CAkey", "root.key", "-CAcreateserial", "-sha384", "-days", "3650", "-extfile", int_cnf, "-extensions", "v3_int", "-out", "int.pem"], pki_dir)
+    run_ssl(["ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", "bad-root.key"], pki_dir)
+    run_ssl(["req", "-new", "-x509", "-sha384", "-key", "bad-root.key", "-config", root_cnf, "-days", "3650", "-out", "bad-root.pem"], pki_dir)
+    run_ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "rekor.key"], pki_dir)
+    rekor_pub_pem = run_ssl(["pkey", "-in", "rekor.key", "-pubout"], pki_dir)
+    rekor_spki_der = base64.b64decode(pem_to_der_b64(rekor_pub_pem))
+    rekor_log_id_b64 = base64.b64encode(hashlib.sha256(rekor_spki_der).digest()).decode("ascii")
+    rekor_log_id_hex = hashlib.sha256(rekor_spki_der).hexdigest()
+    root_b64 = pem_to_der_b64(open(os.path.join(pki_dir, "root.pem"), "rb").read())
+    int_b64 = pem_to_der_b64(open(os.path.join(pki_dir, "int.pem"), "rb").read())
+    trust_root = {
+        "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+        "certificateAuthorities": [{
+            "uri": "https://fulcio.sigstore-test.dev",
+            "validFor": {"start": "2020-01-01T00:00:00Z"},
+            "certChain": {"certificates": [{"rawBytes": int_b64}, {"rawBytes": root_b64}]},
+        }],
+        "tlogs": [{
+            "baseUrl": "https://rekor.sigstore-test.dev",
+            "logId": {"keyId": rekor_log_id_b64},
+            "publicKey": {
+                "rawBytes": base64.b64encode(rekor_spki_der).decode("ascii"),
+                "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+                "validFor": {"start": "2020-01-01T00:00:00Z"},
+            },
+        }],
+    }
+    with open(os.path.join(out_dir, "test-trust-root.json"), "w") as f:
+        json.dump(trust_root, f)
+
+    seq = [0]
+    def sign_sha_bundle(sha_filename, out_bundle, san_uri, issuer_v1="https://token.actions.githubusercontent.com", issuer_v2="https://token.actions.githubusercontent.com", untrusted=False, as_ca=False, not_before_off=-60, not_after_off=600, tamper_set=False):
+        seq[0] += 1
+        n = seq[0]
+        ca_d = os.path.join(pki_dir, f"ca-{n}")
+        os.makedirs(ca_d)
+        open(os.path.join(ca_d, "index.txt"), "w").close()
+        open(os.path.join(ca_d, "serial"), "w").write(f"{1000 + n:08x}\n")
+        ca_cert = "bad-root.pem" if untrusted else "int.pem"
+        ca_key = "bad-root.key" if untrusted else "int.key"
+        exts = [
+            f"basicConstraints=critical,{'CA:TRUE' if as_ca else 'CA:FALSE'}",
+            f"keyUsage=critical,{'keyCertSign,cRLSign' if as_ca else 'digitalSignature'}",
+            "subjectKeyIdentifier=hash",
+            "authorityKeyIdentifier=keyid",
+            f"subjectAltName=URI:{san_uri}",
+            "extendedKeyUsage=codeSigning",
+        ]
+        if issuer_v1 is not None:
+            exts.append(f"1.3.6.1.4.1.57264.1.1=DER:{issuer_v1.encode('utf-8').hex()}")
+        if issuer_v2 is not None:
+            exts.append(f"1.3.6.1.4.1.57264.1.8={der_utf8(issuer_v2)}")
+        cnf = os.path.join(pki_dir, f"leaf-{n}.cnf")
+        with open(cnf, "w") as f:
+            f.write(f"[ca]\ndefault_ca=ca_def\n[ca_def]\ndir={ca_d}\ndatabase={ca_d}/index.txt\nserial={ca_d}/serial\nnew_certs_dir={ca_d}\ncertificate={ca_cert}\nprivate_key={ca_key}\ndefault_md=sha384\npolicy=p\nx509_extensions=v3\ncopy_extensions=none\nunique_subject=no\n[p]\ncommonName=optional\n[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=fulcio-test\n[v3]\n" + "\n".join(exts) + "\n")
+        run_ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"leaf-{n}.key"], pki_dir)
+        run_ssl(["req", "-new", "-sha256", "-key", f"leaf-{n}.key", "-config", cnf, "-out", f"leaf-{n}.csr"], pki_dir)
+        run_ssl(["ca", "-batch", "-notext", "-config", cnf, "-startdate", asn1_time(now_sec + not_before_off), "-enddate", asn1_time(now_sec + not_after_off), "-in", f"leaf-{n}.csr", "-out", f"leaf-{n}.pem"], pki_dir)
+        leaf_pem = open(os.path.join(pki_dir, f"leaf-{n}.pem"), "rb").read()
+        leaf_b64 = pem_to_der_b64(leaf_pem)
+        sha_path = os.path.join(out_dir, sha_filename)
+        artifact = open(sha_path, "rb").read()
+        art_digest = hashlib.sha256(artifact).digest()
+        sig = run_ssl(["dgst", "-sha256", "-sign", f"leaf-{n}.key", sha_path], pki_dir)
+        body_obj = {
+            "apiVersion": "0.0.1",
+            "kind": "hashedrekord",
+            "spec": {
+                "data": {"hash": {"algorithm": "sha256", "value": art_digest.hex()}},
+                "signature": {
+                    "content": base64.b64encode(sig).decode("ascii"),
+                    "publicKey": {"content": base64.b64encode(leaf_pem).decode("ascii")},
+                },
+            },
+        }
+        body_b64 = base64.b64encode(json.dumps(body_obj).encode("utf-8")).decode("ascii")
+        set_payload = json.dumps({"body": body_b64, "integratedTime": now_sec, "logID": rekor_log_id_hex, "logIndex": n}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        set_path = os.path.join(pki_dir, f"set-{n}.json")
+        open(set_path, "wb").write(set_payload)
+        set_sig = bytearray(run_ssl(["dgst", "-sha256", "-sign", "rekor.key", set_path], pki_dir))
+        if tamper_set:
+            set_sig[-1] ^= 0xff
+        bundle = {
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": {
+                "certificate": {"rawBytes": leaf_b64},
+                "tlogEntries": [{
+                    "logIndex": str(n),
+                    "logId": {"keyId": rekor_log_id_b64},
+                    "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
+                    "integratedTime": str(now_sec),
+                    "canonicalizedBody": body_b64,
+                    "inclusionPromise": {"signedEntryTimestamp": base64.b64encode(bytes(set_sig)).decode("ascii")},
+                }],
+            },
+            "messageSignature": {
+                "messageDigest": {"algorithm": "SHA2_256", "digest": base64.b64encode(art_digest).decode("ascii")},
+                "signature": base64.b64encode(sig).decode("ascii"),
+            },
+        }
+        with open(os.path.join(out_dir, out_bundle), "w") as f:
+            json.dump(bundle, f)
+
+    wf_prefix = "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/"
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json", wf_prefix + "v0.15.0")
+    sign_sha_bundle("scro-deploy-v0.13.0.tar.gz.sha256", "scro-deploy-v0.13.0.tar.gz.sha256.sigstore.json", wf_prefix + "v0.13.0")
+    sign_sha_bundle("scro-deploy-v0.12.0-mig.tar.gz.sha256", "scro-deploy-v0.12.0-mig.tar.gz.sha256.sigstore.json", wf_prefix + "v0.12.0")
+    sign_sha_bundle("scro-deploy-v0.12.0-sv.tar.gz.sha256", "scro-deploy-v0.12.0-sv.tar.gz.sha256.sigstore.json", wf_prefix + "v0.12.0")
+    # Negative Sigstore bundles.
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-wrong-workflow.sigstore.json", "https://github.com/dsfaccini/scro/.github/workflows/cli-release.yml@refs/tags/v0.15.0")
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-wrong-tag.sigstore.json", wf_prefix + "v0.14.9")
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-wrong-issuer.sigstore.json", wf_prefix + "v0.15.0", issuer_v1="https://evil.example.com", issuer_v2="https://evil.example.com")
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-mixed-issuer.sigstore.json", wf_prefix + "v0.15.0", issuer_v1="https://token.actions.githubusercontent.com", issuer_v2="https://evil.example.com")
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-untrusted.sigstore.json", wf_prefix + "v0.15.0", untrusted=True)
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-ca-leaf.sigstore.json", wf_prefix + "v0.15.0", as_ca=True)
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-expired.sigstore.json", wf_prefix + "v0.15.0", not_before_off=-600, not_after_off=-60)
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-tampered-set.sigstore.json", wf_prefix + "v0.15.0", tamper_set=True)
+
 # Bad archives.
 make_tar(standard_entries(extra=[("scro/gate/deploy/link", b"", 0o777, tarfile.SYMTYPE, "/etc/passwd")]),
          os.path.join(out_dir, "bad-symlink.tar.gz"))
@@ -1455,9 +1603,11 @@ EOF
   echo "ok: self-upgrade fetch enforces TLS 1.3, .curlrc/.netrc off, -g/--, per-hop host allowlist, max 5 hops, and size cap"
 
   # 3. Manifest & GitHub fallback parsing tests.
+  SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON=$(cat "$fixture/fixtures/test-trust-root.json")
   local mock_latest_rc=0 mock_latest_file=$fixture/fixtures/latest.json
   local mock_gh_rc=0 mock_gh_file=$fixture/fixtures/gh-latest.json
   local mock_sha_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256
+  local mock_bundle_rc=0 mock_bundle_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json
   local mock_tar_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz
   local fetch_calls=$fixture/fetch-calls
   self_upgrade_fetch() {
@@ -1470,6 +1620,9 @@ EOF
       "$SELF_UPGRADE_GITHUB_LATEST_URL")
         [[ $mock_gh_rc -eq 0 ]] || return "$mock_gh_rc"
         cp "$mock_gh_file" "$out" ;;
+      *.sha256.sigstore.json)
+        [[ $mock_bundle_rc -eq 0 ]] || return "$mock_bundle_rc"
+        cp "$mock_bundle_file" "$out" ;;
       *.sha256) cp "$mock_sha_file" "$out" ;;
       *.tar.gz) cp "$mock_tar_file" "$out" ;;
       *) return 2 ;;
@@ -1558,6 +1711,34 @@ EOF
     fi
   done
   echo "ok: self-upgrade rejects malformed and mismatched .sha256 files"
+
+  # 5b. Sigstore bundle cryptographic verification (valid + negative invariants).
+  self_upgrade_verify_sigstore "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256" "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json" v0.15.0 ||
+    fail "valid v0.15.0 Sigstore bundle was rejected"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  scro-deploy-v0.15.0.tar.gz\n' >"$fixture/tampered.sha256"
+  if (self_upgrade_verify_sigstore "$fixture/tampered.sha256" "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json" v0.15.0) >/dev/null 2>&1; then
+    fail "accepted tampered .sha256 against valid Sigstore bundle"
+  fi
+  for bad_bundle in \
+    bad-sigstore-wrong-workflow.sigstore.json \
+    bad-sigstore-wrong-tag.sigstore.json \
+    bad-sigstore-wrong-issuer.sigstore.json \
+    bad-sigstore-mixed-issuer.sigstore.json \
+    bad-sigstore-untrusted.sigstore.json \
+    bad-sigstore-ca-leaf.sigstore.json \
+    bad-sigstore-expired.sigstore.json \
+    bad-sigstore-tampered-set.sigstore.json; do
+    if (self_upgrade_verify_sigstore "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256" "$fixture/fixtures/$bad_bundle" v0.15.0) >/dev/null 2>&1; then
+      fail "accepted invalid Sigstore bundle: $bad_bundle"
+    fi
+  done
+  # Missing bundle fails closed in cmd_self_upgrade before downloading the tarball.
+  mock_bundle_rc=2
+  : >"$fetch_calls"
+  if out=$( (cmd_self_upgrade --dry-run) 2>&1 ); then fail "cmd_self_upgrade succeeded with missing Sigstore bundle: $out"; fi
+  if grep -qE '\.tar\.gz$' "$fetch_calls"; then fail "downloaded tarball after missing Sigstore bundle: $(cat "$fetch_calls")"; fi
+  mock_bundle_rc=0
+  echo "ok: self-upgrade cryptographically verifies Sigstore bundle and fails closed on missing/tampered/wrong-identity/untrusted bundles"
 
   # 6. Archive safety & streaming gzip-bomb & compose.yml/release.json validation rejections.
   local extract_check=$fixture/extract-check
@@ -1691,16 +1872,19 @@ EOF
   if out=$( (cmd_self_upgrade --version v0.13.0 --dry-run) 2>&1 ); then fail "downgrade without --allow-downgrade succeeded: $out"; fi
   # Explicit older version WITH --allow-downgrade and incompatible migration refused!
   mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256
+  mock_bundle_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256.sigstore.json
   mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz
   if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run --allow-downgrade) 2>&1 ); then fail "downgrade across migration succeeded: $out"; fi
   [[ $out == *"0042_known_devices.ts"* && $out == *"fix forward instead"* ]] || fail "unexpected migration downgrade error: $out"
   # Explicit older version WITH --allow-downgrade and lower proxyStateVersion refused!
   mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-sv.tar.gz.sha256
+  mock_bundle_file=$fixture/fixtures/scro-deploy-v0.12.0-sv.tar.gz.sha256.sigstore.json
   mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-sv.tar.gz
   if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run --allow-downgrade) 2>&1 ); then fail "downgrade across stateVersion succeeded: $out"; fi
   [[ $out == *"proxy stateVersion 5, higher than v0.12.0 (4)"* && $out == *"fix forward instead"* ]] || fail "unexpected stateVersion downgrade error: $out"
   # Compatible older version WITH --allow-downgrade succeeds in --dry-run (and omits noRollback when pinned).
   mock_sha_file=$fixture/fixtures/scro-deploy-v0.13.0.tar.gz.sha256
+  mock_bundle_file=$fixture/fixtures/scro-deploy-v0.13.0.tar.gz.sha256.sigstore.json
   mock_tar_file=$fixture/fixtures/scro-deploy-v0.13.0.tar.gz
   out=$(cmd_self_upgrade --version v0.13.0 --dry-run --allow-downgrade 2>&1) || fail "compatible downgrade --dry-run failed: $out"
   [[ $out == *"dry-run ok: v0.13.0 verified"* && $out != *"noRollback:"* ]] || fail "unexpected compatible downgrade output: $out"
@@ -1711,12 +1895,14 @@ EOF
   printf 'package store\nconst stateVersion = 5\n' >"$SCRO/proxy/internal/store/store.go"
   touch "$DEPLOY/compose.build.yml"
   mock_sha_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256
+  mock_bundle_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz.sha256.sigstore.json
   mock_tar_file=$fixture/fixtures/scro-deploy-v0.12.0-mig.tar.gz
   if out=$( (cmd_self_upgrade --version v0.12.0 --dry-run) 2>&1 ); then fail "source-tree schema regression succeeded: $out"; fi
   [[ $out == *"0042_known_devices.ts"* && $out == *"fix forward instead"* ]] || fail "unexpected source-tree regression error: $out"
   rm -rf "$DEPLOY/compose.build.yml" "$SCRO/gate/apps" "$SCRO/proxy"
   mv "$fixture/release.json.bak" "$DEPLOY/release.json"
   mock_sha_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256
+  mock_bundle_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json
   mock_tar_file=$fixture/fixtures/scro-deploy-v0.15.0.tar.gz
   echo "ok: self-upgrade refuses schema-incompatible downgrades even with --allow-downgrade or source trees"
 
@@ -1752,6 +1938,7 @@ EOF
       local url=$1 out=$2
       case $url in
         "$SELF_UPGRADE_LATEST_URL") cp "$mock_latest_file" "$out" ;;
+        *.sha256.sigstore.json) cp "$mock_bundle_file" "$out" ;;
         *.sha256) cp "$mock_sha_file" "$out" ;;
         *.tar.gz)
           echo $(( $(cat "$tar_dl_file" 2>/dev/null || echo 0) + 1 )) >"$tar_dl_file"

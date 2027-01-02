@@ -570,10 +570,12 @@ overlays included.
   grants and its pending and unused approved approvals.
 - Upgrade: on the VM, `sudo scro-host self-upgrade` discovers the latest
   stable release from `scro.dev/releases/latest.json` (falling back to GitHub
-  Releases if `scro.dev` cannot be reached), downloads and SHA-256-verifies its
-  deploy bundle over TLS 1.3 HTTPS, validates the archive and every pinned
-  image reference in `compose.yml`, pulls the new images, prints what changes,
-  and prints the restart plan. Run `--check` first to inspect the available
+  Releases if `scro.dev` cannot be reached), downloads its deploy bundle over
+  TLS 1.3 HTTPS, verifies the `.sha256` file offline against its Sigstore
+  bundle (`.sha256.sigstore.json`) and pinned trust root, verifies the archive
+  SHA-256, validates the archive and every pinned image reference in
+  `compose.yml`, pulls the new images, prints what changes, and prints the
+  restart plan. Run `--check` first to inspect the available
   version without downloading the deploy bundle, or `--dry-run` to download
   and verify without staging. Pass `--version vX.Y.Z` to pin a specific release (including a
   `-rc.N` prerelease); downgrades require `--allow-downgrade` and still refuse
@@ -615,7 +617,12 @@ overlays included.
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
   URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
-  curl -fL --remote-name-all "$URL" "$URL.sha256"
+  # Releases from v0.15.1 onward publish .sha256.sigstore.json beside .sha256.
+  curl -fL --remote-name-all "$URL" "$URL.sha256" "$URL.sha256.sigstore.json"
+  cosign verify-blob --bundle "$BUNDLE.sha256.sigstore.json" \
+    --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/$SCRO_VERSION" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    "$BUNDLE.sha256" || rm -f "$BUNDLE"
   shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
   ```
 

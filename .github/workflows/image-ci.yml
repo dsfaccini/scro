@@ -31,7 +31,7 @@ jobs:
       # The build cache below holds test results too; every test still runs.
       GOFLAGS: -count=1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # go.mod's toolchain line, which setup-go installs, names the tool cache folder.
@@ -40,14 +40,14 @@ jobs:
           v=$(sed -n 's/^toolchain go//p' go.mod)
           test -n "$v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ${{ runner.tool_cache }}/go/${{ steps.go.outputs.version }}
           key: go-image-${{ hashFiles('image/go.mod', 'image/**/*.go') }}
           restore-keys: go-image-
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: image/go.mod
           cache: false
