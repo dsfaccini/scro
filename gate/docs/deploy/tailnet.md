@@ -154,7 +154,7 @@ On your machine, download the release's deploy bundle and check its SHA-256
 (`vm.md`, step 3, says what it holds):
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
 URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
 curl -fL --remote-name-all "$URL" "$URL.sha256"
@@ -166,7 +166,7 @@ the VM over the tailnet and run the kit. Set `VM_IP` to the VM's tailnet IPv4, a
 to the names from step 4:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 VM_IP=100.101.102.103
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
@@ -283,7 +283,7 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
-  SCRO_VERSION=v0.14.0
+  SCRO_VERSION=v0.15.0
   VM_IP=100.101.102.103
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"

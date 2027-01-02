@@ -63,7 +63,7 @@ address.
 ## Prerequisites
 
 - A release bundle directory staged in a root-owned protected path (for
-  example `/usr/local/lib/scro-releases/v0.14.0`, owned by `root`, mode `0755`,
+  example `/usr/local/lib/scro-releases/v0.15.0`, owned by `root`, mode `0755`,
   verified against `SHA256SUMS`) containing `scro-proxy`, `release-manifest.json`,
   and either `scro-gate` or a self-contained `gate/` tree (`gate/dist/server/server.js`,
   `gate/node_modules/`, and `gate/package.json`). User-owned directories are
@@ -91,9 +91,9 @@ address.
 Verify and stage the release tarball as root before installing:
 
 ```sh
-grep -F "  scro-laptop-v0.14.0-<platform>.tar.gz" SHA256SUMS | shasum -a 256 -c -
-sudo install -d -o 0 -g 0 -m 0755 /usr/local/lib/scro-releases/v0.14.0
-sudo tar -xzf scro-laptop-v0.14.0-<platform>.tar.gz -C /usr/local/lib/scro-releases/v0.14.0
+grep -F "  scro-laptop-v0.15.0-<platform>.tar.gz" SHA256SUMS | shasum -a 256 -c -
+sudo install -d -o 0 -g 0 -m 0755 /usr/local/lib/scro-releases/v0.15.0
+sudo tar -xzf scro-laptop-v0.15.0-<platform>.tar.gz -C /usr/local/lib/scro-releases/v0.15.0
 ```
 
 ## Option A (Recommended): Two owned HTTPS names
@@ -107,7 +107,7 @@ and resolve both names to loopback on your laptop.
 ```sh
 sudo scro setup laptop \
   --user alice \
-  --bundle /usr/local/lib/scro-releases/v0.14.0 \
+  --bundle /usr/local/lib/scro-releases/v0.15.0 \
   --gate-runtime /usr/local/bin/node \
   --vault-origin https://vault.example.com:8443 \
   --ui-origin https://gate.example.com:8444 \
@@ -137,7 +137,7 @@ HTTPS certificates enabled, then run with `--magicdns`:
 ```sh
 sudo scro setup laptop \
   --user alice \
-  --bundle /usr/local/lib/scro-releases/v0.14.0 \
+  --bundle /usr/local/lib/scro-releases/v0.15.0 \
   --gate-runtime /usr/local/bin/node \
   --magicdns \
   --vault-origin https://laptop.example-tailnet.ts.net:8443 \
@@ -174,7 +174,7 @@ renews the Tailscale vault certificate atomically; pass `--renew-cert` to
 force renewal on any MagicDNS run without replacing certificates on failure):
 
 ```sh
-sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0 --gate-runtime /usr/local/bin/node
+sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.15.0 --gate-runtime /usr/local/bin/node
 ```
 
 (`--gate-runtime` may be omitted on `--upgrade` once `laptop.json` records the
@@ -183,7 +183,7 @@ previous runtime path or when a root-owned Node 24+ binary is auto-detected.)
 To force a Tailscale certificate renewal in `--magicdns` mode:
 
 ```sh
-sudo scro setup laptop --upgrade --renew-cert --bundle /usr/local/lib/scro-releases/v0.14.0
+sudo scro setup laptop --upgrade --renew-cert --bundle /usr/local/lib/scro-releases/v0.15.0
 ```
 
 Before replacing binaries, `scro setup laptop` reads `release-manifest.json`

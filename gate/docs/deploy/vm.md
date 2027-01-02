@@ -109,7 +109,7 @@ The bundle holds the deployment files, and names the release's two images by
 digest:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
 URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
 curl -fL --remote-name-all "$URL" "$URL.sha256"
@@ -126,7 +126,7 @@ names from step 2. On a VM that already has `/opt/scro`, upgrade instead
 ("Operate"): unpacking over a tree mixes two releases.
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 VM_IP=203.0.113.10
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
@@ -142,7 +142,7 @@ user first, then run the block above. Set `ADMIN_KEY` to the file that holds
 your admin key's public half:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 VM_IP=203.0.113.10
 ADMIN_KEY="$HOME/.ssh/id_ed25519_sk.pub"
 gzip -dc "scro-deploy-$SCRO_VERSION.tar.gz" | ssh "root@$VM_IP" tar -x -C /opt
@@ -592,7 +592,7 @@ overlays included.
   `self-upgrade` says the host kit changes, run `install` again after `--apply`.
   A new scro version can ship new read-through queries; the upgrade hands them
   to the proxy process. The gate app's header then names the release, such as
-  `v0.14.0`. `--apply` stops the old gate process before
+  `v0.15.0`. `--apply` stops the old gate process before
   the new one starts, and the new gate starts after the new proxy process. Never run an older gate or proxy process beside the new
   gate.
 
@@ -603,14 +603,14 @@ overlays included.
   ```
 
   To upgrade in one step once you have reviewed the release notes, run
-  `sudo scro-host self-upgrade --version v0.14.0 --apply`.
+  `sudo scro-host self-upgrade --version v0.15.0 --apply`.
 
   For an air-gapped VM, a source-tree build, or a host still running a release
   without `self-upgrade`, download and check the release's deploy bundle on
   your machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
-  SCRO_VERSION=v0.14.0
+  SCRO_VERSION=v0.15.0
   VM_IP=203.0.113.10
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
@@ -789,7 +789,7 @@ On the VM, download the deploy bundle and check it as in step 3, with
 `sha256sum` in place of `shasum -a 256` when the VM lacks `shasum`. Then:
 
 ```sh
-SCRO_VERSION=v0.14.0
+SCRO_VERSION=v0.15.0
 tar -xzf "scro-deploy-$SCRO_VERSION.tar.gz"
 cd scro/gate
 cp deploy/.env.example deploy/.env
