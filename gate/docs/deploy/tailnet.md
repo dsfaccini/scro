@@ -14,39 +14,8 @@ differ from `vm.md`:
   tailnet IPv4. `deploy/tailnet.yml` binds TCP 8080 for agents there.
 - **DNS-01 certificates.** Caddy proves each name through the Cloudflare DNS
   API (`deploy/caddy-dns/`), so 80 and 443 stay closed to the internet; 80 on
-  the tailnet address only redirects to HTTPS (C128). Another DNS provider
+  the tailnet address only redirects to HTTPS. Another DNS provider
   needs its caddy-dns module in `caddy-dns/Dockerfile` and its own token.
-
-<details id="how-this-guide-was-checked">
-<summary>How this guide was checked</summary>
-
-A rehearsal on 2026-11-25 ran steps 5 and 6 in a KVM VM with Ubuntu 24.04,
-with stubs for what it could not reach. See [how the VM guide was
-checked](vm.md#how-this-guide-was-checked). Tailscale was a second NIC named
-`tailscale0` with a 100.x address and a stub `tailscale` CLI, and Caddy's
-certificates came from a
-local ACME server over TLS-ALPN-01 on the tailnet address, not DNS-01.
-Tailscale's apt lines in the cloud-init file ran; `tailscale up` did not.
-Provider-console, Tailscale-console, and DNS steps happened outside the local
-KVM rehearsal.
-
-The [first deployment, 2026-11-25](vm.md#first-deployment-2026-11-25) ran
-this guide on a rebuilt Hetzner VM: steps 3 to 6 with a real tailnet, iPhone and
-Mac. Caddy got both certificates by DNS-01 in 24 s. Not seen there: Tailnet
-Lock.
-
-A second rehearsal VM started the way a rebuild leaves one: only root could
-log in, and the old user data had added an account. Step 3's `curl` and apt
-lines ran by hand, with the same stub in place of `tailscale up`. Then step 5
-with `set-admin-key`, the custody transfer (`README.md`, "Who runs what") and
-step 6.
-
-All three runs predate step 5's deploy bundle and the
-`scro setup env --connect` that step 6 uses: they copied the source of a
-commit of their day, built its images on the VM and ran that day's setup
-command.
-
-</details>
 
 Who may run which step: `README.md`, "Who runs what". Whoever can boot
 the VM into its provider's rescue system can swap the proxy process before
@@ -63,7 +32,7 @@ the next unlock, so the cloud account is part of what you protect.
 - The policy lets your phone and your own admin machine reach both pages.
   You can approve on your admin machine while you oversee your agents there.
   Approve only passkey prompts you started. Keep agent factories on the
-  `tag:agent` rule, which gives them the proxy listener alone (C153).
+  `tag:agent` rule, which gives them the proxy listener alone.
 - Optional: Tailnet Lock, at
   https://console.tailscale.com/admin/settings/device-management
   (https://tailscale.com/kb/1226/tailnet-lock). It stops Tailscale's
@@ -87,10 +56,9 @@ that needs SSH to the VM logs in as the agent user.
 In the provider's console:
 
 - A firewall with no inbound and no outbound rules. An outbound list without
-  UDP keeps Tailscale on a DERP relay. On the [first
-  deployment](vm.md#first-deployment-2026-11-25), an old list of TCP 80, 443
-  and 6543 and UDP 123 left the peers on a relay until it was cleared. `tailscale ping <vm>` answering `via <ip>:41641` is a direct path;
-  `scro-host check` shows the same.
+  UDP keeps Tailscale on a DERP relay; verify a direct path with
+  `tailscale ping <vm>` answering `via <ip>:41641` (`scro-host check` shows
+  the same).
 - Ubuntu 24.04, 2 vCPU and 4 GB, x86 or Arm, the firewall attached.
 - User data:
   [`deploy/host/cloud-init.tailnet.yaml`](../../deploy/host/cloud-init.tailnet.yaml)
@@ -142,9 +110,7 @@ https://dash.cloudflare.com/profile/api-tokens, with Zone > Zone
 > Read and Zone > DNS > Edit on that zone only, and Client IP Address
 Filtering set to the VM's public IPv4 and its IPv6 `/64`. The token can change
 every record of the zone, and it lives on the VM; the filter makes a copy of
-it useless anywhere else. On the [first deployment,
-2026-11-25](vm.md#first-deployment-2026-11-25), a zone read from another machine got "Cannot use the access token from location" and
-worked from the VM. `/user/tokens/verify` ignores the filter, so
+it useless anywhere else. `/user/tokens/verify` ignores the filter, so
 `set-dns-token` tests the token with a zone read from the VM and saves
 nothing when it fails. When the zone holds mail or other services, put the
 two names in a zone of their own.
@@ -209,9 +175,8 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
    uses the browser's existing access. `README.md`,
    "Where the passkeys live", says where a passkey may be kept.
 3. Add the UI origin to the phone's home screen from its Approvals page,
-   `/approvals`: iOS sends Web Push only to home-screen apps, and on the
-   [first deployment](vm.md#first-deployment-2026-11-25) the app opened at
-   the page it was added from, not the manifest's `start_url`.
+   `/approvals`: iOS sends Web Push only to home-screen apps, and the app
+   opens at the page it was added from, not the manifest's `start_url`.
 4. Join each machine to the tailnet. The policy from step 1 lets
    `tag:agent` reach the proxy listener, `tag:scro:8080`, and nothing else of
    the VM.
@@ -260,7 +225,7 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
 - **Check:** `sudo scro-host check`.
 - **Unexpected locks:** treat an unexplained reboot, or a vault you did not
   lock, as a compromise. Do not unlock until you know why. A planned restart
-  labels its lock (C484): the vault page and the lock alert say, for
+  labels its lock: the vault page and the lock alert say, for
   example, "Locked by the upgrade to v0.7.0 at 22:24 UTC", after
   `self-upgrade`, `upgrade`, `upgrade --rollback` or `install`. Any other start of the proxy process
   warns "The proxy process restarted, and no upgrade announced it. Find out
@@ -284,12 +249,12 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   machine and pipe it into `sudo scro-host upgrade`:
 
   ```sh
-  SCRO_VERSION=v0.15.0
+  # v0.15.1 is the first release publishing .sha256.sigstore.json beside .sha256.
+  SCRO_VERSION=v0.15.1
   VM_IP=100.101.102.103
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
   URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
-  # Releases from v0.15.1 onward publish .sha256.sigstore.json beside .sha256.
   curl -fL --remote-name-all "$URL" "$URL.sha256" "$URL.sha256.sigstore.json"
   cosign verify-blob --bundle "$BUNDLE.sha256.sigstore.json" \
     --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/$SCRO_VERSION" \
@@ -322,5 +287,5 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   - The device has no rule for 80 and 443. Check the addresses in the
     `approver-phone` and `admin-machine` entries from step 1.
   - Tailscale is off on the device.
-  - An older deployment (C128) got a bare hostname: Safari tries
+  - An older deployment got a bare hostname: Safari tries
     `http://` first, which nothing answered. Type `https://`, or upgrade.

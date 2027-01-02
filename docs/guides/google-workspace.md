@@ -174,27 +174,6 @@ only: to end the sign-in at Google, remove the app at
 Doctor cannot see a `gog` login in a Linux desktop keyring. `gog auth list`
 shows it.
 
-<details>
-<summary>What was checked, and what was not</summary>
-
-Read in the source of `gws` (commit `a03c82b`), `gog` (commit `1e69a22`),
-`google-api-python-client` 2.204.1 and `httplib2` 0.32.1 on 2026-12-22:
-
-- the token variables, and that both tools use them before a stored login
-- where each tool stores its logins
-- that both honor `HTTPS_PROXY` and `SSL_CERT_FILE`
-- each client's timeout, and what `httplib2` needs
-
-Not checked:
-
-- a run of `gws`, `gog` or a Python client through scro against Google
-- a sign-in with a Personal app
-- whether Google accepts the narrower scopes `gmail.drafts.create` and
-  `gmail.send.self`, which scro does not offer
-- whether a resumable Drive upload continues without a credential
-- whether a formula in uploaded content makes Google fetch an outside address,
-  which is why such an upload asks
-- whether Google declines meetings when an out-of-office event names no
-  `autoDeclineMode`, which scro allows
-
-</details>
+- `google-workspace` does not offer the narrower `gmail.drafts.create` or
+  `gmail.send.self` scopes; use `--gmail read`, `modify`, `send`, or `none`.
+- Resumable Gmail uploads are not supported.

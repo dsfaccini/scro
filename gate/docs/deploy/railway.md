@@ -5,41 +5,6 @@ Railway project: the proxy process, the gate process and Caddy. Railway's TCP
 proxy forwards raw TCP to the proxy listener and to Caddy, so TLS for both
 pages and the proxy ends inside the project, never at Railway's edge.
 
-<details id="how-this-guide-was-checked">
-<summary>How this guide was checked</summary>
-
-On 2026-12-01 three Railway services ran scro from a checkout of `main`,
-deployed with step 1's commands on the Hobby plan, with both names in a
-Cloudflare zone:
-
-- Caddy got both certificates by DNS-01.
-- `scro-proxy-testkit bootstrap` set up the vault, stored a GitHub token and
-  added a machine through the vault host's TCP proxy port. Its
-  software passkey stood in for the phone.
-- The canary (`gate/agent_docs/canary.md`) ran with `CANARY_GATE_ORIGIN` at
-  the UI origin: 119 items agreed. The 7
-  others were refused because the gate's fetch budget ran out, and all 7
-  agreed when run again. The canary never
-  runs `workflow.approve`.
-
-On 2026-12-20 the Railway template (`scro`) was published from `release`
-(`v0.11.0`) and checked against `gate/deploy/railway/template.json`. Its
-test project was created before `rootDirectory` was restored in Railway's
-template editor, so the first build failed until `rootDirectory` was set on
-the three services:
-
-- After redeploying with `rootDirectory` set, all three services built and
-  started, Caddy got Let's Encrypt DNS-01 certificates and served HTTP 200
-  on both the gate app and the vault page, and the proxy emitted
-  `setup_code` and answered the gate's private-network call with `503`
-  (vault locked).
-
-Not run: a fresh deploy from the published template after `rootDirectory`
-was restored, a phone's passkey on the vault page, and the setup lines on a
-real machine.
-
-</details>
-
 ## What Railway changes
 
 - **Ports.** Railway picks each TCP proxy's public port, five digits, and
@@ -170,8 +135,8 @@ Replace `scro.example.com` and `vault.example.com` with your two names.
    railway up gate/deploy --path-as-root --service caddy --detach
    ```
 
-The seam runs over Railway's private network to names under `.internal`
-(C294), and `SCRO_PROXY_VAULT_TRUSTED_PROXY` stays unset: Caddy's private
+The seam runs over Railway's private network to names under `.internal`,
+and `SCRO_PROXY_VAULT_TRUSTED_PROXY` stays unset: Caddy's private
 address changes on every deploy, and Caddy sees only Railway's address for
 the approver anyway. `SCRO_PROXY_SELF_ADDRS` stays empty too, and `serve`
 warns at start: the proxy's public address is Railway's shared edge, and a
@@ -211,9 +176,9 @@ Follow `vm.md` steps 4 to 7, with these differences:
 - **Upgrade.** Redeploy each service from the same release: in the
   checkout, run `git fetch --tags`, check out the new release's tag, and run
   the three `railway up` lines of step 1. The two
-  processes are one version, and nothing checks that they run the same one
-  (C484), so a gate process and a proxy process from different commits can
-  fail each other's calls. When the agent signature changed (C480), such a
+  processes are one version, and nothing checks that they run the same one,
+  so a gate process and a proxy process from different commits can
+  fail each other's calls. When the agent signature changed, such a
   pair answered every agent API call, such as `scro whoami`, with "scro
   answered 401: Call scro through the proxy process's agent host". Then set
   the proxy service's fetch lists again from `deploy/proxy-gate.env.example`,

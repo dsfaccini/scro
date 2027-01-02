@@ -62,23 +62,33 @@ address.
 
 ## Prerequisites
 
-- A release bundle directory staged in a root-owned protected path (for
-  example `/usr/local/lib/scro-releases/v0.15.0`, owned by `root`, mode `0755`,
-  verified against `SHA256SUMS`) containing `scro-proxy`, `release-manifest.json`,
-  and either `scro-gate` or a self-contained `gate/` tree (`gate/dist/server/server.js`,
-  `gate/node_modules/`, and `gate/package.json`). User-owned directories are
-  refused because an unconfined or agent-run process sharing the developer UID
-  could swap files before installation.
+- The `scro` CLI installed on macOS or Linux (`npm install -g @scro/cli` or
+  `uv tool install scro`; `scro --version` prints yours).
+- A release bundle tarball downloaded from the
+  [GitHub release](https://github.com/dsfaccini/scro/releases/tag/v0.15.0)
+  (`scro-laptop-v0.15.0-<platform>.tar.gz` and `SHA256SUMS`; releases from
+  `v0.15.1` onward also publish `SHA256SUMS.sigstore.json` to verify
+  `SHA256SUMS` with `cosign`) and staged in a
+  root-owned protected path (for example
+  `/usr/local/lib/scro-releases/v0.15.0`, owned by `root`, mode `0755`,
+  verified against `SHA256SUMS`) containing `scro-proxy`,
+  `release-manifest.json`, and either `scro-gate` or a self-contained `gate/`
+  tree (`gate/dist/server/server.js`, `gate/node_modules/`, and
+  `gate/package.json`). User-owned directories are refused because an unconfined
+  or agent-run process sharing the developer UID could swap files before
+  installation.
 - A root-owned Node 24+ binary for the `gate/` JavaScript bundle (for example
   `/usr/local/bin/node` or `/usr/bin/node`, with every ancestor directory owned
   by `root` and not writable by the developer user). When `--gate-runtime` is
   omitted, `scro setup laptop` auto-detects a safe root-owned Node 24+ binary
   (and on `--upgrade`, reuses the stored `gate_runtime` from `laptop.json`). If
-  your Node binary is user-owned (such as a Homebrew install under your user),
-  create the root-owned parent directory and copy it first:
-  `sudo install -d -o root -g wheel -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g wheel -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`
+  your Node binary is user-owned (such as a Homebrew, `nvm`, `fnm`, or `mise`
+  install under your user), create the root-owned parent directory and copy the
+  resolved binary first (`command -v node` prints the active path; resolve any
+  shim symlink to the real binary when using `nvm`/`fnm`/`mise`):
+  `sudo install -d -o root -g wheel -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g wheel -m 0755 "$(command -v node)" /usr/local/lib/scro-runtime/node`
   (macOS) or
-  `sudo install -d -o root -g root -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g root -m 0755 "$(which node)" /usr/local/lib/scro-runtime/node`
+  `sudo install -d -o root -g root -m 0755 /usr/local/lib/scro-runtime && sudo install -o root -g root -m 0755 "$(command -v node)" /usr/local/lib/scro-runtime/node`
   (Linux), then pass `--gate-runtime /usr/local/lib/scro-runtime/node`. Stage any
   `--vault-tls-*` / `--ui-tls-*` input files in a root-owned directory with
   root-owned ancestors (for example `/usr/local/lib/scro-tls`, mode `0700`) so
@@ -88,12 +98,29 @@ address.
 - A non-root developer OS user (`--user NAME`). Never run `scro setup laptop`
   from inside an agent session (`SCRO_CONFINEMENT_ACTIVE=1` is refused).
 
-Verify and stage the release tarball as root before installing:
+Download, verify, and stage the release tarball as root before installing:
 
 ```sh
-grep -F "  scro-laptop-v0.15.0-<platform>.tar.gz" SHA256SUMS | shasum -a 256 -c -
-sudo install -d -o 0 -g 0 -m 0755 /usr/local/lib/scro-releases/v0.15.0
-sudo tar -xzf scro-laptop-v0.15.0-<platform>.tar.gz -C /usr/local/lib/scro-releases/v0.15.0
+SCRO_VERSION=v0.15.0
+PLATFORM=<darwin-arm64|darwin-x64|linux-x64|linux-arm64>
+TAR="scro-laptop-$SCRO_VERSION-$PLATFORM.tar.gz"
+BASE="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION"
+curl -fL --remote-name-all "$BASE/$TAR" "$BASE/SHA256SUMS"
+grep -F "  $TAR" SHA256SUMS | shasum -a 256 -c -
+sudo install -d -o 0 -g 0 -m 0755 "/usr/local/lib/scro-releases/$SCRO_VERSION"
+sudo tar -xzf "$TAR" -C "/usr/local/lib/scro-releases/$SCRO_VERSION"
+```
+
+Releases from `v0.15.1` onward also publish `SHA256SUMS.sigstore.json` beside
+`SHA256SUMS`. On those releases, download it alongside `SHA256SUMS` and verify
+before running `shasum -c`:
+
+```sh
+curl -fL --remote-name "$BASE/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/cli-release.yml@refs/tags/$SCRO_VERSION" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS
 ```
 
 ## Option A (Recommended): Two owned HTTPS names
@@ -224,13 +251,38 @@ data directories so Time Machine skips CA keys and ciphertext. If that step
 warns during install, run `sudo tmutil addexclusion` on both directories
 yourself.
 
+## Set up the vault and initial policy
+
+Before enrolling your user with the forwarder, initialize the vault and sign
+the first policy from your own browser (never share `setup_code` with an
+agent):
+
+1. Read the one-time `setup_code` from the proxy log:
+   - **macOS:** `sudo grep setup_code /Library/Logs/scro/proxy.log`
+   - **Linux:** `sudo journalctl -u scro-proxy.service | grep setup_code`
+2. Open your vault origin (`https://vault.example.com:8443` for Option A, or
+   `https://laptop.example-tailnet.ts.net:8443` for Option B), enter
+   `setup_code`, and register your first passkey (**Unlock and approve**).
+3. Unlock the vault and store your first credential on the **Credentials** tab.
+4. Open the gate UI (`https://gate.example.com:8444` for Option A, or
+   `http://scro-gate.localhost:8444` for Option B), sign in on the vault page,
+   and sign your initial policy.
+
 ## Enroll and run agents
 
 1. Enroll your developer user with the local token forwarder:
 
-   ```sh
-   sudo scro setup forwarder --enroll --user alice --vault https://vault.example.com:8443
-   ```
+   - **Option A (two owned HTTPS names):**
+
+     ```sh
+     sudo scro setup forwarder --enroll --user alice --vault https://vault.example.com:8443
+     ```
+
+   - **Option B (Tailscale MagicDNS):**
+
+     ```sh
+     sudo scro setup forwarder --enroll --user alice --vault https://laptop.example-tailnet.ts.net:8443
+     ```
 
 2. Run every agent harness under whole-agent confinement (Linux or macOS):
 
@@ -277,6 +329,22 @@ yourself.
    binary readiness without reading secret files. When run without root, it
    notes which private `_scro`/`scro` key and socket paths could not be
    inspected and suggests `sudo scro doctor` to verify `0600` modes.
+
+## Operate and recovery
+
+- **Lock the vault now:** tap **Lock** on the vault page, or run the proxy
+  binary's `lock` command (macOS: `sudo SCRO_PROXY_DATA_DIR="/Library/Application Support/scro/proxy" "/Library/Application Support/scro/laptop/scro-proxy" lock`;
+  Linux: `sudo SCRO_PROXY_DATA_DIR=/var/lib/scro/proxy /opt/scro/laptop/scro-proxy lock`).
+- **Restart services:** restarting `scro-proxy` locks the vault until you unlock
+  it again.
+  - **Linux:** `sudo systemctl restart scro-proxy.service scro-gate.service`
+  - **macOS:** `sudo launchctl kickstart -k system/dev.scro.proxy && sudo launchctl kickstart -k system/dev.scro.gate`
+- **Lost every passkey:** there is no recovery code. Stop both services, move
+  `state.json` aside under `/Library/Application Support/scro/proxy` (macOS)
+  or `/var/lib/scro/proxy` (Linux), restart the services, read the new
+  `setup_code` from the proxy log, and set up the vault and credentials again.
+  Starting over ends every grant and every pending or unused approved approval
+  from the old vault (see `proxy/docs/deploy.md`, "Lost passkeys").
 
 ## Telemetry
 

@@ -99,13 +99,3 @@ sessions open. On production, a call to the Customer Portal API with a
 customer session token (`polar_cst_…`) fails on every machine that uses this
 scro once a `polar` key is stored: scro forwards no client's own login to a
 host it gates. Use the sandbox, where it goes through.
-
-<details>
-<summary>What was checked</summary>
-
-Before the `polar` gate, on 2026-12-22, through a test proxy that intercepts TLS: the TypeScript SDK
-1.9.0 (Node and Bun), the Python SDK 1.9.0 and the CLI 3.8.1 sent their
-requests through `HTTPS_PROXY` and trusted the CA in the variables scro sets,
-and `polar webhook listen` connected. Nothing was run with a real Polar token.
-
-</details>

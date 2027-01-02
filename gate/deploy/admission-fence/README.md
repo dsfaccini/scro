@@ -115,8 +115,14 @@ external Fence with the Vault projections.
 
 `upgrade --rollback` refuses across Gate migration `0042` and Proxy state
 version `5`. For an authorized restore to a pre-R21 release, stop R21 ingress,
-host Caddy and both backends. From the installed R21 tree, run
-`sudo scro-host cold-restore-cleanup` before restoring either cold snapshot.
+host Caddy and both backends first:
+
+```sh
+sudo systemctl disable --now caddy scro-ingress-fence && sudo scro-host compose stop proxy gate
+```
+
+From the installed R21 tree, run `sudo scro-host cold-restore-cleanup` before
+restoring either cold snapshot.
 The command prints a root-owned receipt path. Proceed only after a successful
 cleanup. It removes the verified R21 nftables policy, its loader and Docker
 dependency, and the managed Caddy allowances while UFW stays active. Restore

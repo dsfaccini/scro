@@ -13,7 +13,9 @@ end.
 
 ## The steps
 
-1. **Deploy scro** on a VM, Fly.io or Railway:
+1. **Deploy scro.** Use a dedicated server (recommended — VM, tailnet,
+   Google Cloud, Fly.io, or Railway) or single-machine laptop mode under a
+   dedicated OS user and whole-agent confinement:
    [Deploy scro](../../gate/docs/deploy/README.md).
 2. **Connect the machine Claude Code runs on** with the
    [machine checklist](../../gate/docs/agent-machine.md). It installs

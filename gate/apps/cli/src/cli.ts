@@ -455,7 +455,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm, mcp or ssh"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm, mcp, pg or ssh"),
   Flag.optional,
 )
 
