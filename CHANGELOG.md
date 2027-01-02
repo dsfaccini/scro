@@ -7,6 +7,44 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.15.0 — 2027-01-02
+
+### Highlights
+
+- **Laptop deployment mode, whole-agent confinement & suspend-aware deadlines (#409, #415):** Adds self-contained laptop release bundles, `scro setup laptop` with atomic upgrade and rollback staging, passive `scro doctor` checks, multi-socket activation, a Unix-domain socket seam, and MagicDNS/UI-only isolation with `K_ui`-bound cookie-free UI sessions (`X-Scro-Session`). Adds whole-agent confinement on Linux (`bwrap --unshare-net` over a read-only UDS bridge to a restricted forwarder lease port, with `.git` and linked-worktree mount-point locks against rename swaps) and macOS (deny-default Seatbelt profiles), OS/socket-backed confinement detection that does not depend on environment variables, and suspend-aware wall-clock deadlines across vault windows, holds, request records, and CLI long-polls verified by `SuspendDeadline.tla`.
+- **Approval communications, burst signing & `--replaces` supersession (#393, #394, #399, #413, #414, #415):** Adds two-way approval communications across the CLI, forwarder, gate, and web UI (`0062`), `scro config` / `cli.json` standing timeouts, forwarder request-context options (`--note`, `--hold-timeout`, `--reply-timeout`) with session-pinned contexts and honest validation, and v2 managed CLI shims (#393, #394, #415). Adds generalized burst signing (`approval.batch`) across all gates with Vault Web per-gate high-impact parity and atomic `--replaces` supersession (`0065`) with 4-bucket `ScopeDelta` escalation confirmation and audience-widening enforcement (#399, #413, #414).
+- **Streaming secret redactor, JWT-shaped placeholders & AWS protocol hardening (#404, #413):** Adds a streaming multi-encoding Aho-Corasick response secret redactor with bounded memory accounting, opt-in canonical RFC 4648 base64url JWT-shaped placeholders with strict v5/v6 vault state validation and WAL-hardened host rollback, and AWS RFC 9110 single-value `Content-Type` / `Accept` media-type validation across the proxy and gate (#404, #413).
+- **Self-upgrade commands, update notices & Web UI modernization (#379, #380, #381, #383, #387, #388, #392, #411, #412, #414, #415):** Adds `scro self upgrade` for the CLI (with `--ignore-scripts` and package-manager environment stripping, #381, #415) and `scro-host self-upgrade` for host deployments (validating all bundled Compose overlays against a closed YAML allowlist and hardened fallback parser without pre-apply builds, #387, #412), plus opt-out self-hosted update notifications and `/update` drill-down (`0061`, hidden cleanly when `SCRO_UPDATE_CHECK=off`, #380, #414). Unifies Gate & Vault chrome with an animated logo drawer trigger (#383), adds the schema-driven policy rule builder and active grants bridge (#388, #414), adds the Vault live matrix tab, 2-row cards, and live-sync status (#392), removes number spinbuttons and hardens Caddy P-384 / SSH defaults (#379), and left-aligns collapsible payload headers while updating Polar, Fly.io, and Azure icons across Gate Web and Vault Web (#411).
+- **Enterprise seams, audit hash chains & principal sign-out (#397, #398, #405, #413, #414):** Adds corporate upstream proxy and root-CA configuration (with local DNS and IP-literal `CONNECT` enforcement documented in `proxy/docs/deploy.md`, #398, #413), Gate SQLite hash chains (`0063`) and fail-closed proxy `audit.Open` with keyed `OpenWithCheckpointKey` (#398, #413), unified 4-level `payloadVisibility` controls (#398, #405), principal/authority seams (`0064`), per-principal sign-out and fail-closed `/api/logout-everywhere` + `/api/logout-everywhere/vault` with verification-time `principal_signout_epoch` snapshots (`0067`), unsigned grant duration shortcuts (`0066`), and read-only Vault network substrate visibility (#397, #405, #414).
+
+### Also in this release
+
+- **Gates, reliability & CI hygiene (#358, #375, #377, #378, #403, #413):** Names the HTTP method in generic route approval titles (#378); fixes approval-log time-grant, retry, and audit-export handling (#358), enforced lapse deduplication, dual-symlink skill refresh, R2 batch account, and Railway version pins (#375), and truncation warnings, overflow Cloudflare findings, ask-rule coverage, and custom request validation (#377). Enforces pure-package import and global I/O boundaries across Gate and Proxy CI (#403) and scans laptop release bundles before artifact upload (#413).
+
+### Upgrade
+
+`scro-host upgrade --apply` (or `sudo scro setup laptop --upgrade --bundle <dir>` on laptop
+deployments) upgrades both processes and applies SQLite migrations
+`0061`–`0067` (`update_check`, `approval_comms`, `audit_hash_chain`,
+`principal_authority_seams`, `bundle_replaces`, `person_grant_durations`,
+`signin_principal_epoch`). Unlock the vault once after upgrading, and reload
+any open Vault browser tabs.
+
+- **Non-rollback upgrade (`v0.14.0` → `v0.15.0`):** SQLite migrations
+  `0061`–`0067` (and optional v6 proxy vault state when JWT-shaped or >128-byte
+  placeholders are stored) are forward-only and cannot be rolled back to
+  `v0.14.0`. Back up `/var/lib/scro` (or your laptop state directory) before
+  upgrading, and fix forward with a newer release if an issue arises.
+- **Corporate upstream proxies (`SCRO_PROXY_UPSTREAM_PROXY_URL`):** `scro-proxy`
+  resolves allowed targets locally against its endpoint/SSRF guard and tunnels
+  via IP-literal `CONNECT <ip>:<port>`, so upstream HTTP proxies must permit
+  IP-literal `CONNECT` and the host running `scro-proxy` needs local DNS
+  resolution for allowed targets (`proxy/docs/deploy.md`).
+- **Agent skill refresh:** After upgrading the CLI (`@scro/cli` on npm, `scro`
+  on PyPI, or the GitHub release), `scro run` refreshes unedited copies of the
+  agent skill automatically. Run `scro setup skill` only on machines with an
+  edited skill copy.
+
 ## v0.14.0 — 2026-12-31
 
 ### Highlights
