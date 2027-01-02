@@ -30,7 +30,7 @@ it runs, copied off the machine, and used for any request the provider accepts.
   Fly.io (`fly`), Hetzner Cloud (`hetzner`), Slack (`slack`), Session Syncer's message broker (`ssbroker`) and Polar (`polar`) — plus the opt-in shared direct
   LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
   (ungated by default), the opt-in named PostgreSQL gate (`pg`, default off),
-  and the generic gate (`route`) for presets with ask
+  vaulted SSH logins (`ssh`), and the generic gate (`route`) for presets with ask
   rules such as Tailscale. The GitHub gate
   lets routine GitHub work through, holds risky writes such as a merge or a push to the default
   branch until you approve them with a passkey, and denies the rest, such as
