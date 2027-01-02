@@ -103,12 +103,7 @@ const appendGitSelfBindArgs = async (
   }
 
   if (dotGitStat.isSymbolicLink()) {
-    const realDotGit = await resolveCanonical(dotGitPath)
-    if (!isWithin(realDotGit, checkoutRoot)) {
-      throw new Error(`scro: refusing symlinked .git escaping checkout root (${dotGitPath} -> ${realDotGit})`)
-    }
-    pushSelfBind(realDotGit)
-    return
+    throw new Error(`scro: refusing symlinked .git entry (${dotGitPath})`)
   }
 
   if (dotGitStat.isDirectory()) {
@@ -123,13 +118,30 @@ const appendGitSelfBindArgs = async (
   if (dotGitStat.isFile()) {
     // Lock the `.git` worktree pointer file read-only so mv/rm fail EBUSY and overwrites fail EROFS.
     args.push("--ro-bind", dotGitPath, dotGitPath)
-    // Self-bind commonGitDir first (parent) and gitDir second (child, if distinct) before leaf ro overlays.
+    // Self-bind commonGitDir first, then every intermediate ancestor down to gitDir (parent-to-child)
+    // before leaf ro overlays so renaming `<commonGitDir>/worktrees` or `gitDir` fails with EBUSY.
     const realCommon =
       commonGitDir === undefined ? undefined : await resolveCanonical(commonGitDir).catch(() => commonGitDir)
     const realGit =
       gitDir === undefined ? undefined : await resolveCanonical(gitDir).catch(() => gitDir)
     if (realCommon !== undefined) pushSelfBind(realCommon)
-    if (realGit !== undefined && realGit !== realCommon) pushSelfBind(realGit)
+    if (realGit !== undefined && realGit !== realCommon) {
+      if (realCommon !== undefined && isWithin(realGit, realCommon)) {
+        const ancestors: Array<string> = []
+        let cursor = dirname(realGit)
+        while (cursor !== realCommon && isWithin(cursor, realCommon)) {
+          ancestors.push(cursor)
+          const parent = dirname(cursor)
+          if (parent === cursor) break
+          cursor = parent
+        }
+        for (let i = ancestors.length - 1; i >= 0; i--) {
+          const ancestor = ancestors[i]
+          if (ancestor !== undefined) pushSelfBind(ancestor)
+        }
+      }
+      pushSelfBind(realGit)
+    }
   }
 }
 

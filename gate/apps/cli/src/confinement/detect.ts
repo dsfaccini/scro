@@ -9,7 +9,7 @@ import { userInfo } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { isForwarderSessionUrl } from "../forwarder/session-client"
 import { CONFINEMENT_ACTIVE_ENV, CONFINEMENT_PROFILE_ENV } from "./env-extract"
-import { isWithin, WHOLE_AGENT_BRIDGE_MOUNT_DIR } from "./policy"
+import { DARWIN_TOKENS_DIR, isWithin, WHOLE_AGENT_BRIDGE_MOUNT_DIR } from "./policy"
 
 const envFilePath = (home: string): string => join(home, ".config", "scro", "env")
 
@@ -26,8 +26,11 @@ const darwinPwHome = (): string | undefined => {
   }
 }
 
-const isAccessDeniedEperm = (target: string): Promise<boolean> =>
-  access(target, fsConstants.R_OK).then(
+const isAccessDeniedEperm = (
+  target: string,
+  accessFn: (path: string, mode: number) => Promise<void> = access,
+): Promise<boolean> =>
+  accessFn(target, fsConstants.R_OK).then(
     () => false,
     (error: unknown) => errorCodeOf(error) === "EPERM",
   )
@@ -45,22 +48,29 @@ const isAccessDeniedEpermOrEacces = (target: string): Promise<boolean> =>
  * Kernel-backed detection for macOS whole-agent deny-default Seatbelt.
  * Checks fixed system paths first because Bun's `os.userInfo().homedir`
  * reflects `$HOME`, whereas `/private/var/run/syslog`, `/private/etc/sudoers`,
- * and `/private/etc/master.passwd` cannot be spoofed via env vars
- * (`OK` / `EACCES` outside or in command mode, `EPERM` inside whole-agent).
+ * `/private/etc/master.passwd`, and `/Library/Application Support/scro/tokens`
+ * cannot be spoofed via env vars (`OK` / `EACCES` outside or in command mode,
+ * `EPERM` inside whole-agent).
  */
-export const isDarwinWholeAgentSeatbeltActive = async (): Promise<boolean> => {
-  if (process.platform !== "darwin") return false
-  const [syslogDenied, sudoersDenied, masterPasswdDenied] = await Promise.all([
-    isAccessDeniedEperm("/private/var/run/syslog"),
-    isAccessDeniedEperm("/private/etc/sudoers"),
-    isAccessDeniedEperm("/private/etc/master.passwd"),
+export const isDarwinWholeAgentSeatbeltActive = async (options?: {
+  readonly platform?: string
+  readonly accessFn?: (path: string, mode: number) => Promise<void>
+}): Promise<boolean> => {
+  const platform = options?.platform ?? process.platform
+  if (platform !== "darwin") return false
+  const accessFn = options?.accessFn ?? access
+  const [syslogDenied, sudoersDenied, masterPasswdDenied, tokensDenied] = await Promise.all([
+    isAccessDeniedEperm("/private/var/run/syslog", accessFn),
+    isAccessDeniedEperm("/private/etc/sudoers", accessFn),
+    isAccessDeniedEperm("/private/etc/master.passwd", accessFn),
+    isAccessDeniedEperm(DARWIN_TOKENS_DIR, accessFn),
   ])
-  if (syslogDenied || sudoersDenied || masterPasswdDenied) return true
+  if (syslogDenied || sudoersDenied || masterPasswdDenied || tokensDenied) return true
   const pwHome = darwinPwHome()
   if (pwHome === undefined) return false
   const [sshDenied, keychainsDenied] = await Promise.all([
-    isAccessDeniedEperm(join(pwHome, ".ssh")),
-    isAccessDeniedEperm(join(pwHome, "Library", "Keychains")),
+    isAccessDeniedEperm(join(pwHome, ".ssh"), accessFn),
+    isAccessDeniedEperm(join(pwHome, "Library", "Keychains"), accessFn),
   ])
   return sshDenied || keychainsDenied
 }
@@ -132,10 +142,15 @@ export const detectActiveConfinedSession = async (
     readonly env: Readonly<Record<string, string>>
   },
   bridgeSocketPath = `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
+  options?: {
+    readonly platform?: string
+    readonly accessFn?: (path: string, mode: number) => Promise<void>
+  },
 ): Promise<boolean> => {
   if (machine.env[CONFINEMENT_ACTIVE_ENV]?.trim() === "1") return true
-  if (process.platform === "darwin") {
-    if (await isDarwinWholeAgentSeatbeltActive()) return true
+  const platform = options?.platform ?? process.platform
+  if (platform === "darwin") {
+    if (await isDarwinWholeAgentSeatbeltActive(options)) return true
     const pwHome = darwinPwHome()
     if (pwHome !== undefined) {
       const [scroEnvDenied, scroDirDenied] = await Promise.all([

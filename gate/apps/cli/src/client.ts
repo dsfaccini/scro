@@ -12,7 +12,7 @@ import { AgentError } from "@scro/core/github"
 import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import packageJson from "../package.json" with { type: "json" }
-import { CONFINEMENT_ACTIVE_ENV, CONFINEMENT_PROFILE_ENV } from "./confinement/env-extract"
+import { CONFINEMENT_ACTIVE_ENV } from "./confinement/env-extract"
 import { proxyRefusal } from "./proxy-refusal"
 import { detectActiveConfinedSession } from "./confinement/detect"
 
@@ -136,7 +136,6 @@ export class ScroClient extends Context.Service<
     ScroClient,
     Effect.gen(function* () {
       const confinementActiveEnv = (yield* Config.String(CONFINEMENT_ACTIVE_ENV).pipe(Config.withDefault(""))).trim()
-      const confinementProfileEnv = (yield* Config.String(CONFINEMENT_PROFILE_ENV).pipe(Config.withDefault(""))).trim()
       const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()))
       const httpsProxy = yield* Config.String("HTTPS_PROXY").pipe(Config.withDefault(""))
       const httpsProxyLower = yield* Config.String("https_proxy").pipe(Config.withDefault(""))
@@ -145,7 +144,6 @@ export class ScroClient extends Context.Service<
       const requestsCaBundle = yield* Config.String("REQUESTS_CA_BUNDLE").pipe(Config.withDefault(""))
       const probeEnv: Record<string, string> = {}
       if (confinementActiveEnv !== "") probeEnv[CONFINEMENT_ACTIVE_ENV] = confinementActiveEnv
-      if (confinementProfileEnv !== "") probeEnv[CONFINEMENT_PROFILE_ENV] = confinementProfileEnv
       if (httpsProxy !== "") probeEnv["HTTPS_PROXY"] = httpsProxy
       if (httpsProxyLower !== "") probeEnv["https_proxy"] = httpsProxyLower
       if (nodeExtraCaCerts !== "") probeEnv["NODE_EXTRA_CA_CERTS"] = nodeExtraCaCerts

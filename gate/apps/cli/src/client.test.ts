@@ -5,6 +5,7 @@ import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ClientError, defaultUrl, ScroClient } from "./client"
+import { DARWIN_TOKENS_DIR } from "./confinement/policy"
 import { detectActiveConfinedSession } from "./run"
 
 describe("ScroClient confinement SCRO_GATE_URL guard", () => {
@@ -139,5 +140,32 @@ describe("ScroClient confinement SCRO_GATE_URL guard", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it("detectActiveConfinedSession detects Darwin DARWIN_TOKENS_DIR EPERM even with HOME=/tmp/empty and proxy/marker env unset", async () => {
+    const epermForTokens = async (target: string): Promise<void> => {
+      throw Object.assign(new Error("permission denied"), {
+        code: target === DARWIN_TOKENS_DIR ? "EPERM" : "ENOENT",
+      })
+    }
+    const eaccesForTokens = async (target: string): Promise<void> => {
+      throw Object.assign(new Error("access denied"), {
+        code: target === DARWIN_TOKENS_DIR ? "EACCES" : "ENOENT",
+      })
+    }
+    assert.isTrue(
+      await detectActiveConfinedSession(
+        { home: "/tmp/empty", env: { HOME: "/tmp/empty" } },
+        "/tmp/scro-nonexistent-bridge.sock",
+        { platform: "darwin", accessFn: epermForTokens },
+      ),
+    )
+    assert.isFalse(
+      await detectActiveConfinedSession(
+        { home: "/tmp/empty", env: { HOME: "/tmp/empty" } },
+        "/tmp/scro-nonexistent-bridge.sock",
+        { platform: "darwin", accessFn: eaccesForTokens },
+      ),
+    )
   })
 })

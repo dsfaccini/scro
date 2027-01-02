@@ -113,6 +113,7 @@ describe("bwrap mount builder", () => {
 
     const realWt = await realpath(wtRepo)
     const realDotGitFile = join(realWt, ".git")
+    const realWorktreesDir = await realpath(join(mainRepo, ".git", "worktrees"))
     const realGitDir = await realpath(join(mainRepo, ".git", "worktrees", "linked-wt"))
     const realCommonGit = await realpath(join(mainRepo, ".git"))
     const realGitConfig = await realpath(join(mainRepo, ".git", "config"))
@@ -125,6 +126,7 @@ describe("bwrap mount builder", () => {
     const bindWtIdx = idxOfPair(args, "--bind", realWt)
     const bindCommonIdx = idxOfPair(args, "--bind", realCommonGit)
     const roDotGitFileIdx = idxOfPair(args, "--ro-bind", realDotGitFile)
+    const bindWorktreesIdx = idxOfPair(args, "--bind", realWorktreesDir)
     const bindGitDirIdx = idxOfPair(args, "--bind", realGitDir)
     const roConfigIdx = idxOfPair(args, "--ro-bind", realGitConfig)
     const roAbsentCfgIdx = idxOfPair(args, "--ro-bind", emptyPlaceholder, absentWorktreeCfg)
@@ -134,7 +136,8 @@ describe("bwrap mount builder", () => {
     expect(bindWtIdx).toBeGreaterThan(-1)
     expect(bindCommonIdx).toBeGreaterThan(-1)
     expect(roDotGitFileIdx).toBeGreaterThan(bindWtIdx)
-    expect(bindGitDirIdx).toBeGreaterThan(bindCommonIdx)
+    expect(bindWorktreesIdx).toBeGreaterThan(bindCommonIdx)
+    expect(bindGitDirIdx).toBeGreaterThan(bindWorktreesIdx)
     expect(roConfigIdx).toBeGreaterThan(bindGitDirIdx)
     expect(roConfigIdx).toBeGreaterThan(bindWtIdx)
     expect(roConfigIdx).toBeGreaterThan(bindCommonIdx)
@@ -147,17 +150,24 @@ describe("bwrap mount builder", () => {
     expect(tmpfsScroIdx).toBeGreaterThan(roAbsentCfgIdx)
   })
 
-  it("rejects symlinked .git escaping checkoutRoot", async () => {
+  it("refuses all symlinked .git entries unconditionally", async () => {
     const home = await makeTempDir("scro-bwrap-symgit-")
     const scroDir = join(home, ".config", "scro")
     await mkdir(scroDir, { recursive: true })
     const outsideGit = join(home, "outside-git")
-    const repo = join(home, "repo")
+    const repoOutside = join(home, "repo-outside")
     await mkdir(outsideGit, { recursive: true })
-    await mkdir(repo, { recursive: true })
+    await mkdir(repoOutside, { recursive: true })
     await writeFile(join(outsideGit, "config"), "[core]\n")
-    await symlink(outsideGit, join(repo, ".git"))
-    await expect(buildBwrapArgs({ home, cwd: repo, command: ["/usr/bin/true"] })).rejects.toThrow(/escaping checkout root/)
+    await symlink(outsideGit, join(repoOutside, ".git"))
+    await expect(buildBwrapArgs({ home, cwd: repoOutside, command: ["/usr/bin/true"] })).rejects.toThrow(/refusing symlinked \.git/)
+
+    const repoInside = join(home, "repo-inside")
+    const internalGit = join(repoInside, ".git-real")
+    await mkdir(internalGit, { recursive: true })
+    await writeFile(join(internalGit, "config"), "[core]\n")
+    await symlink(internalGit, join(repoInside, ".git"))
+    await expect(buildBwrapArgs({ home, cwd: repoInside, command: ["/usr/bin/true"] })).rejects.toThrow(/refusing symlinked \.git/)
   })
 
   it.skipIf(process.platform !== "linux")("blocks .git rename/rm/overwrite inside real Linux bwrap while allowing git status and commit", async () => {
@@ -238,6 +248,7 @@ describe("bwrap mount builder", () => {
       "expect_fail('rm .git', lambda: os.unlink('.git'), {errno.EBUSY, errno.EROFS})",
       "expect_fail('overwrite .git', lambda: open('.git', 'w').write('gitdir: /tmp/evil\\n'), {errno.EROFS, errno.EACCES})",
       `expect_fail('mv commonGitDir', lambda: os.rename(${JSON.stringify(realCommonGit)}, ${JSON.stringify(realCommonGit + ".bak")}), {errno.EBUSY, errno.EROFS})`,
+      `expect_fail('mv worktrees parent', lambda: os.rename(${JSON.stringify(join(realCommonGit, "worktrees"))}, ${JSON.stringify(join(realCommonGit, "worktrees.bak"))}), {errno.EBUSY})`,
       `expect_fail('mv gitDir', lambda: os.rename(${JSON.stringify(realGitDir)}, ${JSON.stringify(realGitDir + ".bak")}), {errno.EBUSY})`,
       "subprocess.check_call(['git', 'status', '--short'])",
       "open('a.txt', 'a').write('world\\n')",

@@ -76,8 +76,11 @@ const blockedPmEnvExact: ReadonlySet<string> = new Set([
   "UV_DEFAULT_INDEX",
   "UV_FIND_LINKS",
   "UV_CONFIG_FILE",
+  "UV_INSECURE_HOST",
+  "UV_ALLOW_INSECURE_HOST",
   "PIP_FIND_LINKS",
   "PIP_CONFIG_FILE",
+  "PIP_TRUSTED_HOST",
 ])
 
 const baseArchiveFiles: ReadonlyArray<string> = ["scro", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -403,7 +406,7 @@ const isBlockedPmEnvKey = (key: string): boolean => {
   const upper = key.toUpperCase()
   if (blockedPmEnvExact.has(upper)) return true
   if (blockedPmEnvPrefixes.some((prefix) => upper.startsWith(prefix))) return true
-  if (upper.startsWith("PIP_") && upper.endsWith("_URL")) return true
+  if ((upper.startsWith("PIP_") || upper.startsWith("UV_")) && upper.endsWith("_URL")) return true
   return false
 }
 
