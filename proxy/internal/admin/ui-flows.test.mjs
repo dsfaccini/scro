@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, handoffFlow, IllegalTransition, isTransientAdmissionError, moves, pathTo, STARTUP_ADMISSION_DELAYS_MS, uiFlow } from "./assets/ui-flows.js";
+import { addKeyFlow, admissionDisplayMessage, applyCredentialAction, changeCredentialsFlow, createStartupRetryController, handoffFlow, IllegalTransition, isTransientAdmissionError, moves, pathTo, STARTUP_ADMISSION_DELAYS_MS, uiFlow } from "./assets/ui-flows.js";
 
 const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
 const flows = [handoffFlow, addKeyFlow, changeCredentialsFlow];
@@ -635,4 +635,141 @@ test("sshHostPort brackets IPv6 addresses in sshTargetFacts", () => {
   assert.equal(sshHostPort("2001:db8::1", 2222), "[2001:db8::1]:2222");
   assert.equal(sshHostPort("build.example.com", 22), "build.example.com:22");
   assert.equal(sshHostPort("198.51.100.7", 2222), "198.51.100.7:2222");
+});
+
+test("applyCredentialAction keeps folders and credentials in sync immediately after confirmed actions", () => {
+  const base = [
+    { id: "cred-a", allow: [{ host: "api.a.test", methods: ["GET"], path: "/**" }], ask: [], deny: [], inject: [], gate: "", group: "", env: ["A_KEY"], placeholder: "scro-cred-a", folder: "", label: "Alpha", hint: {}, azure: null, updated_at: "2027-01-01T00:00:00Z" },
+    { id: "cred-b", allow: [{ host: "api.b.test", methods: ["GET"], path: "/**" }], ask: [], deny: [], inject: [], gate: "", group: "", env: ["B_KEY"], placeholder: "scro-cred-b", folder: "old-folder", label: "Beta", hint: {}, azure: null, updated_at: "2027-01-01T00:00:00Z" },
+  ];
+  const snapshot = structuredClone(base);
+
+  // Move into a new folder (creates it).
+  const created = applyCredentialAction(base, { kind: "credential.set_folder", ids: ["cred-a"], folder: "new-folder" });
+  assert.deepEqual(created.map((c) => [c.id, c.folder]), [["cred-a", "new-folder"], ["cred-b", "old-folder"]]);
+  assert.deepEqual(base, snapshot, "must not mutate input list");
+
+  // Rename / empty old folder.
+  const renamed = applyCredentialAction(created, { kind: "credential.set_folder", ids: ["cred-b"], folder: "renamed-folder" });
+  assert.deepEqual(renamed.map((c) => [c.id, c.folder]), [["cred-a", "new-folder"], ["cred-b", "renamed-folder"]]);
+
+  // Move out of every folder.
+  const unfiled = applyCredentialAction(renamed, { kind: "credential.set_folder", ids: ["cred-a"], folder: "" });
+  assert.deepEqual(unfiled.map((c) => [c.id, c.folder]), [["cred-a", ""], ["cred-b", "renamed-folder"]]);
+
+  // No-op folder move returns same reference.
+  assert.equal(applyCredentialAction(unfiled, { kind: "credential.set_folder", ids: ["cred-a"], folder: "" }), unfiled);
+
+  // Delete removes credential (and empties its folder).
+  const deleted = applyCredentialAction(unfiled, { kind: "credential.delete", id: "cred-b" });
+  assert.deepEqual(deleted.map((c) => c.id), ["cred-a"]);
+  assert.equal(applyCredentialAction(deleted, { kind: "credential.delete", id: "missing" }), deleted);
+
+  // Add a credential into a folder.
+  const added = applyCredentialAction(deleted, {
+    kind: "credential.add",
+    id: "cred-c",
+    allow: [{ host: "api.c.test", methods: ["GET"], path: "/**" }],
+    deny: [],
+    inject: [],
+    gate: "",
+    group: "",
+    env: ["C_KEY"],
+    placeholder: "scro-cred-c",
+    folder: "fresh",
+    label: "Gamma",
+  }, "2027-01-02T00:00:00Z");
+  assert.equal(added.length, 2);
+  assert.equal(added[1].folder, "fresh");
+  assert.equal(added[1].label, "Gamma");
+  assert.equal(added[1].updated_at, "2027-01-02T00:00:00Z");
+
+  // Batch add (credential.add_many).
+  const batchAdded = applyCredentialAction(added, {
+    kind: "credential.add_many",
+    credentials: [
+      { id: "cred-d", allow: [], deny: [], inject: [], gate: "", group: "", env: [], folder: "batch-1", label: "Delta" },
+      { id: "cred-e", allow: [], deny: [], inject: [], gate: "", group: "", env: [], folder: "batch-1", label: "Epsilon" },
+    ],
+  }, "2027-01-02T00:01:00Z");
+  assert.deepEqual(batchAdded.slice(2).map((c) => [c.id, c.folder, c.label]), [["cred-d", "batch-1", "Delta"], ["cred-e", "batch-1", "Epsilon"]]);
+
+  // .env import (credential.put_many): adds new folder and replaces existing keeping label.
+  const imported = applyCredentialAction(base, {
+    kind: "credential.put_many",
+    credentials: [
+      { id: "cred-a", replaces: true, allow: [], deny: [], inject: [], gate: "", group: "", env: ["A_KEY"], placeholder: "scro-cred-a", folder: "folder-1" },
+      { id: "cred-f", replaces: false, allow: [], deny: [], inject: [], gate: "", group: "", env: ["F_KEY"], placeholder: "scro-cred-f", folder: "folder-1", label: "Foxtrot" },
+    ],
+  }, "2027-01-02T00:02:00Z");
+  assert.deepEqual(imported.map((c) => [c.id, c.folder, c.label]), [
+    ["cred-a", "folder-1", "Alpha"],
+    ["cred-b", "old-folder", "Beta"],
+    ["cred-f", "folder-1", "Foxtrot"],
+  ]);
+
+  // Replace via credential.put preserves label, updates folder when omitted ("").
+  const replacedKeep = applyCredentialAction(base, {
+    kind: "credential.put",
+    id: "cred-b",
+    replaces: true,
+    allow: [],
+    deny: [],
+    inject: [],
+    gate: "",
+    group: "",
+    env: ["B_KEY"],
+    placeholder: "scro-cred-b",
+    folder: "old-folder",
+  }, "2027-01-02T00:03:00Z");
+  assert.equal(replacedKeep[1].folder, "old-folder");
+  assert.equal(replacedKeep[1].label, "Beta");
+  const replacedClear = applyCredentialAction(base, {
+    kind: "credential.put",
+    id: "cred-b",
+    replaces: true,
+    allow: [],
+    deny: [],
+    inject: [],
+    gate: "",
+    group: "",
+    env: ["B_KEY"],
+    placeholder: "scro-cred-b",
+  }, "2027-01-02T00:03:00Z");
+  assert.equal(replacedClear[1].folder, "");
+  assert.equal(replacedClear[1].label, "Beta");
+
+  // set_label, set_rules, set_env.
+  const relabeled = applyCredentialAction(base, { kind: "credential.set_label", id: "cred-a", label: "Alpha 2" });
+  assert.equal(relabeled[0].label, "Alpha 2");
+  const reruled = applyCredentialAction(relabeled, { kind: "credential.set_rules", id: "cred-a", allow: [], ask: [{ host: "api.a.test", methods: ["POST"], path: "/**" }], deny: [], inject: [], gate: "llm", group: "" });
+  assert.equal(reruled[0].gate, "llm");
+  assert.equal(reruled[0].ask.length, 1);
+  const reenv = applyCredentialAction(reruled, { kind: "credential.set_env", id: "cred-a", env: ["NEW_A"] });
+  assert.deepEqual(reenv[0].env, ["NEW_A"]);
+
+  // Unhandled action kinds return exact same reference.
+  assert.equal(applyCredentialAction(base, { kind: "token.revoke", id: "tok1" }), base);
+  assert.equal(applyCredentialAction(base, null), base);
+});
+
+test("app.js wires immediate credential/folder sync into signed, storeKey, renderCredentials, and key reads", () => {
+  const signedFn = /async function signed\([\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(signedFn.includes("applyConfirmedAction(action);"), "signed() must call applyConfirmedAction(action)");
+
+  const storeKeyFn = /async function storeKey\(k\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(storeKeyFn.includes("applyConfirmedAction(ch.action);"), "storeKey() must call applyConfirmedAction(ch.action)");
+
+  const renderCredsFn = /function renderCredentials\(creds\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(renderCredsFn.includes("syncOpenFolderPickers();"), "renderCredentials() must sync open folder pickers");
+
+  const readKeyFn = /async function readKey\(flow\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(readKeyFn.includes('readCurrent(() => Promise.all([readList("/v1/tokens"), readList("/v1/credentials")]))'), "readKey() must guard credential reads with readCurrent()");
+  assert.ok(readKeyFn.indexOf("if (!live()) return;") < readKeyFn.indexOf("credentials = lists[1].credentials;"), "readKey() must check live() before assigning credentials");
+
+  const pollKeyFn = /async function pollKeyRequest\(flow\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(pollKeyFn.includes('readCurrent(() => readList("/v1/credentials"))'), "pollKeyRequest() must guard credential reads with readCurrent()");
+
+  const openDeleteFn = /async function openDeleteRequest\(r\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(openDeleteFn.includes('readCurrent(() => Promise.all([readList("/v1/tokens"), readList("/v1/credentials"), readList("/v1/jwt-trusts")]))'), "openDeleteRequest() must guard credential reads with readCurrent()");
 });
