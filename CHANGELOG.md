@@ -23,7 +23,7 @@ as a hidden alias.
 
 ### Upgrade
 
-`scro-host upgrade --apply` (or `sudo scro setup laptop --upgrade` on laptop
+`scro-host upgrade --apply` (or `sudo scro setup laptop --upgrade --bundle <dir>` on laptop
 deployments) upgrades both processes and applies SQLite migrations
 `0061`–`0067` (`update_check`, `approval_comms`, `audit_hash_chain`,
 `principal_authority_seams`, `bundle_replaces`, `person_grant_durations`,
