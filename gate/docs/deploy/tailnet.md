@@ -266,10 +266,10 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   why before you unlock." That includes your own `rotate`, `compose up`, a
   Docker upgrade and a reboot, so know which of those you ran.
 - **Upgrade:** on the VM, run `sudo scro-host self-upgrade` to check,
-  download, SHA-256-verify, validate, and stage the latest stable release's
-  deploy bundle, then read the diff and restart plan. Apply it when you can
-  tap: an upgrade to another release restarts the proxy process, which locks
-  the vault (`vm.md`, "Operate"):
+  download, Sigstore-verify `.sha256`, SHA-256-verify, validate, and stage the
+  latest stable release's deploy bundle, then read the diff and restart plan.
+  Apply it when you can tap: an upgrade to another release restarts the proxy
+  process, which locks the vault (`vm.md`, "Operate"):
 
   ```sh
   sudo scro-host self-upgrade --check
@@ -288,7 +288,12 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   H="scroadmin@$VM_IP"
   BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
   URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
-  curl -fL --remote-name-all "$URL" "$URL.sha256"
+  # Releases from v0.15.1 onward publish .sha256.sigstore.json beside .sha256.
+  curl -fL --remote-name-all "$URL" "$URL.sha256" "$URL.sha256.sigstore.json"
+  cosign verify-blob --bundle "$BUNDLE.sha256.sigstore.json" \
+    --certificate-identity "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/$SCRO_VERSION" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    "$BUNDLE.sha256" || rm -f "$BUNDLE"
   shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
   ```
 

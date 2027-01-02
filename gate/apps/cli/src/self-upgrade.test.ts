@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
-import { afterEach, assert, describe, it } from "@effect/vitest"
+import { afterAll, afterEach, assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { runCli } from "./run-cli"
 import {
@@ -23,6 +23,7 @@ import {
   readLaptopDeployment,
   RELEASE_INITIAL_HOSTS,
   RELEASE_REDIRECT_HOSTS,
+  RELEASE_WORKFLOW_IDENTITY_PREFIX,
   runSelfUpgrade,
   safeFetchBytes,
   type SelfUpgradeDeps,
@@ -32,6 +33,7 @@ import {
   validateSelfUpgradeFlags,
   verifySha256Digest,
 } from "./self-upgrade"
+import { createTestSigstorePki } from "./sigstore-test-fixture"
 import { defaultForwarderPaths } from "./forwarder/store"
 import { renderLaptopGateLaunchDaemon, renderLaptopGateService } from "./laptop/units"
 import { detectActiveConfinedSession } from "./run"
@@ -43,6 +45,8 @@ import { hcloudShimScriptV1 } from "./shims/hcloud"
 import { compareSemver, isNewerVersion } from "./setup/skill-refresh"
 
 const tempDirs: Array<string> = []
+const testPki = createTestSigstorePki(Math.floor(Date.now() / 1000) + 60)
+afterAll(() => testPki.cleanup())
 const makeTemp = (prefix = "scro-self-upgrade-test-"): string => {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
@@ -170,6 +174,7 @@ const makeDeps = (root: string, overrides?: Partial<SelfUpgradeDeps>): SelfUpgra
     renameFile: async (src, dst) => renameSync(src, dst),
     maxDecompressedBytes: MAX_DECOMPRESSED_BYTES,
     maxTarballBytes: 200 * 1024 * 1024,
+    sigstoreTrustedRoot: testPki.trustedRoot,
     ...overrides,
   }
 }
@@ -186,6 +191,18 @@ const makeBinaryFetch = (
 ): typeof fetch => {
   const digest = sha256Hex(archiveBytes)
   const sums = `${digest}  ${archiveName}\n`
+  const sumsBuf = Buffer.from(sums, "utf8")
+  const bundleCache = new Map<string, Buffer>()
+  const bundleForTag = (tag: string): Buffer => {
+    const cached = bundleCache.get(tag)
+    if (cached !== undefined) return cached
+    const signed = testPki.signBundle({
+      artifact: sumsBuf,
+      sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}${tag}`,
+    })
+    bundleCache.set(tag, signed.bundleBytes)
+    return signed.bundleBytes
+  }
   return asFetch(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
     captured?.push({ url, init })
@@ -194,6 +211,11 @@ const makeBinaryFetch = (
     }
     if (url.endsWith("/SHA256SUMS")) {
       return new Response(sums, { status: 200 })
+    }
+    if (url.endsWith("/SHA256SUMS.sigstore.json")) {
+      const m = /\/download\/([^/]+)\/SHA256SUMS\.sigstore\.json$/.exec(url)
+      const tag = m?.[1] ?? "v0.15.0"
+      return new Response(bundleForTag(tag), { status: 200, headers: { "content-type": "application/json" } })
     }
     if (url === `https://release-assets.githubusercontent.com/assets/${archiveName}`) {
       return new Response(Buffer.from(archiveBytes), { status: 200 })
@@ -1038,10 +1060,16 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
   it("stays silent about rollback when the manifest allows it, names another release or cannot be read", async () => {
     const root = makeTemp()
     const sums = `${"a".repeat(64)}  scro-0.15.0-linux-x64.tar.gz\n`
+    const bundle = testPki.signBundle({
+      artifact: Buffer.from(sums, "utf8"),
+      sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.15.0`,
+    }).bundleBytes
     const withManifest = (manifest: Response) =>
       asFetch(async (input) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
-        return url === LATEST_MANIFEST_URL ? manifest : new Response(sums, { status: 200 })
+        if (url === LATEST_MANIFEST_URL) return manifest
+        if (url.endsWith("/SHA256SUMS.sigstore.json")) return new Response(bundle, { status: 200 })
+        return new Response(sums, { status: 200 })
       })
     for (const manifest of [
       new Response(validManifest(), { status: 200 }),
@@ -1267,12 +1295,18 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
   it("covers dry-run, interactive/TTY/JSON confirmation rules, and external-pm/unwritable/unknown refusals", async () => {
     const root = makeTemp()
     const archiveName = "scro-0.15.0-linux-x64.tar.gz"
+    const drySums = `${"a".repeat(64)}  ${archiveName}\n`
+    const dryBundle = testPki.signBundle({
+      artifact: Buffer.from(drySums, "utf8"),
+      sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.15.0`,
+    }).bundleBytes
     const fetchedUrls: Array<string> = []
     const dryFetch = asFetch(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
       fetchedUrls.push(url)
       if (url === LATEST_MANIFEST_URL) return new Response(validManifest(), { status: 200 })
-      if (url.endsWith("/SHA256SUMS")) return new Response(`${"a".repeat(64)}  ${archiveName}\n`, { status: 200 })
+      if (url.endsWith("/SHA256SUMS")) return new Response(drySums, { status: 200 })
+      if (url.endsWith("/SHA256SUMS.sigstore.json")) return new Response(dryBundle, { status: 200 })
       return new Response("tarball should not be fetched", { status: 500 })
     })
     const dryRes = await runSelfUpgrade(
@@ -1349,6 +1383,93 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       } finally {
         chmodSync(roDir, 0o755)
       }
+    }
+  })
+
+  it("fails closed before parsing SHA256SUMS when SHA256SUMS.sigstore.json is missing or invalid", async () => {
+    const root = makeTemp()
+    const archiveName = "scro-0.15.0-linux-x64.tar.gz"
+    const sums = `${"a".repeat(64)}  ${archiveName}\n`
+    const sumsBuf = Buffer.from(sums, "utf8")
+    const cases: ReadonlyArray<{ readonly name: string; readonly bundle: () => Response; readonly expected: RegExp }> = [
+      { name: "missing bundle", bundle: () => new Response("missing", { status: 404 }), expected: /HTTP 404/ },
+      { name: "malformed json", bundle: () => new Response("{bad", { status: 200 }), expected: /not valid UTF-8 JSON/ },
+      {
+        name: "tampered sums",
+        bundle: () =>
+          new Response(
+            testPki.signBundle({
+              artifact: Buffer.from(`${"b".repeat(64)}  ${archiveName}\n`, "utf8"),
+              sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.15.0`,
+            }).bundleBytes,
+            { status: 200 },
+          ),
+        expected: /messageDigest does not match|signature over SHA256SUMS is invalid/,
+      },
+      {
+        name: "wrong workflow",
+        bundle: () =>
+          new Response(
+            testPki.signBundle({
+              artifact: sumsBuf,
+              sanUri: "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/v0.15.0",
+            }).bundleBytes,
+            { status: 200 },
+          ),
+        expected: /identity mismatch/,
+      },
+      {
+        name: "wrong tag",
+        bundle: () =>
+          new Response(
+            testPki.signBundle({
+              artifact: sumsBuf,
+              sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.14.9`,
+            }).bundleBytes,
+            { status: 200 },
+          ),
+        expected: /identity mismatch/,
+      },
+      {
+        name: "wrong issuer",
+        bundle: () =>
+          new Response(
+            testPki.signBundle({
+              artifact: sumsBuf,
+              sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.15.0`,
+              issuerV1: "https://evil.example.com",
+              issuerV2: "https://evil.example.com",
+            }).bundleBytes,
+            { status: 200 },
+          ),
+        expected: /OIDC issuer mismatch/,
+      },
+      {
+        name: "untrusted CA",
+        bundle: () =>
+          new Response(
+            testPki.signBundle({
+              artifact: sumsBuf,
+              sanUri: `${RELEASE_WORKFLOW_IDENTITY_PREFIX}v0.15.0`,
+              useUntrustedChain: true,
+            }).bundleBytes,
+            { status: 200 },
+          ),
+        expected: /does not chain to a pinned trusted Fulcio root CA/,
+      },
+    ]
+    for (const c of cases) {
+      const fetchImpl = asFetch(async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+        if (url === LATEST_MANIFEST_URL) return new Response(validManifest(), { status: 200 })
+        if (url.endsWith("/SHA256SUMS")) return new Response(sums, { status: 200 })
+        if (url.endsWith("/SHA256SUMS.sigstore.json")) return c.bundle()
+        return new Response("tarball must not be fetched", { status: 500 })
+      })
+      const res = await runSelfUpgrade(defaultOptions({ dryRun: true }), makeDeps(root, { fetchImpl }))
+      assert.isFalse(res.ok, c.name)
+      assert.strictEqual(res.exitCode, 1, c.name)
+      assert.match(res.lines.join("\n"), c.expected, c.name)
     }
   })
 

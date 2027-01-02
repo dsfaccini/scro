@@ -27,7 +27,7 @@
 #                                  for the first R21 cutover, run --apply with the staged kit
 #   sudo scro-host upgrade --rollback  swap the previous tree and images back in with no build
 #   sudo scro-host self-upgrade [--check] [--version <tag>] [--dry-run] [--apply] [--allow-downgrade]
-#                                  download, SHA-256 verify, validate and stage a release's deploy
+#                                  download, Sigstore and SHA-256 verify, validate and stage a release's deploy
 #                                  bundle from scro.dev/GitHub Releases; --apply swaps it in
 #   sudo scro-host cold-restore-cleanup  remove verified R21 host policy after stopping R21
 #   sudo scro-host status          the containers, health, proxy build, vault state and seam
@@ -106,6 +106,10 @@ PENDING_ROLLBACK=/run/scro-host/pending-rollback.json
 SELF_UPGRADE_LATEST_URL=https://scro.dev/releases/latest.json
 SELF_UPGRADE_GITHUB_LATEST_URL=https://api.github.com/repos/dsfaccini/scro/releases/latest
 SELF_UPGRADE_RELEASE_BASE=https://github.com/dsfaccini/scro/releases/download
+SELF_UPGRADE_SIGSTORE_WORKFLOW_PREFIX=https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/
+SELF_UPGRADE_SIGSTORE_OIDC_ISSUER=https://token.actions.githubusercontent.com
+# Optional JSON override (trustedroot+json;version=0.1 shape) used by offline tests; empty uses the embedded Sigstore Public Good trust root.
+SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON=""
 FENCE_ETC=/etc/scro-fence
 FENCE_STATE=/var/lib/scro-fence
 INGRESS_POLICY=/etc/systemd/system/scro-ingress-net.service
@@ -3210,6 +3214,698 @@ except Exception as exc:
 ' "$1"
 }
 
+# self_upgrade_verify_sigstore SHA_FILE BUNDLE_FILE TAG [TMP_DIR]: cryptographically verifies a Sigstore bundle
+# (v0.1/v0.2/v0.3) over the raw .sha256 bytes against the pinned Sigstore Public Good trust root,
+# exact workflow ref identity, and GitHub Actions OIDC issuer. Uses `cosign verify-blob --offline=true`
+# when cosign >= v3 is installed (and no test trust-root override is active), otherwise a self-contained
+# offline `openssl` + `python3` verifier enforcing the same cryptographic invariants.
+# Fails closed if neither can cryptographically verify.
+self_upgrade_verify_sigstore() {
+  local sha_file=$1 bundle_file=$2 tag=$3 work_tmp=${4:-}
+  local identity="${SELF_UPGRADE_SIGSTORE_WORKFLOW_PREFIX}${tag}"
+  local issuer="$SELF_UPGRADE_SIGSTORE_OIDC_ISSUER"
+  local use_cosign=0
+  if [[ -z $SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON ]] && command -v cosign >/dev/null 2>&1; then
+    local cosign_ver=""
+    cosign_ver=$(cosign version 2>/dev/null || true)
+    if [[ $cosign_ver =~ GitVersion:[[:space:]]*v([0-9]+)\. ]]; then
+      if (( 10#${BASH_REMATCH[1]} >= 3 )); then
+        use_cosign=1
+      fi
+    fi
+  fi
+  if [[ $use_cosign -eq 0 ]]; then
+    if ! command -v openssl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+      die "cannot verify Sigstore bundle for $tag: neither cosign v3+ nor openssl+python3 is available"
+    fi
+  fi
+  if [[ $use_cosign -eq 1 ]]; then
+    local tr_dir="" tr_file
+    if [[ -n $work_tmp && -d $work_tmp ]]; then
+      tr_file=$work_tmp/trusted_root.json
+    else
+      tr_dir=$(mktemp -d) || die "could not create temp dir for Sigstore trust root"
+      chmod 700 "$tr_dir"
+      tr_file=$tr_dir/trusted_root.json
+    fi
+    cat >"$tr_file" <<'EOF'
+{
+  "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+  "certificateAuthorities": [
+    {
+      "subject": { "organization": "sigstore.dev", "commonName": "sigstore" },
+      "uri": "https://fulcio.sigstore.dev",
+      "certChain": {
+        "certificates": [
+          { "rawBytes": "MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjpKFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZIzj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJRnZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsPmygUY7Ii2zbdCdliiow=" },
+          { "rawBytes": "MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxexX69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92jYzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRYwB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQKsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCMWP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ" }
+        ]
+      },
+      "validFor": { "start": "2022-04-13T20:06:15Z" }
+    }
+  ],
+  "tlogs": [
+    {
+      "baseUrl": "https://rekor.sigstore.dev",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": { "start": "2021-01-12T11:53:27Z" }
+      },
+      "logId": { "keyId": "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0=" }
+    },
+    {
+      "baseUrl": "https://log2025-1.rekor.sigstore.dev",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MCowBQYDK2VwAyEAt8rlp1knGwjfbcXAYPYAkn0XiLz1x8O4t0YkEhie244=",
+        "keyDetails": "PKIX_ED25519",
+        "validFor": { "start": "2025-09-23T00:00:00Z" }
+      },
+      "logId": { "keyId": "zxGZFVvd0FEmjR8WrFwMdcAJ9vtaY/QXf44Y1wUeP6A=" }
+    }
+  ],
+  "ctlogs": [
+    {
+      "baseUrl": "https://ctfe.sigstore.dev/test",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbfwR+RJudXscgRBRpKX1XFDy3PyudDxz/SfnRi1fT8ekpfBd2O1uoz7jr3Z8nKzxA69EUQ+eFCFI3zeubPWU7w==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": { "start": "2021-03-14T00:00:00Z", "end": "2022-10-31T23:59:59.999Z" }
+      },
+      "logId": { "keyId": "CGCS8ChS/2hF0dFrJ4ScRWcYrBY9wzjSbea8IgY2b3I=" }
+    },
+    {
+      "baseUrl": "https://ctfe.sigstore.dev/2022",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiPSlFi0CmFTfEjCUqF9HuCEcYXNKAaYalIJmBZ8yyezPjTqhxrKBpMnaocVtLJBI1eM3uXnQzQGAJdJ4gs9Fyw==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": { "start": "2022-10-20T00:00:00Z" }
+      },
+      "logId": { "keyId": "3T0wasbHETJjGR4cmWc3AqJKXrjePK3/h4pygC8p7o4=" }
+    }
+  ],
+  "timestampAuthorities": [
+    {
+      "subject": { "organization": "sigstore.dev", "commonName": "sigstore-tsa-selfsigned" },
+      "uri": "https://timestamp.sigstore.dev/api/v1/timestamp",
+      "certChain": {
+        "certificates": [
+          { "rawBytes": "MIICEDCCAZagAwIBAgIUOhNULwyQYe68wUMvy4qOiyojiwwwCgYIKoZIzj0EAwMwOTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Etc2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMC4xFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEVMBMGA1UEAxMMc2lnc3RvcmUtdHNhMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4ra2Z8hKNig2T9kFjCAToGG30jky+WQv3BzL+mKvh1SKNR/UwuwsfNCg4sryoYAd8E6isovVA3M4aoNdm9QDi50Z8nTEyvqgfDPtTIwXItfiW/AFf1V7uwkbkAoj0xxco2owaDAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFIn9eUOHz9BlRsMCRscsc1t9tOsDMB8GA1UdIwQYMBaAFJjsAe9/u1H/1JUeb4qImFMHic6/MBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMAoGCCqGSM49BAMDA2gAMGUCMDtpsV/6KaO0qyF/UMsX2aSUXKQFdoGTptQGc0ftq1csulHPGG6dsmyMNd3JB+G3EQIxAOajvBcjpJmKb4Nv+2Taoj8Uc5+b6ih6FXCCKraSqupe07zqswMcXJTe1cExvHvvlw==" },
+          { "rawBytes": "MIIB9zCCAXygAwIBAgIUV7f0GLDOoEzIh8LXSW80OJiUp14wCgYIKoZIzj0EAwMwOTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Etc2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMDkxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEgMB4GA1UEAxMXc2lnc3RvcmUtdHNhLXNlbGZzaWduZWQwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQUQNtfRT/ou3YATa6wB/kKTe70cfJwyRIBovMnt8RcJph/COE82uyS6FmppLLL1VBPGcPfpQPYJNXzWwi8icwhKQ6W/Qe2h3oebBb2FHpwNJDqo+TMaC/tdfkv/ElJB72jRTBDMA4GA1UdDwEB/wQEAwIBBjASBgNVHRMBAf8ECDAGAQH/AgEAMB0GA1UdDgQWBBSY7AHvf7tR/9SVHm+KiJhTB4nOvzAKBggqhkjOPQQDAwNpADBmAjEAwGEGrfGZR1cen1R8/DTVMI943LssZmJRtDp/i7SfGHmGRP6gRbuj9vOK3b67Z0QQAjEAuT2H673LQEaHTcyQSZrkp4mX7WwkmF+sVbkYY5mXN+RMH13KUEHHOqASaemYWK/E" }
+        ]
+      },
+      "validFor": { "start": "2025-07-04T00:00:00Z" }
+    }
+  ]
+}
+EOF
+    chmod 600 "$tr_file"
+    local rc=0
+    cosign verify-blob \
+      --offline=true \
+      --new-bundle-format=true \
+      --trusted-root "$tr_file" \
+      --bundle "$bundle_file" \
+      --certificate-identity "$identity" \
+      --certificate-oidc-issuer "$issuer" \
+      -- "$sha_file" >/dev/null || rc=$?
+    if [[ -n $tr_dir ]]; then rm -rf "$tr_dir"; else rm -f "$tr_file"; fi
+    [[ $rc -eq 0 ]] || die "Sigstore bundle verification failed for $tag"
+    return 0
+  fi
+
+  SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON="$SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON" python3 - "$sha_file" "$bundle_file" "$identity" "$issuer" <<'PY'
+import base64, datetime, hashlib, hmac, json, os, re, subprocess, sys, tempfile
+
+sha_path, bundle_path, expected_identity, expected_issuer = sys.argv[1:5]
+MAX_BUNDLE_BYTES = 128 * 1024
+BUNDLE_MEDIA_TYPES = {
+    "application/vnd.dev.sigstore.bundle+json;version=0.1",
+    "application/vnd.dev.sigstore.bundle+json;version=0.2",
+    "application/vnd.dev.sigstore.bundle.v0.3+json",
+}
+B64_RE = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+OID_KU = "2.5.29.15"
+OID_BC = "2.5.29.19"
+OID_SAN = "2.5.29.17"
+OID_EKU = "2.5.29.37"
+OID_EKU_CODE_SIGNING = "1.3.6.1.5.5.7.3.3"
+OID_FULCIO_ISSUER_V1 = "1.3.6.1.4.1.57264.1.1"
+OID_FULCIO_ISSUER_V2 = "1.3.6.1.4.1.57264.1.8"
+
+DEFAULT_TRUST_ROOT = {
+    "certificateAuthorities": [
+        {
+            "uri": "https://fulcio.sigstore.dev",
+            "validFor": {"start": "2022-04-13T20:06:15Z"},
+            "certChain": {
+                "certificates": [
+                    {"rawBytes": "MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjpKFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZIzj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJRnZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsPmygUY7Ii2zbdCdliiow="},
+                    {"rawBytes": "MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxexX69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92jYzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRYwB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQKsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCMWP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ"},
+                ]
+            },
+        }
+    ],
+    "tlogs": [
+        {
+            "baseUrl": "https://rekor.sigstore.dev",
+            "logId": {"keyId": "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="},
+            "publicKey": {
+                "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==",
+                "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+                "validFor": {"start": "2021-01-12T11:53:27Z"},
+            },
+        },
+        {
+            "baseUrl": "https://log2025-1.rekor.sigstore.dev",
+            "logId": {"keyId": "zxGZFVvd0FEmjR8WrFwMdcAJ9vtaY/QXf44Y1wUeP6A="},
+            "publicKey": {
+                "rawBytes": "MCowBQYDK2VwAyEAt8rlp1knGwjfbcXAYPYAkn0XiLz1x8O4t0YkEhie244=",
+                "keyDetails": "PKIX_ED25519",
+                "validFor": {"start": "2025-09-23T00:00:00Z"},
+            },
+        },
+    ],
+}
+
+def fail(msg):
+    sys.exit(f"scro-host: Sigstore verification failed: {msg}")
+
+def der_to_pem(der, label):
+    b64 = base64.encodebytes(der).decode("ascii")
+    return f"-----BEGIN {label}-----\n{b64}-----END {label}-----\n".encode("ascii")
+
+def decode_b64_strict(val, label):
+    if not isinstance(val, str) or not val or not B64_RE.fullmatch(val):
+        fail(f"invalid base64 in {label}")
+    out = base64.b64decode(val, validate=True)
+    if not out:
+        fail(f"empty bytes in {label}")
+    return out
+
+def parse_non_neg_int(val, label):
+    if isinstance(val, bool):
+        fail(f"invalid integer in {label}")
+    if isinstance(val, int):
+        if val < 0:
+            fail(f"negative integer in {label}")
+        return val
+    if isinstance(val, str) and INT_RE.fullmatch(val):
+        return int(val)
+    fail(f"invalid integer in {label}")
+
+def parse_iso_sec(s):
+    if not isinstance(s, str):
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    return int(datetime.datetime.fromisoformat(s).timestamp())
+
+def read_der(buf, off, lim):
+    if off >= lim:
+        fail("malformed DER: truncated tag")
+    tag = buf[off]
+    if (tag & 0x1f) == 0x1f:
+        fail("malformed DER: high-tag-number unsupported")
+    if off + 1 >= lim:
+        fail("malformed DER: truncated length")
+    lb = buf[off + 1]
+    if lb < 0x80:
+        length = lb
+        cs = off + 2
+    else:
+        n = lb & 0x7f
+        if n == 0 or n > 4 or off + 2 + n > lim:
+            fail("malformed DER: invalid length")
+        length = 0
+        for i in range(n):
+            b = buf[off + 2 + i]
+            if i == 0 and b == 0:
+                fail("malformed DER: non-minimal length")
+            length = (length << 8) | b
+        if length < 0x80:
+            fail("malformed DER: non-minimal long length")
+        cs = off + 2 + n
+    ce = cs + length
+    if ce > lim:
+        fail("malformed DER: element exceeds buffer")
+    return tag, cs, ce
+
+def decode_oid(buf, start, end):
+    if start >= end:
+        fail("malformed DER: empty OID")
+    first = buf[start]
+    parts = [min(2, first // 40), first - 80 if first >= 80 else first % 40]
+    i = start + 1
+    while i < end:
+        val = 0
+        first_b = True
+        while True:
+            if i >= end:
+                fail("malformed DER: truncated OID")
+            b = buf[i]
+            if first_b and b == 0x80:
+                fail("malformed DER: non-minimal OID")
+            first_b = False
+            i += 1
+            val = (val << 7) | (b & 0x7f)
+            if (b & 0x80) == 0:
+                break
+        parts.append(val)
+    return ".".join(str(p) for p in parts)
+
+def parse_der_bool_strict(buf, tag, cs, ce, label):
+    if tag != 0x01 or ce - cs != 1:
+        fail(f"malformed DER BOOLEAN in {label}")
+    val = buf[cs]
+    if val == 0x00:
+        return False
+    if val == 0xff:
+        return True
+    fail(f"non-canonical DER BOOLEAN in {label}")
+
+def parse_leaf_exts(der):
+    is_ca = False
+    ku_dig_sig = None
+    ku_cert_sign = None
+    san_uris = []
+    eku_oids = None
+    issuers = []
+    seen_oids = set()
+    t, cs, ce = read_der(der, 0, len(der))
+    if t != 0x30 or ce != len(der):
+        fail("leaf cert is not a DER SEQUENCE")
+    t, tcs, tce = read_der(der, cs, ce)
+    if t != 0x30:
+        fail("leaf cert TBSCertificate is malformed")
+    pos = tcs
+    ext_wrap = None
+    while pos < tce:
+        ct, ccs, cce = read_der(der, pos, tce)
+        if ct == 0xa3:
+            if cce != tce:
+                fail("leaf cert extensions wrapper is not the final TBSCertificate element")
+            ext_wrap = (ccs, cce)
+            break
+        pos = cce
+    if ext_wrap is None:
+        return is_ca, ku_dig_sig, ku_cert_sign, san_uris, eku_oids, issuers
+    st, scs, sce = read_der(der, ext_wrap[0], ext_wrap[1])
+    if st != 0x30 or sce != ext_wrap[1]:
+        fail("leaf cert extensions wrapper is malformed")
+    ep = scs
+    while ep < sce:
+        et, ecs, ece = read_der(der, ep, sce)
+        if et != 0x30:
+            fail("leaf cert extension entry is malformed")
+        ot, ocs, oce = read_der(der, ecs, ece)
+        if ot != 0x06:
+            fail("leaf cert extension OID is malformed")
+        oid = decode_oid(der, ocs, oce)
+        if oid in seen_oids:
+            fail(f"leaf cert contains duplicate extension OID {oid}")
+        seen_oids.add(oid)
+        nt, ncs, nce = read_der(der, oce, ece)
+        if nt == 0x01:
+            parse_der_bool_strict(der, nt, ncs, nce, f"extension {oid} critical flag")
+            nt, ncs, nce = read_der(der, nce, ece)
+        if nt != 0x04 or nce != ece:
+            fail(f"leaf cert extension {oid} value is not OCTET STRING")
+        ev = der[ncs:nce]
+        if oid == OID_BC:
+            bt, bcs, bce = read_der(ev, 0, len(ev))
+            if bt != 0x30 or bce != len(ev):
+                fail("basicConstraints malformed")
+            if bcs < bce:
+                ft, fcs, fce = read_der(ev, bcs, bce)
+                if ft == 0x01:
+                    is_ca = parse_der_bool_strict(ev, ft, fcs, fce, "basicConstraints.cA")
+        elif oid == OID_KU:
+            kt, kcs, kce = read_der(ev, 0, len(ev))
+            if kt != 0x03 or kce != len(ev) or kce - kcs < 2:
+                fail("keyUsage extension malformed")
+            unused = ev[kcs]
+            first_flags = ev[kcs + 1]
+            if unused > 7:
+                fail("keyUsage BIT STRING invalid")
+            bit_count = (kce - kcs - 1) * 8 - unused
+            ku_dig_sig = bit_count > 0 and (first_flags & 0x80) != 0
+            ku_cert_sign = bit_count > 5 and (first_flags & 0x04) != 0
+        elif oid == OID_SAN:
+            snt, sncs, snce = read_der(ev, 0, len(ev))
+            if snt != 0x30 or snce != len(ev):
+                fail("SAN extension malformed")
+            gp = sncs
+            while gp < snce:
+                gt, gcs, gce = read_der(ev, gp, snce)
+                if gt == 0x86:
+                    try:
+                        san_uris.append(ev[gcs:gce].decode("ascii", errors="strict"))
+                    except UnicodeDecodeError:
+                        fail("SAN URI contains non-ASCII byte")
+                gp = gce
+        elif oid == OID_EKU:
+            kt, kcs, kce = read_der(ev, 0, len(ev))
+            if kt != 0x30 or kce != len(ev):
+                fail("EKU extension malformed")
+            eku_oids = []
+            kp = kcs
+            while kp < kce:
+                it, ics, ice = read_der(ev, kp, kce)
+                if it != 0x06:
+                    fail("EKU entry is not an OID")
+                eku_oids.append(decode_oid(ev, ics, ice))
+                kp = ice
+        elif oid == OID_FULCIO_ISSUER_V1:
+            issuers.append(ev.decode("utf-8", errors="strict"))
+        elif oid == OID_FULCIO_ISSUER_V2:
+            vt, vcs, vce = read_der(ev, 0, len(ev))
+            if vt != 0x0c or vce != len(ev):
+                fail("Fulcio issuer v2 extension is not DER UTF8String")
+            issuers.append(ev[vcs:vce].decode("utf-8", errors="strict"))
+        ep = ece
+    return is_ca, ku_dig_sig, ku_cert_sign, san_uris, eku_oids, issuers
+
+def rfc6962_leaf(data):
+    return hashlib.sha256(b"\x00" + data).digest()
+
+def rfc6962_children(left, right):
+    return hashlib.sha256(b"\x01" + left + right).digest()
+
+def verify_merkle(leaf_bytes, log_index, tree_size, expected_root, proof_hashes):
+    if tree_size <= 0 or log_index < 0 or log_index >= tree_size or len(expected_root) != 32:
+        return False
+    fn = log_index
+    sn = tree_size - 1
+    r = rfc6962_leaf(leaf_bytes)
+    for h in proof_hashes:
+        if len(h) != 32 or sn == 0:
+            return False
+        if (fn & 1) == 1 or fn == sn:
+            r = rfc6962_children(h, r)
+            while fn > 0 and (fn & 1) == 0:
+                fn //= 2
+                sn //= 2
+        else:
+            r = rfc6962_children(r, h)
+        fn //= 2
+        sn //= 2
+    return sn == 0 and hmac.compare_digest(r, expected_root)
+
+def openssl_verify_sig(pubkey_pem, message, sig, key_details, td, prefix):
+    pk_path = os.path.join(td, f"{prefix}.pub.pem")
+    msg_path = os.path.join(td, f"{prefix}.msg")
+    sig_path = os.path.join(td, f"{prefix}.sig")
+    with open(pk_path, "wb") as f:
+        f.write(pubkey_pem)
+    with open(msg_path, "wb") as f:
+        f.write(message)
+    with open(sig_path, "wb") as f:
+        f.write(sig)
+    if key_details == "PKIX_ED25519":
+        cmd = ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pk_path, "-rawin", "-in", msg_path, "-sigfile", sig_path]
+    else:
+        cmd = ["openssl", "dgst", "-sha256", "-verify", pk_path, "-signature", sig_path, msg_path]
+    r = subprocess.run(cmd, capture_output=True)
+    return r.returncode == 0
+
+def verify_checkpoint(envelope, tree_size, root_hash, rekor_pub_pem, key_details, td):
+    idx = envelope.find("\n\n")
+    if idx <= 0:
+        return False
+    body = envelope[:idx + 1]
+    lines = body[:-1].split("\n")
+    if len(lines) < 3 or not INT_RE.fullmatch(lines[1]) or int(lines[1]) != tree_size:
+        return False
+    if not B64_RE.fullmatch(lines[2]):
+        return False
+    if not hmac.compare_digest(base64.b64decode(lines[2], validate=True), root_hash):
+        return False
+    for line in envelope[idx + 2:].split("\n"):
+        if not line.startswith("\u2014 "):
+            continue
+        sp = line.rfind(" ")
+        if sp <= 2:
+            continue
+        b64 = line[sp + 1:]
+        if not B64_RE.fullmatch(b64):
+            continue
+        raw = base64.b64decode(b64, validate=True)
+        if len(raw) <= 4:
+            continue
+        if openssl_verify_sig(rekor_pub_pem, body.encode("utf-8"), raw[4:], key_details, td, "cp"):
+            return True
+    return False
+
+tr_override = os.environ.get("SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON", "")
+trust_root = json.loads(tr_override) if tr_override else DEFAULT_TRUST_ROOT
+
+raw_bundle = open(bundle_path, "rb").read(MAX_BUNDLE_BYTES + 1)
+if not raw_bundle:
+    fail("bundle is empty")
+if len(raw_bundle) > MAX_BUNDLE_BYTES:
+    fail("bundle exceeds max size")
+try:
+    bundle = json.loads(raw_bundle.decode("utf-8", errors="strict"))
+except Exception:
+    fail("bundle is not valid UTF-8 JSON")
+if not isinstance(bundle, dict):
+    fail("bundle must be a JSON object")
+media_type = bundle.get("mediaType")
+if media_type not in BUNDLE_MEDIA_TYPES:
+    fail(f"unsupported mediaType {media_type!r}")
+vm = bundle.get("verificationMaterial")
+if not isinstance(vm, dict):
+    fail("missing verificationMaterial")
+
+single_cert = vm.get("certificate")
+cert_chain = vm.get("x509CertificateChain")
+if single_cert is not None and cert_chain is not None:
+    fail("bundle must not contain both certificate and x509CertificateChain")
+bundle_intermediates = []
+if single_cert is not None:
+    if not isinstance(single_cert, dict):
+        fail("malformed certificate")
+    leaf_der = decode_b64_strict(single_cert.get("rawBytes"), "certificate.rawBytes")
+elif cert_chain is not None:
+    if not isinstance(cert_chain, dict) or not isinstance(cert_chain.get("certificates"), list) or not cert_chain["certificates"]:
+        fail("malformed x509CertificateChain")
+    certs = cert_chain["certificates"]
+    if not isinstance(certs[0], dict):
+        fail("malformed leaf certificate")
+    leaf_der = decode_b64_strict(certs[0].get("rawBytes"), "certificates[0].rawBytes")
+    for c in certs[1:]:
+        if not isinstance(c, dict):
+            fail("malformed intermediate certificate")
+        bundle_intermediates.append(decode_b64_strict(c.get("rawBytes"), "intermediate.rawBytes"))
+else:
+    fail("missing certificate material")
+
+artifact = open(sha_path, "rb").read()
+artifact_sha = hashlib.sha256(artifact).digest()
+artifact_sha_hex = artifact_sha.hex()
+
+msg_sig = bundle.get("messageSignature")
+if not isinstance(msg_sig, dict):
+    fail("missing messageSignature")
+sig_bytes = decode_b64_strict(msg_sig.get("signature"), "messageSignature.signature")
+msg_digest = msg_sig.get("messageDigest")
+if msg_digest is not None:
+    if not isinstance(msg_digest, dict) or msg_digest.get("algorithm") != "SHA2_256":
+        fail("invalid messageDigest")
+    d = decode_b64_strict(msg_digest.get("digest"), "messageDigest.digest")
+    if not hmac.compare_digest(d, artifact_sha):
+        fail("messageDigest does not match checksum file")
+
+with tempfile.TemporaryDirectory(prefix="scro-sigstore-") as td:
+    leaf_pem = der_to_pem(leaf_der, "CERTIFICATE")
+    leaf_path = os.path.join(td, "leaf.pem")
+    with open(leaf_path, "wb") as f:
+        f.write(leaf_pem)
+
+    # Extract leaf public key via openssl and verify artifact signature.
+    pk = subprocess.run(["openssl", "x509", "-in", leaf_path, "-pubkey", "-noout"], capture_output=True)
+    if pk.returncode != 0:
+        fail("invalid leaf X.509 certificate")
+    pk_text = subprocess.run(["openssl", "pkey", "-pubin", "-text", "-noout"], input=pk.stdout, capture_output=True)
+    if pk_text.returncode != 0:
+        fail("could not inspect leaf public key")
+    leaf_key_details = "PKIX_ED25519" if b"ED25519 Public-Key:" in pk_text.stdout else "PKIX_ECDSA_P256_SHA_256"
+    if not openssl_verify_sig(pk.stdout, artifact, sig_bytes, leaf_key_details, td, "art"):
+        fail("artifact signature verification failed")
+
+    tlog_entries = vm.get("tlogEntries")
+    if not isinstance(tlog_entries, list) or not tlog_entries:
+        fail("missing tlogEntries")
+
+    verified_integrated_time = None
+    last_err = "no tlog entry verified"
+    for entry in tlog_entries:
+        try:
+            if not isinstance(entry, dict):
+                raise ValueError("tlog entry must be object")
+            log_id_obj = entry.get("logId")
+            if not isinstance(log_id_obj, dict) or not isinstance(log_id_obj.get("keyId"), str):
+                raise ValueError("missing logId.keyId")
+            log_id_b64 = log_id_obj["keyId"]
+            tlog = next((t for t in trust_root["tlogs"] if t["logId"]["keyId"] == log_id_b64), None)
+            if tlog is None:
+                raise ValueError("unknown Rekor logId")
+            int_time = parse_non_neg_int(entry.get("integratedTime"), "integratedTime")
+            if int_time <= 0:
+                raise ValueError("integratedTime must be positive")
+            vf = tlog["publicKey"].get("validFor") or {}
+            start = parse_iso_sec(vf.get("start"))
+            end = parse_iso_sec(vf.get("end"))
+            if start is not None and int_time < start:
+                raise ValueError("integratedTime precedes Rekor key validity")
+            if end is not None and int_time > end:
+                raise ValueError("integratedTime exceeds Rekor key validity")
+            log_index = parse_non_neg_int(entry.get("logIndex"), "logIndex")
+            body_b64 = entry.get("canonicalizedBody")
+            body_bytes = decode_b64_strict(body_b64, "canonicalizedBody")
+            body = json.loads(body_bytes.decode("utf-8", errors="strict"))
+            if not isinstance(body, dict) or body.get("kind") != "hashedrekord" or not isinstance(body.get("spec"), dict):
+                raise ValueError("tlog entry kind must be hashedrekord")
+            spec = body["spec"]
+            api_ver = body.get("apiVersion")
+            if api_ver == "0.0.1":
+                h = spec["data"]["hash"]
+                if h.get("algorithm") != "sha256" or not isinstance(h.get("value"), str) or not SHA256_HEX_RE.fullmatch(h["value"]):
+                    raise ValueError("malformed hashedrekord v0.0.1 hash")
+                if not hmac.compare_digest(bytes.fromhex(h["value"]), artifact_sha):
+                    raise ValueError("tlog entry artifact digest mismatch")
+                if not hmac.compare_digest(decode_b64_strict(spec["signature"]["content"], "sig"), sig_bytes):
+                    raise ValueError("tlog entry signature mismatch")
+                cert_pem_txt = decode_b64_strict(spec["signature"]["publicKey"]["content"], "pub").decode("utf-8", errors="strict")
+                m = re.search(r"-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE-----", cert_pem_txt)
+                if not m:
+                    raise ValueError("tlog entry publicKey is not a PEM certificate")
+                entry_cert_der = base64.b64decode(re.sub(r"\s+", "", m.group(1)), validate=True)
+                if not hmac.compare_digest(entry_cert_der, leaf_der):
+                    raise ValueError("tlog entry certificate mismatch")
+            elif api_ver == "0.0.2":
+                v2 = spec["hashedRekordV002"]
+                if v2["data"].get("algorithm") != "SHA2_256":
+                    raise ValueError("hashedrekord v0.0.2 requires SHA2_256")
+                if not hmac.compare_digest(decode_b64_strict(v2["data"]["digest"], "digest"), artifact_sha):
+                    raise ValueError("tlog entry artifact digest mismatch")
+                if not hmac.compare_digest(decode_b64_strict(v2["signature"]["content"], "sig"), sig_bytes):
+                    raise ValueError("tlog entry signature mismatch")
+                entry_cert_der = decode_b64_strict(v2["signature"]["verifier"]["x509Certificate"]["rawBytes"], "cert")
+                if not hmac.compare_digest(entry_cert_der, leaf_der):
+                    raise ValueError("tlog entry certificate mismatch")
+            else:
+                raise ValueError(f"unsupported hashedrekord apiVersion {api_ver!r}")
+
+            rekor_pub_der = decode_b64_strict(tlog["publicKey"]["rawBytes"], "tlog.publicKey")
+            rekor_pub_pem = der_to_pem(rekor_pub_der, "PUBLIC KEY")
+            rekor_kd = tlog["publicKey"]["keyDetails"]
+            inc_promise = entry.get("inclusionPromise")
+            inc_proof = entry.get("inclusionProof")
+            verified_set = False
+            if inc_promise is not None:
+                if not isinstance(inc_promise, dict):
+                    raise ValueError("malformed inclusionPromise")
+                set_bytes = decode_b64_strict(inc_promise.get("signedEntryTimestamp"), "SET")
+                log_id_hex = decode_b64_strict(log_id_b64, "logId").hex()
+                set_payload = json.dumps(
+                    {"body": body_b64, "integratedTime": int_time, "logID": log_id_hex, "logIndex": log_index},
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ).encode("utf-8")
+                if not openssl_verify_sig(rekor_pub_pem, set_payload, set_bytes, rekor_kd, td, "set"):
+                    raise ValueError("Rekor SET signature verification failed")
+                verified_set = True
+            if inc_proof is not None:
+                if not isinstance(inc_proof, dict):
+                    raise ValueError("malformed inclusionProof")
+                p_idx = parse_non_neg_int(inc_proof.get("logIndex"), "inclusionProof.logIndex")
+                t_size = parse_non_neg_int(inc_proof.get("treeSize"), "inclusionProof.treeSize")
+                # Rekor v1 is sharded across Trillian trees: tlogEntries[].logIndex is the global virtual
+                # index covered by the SET, while inclusionProof.logIndex is the shard-local index (< treeSize <= logIndex).
+                if p_idx > log_index or p_idx >= t_size:
+                    raise ValueError("inclusionProof.logIndex out of bounds for shard treeSize and global logIndex")
+                root_hash = decode_b64_strict(inc_proof.get("rootHash"), "inclusionProof.rootHash")
+                hashes_raw = inc_proof.get("hashes")
+                if not isinstance(hashes_raw, list):
+                    raise ValueError("malformed inclusionProof.hashes")
+                proof_hashes = [decode_b64_strict(x, "inclusionProof.hashes[]") for x in hashes_raw]
+                if not verify_merkle(body_bytes, p_idx, t_size, root_hash, proof_hashes):
+                    raise ValueError("Rekor Merkle inclusionProof failed")
+                cp_env = inc_proof.get("checkpoint", {}).get("envelope")
+                if not isinstance(cp_env, str) or not verify_checkpoint(cp_env, t_size, root_hash, rekor_pub_pem, rekor_kd, td):
+                    raise ValueError("Rekor signed checkpoint verification failed")
+            if not verified_set:
+                raise ValueError("tlog entry is missing a Rekor signedEntryTimestamp (inclusionPromise)")
+            verified_integrated_time = int_time
+            break
+        except Exception as exc:
+            last_err = str(exc)
+    if verified_integrated_time is None:
+        fail(last_err)
+
+    # Verify leaf extensions: not CA, KeyUsage digitalSignature, required EKU codeSigning, exact single SAN URI, Fulcio OIDC issuer(s).
+    is_ca, ku_dig_sig, _ku_cert_sign, san_uris, eku_oids, issuers = parse_leaf_exts(leaf_der)
+    if is_ca:
+        fail("Fulcio leaf certificate must not have BasicConstraints CA=true")
+    if ku_dig_sig is not True:
+        fail("Fulcio leaf certificate KeyUsage must include digitalSignature")
+    if eku_oids is None or OID_EKU_CODE_SIGNING not in eku_oids:
+        fail("Fulcio leaf certificate EKU must include Code Signing")
+    if len(san_uris) != 1 or san_uris[0] != expected_identity:
+        fail(f"certificate identity mismatch (expected {expected_identity}, got {san_uris})")
+    if not issuers:
+        fail("Fulcio leaf certificate is missing OIDC issuer extension")
+    for iss in issuers:
+        if iss != expected_issuer:
+            fail(f"certificate OIDC issuer mismatch (expected {expected_issuer}, got {iss})")
+
+    # Verify Fulcio X.509 certificate chain at the SET-signed Rekor integratedTime.
+    roots_pem = bytearray()
+    untrusted_pem = bytearray()
+    for ca in trust_root["certificateAuthorities"]:
+        vf = ca.get("validFor") or {}
+        start = parse_iso_sec(vf.get("start"))
+        end = parse_iso_sec(vf.get("end"))
+        if start is not None and verified_integrated_time < start:
+            continue
+        if end is not None and verified_integrated_time > end:
+            continue
+        certs = ca["certChain"]["certificates"]
+        if not certs:
+            continue
+        roots_pem.extend(der_to_pem(decode_b64_strict(certs[-1]["rawBytes"], "ca.root"), "CERTIFICATE"))
+        for mid in certs[:-1]:
+            untrusted_pem.extend(der_to_pem(decode_b64_strict(mid["rawBytes"], "ca.intermediate"), "CERTIFICATE"))
+    for mid_der in bundle_intermediates:
+        untrusted_pem.extend(der_to_pem(mid_der, "CERTIFICATE"))
+    if not roots_pem:
+        fail("no pinned Fulcio root CA is valid for integratedTime")
+
+    ca_path = os.path.join(td, "roots.pem")
+    with open(ca_path, "wb") as f:
+        f.write(roots_pem)
+    verify_cmd = ["openssl", "verify", "-CAfile", ca_path]
+    if untrusted_pem:
+        un_path = os.path.join(td, "untrusted.pem")
+        with open(un_path, "wb") as f:
+            f.write(untrusted_pem)
+        verify_cmd.extend(["-untrusted", un_path])
+    verify_cmd.extend(["-attime", str(verified_integrated_time), "-purpose", "any", leaf_path])
+    vr = subprocess.run(verify_cmd, capture_output=True)
+    if vr.returncode != 0:
+        fail(f"certificate chain verification failed: {vr.stdout.decode(errors='replace').strip()} {vr.stderr.decode(errors='replace').strip()}")
+PY
+}
+
 # self_upgrade_read_sha256 SHA_FILE TAG: strictly validates single-line .sha256 format and prints digest.
 self_upgrade_read_sha256() {
   python3 -c '
@@ -4378,13 +5074,18 @@ cmd_self_upgrade() (
   fi
 
   sha_file=$tmp/scro-deploy-$tag.tar.gz.sha256
+  bundle_file=$tmp/scro-deploy-$tag.tar.gz.sha256.sigstore.json
   tar_file=$tmp/scro-deploy-$tag.tar.gz
   local bundle_hosts=github.com,release-assets.githubusercontent.com,objects.githubusercontent.com
   local sha_url=$SELF_UPGRADE_RELEASE_BASE/$tag/scro-deploy-$tag.tar.gz.sha256
+  local bundle_url=$SELF_UPGRADE_RELEASE_BASE/$tag/scro-deploy-$tag.tar.gz.sha256.sigstore.json
   local tar_url=$SELF_UPGRADE_RELEASE_BASE/$tag/scro-deploy-$tag.tar.gz
 
   self_upgrade_fetch "$sha_url" "$sha_file" 4096 30 github.com "$bundle_hosts" ||
     die "could not download checksum file for $tag"
+  self_upgrade_fetch "$bundle_url" "$bundle_file" 131072 30 github.com "$bundle_hosts" ||
+    die "could not download Sigstore bundle for $tag"
+  self_upgrade_verify_sigstore "$sha_file" "$bundle_file" "$tag" "$tmp" || exit 1
   expected_sha=$(self_upgrade_read_sha256 "$sha_file" "$tag") || exit 1
 
   if [[ $mode == apply ]] && self_upgrade_receipt_valid "$new" "$tag" "$expected_sha"; then
