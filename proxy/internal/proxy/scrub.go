@@ -13,6 +13,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 )
 
 // Redacted replaces a secret in a scrubbed response.
@@ -31,9 +32,9 @@ func newRedactorSpec(spec redact.Spec) *redact.Redactor {
 }
 
 // compileRedactor compiles spec through p.redactors while bounding the wait
-// by p.cfg.GateTimeout, proxy shutdown, and (when non-nil) windowEnd.
+// by p.cfg.GateTimeout (counting time the machine sleeps), proxy shutdown, and (when non-nil) windowEnd.
 func (p *Proxy) compileRedactor(ctx context.Context, spec redact.Spec, windowEnd <-chan struct{}) (*redact.Redactor, func(), error) {
-	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, p.cfg.GateTimeout)
+	timeoutCtx, cancelTimeout := vault.WithSuspendTimeout(ctx, p.clock, p.cfg.GateTimeout)
 	defer cancelTimeout()
 	compileCtx, cancelStop := p.stopContext(timeoutCtx, windowEnd)
 	defer cancelStop()

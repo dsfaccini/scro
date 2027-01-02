@@ -338,6 +338,48 @@ func TestValidateActivatedListenersFailClosed(t *testing.T) {
 	}
 }
 
+func TestActivatedFetchSocketPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// unsafe changes the socket at path after it is bound.
+		unsafe func(path string) error
+		want   string
+	}{
+		{"safe", func(string) error { return nil }, ""},
+		{"group-readable directory", func(p string) error { return os.Chmod(filepath.Dir(p), 0o750) }, "parent directory has mode"},
+		{"world-writable socket", func(p string) error { return os.Chmod(p, 0o666) }, "unix socket has mode"},
+		{"socket removed", func(p string) error { return os.Remove(p) }, "no such file"},
+		{"regular file in its place", func(p string) error {
+			return errors.Join(os.Remove(p), os.WriteFile(p, nil, 0o600))
+		}, "is not a socket"},
+		{"symlink in its place", func(p string) error {
+			return errors.Join(os.Rename(p, p+".real"), os.Symlink(p+".real", p))
+		}, "is not a socket"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := filepath.Join(shortTempDir(t), "fetch.sock")
+			in := &ActivatedListeners{
+				Proxy: []net.Listener{mustListenTCP(t)},
+				Vault: []net.Listener{mustListenTCP(t)},
+				Fetch: mustListenUnix(t, sock),
+			}
+			if err := tc.unsafe(sock); err != nil {
+				t.Fatal(err)
+			}
+			_, _, fetchL, err := validateActivatedListeners(in, sock)
+			if tc.want == "" {
+				if err != nil || fetchL == nil {
+					t.Fatalf("safe socket refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || fetchL != nil {
+				t.Fatalf("got listener %v, err %v; want error with %q", fetchL, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunActivatedMultiListenersAndPreserveUnixSocket(t *testing.T) {
 	dir := shortTempDir(t)
 	fetchSock := filepath.Join(dir, "fetch.sock")

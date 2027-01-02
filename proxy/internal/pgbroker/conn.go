@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ var ErrEndpointBlocked = errors.New("SCRO_PG_ENDPOINT_BLOCKED")
 // When allowLoopbackTest is true (proxytest / unit test override), loopback is allowed.
 func CheckDialAddr(ip netip.Addr, allowPrivate, allowLoopbackTest bool, extraBlocked []netip.Prefix) error {
 	addr := ip.Unmap()
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return ErrEndpointBlocked
 	}
 	for _, p := range extraBlocked {
@@ -89,7 +90,10 @@ func CheckDialAddr(ip netip.Addr, allowPrivate, allowLoopbackTest bool, extraBlo
 type DialOptions struct {
 	AllowLoopbackTest bool
 	BlockedPrefixes   []netip.Prefix
-	Resolver          interface {
+	// IsBlocked reports a local service endpoint no connection may reach; nil
+	// blocks none.
+	IsBlocked func(netip.AddrPort) bool
+	Resolver  interface {
 		LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 	}
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -160,9 +164,17 @@ func BuildPGConnConfig(target store.PGTarget, dbUser string, password []byte, op
 				return nil, fmt.Errorf("%w: DNS resolution failed", ErrEndpointBlocked)
 			}
 		}
+		portNum, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || portNum == 0 {
+			return nil, ErrEndpointBlocked
+		}
 		for _, ip := range ips {
 			if err := CheckDialAddr(ip, allowPrivate, allowLoopback, blocked); err != nil {
 				return nil, err
+			}
+			ap := netip.AddrPortFrom(ip.Unmap().WithZone(""), uint16(portNum))
+			if opts.IsBlocked != nil && opts.IsBlocked(ap) {
+				return nil, fmt.Errorf("%w: %s is a local scro endpoint", ErrEndpointBlocked, ap)
 			}
 		}
 		targetAddr := net.JoinHostPort(ips[0].Unmap().String(), port)
