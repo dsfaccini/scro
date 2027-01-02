@@ -2913,18 +2913,21 @@ cmd_cold_restore_cleanup() (
   result=success
 )
 
-# upgrade_stage_inspect NEW [NO_ROLLBACK] [APPLY_CMD]: inspect a staged tree in NEW, print deployment
-# diffs, pull or build staged images, print the restart plan, and warn about kit or rollback changes.
+# upgrade_stage_inspect NEW [NO_ROLLBACK] [APPLY_CMD] [SKIP_STAGE_BUILDS]: inspect a staged tree
+# in NEW, print deployment diffs, pull or build staged images, print the restart plan, and warn
+# about kit or rollback changes.
 upgrade_stage_inspect() {
-  local new=$1 manifest_no_rollback=${2:-false} apply_cmd=${3:-"sudo scro-host upgrade --apply"} f
+  local new=$1 manifest_no_rollback=${2:-false} apply_cmd=${3:-"sudo scro-host upgrade --apply"} skip_builds=${4:-0} f
   [[ -f $new/gate/deploy/compose.yml ]] || die "the archive holds no gate/deploy/compose.yml"
   log "changes to the deployment files. Review, then: $apply_cmd"
-  for f in compose.yml compose.build.yml tailnet.yml Caddyfile caddy-dns/Caddyfile caddy-dns/Dockerfile proxy-gate.env.example host/scro-host host/upgrade-notice.py; do
+  for f in compose.yml compose.build.yml tailnet.yml admission-fence/compose.r21.yml Caddyfile caddy-dns/Caddyfile caddy-dns/Dockerfile proxy-gate.env.example host/scro-host host/upgrade-notice.py; do
     diff -uN "$DEPLOY/$f" "$new/gate/deploy/$f" || true
   done
   pull_images "$new" || die "could not pull the images; nothing changed"
-  if source_tree "$new/gate/deploy"; then log "building staged images"; fi
-  stage_builds "$new"
+  if [[ $skip_builds -eq 0 ]]; then
+    if source_tree "$new/gate/deploy"; then log "building staged images"; fi
+    stage_builds "$new"
+  fi
   print_restart_plan "$new"
   if ! diff -q "$HOST/scro-host" "$new/gate/deploy/host/scro-host" >/dev/null; then
     log "the host kit changes: after --apply, run sudo scro-host install for its host settings"
@@ -3241,24 +3244,69 @@ print(actual)
 ' "$expected" "$2" "$3"
 }
 
-# self_upgrade_validate_compose_and_release RELEASE_FILE COMPOSE_FILE TAG: validates release.json
-# (exact owner ghcr.io/dsfaccini) and compose.yml against a strict closed block-YAML subset (plus
+# self_upgrade_validate_compose_and_release RELEASE_FILE COMPOSE_FILE TAG [PROFILE PATH ...]:
+# validates release.json (exact owner ghcr.io/dsfaccini), compose.yml, and any bundled compose
+# overlay pairs (tailnet, r21, small-vm) against a strict closed block-YAML subset (plus
 # duplicate-key-rejecting PyYAML SafeLoader AST checks when PyYAML is importable); prints release.json.
 self_upgrade_validate_compose_and_release() {
   python3 -c '
 import json, re, sys
 
-rel_bytes = open(sys.argv[1], "rb").read(1048577)
-cmp_bytes = open(sys.argv[2], "rb").read(1048577)
+MAX_FILE_BYTES = 1048576
+rel_bytes = open(sys.argv[1], "rb").read(MAX_FILE_BYTES + 1)
+cmp_bytes = open(sys.argv[2], "rb").read(MAX_FILE_BYTES + 1)
 tag = sys.argv[3]
+extras = sys.argv[4:]
 bare_ver = tag[1:]
-if len(rel_bytes) > 1048576 or len(cmp_bytes) > 1048576:
+if len(rel_bytes) > MAX_FILE_BYTES or len(cmp_bytes) > MAX_FILE_BYTES:
     sys.exit("scro-host: invalid deploy bundle: release.json or compose.yml exceeds 1 MiB")
+if len(extras) % 2 != 0:
+    sys.exit("scro-host: invalid deploy bundle: malformed overlay validator arguments")
 
-ALLOWED_TOP_KEYS = {"name", "services", "networks", "volumes"}
-REQUIRED_SERVICES = {"proxy", "gate", "caddy"}
+PROFILE_SPECS = {
+    "base": {
+        "label": "compose.yml",
+        "top_keys": {"name", "services", "networks", "volumes"},
+        "allowed_services": {"proxy", "gate", "caddy"},
+        "require_all_services": True,
+        "allow_images": "pinned",
+        "allow_caddy_build": False,
+        "allow_override_tag": False,
+    },
+    "tailnet": {
+        "label": "tailnet.yml",
+        "top_keys": {"services"},
+        "allowed_services": {"proxy", "gate", "caddy"},
+        "require_all_services": False,
+        "allow_images": "tailnet_caddy",
+        "allow_caddy_build": True,
+        "allow_override_tag": True,
+    },
+    "r21": {
+        "label": "admission-fence/compose.r21.yml",
+        "top_keys": {"services"},
+        "allowed_services": {"proxy", "gate", "caddy"},
+        "require_all_services": False,
+        "allow_images": "none",
+        "allow_caddy_build": False,
+        "allow_override_tag": False,
+    },
+    "small-vm": {
+        "label": "small-vm.yml",
+        "top_keys": {"services"},
+        "allowed_services": {"proxy", "gate"},
+        "require_all_services": False,
+        "allow_images": "none",
+        "allow_caddy_build": False,
+        "allow_override_tag": False,
+    },
+}
 FORBIDDEN_KEYS = {"build", "extends", "privileged", "network_mode", "pid", "ipc", "userns_mode"}
+TAILNET_CADDY_IMAGE = "scro-caddy-dns:\x24{SCRO_IMAGE_TAG:-local}"
+TAILNET_OVERRIDE_KEYS = {"ports", "volumes"}
 CADDY_RE = re.compile(r"^caddy:[0-9A-Za-z._-]+@sha256:[0-9a-f]{64}$")
+QUOTED_SCALAR_RE = re.compile(r"^(?:\"(?:\\.|[^\"\\])*\"|\x27[^\x27]*\x27)$")
+PLAIN_FORBIDDEN_START = set("|>&*!%@`{}[],?\"\x27#")
 
 def no_dups(pairs):
     d = {}
@@ -3268,43 +3316,138 @@ def no_dups(pairs):
         d[k] = v
     return d
 
-def strip_inline_comment(val):
+def has_forbidden_char(line):
+    return any(ord(c) < 0x20 or ord(c) == 0x7f or (0x80 <= ord(c) <= 0x9f) or c in ("\u2028", "\u2029") for c in line)
+
+def strip_inline_comment(val, label):
     quote = None
+    escaped = False
     i = 0
     while i < len(val):
         ch = val[i]
-        if quote:
-            if ch == quote and not (quote == "\"" and i > 0 and val[i - 1] == "\\"):
+        if quote == "\"":
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "\"":
+                quote = None
+        elif quote == "\x27":
+            if ch == "\x27":
                 quote = None
         else:
-            if ch in ("\"", "\x27") and (i == 0 or val[i - 1] in (" ", "\t", ":", "[", "{", ",")):
+            if ch in ("\"", "\x27") and (i == 0 or val[i - 1] in (" ", ":", "[", "{", ",")):
                 quote = ch
-            elif ch == "#" and (i == 0 or val[i - 1].isspace()):
-                return val[:i].rstrip()
+            elif ch == "#" and (i == 0 or val[i - 1] == " "):
+                return val[:i].rstrip(" ")
         i += 1
     if quote is not None:
-        raise ValueError("unterminated quote in compose.yml")
-    return val.rstrip()
+        raise ValueError(f"unterminated quote in {label}")
+    return val.rstrip(" ")
 
-def strip_quoted_scalars(val):
+def strip_quoted_scalars(val, label):
     # Used only to inspect unquoted structural characters for YAML tags/anchors/aliases/merge keys.
     out = []
     quote = None
+    escaped = False
     i = 0
     while i < len(val):
         ch = val[i]
-        if quote:
-            if ch == quote and not (quote == "\"" and i > 0 and val[i - 1] == "\\"):
+        if quote == "\"":
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "\"":
+                quote = None
+        elif quote == "\x27":
+            if ch == "\x27":
                 quote = None
         else:
-            if ch in ("\"", "\x27") and (i == 0 or val[i - 1] in (" ", "\t", ":", "[", "{", ",")):
+            if ch in ("\"", "\x27") and (i == 0 or val[i - 1] in (" ", ":", "[", "{", ",")):
                 quote = ch
             else:
                 out.append(ch)
         i += 1
     if quote is not None:
-        raise ValueError("unterminated quote in compose.yml")
+        raise ValueError(f"unterminated quote in {label}")
     return "".join(out)
+
+def is_valid_plain_scalar(s):
+    if not s:
+        return False
+    if s[0] in PLAIN_FORBIDDEN_START:
+        return False
+    if s == "-" or s.startswith("- ") or s == ":" or s.startswith(": "):
+        return False
+    if ": " in s or s.endswith(":"):
+        return False
+    if "[" in s or "]" in s:
+        return False
+    no_interp = re.sub(r"\x24\{[^{}]*\}", "", s)
+    if "{" in no_interp or "}" in no_interp:
+        return False
+    return True
+
+def is_valid_flow_seq(s):
+    if not (s.startswith("[") and s.endswith("]")):
+        return False
+    inner = s[1:-1].strip(" ")
+    if not inner:
+        return True
+    items = []
+    buf = []
+    quote = None
+    escaped = False
+    for ch in inner:
+        if quote == "\"":
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "\"":
+                quote = None
+        elif quote == "\x27":
+            buf.append(ch)
+            if ch == "\x27":
+                quote = None
+        else:
+            if ch in ("\"", "\x27"):
+                quote = ch
+                buf.append(ch)
+            elif ch == ",":
+                items.append("".join(buf).strip(" "))
+                buf = []
+            elif ch in "[]{}":
+                return False
+            else:
+                buf.append(ch)
+    if quote is not None:
+        return False
+    items.append("".join(buf).strip(" "))
+    for item in items:
+        if not item:
+            return False
+        if not (QUOTED_SCALAR_RE.fullmatch(item) or ("," not in item and is_valid_plain_scalar(item))):
+            return False
+    return True
+
+def is_valid_scalar_or_empty(val):
+    if not val:
+        return True
+    if is_valid_flow_seq(val):
+        return True
+    if QUOTED_SCALAR_RE.fullmatch(val):
+        return True
+    return is_valid_plain_scalar(val)
+
+def unquote_exact(val):
+    if (val.startswith("\"") and val.endswith("\"")) or (val.startswith("\x27") and val.endswith("\x27")):
+        if len(val) < 2 or not QUOTED_SCALAR_RE.fullmatch(val):
+            return None
+        return val[1:-1]
+    return val
 
 def validate_release_json(raw):
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dups)
@@ -3329,134 +3472,220 @@ def validate_release_json(raw):
             raise ValueError(f"release.json images.{svc} is not pinned to ghcr.io/dsfaccini/scro-{svc}:{bare_ver}@sha256:<digest>")
     return data
 
-def validate_image_map(found, expected_images):
-    if set(found.keys()) != REQUIRED_SERVICES:
-        missing = sorted(REQUIRED_SERVICES - set(found.keys()))
-        extra = sorted(set(found.keys()) - REQUIRED_SERVICES)
-        raise ValueError(f"compose.yml service images mismatch (missing={missing}, extra={extra})")
+def validate_image_map(found, expected_images, label):
+    required = {"proxy", "gate", "caddy"}
+    if set(found.keys()) != required:
+        missing = sorted(required - set(found.keys()))
+        extra = sorted(set(found.keys()) - required)
+        raise ValueError(f"{label} service images mismatch (missing={missing}, extra={extra})")
     for svc in ("proxy", "gate"):
         if found[svc] != expected_images[svc]:
-            raise ValueError(f"compose.yml {svc} image {found[svc]!r} does not match release.json {expected_images[svc]!r}")
+            raise ValueError(f"{label} {svc} image {found[svc]!r} does not match release.json {expected_images[svc]!r}")
     caddy_img = found["caddy"]
     if not CADDY_RE.fullmatch(caddy_img):
-        raise ValueError(f"compose.yml caddy image {caddy_img!r} must be digest-pinned caddy:<tag>@sha256:<digest>")
+        raise ValueError(f"{label} caddy image {caddy_img!r} must be digest-pinned caddy:<tag>@sha256:<digest>")
 
-def validate_compose_block_subset(text, expected_images):
+def validate_compose_block_subset(text, expected_images, profile="base"):
+    spec = PROFILE_SPECS[profile]
+    label = spec["label"]
     in_services = False
     svc_indent = None
     current_svc = None
+    in_caddy_build = False
+    caddy_build_indent = None
+    caddy_has_build = False
+    caddy_build_context = None
     top_keys = set()
     svc_keys = set()
     found_images = {}
 
-    bare_key_re = re.compile(r"^([ ]*)([A-Za-z0-9_.-]+)[ ]*:(?:[ ]|$)(.*)$")
-    seq_scalar_re = re.compile(r"^[ ]*-[ ]+(?:([\"\x27])(?:\\.|(?!\1).)*\1|[^\x27\":]+)$")
-    seq_map_key_re = re.compile(r"^[ ]*-[ ]+([A-Za-z0-9_.-]+)[ ]*:(?:[ ]|$)")
-    quoted_key_re = re.compile(r"^[ ]*(?:-[ ]+)?[\"\x27]")
-    image_line_re = re.compile(r"^([ ]*)image[ ]*:[ ]*(.*)$")
+    bare_key_re = re.compile(r"^([ ]*)([A-Za-z0-9_.-]+):(?:[ ]+(.*))?$")
+    seq_line_re = re.compile(r"^([ ]*)-[ ]+(.*)$")
+    seq_kv_re = re.compile(r"^([A-Za-z0-9_.-]+):(?:[ ]+(.*))?$")
+    override_line_re = re.compile(r"^([ ]+)(ports|volumes):[ ]+!override$")
 
-    for lineno, raw_line in enumerate(text.splitlines(), 1):
-        if "\x00" in raw_line:
-            raise ValueError(f"compose.yml line {lineno}: NUL byte is forbidden")
-        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+    for lineno, raw_line in enumerate(text.split("\n"), 1):
+        if has_forbidden_char(raw_line):
+            raise ValueError(f"{label} line {lineno}: tabs and control characters are forbidden")
+        if not raw_line.strip(" ") or raw_line.lstrip(" ").startswith("#"):
             continue
-        if raw_line.startswith("\t") or re.match(r"^ +\t", raw_line):
-            raise ValueError(f"compose.yml line {lineno}: tabs in indentation are forbidden")
-        if re.match(r"^(?:---|\.\.\.)(?:\s|$)", raw_line):
-            raise ValueError(f"compose.yml line {lineno}: multi-document YAML marker is forbidden")
-        if re.match(r"^[ ]*\?(?:\s|$)", raw_line):
-            raise ValueError(f"compose.yml line {lineno}: explicit YAML mapping key is forbidden")
+        if re.match(r"^(?:---|\.\.\.)(?: |$)", raw_line):
+            raise ValueError(f"{label} line {lineno}: multi-document YAML marker is forbidden")
+        if re.match(r"^[ ]*\?(?: |$)", raw_line):
+            raise ValueError(f"{label} line {lineno}: explicit YAML mapping key is forbidden")
 
-        uncommented = strip_inline_comment(raw_line)
-        if not uncommented.strip():
+        uncommented = strip_inline_comment(raw_line, label)
+        if not uncommented.strip(" "):
             continue
 
         # Reject flow mapping braces anywhere outside variable interpolation.
         no_interp = re.sub(r"\x24\{[^{}]*\}", "", uncommented)
         if "{" in no_interp or "}" in no_interp:
-            raise ValueError(f"compose.yml line {lineno}: flow mapping braces are forbidden")
+            raise ValueError(f"{label} line {lineno}: flow mapping braces are forbidden")
+
+        # Allow !override only on ports/volumes directly under a service in tailnet.yml.
+        is_allowed_override = False
+        if spec["allow_override_tag"]:
+            m_ovr = override_line_re.fullmatch(uncommented)
+            if (
+                m_ovr
+                and in_services
+                and current_svc in spec["allowed_services"]
+                and svc_indent is not None
+                and len(m_ovr.group(1)) == svc_indent + 2
+                and (not in_caddy_build or len(m_ovr.group(1)) <= caddy_build_indent)
+            ):
+                is_allowed_override = True
 
         # Reject YAML tags, anchors, aliases, and merge keys outside quoted scalars.
-        structural = strip_quoted_scalars(uncommented)
-        if "!" in structural or "&" in structural or "*" in structural:
-            raise ValueError(f"compose.yml line {lineno}: YAML tags, anchors, or aliases are forbidden")
-        if re.search(r"(?:^|\s)<<\s*:", structural):
-            raise ValueError(f"compose.yml line {lineno}: YAML merge key is forbidden")
+        structural = strip_quoted_scalars(uncommented, label)
+        if not is_allowed_override and "!" in structural:
+            raise ValueError(f"{label} line {lineno}: YAML tags are forbidden")
+        if "&" in structural or "*" in structural:
+            raise ValueError(f"{label} line {lineno}: YAML anchors or aliases are forbidden")
+        if re.search(r"(?:^| )<< *:", structural):
+            raise ValueError(f"{label} line {lineno}: YAML merge key is forbidden")
 
-        # Reject quoted mapping keys (allow only quoted sequence scalar entries like - "80:80").
-        if quoted_key_re.match(uncommented) and not seq_scalar_re.match(uncommented):
-            raise ValueError(f"compose.yml line {lineno}: quoted mapping key is forbidden")
+        # Production 1 & 2: sequence entry.
+        m_seq = seq_line_re.fullmatch(uncommented)
+        if m_seq:
+            if in_caddy_build:
+                raise ValueError(f"{label} line {lineno}: unexpected sequence inside caddy.build")
+            seq_indent = len(m_seq.group(1))
+            rest = m_seq.group(2)
+            if in_services and seq_indent == 0:
+                raise ValueError(f"{label} line {lineno}: unexpected sequence under services")
+            m_skv = seq_kv_re.fullmatch(rest)
+            if m_skv:
+                sk, sv = m_skv.group(1), (m_skv.group(2) or "").strip(" ")
+                if sk == "image" or sk in FORBIDDEN_KEYS:
+                    raise ValueError(f"{label} line {lineno}: forbidden sequence mapping key {sk!r}")
+                if not is_valid_scalar_or_empty(sv):
+                    raise ValueError(f"{label} line {lineno}: invalid sequence mapping value for {sk!r}")
+                continue
+            if QUOTED_SCALAR_RE.fullmatch(rest) or is_valid_plain_scalar(rest):
+                continue
+            raise ValueError(f"{label} line {lineno}: unrecognized sequence entry")
 
-        # Reject inline sequence mappings for image or forbidden keys (e.g. - image:).
-        m_seq_map = seq_map_key_re.match(uncommented)
-        if m_seq_map:
-            sk = m_seq_map.group(1)
-            if sk == "image" or sk in FORBIDDEN_KEYS:
-                raise ValueError(f"compose.yml line {lineno}: forbidden sequence mapping key {sk!r}")
-            continue
-
-        # Check bare mapping keys.
-        m_key = bare_key_re.match(uncommented)
+        # Production 3: bare mapping key entry.
+        m_key = bare_key_re.fullmatch(uncommented)
         if m_key:
             indent = len(m_key.group(1))
             key = m_key.group(2)
+            val = (m_key.group(3) or "").strip(" ")
+
+            if in_caddy_build:
+                if indent <= caddy_build_indent:
+                    if caddy_build_context != "caddy-dns":
+                        raise ValueError(f"{label} line {lineno}: caddy.build must specify context: caddy-dns")
+                    in_caddy_build = False
+                    caddy_build_indent = None
+                else:
+                    if key != "context" or caddy_build_context is not None:
+                        raise ValueError(f"{label} line {lineno}: disallowed caddy.build key {key!r}")
+                    ctx_val = unquote_exact(val)
+                    if ctx_val != "caddy-dns":
+                        raise ValueError(f"{label} line {lineno}: disallowed caddy.build context {val!r}")
+                    caddy_build_context = ctx_val
+                    continue
+
+            if not is_allowed_override and not is_valid_scalar_or_empty(val):
+                raise ValueError(f"{label} line {lineno}: unsupported value syntax for key {key!r}")
+
+            if key == "build":
+                if (
+                    spec["allow_caddy_build"]
+                    and in_services
+                    and current_svc == "caddy"
+                    and svc_indent is not None
+                    and indent == svc_indent + 2
+                    and val == ""
+                    and not caddy_has_build
+                ):
+                    in_caddy_build = True
+                    caddy_build_indent = indent
+                    caddy_has_build = True
+                    caddy_build_context = None
+                    continue
+                raise ValueError(f"{label} line {lineno}: forbidden key \x27build\x27")
             if key in FORBIDDEN_KEYS:
-                raise ValueError(f"compose.yml line {lineno}: forbidden key {key!r}")
+                raise ValueError(f"{label} line {lineno}: forbidden key {key!r}")
+
             if indent == 0:
                 if key in top_keys:
-                    raise ValueError(f"compose.yml line {lineno}: duplicate top-level key {key!r}")
-                if key not in ALLOWED_TOP_KEYS:
-                    raise ValueError(f"compose.yml line {lineno}: disallowed top-level key {key!r}")
+                    raise ValueError(f"{label} line {lineno}: duplicate top-level key {key!r}")
+                if key not in spec["top_keys"]:
+                    raise ValueError(f"{label} line {lineno}: disallowed top-level key {key!r}")
                 top_keys.add(key)
                 in_services = key == "services"
                 svc_indent = None
                 current_svc = None
             elif in_services:
                 if svc_indent is None:
+                    if val != "":
+                        raise ValueError(f"{label} line {lineno}: service entry must be a block mapping")
                     svc_indent = indent
                 if indent == svc_indent:
                     if key in svc_keys:
-                        raise ValueError(f"compose.yml line {lineno}: duplicate service {key!r}")
-                    if key not in REQUIRED_SERVICES:
-                        raise ValueError(f"compose.yml line {lineno}: disallowed service {key!r}")
+                        raise ValueError(f"{label} line {lineno}: duplicate service {key!r}")
+                    if key not in spec["allowed_services"]:
+                        raise ValueError(f"{label} line {lineno}: disallowed service {key!r}")
+                    if val != "":
+                        raise ValueError(f"{label} line {lineno}: service {key!r} must be a block mapping")
                     svc_keys.add(key)
                     current_svc = key
                 elif indent < svc_indent:
-                    raise ValueError(f"compose.yml line {lineno}: inconsistent service indentation")
+                    raise ValueError(f"{label} line {lineno}: inconsistent service indentation")
+
             if key == "image":
-                m_img = image_line_re.match(uncommented)
-                if not m_img:
-                    raise ValueError(f"compose.yml line {lineno}: unsupported image: syntax")
-                val_raw = m_img.group(2).strip()
-                if not val_raw:
-                    raise ValueError(f"compose.yml line {lineno}: empty image value")
-                if (val_raw.startswith("\"") and val_raw.endswith("\"")) or (val_raw.startswith("\x27") and val_raw.endswith("\x27")):
-                    if len(val_raw) < 2:
-                        raise ValueError(f"compose.yml line {lineno}: invalid quoted image value")
-                    val = val_raw[1:-1]
-                else:
-                    val = val_raw
-                if not val or "$" in val or any(c.isspace() for c in val) or "#" in val:
-                    raise ValueError(f"compose.yml line {lineno}: invalid image reference {val!r}")
+                if spec["allow_images"] == "none":
+                    raise ValueError(f"{label} line {lineno}: image: is forbidden in {label}")
+                if not val:
+                    raise ValueError(f"{label} line {lineno}: empty image value")
+                unquoted = unquote_exact(val)
+                if unquoted is None:
+                    raise ValueError(f"{label} line {lineno}: invalid quoted image value")
                 if not in_services or current_svc is None or svc_indent is None or indent != svc_indent + 2:
-                    raise ValueError(f"compose.yml line {lineno}: image: outside services.<name>")
+                    raise ValueError(f"{label} line {lineno}: image: outside services.<name>")
                 if current_svc in found_images:
-                    raise ValueError(f"compose.yml line {lineno}: duplicate image: for service {current_svc}")
-                found_images[current_svc] = val
-        elif re.search(r"(?:^|\s)image[ ]*:", uncommented):
-            raise ValueError(f"compose.yml line {lineno}: unsupported image: syntax")
+                    raise ValueError(f"{label} line {lineno}: duplicate image: for service {current_svc}")
+                if spec["allow_images"] == "tailnet_caddy":
+                    if current_svc != "caddy" or unquoted != TAILNET_CADDY_IMAGE:
+                        raise ValueError(f"{label} line {lineno}: disallowed image override {unquoted!r}")
+                else:
+                    if not unquoted or "$" in unquoted or any(c.isspace() for c in unquoted) or "#" in unquoted:
+                        raise ValueError(f"{label} line {lineno}: invalid image reference {unquoted!r}")
+                found_images[current_svc] = unquoted
+            continue
 
+        # Fail closed on any line not matching an explicit grammar production.
+        raise ValueError(f"{label} line {lineno}: unrecognized YAML syntax")
+
+    if in_caddy_build or (caddy_has_build and caddy_build_context != "caddy-dns"):
+        raise ValueError(f"{label}: caddy.build must specify context: caddy-dns")
     if "services" not in top_keys:
-        raise ValueError("compose.yml is missing top-level services:")
-    if svc_keys != REQUIRED_SERVICES:
-        raise ValueError(f"compose.yml services must be exactly {sorted(REQUIRED_SERVICES)}, got {sorted(svc_keys)}")
-    validate_image_map(found_images, expected_images)
+        raise ValueError(f"{label} is missing top-level services:")
+    allowed_svcs = sorted(spec["allowed_services"])
+    if spec["require_all_services"]:
+        if svc_keys != spec["allowed_services"]:
+            raise ValueError(f"{label} services must be exactly {allowed_svcs}, got {sorted(svc_keys)}")
+        validate_image_map(found_images, expected_images, label)
+    else:
+        if not svc_keys or not svc_keys.issubset(spec["allowed_services"]):
+            raise ValueError(f"{label} services must be a non-empty subset of {allowed_svcs}, got {sorted(svc_keys)}")
 
-def validate_compose_pyyaml(text, expected_images):
+def validate_compose_pyyaml(text, expected_images, profile="base"):
     try:
         import yaml
     except ImportError:
         return
+
+    spec = PROFILE_SPECS[profile]
+    label = spec["label"]
+
+    class OverrideValue:
+        def __init__(self, value):
+            self.value = value
 
     class StrictLoader(yaml.SafeLoader):
         pass
@@ -3465,68 +3694,124 @@ def validate_compose_pyyaml(text, expected_images):
         mapping = {}
         for key_node, value_node in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
-                raise ValueError("YAML merge key is forbidden")
+                raise ValueError(f"{label}: YAML merge key is forbidden")
             key = loader.construct_object(key_node, deep=deep)
             if type(key) is not str:
-                raise ValueError(f"non-string YAML mapping key {key!r} is forbidden")
+                raise ValueError(f"{label}: non-string YAML mapping key {key!r} is forbidden")
             if key in mapping:
-                raise ValueError(f"duplicate YAML key {key!r}")
+                raise ValueError(f"{label}: duplicate YAML key {key!r}")
             mapping[key] = loader.construct_object(value_node, deep=deep)
         return mapping
 
+    def construct_override_tag(loader, node):
+        if isinstance(node, yaml.SequenceNode):
+            return OverrideValue(loader.construct_sequence(node, deep=True))
+        if isinstance(node, yaml.MappingNode):
+            return OverrideValue(loader.construct_mapping(node, deep=True))
+        return OverrideValue(loader.construct_scalar(node))
+
     def construct_forbidden_tag(loader, suffix, node):
-        raise ValueError(f"YAML tag !{suffix} is forbidden")
+        raise ValueError(f"{label}: YAML tag !{suffix} is forbidden")
 
     StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping_no_dups)
+    if spec["allow_override_tag"]:
+        StrictLoader.add_constructor("!override", construct_override_tag)
     StrictLoader.add_multi_constructor("", construct_forbidden_tag)
 
     docs = list(yaml.load_all(text, Loader=StrictLoader))
     if len(docs) != 1 or type(docs[0]) is not dict:
-        raise ValueError("compose.yml must be a single YAML mapping")
+        raise ValueError(f"{label} must be a single YAML mapping")
     doc = docs[0]
-    if not set(doc.keys()).issubset(ALLOWED_TOP_KEYS):
-        raise ValueError(f"compose.yml has disallowed top-level keys: {sorted(set(doc.keys()) - ALLOWED_TOP_KEYS)}")
+    if not set(doc.keys()).issubset(spec["top_keys"]):
+        disallowed_top = sorted(set(doc.keys()) - spec["top_keys"])
+        raise ValueError(f"{label} has disallowed top-level keys: {disallowed_top}")
     services = doc.get("services")
-    if type(services) is not dict or set(services.keys()) != REQUIRED_SERVICES:
-        raise ValueError("compose.yml services must be exactly proxy, gate, and caddy")
+    if type(services) is not dict or not services:
+        raise ValueError(f"{label} services must be a non-empty mapping")
+    allowed_svcs = sorted(spec["allowed_services"])
+    if spec["require_all_services"]:
+        if set(services.keys()) != spec["allowed_services"]:
+            raise ValueError(f"{label} services must be exactly {allowed_svcs}")
+    elif not set(services.keys()).issubset(spec["allowed_services"]):
+        raise ValueError(f"{label} services must be a subset of {allowed_svcs}")
 
     def walk_forbidden(obj, path):
+        if isinstance(obj, OverrideValue):
+            raise ValueError(f"{label}: misplaced !override tag at {path}")
         if type(obj) is dict:
             for k, v in obj.items():
+                if isinstance(v, OverrideValue):
+                    if not (
+                        spec["allow_override_tag"]
+                        and path in ("services.proxy", "services.gate", "services.caddy")
+                        and k in TAILNET_OVERRIDE_KEYS
+                        and type(v.value) is list
+                    ):
+                        raise ValueError(f"{label}: disallowed !override tag at {path}.{k}")
+                    walk_forbidden(v.value, f"{path}.{k}")
+                    continue
+                if k == "build":
+                    if (
+                        spec["allow_caddy_build"]
+                        and path == "services.caddy"
+                        and type(v) is dict
+                        and v == {"context": "caddy-dns"}
+                    ):
+                        continue
+                    raise ValueError(f"{label} contains forbidden key \x27build\x27 at {path}")
                 if k in FORBIDDEN_KEYS:
-                    raise ValueError(f"compose.yml contains forbidden key {k!r} at {path}")
-                if k == "image" and path not in ("services.proxy", "services.gate", "services.caddy"):
-                    raise ValueError(f"compose.yml contains unexpected image: at {path}")
+                    raise ValueError(f"{label} contains forbidden key {k!r} at {path}")
+                if k == "image":
+                    if spec["allow_images"] == "none":
+                        raise ValueError(f"{label} contains forbidden image: at {path}")
+                    if spec["allow_images"] == "tailnet_caddy":
+                        if path != "services.caddy" or v != TAILNET_CADDY_IMAGE:
+                            raise ValueError(f"{label} contains disallowed image: {v!r} at {path}")
+                    elif path not in ("services.proxy", "services.gate", "services.caddy"):
+                        raise ValueError(f"{label} contains unexpected image: at {path}")
                 walk_forbidden(v, f"{path}.{k}" if path else k)
         elif type(obj) is list:
             for item in obj:
                 walk_forbidden(item, path)
 
     walk_forbidden(doc, "")
-    found = {}
-    for svc in REQUIRED_SERVICES:
-        entry = services[svc]
-        if type(entry) is not dict or type(entry.get("image")) is not str:
-            raise ValueError(f"compose.yml service {svc} is missing string image:")
-        found[svc] = entry["image"]
-    validate_image_map(found, expected_images)
+    if spec["require_all_services"]:
+        found = {}
+        for svc in spec["allowed_services"]:
+            entry = services[svc]
+            if type(entry) is not dict or type(entry.get("image")) is not str:
+                raise ValueError(f"{label} service {svc} is missing string image:")
+            found[svc] = entry["image"]
+        validate_image_map(found, expected_images, label)
 
 try:
     rel = validate_release_json(rel_bytes)
     text = cmp_bytes.decode("utf-8")
-    validate_compose_block_subset(text, rel["images"])
-    validate_compose_pyyaml(text, rel["images"])
+    validate_compose_block_subset(text, rel["images"], "base")
+    validate_compose_pyyaml(text, rel["images"], "base")
+    for idx in range(0, len(extras), 2):
+        prof, fpath = extras[idx], extras[idx + 1]
+        if prof not in PROFILE_SPECS or prof == "base":
+            raise ValueError(f"unknown compose overlay profile {prof!r}")
+        raw = open(fpath, "rb").read(MAX_FILE_BYTES + 1)
+        if len(raw) > MAX_FILE_BYTES:
+            prof_label = PROFILE_SPECS[prof]["label"]
+            raise ValueError(f"{prof_label} exceeds 1 MiB")
+        ov_text = raw.decode("utf-8")
+        validate_compose_block_subset(ov_text, rel["images"], prof)
+        validate_compose_pyyaml(ov_text, rel["images"], prof)
     print(json.dumps(rel))
 except Exception as exc:
     sys.exit(f"scro-host: invalid deploy bundle: {exc}")
-' "$1" "$2" "$3"
+' "$@"
 }
 
 # self_upgrade_validate_bundle TAR_FILE TAG [EXTRACT_DIR] [META_PARENT]:
 # streams gzip decompression under a strict 16 MiB cumulative byte cap and <= 256 entry cap,
-# validates every tar entry, forbids host-state files (including directory prefixes) and
-# compose.build.yml, requires host/scro-host (executable) and host/upgrade-notice.py, validates
-# release.json and compose.yml BEFORE extracting anything, and prints release.json on stdout.
+# validates every tar entry, enforces a closed YAML manifest allowlist under gate/deploy/,
+# forbids host-state files (including directory prefixes) and compose.build.yml, requires
+# host/scro-host (executable) and host/upgrade-notice.py, validates release.json, compose.yml,
+# and any bundled compose overlays BEFORE extracting anything, and prints release.json on stdout.
 self_upgrade_validate_bundle() {
   local tar_path=$1 tag=$2 extract_dir=${3:-} meta_parent=${4:-} meta_dir rel_json rc=0
   if [[ -n $meta_parent ]]; then
@@ -3548,9 +3833,20 @@ FORBIDDEN_PATHS = {
     "gate/deploy/versions.json",
     "gate/deploy/compose.build.yml",
 }
-REQUIRED_META = {
+ALLOWED_DEPLOY_YAML = {
+    "gate/deploy/compose.yml",
+    "gate/deploy/tailnet.yml",
+    "gate/deploy/admission-fence/compose.r21.yml",
+    "gate/deploy/small-vm.yml",
+    "gate/deploy/host/cloud-init.yaml",
+    "gate/deploy/host/cloud-init.tailnet.yaml",
+}
+META_FILES = {
     "gate/deploy/compose.yml": "compose.yml",
     "gate/deploy/release.json": "release.json",
+    "gate/deploy/tailnet.yml": "tailnet.yml",
+    "gate/deploy/admission-fence/compose.r21.yml": "compose.r21.yml",
+    "gate/deploy/small-vm.yml": "small-vm.yml",
 }
 REQUIRED_FILES = {
     "gate/deploy/compose.yml",
@@ -3624,6 +3920,9 @@ try:
                 rel_lower = rel.lower()
                 if any(rel_lower == p or rel_lower.startswith(p + "/") for p in FORBIDDEN_PATHS):
                     raise ValueError(f"forbidden file in deploy bundle: {rel}")
+                if (rel_lower == "gate/deploy" or rel_lower.startswith("gate/deploy/")) and rel_lower.endswith((".yml", ".yaml")):
+                    if rel not in ALLOWED_DEPLOY_YAML:
+                        raise ValueError(f"unexpected YAML file in deploy bundle: {rel}")
                 if rel in seen:
                     raise ValueError(f"duplicate archive entry: {rel}")
                 if member.size < 0:
@@ -3638,10 +3937,10 @@ try:
                     ef = tf.extractfile(member)
                     if ef is None:
                         raise ValueError(f"unreadable archive entry: {rel}")
-                    if rel in REQUIRED_META:
+                    if rel in META_FILES:
                         if member.size > MAX_META_BYTES:
                             raise ValueError(f"{rel} exceeds {MAX_META_BYTES} bytes")
-                        dst = os.path.join(meta_dir, REQUIRED_META[rel])
+                        dst = os.path.join(meta_dir, META_FILES[rel])
                         with open(dst, "wb") as out_fh:
                             while True:
                                 chunk = ef.read(65536)
@@ -3662,7 +3961,11 @@ except Exception as exc:
     sys.exit(f"scro-host: invalid deploy bundle: {exc}")
 ' "$tar_path" "$meta_dir" || rc=$?
   if [[ $rc -eq 0 ]]; then
-    rel_json=$(self_upgrade_validate_compose_and_release "$meta_dir/release.json" "$meta_dir/compose.yml" "$tag") || rc=$?
+    local extra_compose=()
+    [[ ! -f $meta_dir/tailnet.yml ]] || extra_compose+=(tailnet "$meta_dir/tailnet.yml")
+    [[ ! -f $meta_dir/compose.r21.yml ]] || extra_compose+=(r21 "$meta_dir/compose.r21.yml")
+    [[ ! -f $meta_dir/small-vm.yml ]] || extra_compose+=(small-vm "$meta_dir/small-vm.yml")
+    rel_json=$(self_upgrade_validate_compose_and_release "$meta_dir/release.json" "$meta_dir/compose.yml" "$tag" "${extra_compose[@]}") || rc=$?
   fi
   rm -rf "$meta_dir"
   [[ $rc -eq 0 ]] || return "$rc"
@@ -3778,11 +4081,20 @@ except Exception:
 
 # self_upgrade_receipt_valid STAGED_DIR TAG EXPECTED_SHA256:
 # verifies receipt and STAGED_DIR via lstat (non-symlink, root-owned, 0600 / 0700), tag+SHA-256 match,
-# and release.json/compose.yml integrity inside STAGED_DIR.
+# closed YAML allowlist, and release.json/compose integrity inside STAGED_DIR.
 self_upgrade_receipt_valid() {
+  local extra_compose=()
   python3 -c '
 import json, os, stat, sys
 receipt, staged, tag, expected_sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+ALLOWED_DEPLOY_YAML = {
+    "gate/deploy/compose.yml",
+    "gate/deploy/tailnet.yml",
+    "gate/deploy/admission-fence/compose.r21.yml",
+    "gate/deploy/small-vm.yml",
+    "gate/deploy/host/cloud-init.yaml",
+    "gate/deploy/host/cloud-init.tailnet.yaml",
+}
 
 def no_dups(pairs):
     d = {}
@@ -3816,11 +4128,26 @@ try:
         st = os.lstat(os.path.join(staged, rel))
         if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_size > 1048576:
             sys.exit(1)
+    deploy_root = os.path.join(staged, "gate/deploy")
+    for cur_dir, dirs, files in os.walk(deploy_root, followlinks=False):
+        for name in dirs + files:
+            full = os.path.join(cur_dir, name)
+            rel = os.path.relpath(full, staged).replace(os.sep, "/")
+            rel_lower = rel.lower()
+            if rel_lower.endswith((".yml", ".yaml")):
+                if rel not in ALLOWED_DEPLOY_YAML:
+                    sys.exit(1)
+                st = os.lstat(full)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_size > 1048576:
+                    sys.exit(1)
 except Exception:
     sys.exit(1)
-' "$SELF_UPGRADE_RECEIPT" "$1" "$2" "$3" &&
-    self_upgrade_validate_compose_and_release \
-      "$1/gate/deploy/release.json" "$1/gate/deploy/compose.yml" "$2" >/dev/null 2>&1
+' "$SELF_UPGRADE_RECEIPT" "$1" "$2" "$3" || return 1
+  [[ ! -f $1/gate/deploy/tailnet.yml ]] || extra_compose+=(tailnet "$1/gate/deploy/tailnet.yml")
+  [[ ! -f $1/gate/deploy/admission-fence/compose.r21.yml ]] || extra_compose+=(r21 "$1/gate/deploy/admission-fence/compose.r21.yml")
+  [[ ! -f $1/gate/deploy/small-vm.yml ]] || extra_compose+=(small-vm "$1/gate/deploy/small-vm.yml")
+  self_upgrade_validate_compose_and_release \
+    "$1/gate/deploy/release.json" "$1/gate/deploy/compose.yml" "$2" "${extra_compose[@]}" >/dev/null 2>&1
 }
 
 # self_upgrade_schema_diff CUR_ROOT TARGET_RELEASE_JSON: compares schema_facts of CUR_ROOT against
@@ -4105,7 +4432,7 @@ cmd_self_upgrade() (
   fi
 
   if [[ $mode == stage ]]; then
-    upgrade_stage_inspect "$new" "${no_rollback:-false}" "sudo scro-host self-upgrade --apply"
+    upgrade_stage_inspect "$new" "${no_rollback:-false}" "sudo scro-host self-upgrade --apply" 1
     keep_receipt=1
     _self_upgrade_cleanup
     trap - EXIT

@@ -1276,6 +1276,59 @@ e_norel = [e for e in standard_entries() if e[0] != "scro/gate/deploy/release.js
 make_tar(e_norel, os.path.join(out_dir, "bad-no-release.tar.gz"))
 # Valid checksum helper for a bad version inside release.json.
 make_tar(standard_entries(tag="v0.16.0"), os.path.join(out_dir, "bad-version-mismatch.tar.gz"))
+
+# Overlay compose validation and closed YAML manifest allowlist regressions.
+good_base = (
+    "name: scro\nservices:\n"
+    f"  proxy:\n    image: ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}\n"
+    f"  gate:\n    image: ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}\n"
+    f"  caddy:\n    image: caddy:2.11@sha256:{cd}\n"
+)
+for fname, arc_path, body in [
+    ("bad-r21-privileged", "scro/gate/deploy/admission-fence/compose.r21.yml",
+     "services:\n  proxy:\n    privileged: true\n"),
+    ("bad-r21-build", "scro/gate/deploy/admission-fence/compose.r21.yml",
+     "services:\n  proxy:\n    build: .\n"),
+    ("bad-r21-image", "scro/gate/deploy/admission-fence/compose.r21.yml",
+     "services:\n  proxy:\n    image: evil:latest\n"),
+    ("bad-tailnet-privileged", "scro/gate/deploy/tailnet.yml",
+     "services:\n  proxy:\n    privileged: true\n"),
+    ("bad-tailnet-build-dot", "scro/gate/deploy/tailnet.yml",
+     "services:\n  caddy:\n    build: .\n"),
+    ("bad-tailnet-proxy-build", "scro/gate/deploy/tailnet.yml",
+     "services:\n  proxy:\n    build:\n      context: caddy-dns\n"),
+    ("bad-tailnet-override-env", "scro/gate/deploy/tailnet.yml",
+     "services:\n  proxy:\n    environment: !override\n      FOO: bar\n"),
+    ("bad-tailnet-caddy-image", "scro/gate/deploy/tailnet.yml",
+     "services:\n  caddy:\n    image: evil:latest\n"),
+    ("bad-tailnet-caddy-dockerfile", "scro/gate/deploy/tailnet.yml",
+     "services:\n  caddy:\n    build:\n      context: caddy-dns\n      dockerfile: ../evil\n"),
+    ("bad-small-vm-privileged", "scro/gate/deploy/small-vm.yml",
+     "services:\n  proxy:\n    privileged: true\n"),
+    ("bad-override-yml", "scro/gate/deploy/override.yml",
+     "services:\n  proxy:\n    privileged: true\n"),
+    ("bad-extra-yaml", "scro/gate/deploy/admission-fence/extra.yaml",
+     "services:\n  proxy:\n    privileged: true\n"),
+]:
+    make_tar(standard_entries(extra=[(arc_path, body.encode(), 0o644, tarfile.REGTYPE, "")]),
+             os.path.join(out_dir, f"{fname}.tar.gz"))
+
+# Fallback compose validator regressions (tabs, control chars, unrecognized lines).
+for fname, snippet in [
+    ("bad-tab-privileged", "    privileged:\ttrue\n"),
+    ("bad-tab-build", "    build:\t.\n"),
+    ("bad-tab-comment", "    # comment\twith tab\n"),
+    ("bad-tab-quoted", "    environment:\n      A: \"x\ty\"\n"),
+    ("bad-ctrl-bel", "    read_only: true\x07\n"),
+    ("bad-ctrl-cr", "    read_only: true\r\n"),
+    ("bad-ctrl-del", "    read_only: true\x7f\n"),
+    ("bad-unrec-space-colon", "    privileged : true\n"),
+    ("bad-unrec-nested-colon", "    extra: bar: baz\n"),
+    ("bad-unrec-block-scalar", "    extra: |\n      hello\n"),
+    ("bad-unrec-bareword", "    bareword\n"),
+]:
+    bad_cmp = good_base.replace("  proxy:\n", "  proxy:\n" + snippet, 1)
+    make_tar(standard_entries(compose_override=bad_cmp), os.path.join(out_dir, f"{fname}.tar.gz"))
 PY
 
   # Write valid latest.json and GitHub fallback JSON fixtures.
@@ -1507,6 +1560,8 @@ EOF
   echo "ok: self-upgrade rejects malformed and mismatched .sha256 files"
 
   # 6. Archive safety & streaming gzip-bomb & compose.yml/release.json validation rejections.
+  local extract_check=$fixture/extract-check
+  mkdir -p "$extract_check"
   for bad_tar in \
     bad-symlink bad-hardlink bad-fifo bad-traversal bad-prefix bad-abs \
     bad-setuid bad-setgid bad-sticky bad-groupwrite \
@@ -1516,17 +1571,76 @@ EOF
     bad-flow-quoted bad-plain-quote-bypass bad-escaped-key bad-explicit-key \
     bad-build-proxy bad-build-extra bad-include bad-extends bad-privileged \
     bad-dup-services bad-anchor-alias bad-multidoc \
+    bad-r21-privileged bad-r21-build bad-r21-image \
+    bad-tailnet-privileged bad-tailnet-build-dot bad-tailnet-proxy-build \
+    bad-tailnet-override-env bad-tailnet-caddy-image bad-tailnet-caddy-dockerfile \
+    bad-small-vm-privileged bad-override-yml bad-extra-yaml \
+    bad-tab-privileged bad-tab-build bad-tab-comment bad-tab-quoted \
+    bad-ctrl-bel bad-ctrl-cr bad-ctrl-del \
+    bad-unrec-space-colon bad-unrec-nested-colon bad-unrec-block-scalar bad-unrec-bareword \
     bad-gzip-bomb-member bad-gzip-bomb-trailing bad-too-many-entries \
     bad-no-release bad-version-mismatch; do
-    if self_upgrade_validate_bundle "$fixture/fixtures/$bad_tar.tar.gz" v0.15.0 >/dev/null 2>&1; then
+    if self_upgrade_validate_bundle "$fixture/fixtures/$bad_tar.tar.gz" v0.15.0 "$extract_check" >/dev/null 2>&1; then
       fail "self_upgrade_validate_bundle accepted $bad_tar.tar.gz"
     fi
+    [[ -z $(ls -A "$extract_check") ]] || fail "self_upgrade_validate_bundle extracted files before rejecting $bad_tar.tar.gz"
   done
   [[ " ${HOST_KEYS[*]} " == *" SCRO_UPDATE_CHECK "* && " ${ENV_KEYS[*]} " == *" SCRO_UPDATE_CHECK "* ]] ||
     fail "SCRO_UPDATE_CHECK missing from HOST_KEYS/ENV_KEYS"
-  echo "ok: self-upgrade rejects gzip bombs, unsafe tar members, host-state files, wrong GHCR owner, and closed-YAML bypasses"
+  echo "ok: self-upgrade rejects gzip bombs, unsafe tar members, host-state files, wrong GHCR owner, unexpected YAML, overlay violations, and closed-YAML bypasses before extraction"
 
-  # 6b. Real build-deploy-bundle.mjs output passes self_upgrade_validate_bundle.
+  # 6a. Fallback validator (python3-yaml forced unavailable) rejects tabs/controls/unrecognized lines/overlay violations
+  #     and accepts every real production compose file in this repo.
+  local no_yaml=$fixture/no-yaml
+  mkdir -p "$no_yaml"
+  printf 'raise ImportError("yaml forced unavailable for test")\n' >"$no_yaml/yaml.py"
+  for bad_tar in \
+    bad-r21-privileged bad-r21-build bad-r21-image \
+    bad-tailnet-privileged bad-tailnet-build-dot bad-tailnet-proxy-build \
+    bad-tailnet-override-env bad-tailnet-caddy-image bad-tailnet-caddy-dockerfile \
+    bad-small-vm-privileged \
+    bad-tab-privileged bad-tab-build bad-tab-comment bad-tab-quoted \
+    bad-ctrl-bel bad-ctrl-cr bad-ctrl-del \
+    bad-unrec-space-colon bad-unrec-nested-colon bad-unrec-block-scalar bad-unrec-bareword; do
+    if PYTHONPATH="$no_yaml" self_upgrade_validate_bundle "$fixture/fixtures/$bad_tar.tar.gz" v0.15.0 "$extract_check" >/dev/null 2>&1; then
+      fail "fallback validator (no PyYAML) accepted $bad_tar.tar.gz"
+    fi
+    [[ -z $(ls -A "$extract_check") ]] || fail "fallback validator extracted files before rejecting $bad_tar.tar.gz"
+  done
+  python3 - "$deploy/compose.yml" "$fixture/pinned-compose.yml" "$proxy_digest" "$gate_digest" <<'PY'
+import sys
+src, dst, pd, gd = sys.argv[1:]
+text = open(src, "r", encoding="utf-8").read()
+text = text.replace("ghcr.io/dsfaccini/scro-proxy:unreleased", f"ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:{pd}")
+text = text.replace("ghcr.io/dsfaccini/scro-gate:unreleased", f"ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:{gd}")
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  cat >"$fixture/pinned-release.json" <<EOF
+{
+  "version": "v0.15.0",
+  "images": {
+    "proxy": "ghcr.io/dsfaccini/scro-proxy:0.15.0@sha256:${proxy_digest}",
+    "gate": "ghcr.io/dsfaccini/scro-gate:0.15.0@sha256:${gate_digest}"
+  },
+  "gateMigrations": ["0001_init.sql"],
+  "proxyStateVersion": 5
+}
+EOF
+  self_upgrade_validate_compose_and_release \
+    "$fixture/pinned-release.json" "$fixture/pinned-compose.yml" v0.15.0 \
+    tailnet "$deploy/tailnet.yml" \
+    r21 "$deploy/admission-fence/compose.r21.yml" \
+    small-vm "$deploy/small-vm.yml" >/dev/null ||
+    fail "real repo compose files failed self_upgrade_validate_compose_and_release"
+  PYTHONPATH="$no_yaml" self_upgrade_validate_compose_and_release \
+    "$fixture/pinned-release.json" "$fixture/pinned-compose.yml" v0.15.0 \
+    tailnet "$deploy/tailnet.yml" \
+    r21 "$deploy/admission-fence/compose.r21.yml" \
+    small-vm "$deploy/small-vm.yml" >/dev/null ||
+    fail "real repo compose files failed fallback validator (no PyYAML)"
+  echo "ok: fallback validator (no PyYAML) rejects tabs/control/unrecognized lines and accepts all repo compose files"
+
+  # 6b. Real build-deploy-bundle.mjs output passes self_upgrade_validate_bundle (with and without PyYAML).
   if command -v node >/dev/null && [[ -f $deploy/../../scripts/build-deploy-bundle.mjs ]]; then
     mkdir -p "$fixture/real-bundle"
     SOURCE_DATE_EPOCH=1700000000 node "$deploy/../../scripts/build-deploy-bundle.mjs" \
@@ -1540,10 +1654,32 @@ EOF
       fail "real deploy bundle .sha256 failed verification"
     self_upgrade_validate_bundle "$fixture/real-bundle/scro-deploy-v0.15.0.tar.gz" v0.15.0 >/dev/null ||
       fail "real deploy bundle failed self_upgrade_validate_bundle"
+    PYTHONPATH="$no_yaml" self_upgrade_validate_bundle "$fixture/real-bundle/scro-deploy-v0.15.0.tar.gz" v0.15.0 >/dev/null ||
+      fail "real deploy bundle failed self_upgrade_validate_bundle (no PyYAML)"
     echo "ok: real build-deploy-bundle.mjs output passes SHA-256 and archive/compose validation"
   else
     echo "skip: real build-deploy-bundle.mjs compatibility check skipped (node or script missing)"
   fi
+
+  # 6c. upgrade_stage_inspect diffs admission-fence/compose.r21.yml and skips stage_builds when requested.
+  (
+    local inspect_new=$fixture/inspect-new
+    mkdir -p "$DEPLOY/admission-fence" "$inspect_new/gate/deploy/admission-fence" "$inspect_new/gate/deploy/host"
+    cp "$SCRO/gate/deploy/compose.yml" "$inspect_new/gate/deploy/compose.yml"
+    cp "$SCRO/gate/deploy/host/scro-host" "$inspect_new/gate/deploy/host/scro-host"
+    printf 'services:\n  proxy:\n    environment:\n      A: "1"\n' >"$DEPLOY/admission-fence/compose.r21.yml"
+    printf 'services:\n  proxy:\n    environment:\n      A: "2"\n' >"$inspect_new/gate/deploy/admission-fence/compose.r21.yml"
+    pull_images() { :; }
+    stage_builds() { fail "upgrade_stage_inspect invoked stage_builds when skip_builds=1"; }
+    print_restart_plan() { :; }
+    self_upgrade_warn_rollback() { :; }
+    out=$(upgrade_stage_inspect "$inspect_new" false "sudo scro-host self-upgrade --apply" 1 2>&1) ||
+      fail "upgrade_stage_inspect with skip_builds=1 failed: $out"
+    [[ $out == *"admission-fence/compose.r21.yml"* && $out == *'-      A: "1"'* && $out == *'+      A: "2"'* ]] ||
+      fail "upgrade_stage_inspect did not diff admission-fence/compose.r21.yml: $out"
+    rm -rf "$DEPLOY/admission-fence" "$inspect_new"
+  )
+  echo "ok: upgrade_stage_inspect diffs admission-fence/compose.r21.yml and skips stage_builds for self-upgrade"
 
   # 7. Downgrade guards (unconditional refusal on schema regression even with --allow-downgrade).
   # Default discovery newer-than-latest refusal.
@@ -1625,7 +1761,7 @@ EOF
       esac
     }
     pull_images() { :; }
-    stage_builds() { :; }
+    stage_builds() { fail "self-upgrade staging must not invoke stage_builds"; }
     print_restart_plan() { echo "==> plan: stub"; }
     r21_nft_preflight() { :; }
     r21_model() { echo "172.30.0.11 172.30.0.12 172.30.0.1 scro_default"; }
@@ -1663,11 +1799,21 @@ EOF
     rm -f "$SCRO.new/gate/deploy/compose.build.yml"
     self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "valid root receipt was rejected"
 
-    # Tampered compose.yml inside staged dir fails receipt validation.
+    # Tampered compose.yml, tampered overlay, or unexpected YAML inside staged dir fails receipt validation.
     cp "$SCRO.new/gate/deploy/compose.yml" "$fixture/compose.bak"
     printf '\n  rogue:\n    image: evil:latest\n' >>"$SCRO.new/gate/deploy/compose.yml"
     ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted tampered staged compose.yml"
     mv "$fixture/compose.bak" "$SCRO.new/gate/deploy/compose.yml"
+    mkdir -p "$SCRO.new/gate/deploy/admission-fence"
+    printf 'services:\n  proxy:\n    privileged: true\n' >"$SCRO.new/gate/deploy/admission-fence/compose.r21.yml"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted tampered staged compose.r21.yml"
+    rm -rf "$SCRO.new/gate/deploy/admission-fence"
+    printf 'services:\n  proxy:\n    privileged: true\n' >"$SCRO.new/gate/deploy/tailnet.yml"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted tampered staged tailnet.yml"
+    rm -f "$SCRO.new/gate/deploy/tailnet.yml"
+    printf 'services:\n  proxy:\n    privileged: true\n' >"$SCRO.new/gate/deploy/override.yml"
+    ! self_upgrade_receipt_valid "$SCRO.new" v0.15.0 "$good_sha" || fail "accepted unexpected staged override.yml"
+    rm -f "$SCRO.new/gate/deploy/override.yml"
 
     # --apply reuses verified staged dir (tar_downloads stays 0), preserves .env/compose.local.yml/versions.json,
     # leaves $SCRO.old without .env, and clears receipt before exec.
