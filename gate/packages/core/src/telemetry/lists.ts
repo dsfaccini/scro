@@ -99,7 +99,7 @@ export const waits = ["30s", "90s", "10m", "1h", "longer"] as const
 export const hours = ["15m", "1h", "4h", "8h", "24h", "other"] as const
 
 export const arches = ["x64", "arm64", "other"] as const
-export const deployments = ["host-kit", "compose", "fly", "railway", "other"] as const
+export const deployments = ["host-kit", "compose", "fly", "railway", "laptop", "other"] as const
 export const networks = ["public", "tailnet", "unknown"] as const
 
 /** The built-in presets, as `proxy/internal/presets` names them, and `custom` for every other credential. */
@@ -249,6 +249,7 @@ export const proxyRefusalKinds = [
   "agent_unavailable",
   "aws_chunked",
   "aws_credentials",
+  "aws_protocol",
   "azure_auxiliary",
   "azure_bearer",
   "azure_content_encoding",

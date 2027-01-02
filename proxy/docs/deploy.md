@@ -85,6 +85,7 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES` | empty | S3 subresources the gate `aws` may `GET` through fetch, of `acl`, `policy`, `policyStatus`, `publicAccessBlock` and `ownershipControls` |
 | `SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE` | `60` | fetch budget: fetch `GET`s, and for `aws` operation fetches too, the gate `{ID}` may make in a burst, refilled at this many a minute; integer ≥ 1. Past it, fetch answers `429` |
 | `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` (C-configurable-body-preview-cap) |
+| `SCRO_PROXY_UPSTREAM_PROXY_URL` | unset | optional outbound corporate HTTP or HTTPS proxy URL for upstream requests (credentials in userinfo are redacted from logs and errors). See [Corporate upstream proxy requirements](#corporate-upstream-proxy-requirements). |
 
 `{ID}` is a gate id in uppercase, e.g. `GITHUB` or `LLM`, and must be a gate some
 preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
@@ -135,6 +136,23 @@ operation ID and expiry through `SCRO_PROXY_HOSTED_CLAIM_HASH`,
 `SCRO_PROXY_HOSTED_CLAIM_OPERATION` and `SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT`.
 The person uses the claim link to register their first passkey. The proxy
 process never logs a setup code in hosted claim mode.
+
+### Corporate upstream proxy requirements
+
+When `SCRO_PROXY_UPSTREAM_PROXY_URL` is configured, the proxy process still
+resolves each target hostname locally and checks every resolved IP against its
+blocked-endpoint checks and the network guard. For non-bypassed upstream
+targets, it opens the tunnel to the permitted address using an IP-literal
+`CONNECT <ip>:<port>` request; local and internal targets on the bypass list
+(loopback, link-local, unspecified, `SCRO_PROXY_SELF_ADDRS`, the gate process
+host, and `SCRO_PROXY_JWKS_ALLOW_CIDRS`) are dialed directly after
+blocked-endpoint checks. TLS certificate verification and SNI still use the
+original target hostname.
+
+An outbound corporate HTTP or HTTPS proxy must therefore permit IP-literal
+`CONNECT` requests, and the host running the proxy process must have local DNS
+resolution for allowed upstream targets. Lookup failures and empty DNS answers
+fail closed; the proxy process does not fall back to hostname-based `CONNECT`.
 
 ### Read the seam secret from a file
 

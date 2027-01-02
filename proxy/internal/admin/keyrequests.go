@@ -66,22 +66,23 @@ type customProposalView struct {
 // SecretPage is the preset's secret page built from the ask's params, empty
 // when it carried none.
 type credentialRequestView struct {
-	RequestID    webauthn.Base64URL `json:"request_id"`
-	Preset       string             `json:"preset"`
-	Title        string             `json:"title"`
-	SecretPage   string             `json:"secret_page"`
-	Env          []string           `json:"env"`
-	Credentials  []string           `json:"credentials"`
-	Release      []string           `json:"release"`
-	Decided      bool               `json:"decided"`
-	AgentID      string             `json:"agent_id"`
-	TokenID      string             `json:"token_id"`
-	TokenLabel   string             `json:"token_label"`
-	AgentAddr    string             `json:"agent_addr"`
-	AskedAt      time.Time          `json:"asked_at"`
-	ExpiresAt    time.Time          `json:"expires_at"`
-	Answered     bool               `json:"answered"`
-	CredentialID string             `json:"credential_id"`
+	RequestID         webauthn.Base64URL `json:"request_id"`
+	Preset            string             `json:"preset"`
+	Title             string             `json:"title"`
+	SecretPage        string             `json:"secret_page"`
+	Env               []string           `json:"env"`
+	PlaceholderFormat string             `json:"placeholder_format,omitempty"`
+	Credentials       []string           `json:"credentials"`
+	Release           []string           `json:"release"`
+	Decided           bool               `json:"decided"`
+	AgentID           string             `json:"agent_id"`
+	TokenID           string             `json:"token_id"`
+	TokenLabel        string             `json:"token_label"`
+	AgentAddr         string             `json:"agent_addr"`
+	AskedAt           time.Time          `json:"asked_at"`
+	ExpiresAt         time.Time          `json:"expires_at"`
+	Answered          bool               `json:"answered"`
+	CredentialID      string             `json:"credential_id"`
 	// NamesOf is the credential whose placeholder names a names request
 	// asks to change to Env; "" for a request for a key.
 	NamesOf string `json:"names_of"`
@@ -121,7 +122,7 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 	}
 	v := credentialRequestView{
 		RequestID: r.ID, Preset: r.Preset, Title: title, SecretPage: r.SecretPage,
-		Env: nonNilStrings(r.Env), Credentials: nonNilStrings(r.Credentials), Release: nonNilStrings(r.Release),
+		Env: nonNilStrings(r.Env), PlaceholderFormat: r.PlaceholderFormat, Credentials: nonNilStrings(r.Credentials), Release: nonNilStrings(r.Release),
 		Decided: r.State == keybox.Decided, Rejected: r.State == keybox.RequestRejected, NamesOf: r.NamesOf,
 		AgentID: r.Sender.AgentID, TokenID: r.Sender.TokenID, TokenLabel: r.Sender.TokenLabel, AgentAddr: r.Sender.AgentAddr,
 		AskedAt: r.AskedAt, ExpiresAt: r.ExpiresAt,
@@ -146,7 +147,7 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 			v.Answered = true
 		}
 		if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
-			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env); ok {
+			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(st.Tokens[i], st.Credentials), r.Env, r.PlaceholderFormat); ok {
 				v.Answered, v.CredentialID = true, c.ID
 			}
 		}
@@ -195,7 +196,7 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 		return v
 	}
 	if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 {
-		if c, ok := presets.Answer(st.Tokens[i], st.Credentials, r.Preset, r.Env, r.NamesOf); ok {
+		if c, ok := presets.AnswerWithFormat(st.Tokens[i], st.Credentials, r.Preset, r.Env, r.NamesOf, r.PlaceholderFormat); ok {
 			v.Answered, v.CredentialID = true, c.ID
 		}
 	}

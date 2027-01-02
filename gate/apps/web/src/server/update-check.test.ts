@@ -12,7 +12,10 @@ import {
 import {
   changelogUrlPrefix,
   releaseManifestUrl,
+  rollbackCommandFor,
+  type UpdateDeployment,
   UpdateStatusResponse,
+  upgradeCommandFor,
 } from "../lib/update-check-api"
 import { WaitingReply } from "../lib/waiting-api"
 import { WebConfig } from "./config"
@@ -45,10 +48,12 @@ const manifest = (overrides: Record<string, unknown> = {}) =>
 const makeUpdateTestLayer = ({
   runningVersion = "v0.14.0",
   updateCheckDisabled = false,
+  deployment,
   fetchImpl,
 }: {
   readonly runningVersion?: string
   readonly updateCheckDisabled?: boolean
+  readonly deployment?: UpdateDeployment
   readonly fetchImpl: (url: string, init?: RequestInit) => Promise<Response>
 }) => {
   const world = new TestWorld()
@@ -57,15 +62,17 @@ const makeUpdateTestLayer = ({
     Layer.provide(Layer.succeed(RunningVersion, RunningVersion.of({ value: runningVersion }))),
     Layer.provide(Layer.succeed(OutboundFetch, OutboundFetch.of({ fetch: fetchImpl }))),
     Layer.provide(
-      Layer.succeed(
-        WebConfig,
-        WebConfig.of({
-          origin: "http://localhost:3000",
-          databasePath: ":memory:",
-          secureCookies: false,
-          sessionIdleMillis: 24 * 60 * 60_000,
-          updateCheckDisabled,
-        }),
+      Layer.orDie(
+        Layer.effect(
+          WebConfig,
+          WebConfig.make({
+            origin: "http://localhost:3000",
+            databasePath: ":memory:",
+            sessionIdleMillis: 24 * 60 * 60_000,
+            updateCheckDisabled,
+            ...(deployment === undefined ? {} : { deployment }),
+          }),
+        ),
       ),
     ),
   )
@@ -412,4 +419,41 @@ describe("UpdateCheck service and handlers", () => {
       assert.strictEqual(status.noticeVisible, false)
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect("exposes deployment mode on GET /api/update so laptop and VM deployments render matching upgrade commands", () =>
+    Effect.gen(function* () {
+      for (const mode of ["laptop", "other"] as const) {
+        const layer = makeUpdateTestLayer({
+          runningVersion: "v0.14.0",
+          deployment: mode,
+          fetchImpl: async () =>
+            new Response(manifest(), { status: 200, headers: { "content-type": "application/json" } }),
+        })
+        yield* Effect.gen(function* () {
+          const updates = yield* UpdateCheck
+          yield* updates.tick
+          const device = newAuthenticator()
+          const browser = new TestBrowser()
+          yield* setUp(browser, device)
+          const status = yield* browser
+            .get(getUpdateStatus, "/api/update")
+            .pipe(Effect.flatMap(decode(UpdateStatusResponse)))
+          assert.strictEqual(status.deployment, mode)
+          assert.strictEqual(status.runningVersion, "v0.14.0")
+          assert.isTrue(status.updateAvailable)
+          assert.isNotNull(status.latest)
+          const cmd = upgradeCommandFor(status.latest.version, status.deployment)
+          const rb = rollbackCommandFor(status.deployment)
+          if (mode === "laptop") {
+            assert.include(cmd, "sudo scro setup laptop --upgrade --bundle")
+            assert.notInclude(cmd, "scro-host")
+            assert.include(rb, "sudo scro setup laptop --upgrade")
+          } else {
+            assert.include(cmd, "scro-host upgrade --apply")
+            assert.include(rb, "scro-host upgrade --rollback")
+          }
+        }).pipe(Effect.provide(layer))
+      }
+    }),
+  )
 })

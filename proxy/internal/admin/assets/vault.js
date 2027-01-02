@@ -245,10 +245,10 @@ export function assignCredentialId(prefix, taken, random = randomBytes) {
 export const suggestAgentId = (text) => text.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 64);
 
 // placeholderValid reports whether p is a credential's placeholder by the
-// proxy process's rule (internal/store ValidatePlaceholder): 1 to 128 of
+// proxy process's rule (internal/store ValidatePlaceholder): 1 to 256 of
 // A-Z, a-z, 0-9, '_', '.' and '-', holding "scro", or "cram" for one stored
 // before the scro rename.
-export const placeholderValid = (p) => typeof p === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(p) && (p.includes("scro") || p.includes("cram"));
+export const placeholderValid = (p) => typeof p === "string" && /^[A-Za-z0-9_.-]{1,256}$/.test(p) && (p.includes("scro") || p.includes("cram"));
 
 // SETUP_CODE is the setup code's form: 26 of A-Z and 2-7, unpadded base32.
 export const SETUP_CODE = /^[A-Z2-7]{26}$/;
@@ -528,7 +528,7 @@ export async function putManyAction(items, intake) {
     if (it.gate !== "" && !GATE_PATTERN.test(it.gate)) throw new TypeError("a gate is 1 to 32 of a-z and 0-9, starting with a letter");
     if (![it.placeholder, it.folder, it.label].every((x) => x === undefined || typeof x === "string")) throw new TypeError("a placeholder, a folder and a label are strings");
     if (it.label && it.replaces) throw new TypeError("a credential that replaces a stored one keeps its label");
-    if (it.placeholder && !placeholderValid(it.placeholder)) throw new TypeError("a placeholder is 1 to 128 of A-Z, a-z, 0-9, '_', '.' and '-', holding scro");
+    if (it.placeholder && !placeholderValid(it.placeholder)) throw new TypeError("a placeholder is 1 to 256 of A-Z, a-z, 0-9, '_', '.' and '-', holding scro");
     if (it.placeholder && credentials.some((c) => c.placeholder === it.placeholder)) throw new TypeError("two credentials hold one placeholder");
     const c = {
       id: it.id,

@@ -47,39 +47,46 @@ interface MockUiKey {
   readonly privateKey: CryptoKey
 }
 
-const makeMockIndexedDb = (record: MockUiKey | null) => ({
-  open: () => {
-    const req: {
-      result: unknown
-      onsuccess: (() => void) | null
-      onerror: (() => void) | null
-      onupgradeneeded: (() => void) | null
-    } = { result: null, onsuccess: null, onerror: null, onupgradeneeded: null }
-    queueMicrotask(() => {
-      const db = {
-        objectStoreNames: { contains: () => true },
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => ({
-          objectStore: () => ({
-            get: () => {
-              const getReq: { result: unknown; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
-                result: record,
-                onsuccess: null,
-                onerror: null,
-              }
-              queueMicrotask(() => getReq.onsuccess?.())
-              return getReq
-            },
+const makeMockIndexedDb = (record: MockUiKey | null, sessionToken?: string | null) => {
+  const entries = new Map<string, unknown>()
+  if (record !== null) entries.set("primary", record)
+  if (sessionToken !== undefined && sessionToken !== null) {
+    entries.set("cookie-free-session-token", sessionToken)
+  }
+  return {
+    open: () => {
+      const req: {
+        result: unknown
+        onsuccess: (() => void) | null
+        onerror: (() => void) | null
+        onupgradeneeded: (() => void) | null
+      } = { result: null, onsuccess: null, onerror: null, onupgradeneeded: null }
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => undefined,
+          close: () => undefined,
+          transaction: () => ({
+            objectStore: () => ({
+              get: (key: string) => {
+                const getReq: { result: unknown; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
+                  result: entries.get(key) ?? undefined,
+                  onsuccess: null,
+                  onerror: null,
+                }
+                queueMicrotask(() => getReq.onsuccess?.())
+                return getReq
+              },
+            }),
           }),
-        }),
-      }
-      req.result = db
-      req.onsuccess?.()
-    })
-    return req
-  },
-})
+        }
+        req.result = db
+        req.onsuccess?.()
+      })
+      return req
+    },
+  }
+}
 
 /**
  * Runs the worker on the UI origin, where `GET /api/session` answers
@@ -87,12 +94,20 @@ const makeMockIndexedDb = (record: MockUiKey | null) => ({
  * `waitingStatus` (default 401) before. Each event resolves once its
  * `waitUntil` promises settle.
  */
-const worker = (session: unknown, options: { readonly uiKey?: MockUiKey | null } = {}) => {
+const worker = (
+  session: unknown,
+  options: {
+    readonly uiKey?: MockUiKey | null
+    readonly origin?: string
+    readonly sessionToken?: string | null
+  } = {},
+) => {
   const listeners = new Map<string, (event: unknown) => void>()
   const shown: Array<Shown> = []
   const opened: Array<unknown> = []
   const badges: Array<number | "cleared"> = []
   const posted: Array<unknown> = []
+  const sessionHeaders: Array<Record<string, string>> = []
   const waitingHeaders: Array<Record<string, string>> = []
   let waiting: unknown = null
   let waitingStatus = 401
@@ -105,7 +120,7 @@ const worker = (session: unknown, options: { readonly uiKey?: MockUiKey | null }
     await Promise.all(waits.splice(0))
   }
   const self = {
-    location: { origin: uiOrigin },
+    location: { origin: options.origin ?? uiOrigin },
     addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
     skipWaiting: () => undefined,
     navigator: {
@@ -130,7 +145,10 @@ const worker = (session: unknown, options: { readonly uiKey?: MockUiKey | null }
     },
   }
   const fetch = async (path: unknown, init?: { readonly headers?: Record<string, string> }) => {
-    if (path === "/api/session") return new Response(JSON.stringify(session))
+    if (path === "/api/session") {
+      sessionHeaders.push(init?.headers ?? {})
+      return new Response(JSON.stringify(session))
+    }
     if (path === "/api/waiting") {
       waitingHeaders.push(init?.headers ?? {})
       return waiting === null ? new Response(null, { status: waitingStatus }) : new Response(JSON.stringify(waiting))
@@ -147,8 +165,8 @@ const worker = (session: unknown, options: { readonly uiKey?: MockUiKey | null }
     btoa,
     crypto: globalThis.crypto,
   }
-  if (options.uiKey !== undefined) {
-    context["indexedDB"] = makeMockIndexedDb(options.uiKey)
+  if (options.uiKey !== undefined || options.sessionToken !== undefined) {
+    context["indexedDB"] = makeMockIndexedDb(options.uiKey ?? null, options.sessionToken)
   }
   runInNewContext(source, context)
   return {
@@ -156,6 +174,7 @@ const worker = (session: unknown, options: { readonly uiKey?: MockUiKey | null }
     opened,
     badges,
     posted,
+    sessionHeaders,
     waitingHeaders,
     /** The titles of the notifications still shown. */
     open: () => shown.filter((n) => !n.closed).map((n) => n.title),
@@ -393,6 +412,70 @@ describe("the service worker", () => {
       assert.deepStrictEqual(swRefused.open(), ["approval apr_a"], `status ${status} must preserve open notifications`)
       assert.deepStrictEqual(swRefused.badges, [1], `status ${status} must preserve badge`)
     }
+  })
+
+  it("sends X-Scro-Session on cookie-free MagicDNS origins and safe-skips when signed out", async () => {
+    const magicOrigin = "http://scro-gate.localhost:8444"
+    const uiKey = await makeES384TestKey()
+    const token = "v2.magic.session.token"
+    const enforcedSession = {
+      ...session,
+      sessionTransport: "header",
+      enforcementMode: "enforced",
+      sessionBinding: {
+        gate_binding_id: "Z2JpbmQta25vd24tMDAwMQ",
+        vault_id: "1fba3652b85f13ce1e7ff5eb1971ae6519afd809a0578cb3285daecd3e16b216",
+        device_id: "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
+        ui_device_id: uiKey.uiDeviceId,
+        enforcement_generation: "1",
+        device_revocation_version: "1",
+        global_signout_epoch: "1",
+      },
+    }
+
+    const swAuthed = worker(enforcedSession, {
+      origin: magicOrigin,
+      uiKey,
+      sessionToken: token,
+    })
+    await swAuthed.push(approvalNotice("apr_m1", ["apr_m1"]))
+    swAuthed.setWaiting({ count: 0, items: [], unread: [], holding: [] })
+    await swAuthed.message("sweep")
+    assert.isAtLeast(swAuthed.sessionHeaders.length, 1)
+    for (const hdrs of swAuthed.sessionHeaders) {
+      assert.deepStrictEqual(hdrs, { "X-Scro-Session": token })
+    }
+    assert.lengthOf(swAuthed.waitingHeaders, 1)
+    assert.strictEqual(swAuthed.waitingHeaders[0]?.["X-Scro-Session"], token)
+    assert.isDefined(swAuthed.waitingHeaders[0]?.["X-Scro-Device-Proof"])
+    assert.deepStrictEqual(swAuthed.open(), [])
+    assert.strictEqual(swAuthed.badges.at(-1), "cleared")
+
+    const swSignedOut = worker(
+      {
+        ...session,
+        signedIn: false,
+        vault: "unlocked",
+        sessionTransport: "header",
+        enforcementMode: "enforced",
+        sessionBinding: null,
+      },
+      {
+        origin: magicOrigin,
+        uiKey,
+        sessionToken: null,
+      },
+    )
+    await swSignedOut.push(approvalNotice("apr_m2", ["apr_m2"]))
+    await swSignedOut.push({ title: "locked", waits: ["vault:locked@1"], body: "x", url: vaultUrl })
+    await swSignedOut.message("sweep")
+    assert.isAtLeast(swSignedOut.sessionHeaders.length, 1)
+    for (const hdrs of swSignedOut.sessionHeaders) {
+      assert.deepStrictEqual(hdrs, {})
+    }
+    assert.lengthOf(swSignedOut.waitingHeaders, 0)
+    assert.deepStrictEqual(swSignedOut.open(), ["approval apr_m2"])
+    assert.deepStrictEqual(swSignedOut.badges, [1])
   })
 
   it("signed out, a sweep closes the vault's notices once the session names another state, and keeps them while the read fails", async () => {

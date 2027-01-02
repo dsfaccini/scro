@@ -13,12 +13,12 @@ import {
   UpdateSettingsRequest,
   type UpdateStatusResponse,
 } from "../lib/update-check-api"
-import { scroVersion } from "../lib/version"
+import { serverScroVersion } from "../lib/version"
 import { WebConfig } from "./config"
-import { ApiError, readJson, respond } from "./http"
+import { ApiError, respond } from "./http"
 import { backgroundIngestPaused } from "./notify/ingest-pause"
 import { OutboundFetch } from "./notify/notifier"
-import { protectedRead, readAuthenticatedJson, requireSession } from "./sessions"
+import { protectedRead, readAuthenticatedJson } from "./sessions"
 
 /** How often the background poller checks for a new stable release. */
 export const dailyCheckIntervalMs = 24 * 60 * 60_000
@@ -37,7 +37,7 @@ export const updatePollTick = Duration.minutes(30)
 export class RunningVersion extends Context.Service<RunningVersion, { readonly value: string }>()(
   "@scro/web/server/update-check/RunningVersion",
 ) {
-  static readonly layer = Layer.succeed(RunningVersion, RunningVersion.of({ value: scroVersion }))
+  static readonly layer = Layer.sync(RunningVersion, () => RunningVersion.of({ value: serverScroVersion() }))
 }
 
 const StateRow = Schema.Struct({
@@ -127,7 +127,7 @@ export class UpdateCheck extends Context.Service<
       const outbound = yield* OutboundFetch
       const runningVersion = Option.getOrElse(
         yield* Effect.serviceOption(RunningVersion),
-        () => RunningVersion.of({ value: scroVersion }),
+        () => RunningVersion.of({ value: serverScroVersion() }),
       ).value
       const lockedByEnv = config.updateCheckDisabled === true
       const stateGate = yield* Semaphore.make(1)
@@ -144,10 +144,13 @@ export class UpdateCheck extends Context.Service<
         Effect.orDie,
       )
 
+      const deployment = config.deployment ?? "other"
+
       const toStatus = (row: StateRow): UpdateStatusResponse => {
         if (lockedByEnv) {
           return {
             runningVersion,
+            deployment,
             autoCheck: false,
             lockedByEnv: true,
             checkedAt: null,
@@ -165,6 +168,7 @@ export class UpdateCheck extends Context.Service<
         const noticeVisible = isNoticeVisible(runningVersion, autoCheck, manifest, row.dismissed_version)
         return {
           runningVersion,
+          deployment,
           autoCheck,
           lockedByEnv: false,
           checkedAt: row.checked_at,
@@ -427,8 +431,7 @@ export const postUpdateSettings = (request: Request) =>
 export const postUpdateCheck = (request: Request) =>
   respond(
     Effect.gen(function* () {
-      yield* requireSession(request)
-      yield* readJson(EmptyBody, request)
+      yield* readAuthenticatedJson(EmptyBody, request)
       const updates = yield* UpdateCheck
       return Response.json(yield* updates.checkNow)
     }),

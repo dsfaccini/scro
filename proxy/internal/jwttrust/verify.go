@@ -177,6 +177,7 @@ type GuardedClientOptions struct {
 	UpstreamRoots  *x509.CertPool
 	Timeout        time.Duration
 	IsPublic       func(netip.Addr) bool
+	IsBlocked      func(netip.AddrPort) bool
 	LookupIP       func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	InterfaceAddrs func() ([]net.Addr, error)
 	Dial           func(ctx context.Context, network, address string) (net.Conn, error)
@@ -308,7 +309,7 @@ func NewGuardedHTTPClient(o GuardedClientOptions) *http.Client {
 				continue
 			}
 			ap := netip.AddrPortFrom(ip, port)
-			if _, ok := gateSet[ap]; ok {
+			if _, ok := gateSet[ap]; ok || (o.IsBlocked != nil && o.IsBlocked(ap)) {
 				continue
 			}
 			c, err := baseDial(ctx, "tcp", ap.String())

@@ -7,7 +7,7 @@ import { Page } from "../components/Page"
 import { Banner, Button, Card, ErrorBanner, Fact, FactList } from "../components/ui"
 import { errorMessage, postJson } from "../lib/client"
 import { reads } from "../lib/reads"
-import { changelogUrlRe, rollbackCommand, UpdateStatusResponse, upgradeCommandFor } from "../lib/update-check-api"
+import { changelogUrlRe, rollbackCommandFor, UpdateStatusResponse, upgradeCommandFor } from "../lib/update-check-api"
 import { onReturn, useReads } from "../ui-flows/flow"
 
 export const Route = createFileRoute("/update")({
@@ -136,7 +136,7 @@ function UpdatePage() {
             <h1 className="update-title">Updates</h1>
             <Card>
               <div className="stack stack-sm">
-                <p>Disabled by <code>SCRO_UPDATE_CHECK=off</code>.</p>
+                <p>Update checks are disabled for this vault.</p>
                 <FactList>
                   <Fact label="Running version">
                     <code translate="no">{data.runningVersion}</code>
@@ -202,7 +202,9 @@ function UpdatePage() {
                 <Fact label="Rollback">
                   {latest.noRollback
                     ? "Not supported for this release — fix forward with a newer upgrade."
-                    : "Supported via scro-host upgrade --rollback."}
+                    : data.deployment === "laptop"
+                      ? "Supported via sudo scro setup laptop --upgrade against the previous staged bundle."
+                      : "Supported via scro-host upgrade --rollback."}
                 </Fact>
                 <Fact label="What's new">
                   {latest.summary}
@@ -222,14 +224,14 @@ function UpdatePage() {
               <summary>Upgrade command</summary>
               <div className="stack stack-sm update-command-body">
                 <pre className="update-command-code">
-                  <code>{upgradeCommandFor(latest.version)}</code>
+                  <code>{upgradeCommandFor(latest.version, data.deployment)}</code>
                 </pre>
                 <div className="row">
-                  <CopySnippetButton text={upgradeCommandFor(latest.version)} label="Copy" />
+                  <CopySnippetButton text={upgradeCommandFor(latest.version, data.deployment)} label="Copy" />
                 </div>
                 {!latest.noRollback && (
                   <p className="muted update-rollback-note">
-                    Rollback: <code>{rollbackCommand}</code>
+                    Rollback: <code>{rollbackCommandFor(data.deployment)}</code>
                   </p>
                 )}
               </div>

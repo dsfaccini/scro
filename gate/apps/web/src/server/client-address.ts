@@ -13,16 +13,18 @@ export const normalizeAddress = (address: string): string =>
     .replace(/^::ffff:(?=[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$)/, "")
 
 /**
- * The client address of `request`: the rightmost `X-Forwarded-For` entry, the
- * one the reverse proxy in front of scro added, else the peer address the
- * Node server saw (srvx's `ip`).
+ * The client address of `request`: when `trustProxy` is true, the rightmost
+ * `X-Forwarded-For` entry (added by the reverse proxy in front of scro), else
+ * the peer address the Node server saw (srvx's or the native listener's `ip`).
  */
-export const clientAddress = (request: Request): string | undefined => {
-  const forwarded = (request.headers.get("x-forwarded-for") ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== "")
-    .at(-1)
+export const clientAddress = (request: Request, trustProxy = true): string | undefined => {
+  const forwarded = trustProxy
+    ? (request.headers.get("x-forwarded-for") ?? "")
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== "")
+        .at(-1)
+    : undefined
   const peer = "ip" in request && typeof request.ip === "string" ? request.ip : undefined
   const address = forwarded ?? peer
   return address === undefined || address === "" ? undefined : normalizeAddress(address)

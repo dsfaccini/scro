@@ -14,6 +14,11 @@ botocore bump, never in CI:
 
     uv run --no-project --with botocore==1.44.15 --with boto3==1.44.15 \
         python -I gate/apps/web/scripts/check-aws-refusals.py
+
+Note: when pinning a newer botocore, also verify SDK error-body parsing for
+dual-protocol services (for example Smithy RPC v2 CBOR alongside JSON or
+Query), since protocol negotiation changes can alter which parser reads the
+refusal body.
 """
 
 import json

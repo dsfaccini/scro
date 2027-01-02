@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto"
 import { lstatSync, readFileSync } from "node:fs"
-import { scroVersion } from "../lib/version"
+import { serverScroVersion } from "../lib/version"
 import { readAdmissionKeyFile, setConfiguredAdmissionKeyFile } from "./config"
 import { isCanonicalB64u, isValidD0 } from "./proxy-devices"
 
@@ -439,7 +439,7 @@ export const health = (ctx?: { readonly request?: Request }): Response => {
   }
   const body = {
     ok: true,
-    version: scroVersion,
+    version: serverScroVersion(),
     r21_device_auth_v1: true,
     choice_cap_v1: true,
     capabilities: advertisedClientCapabilities,

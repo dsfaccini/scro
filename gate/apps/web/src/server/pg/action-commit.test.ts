@@ -221,6 +221,9 @@ const makeLayer = (opts?: {
       seamSecret: Redacted.make(seamSecret),
       secureCookies: false,
       sessionIdleMillis: 60_000,
+      uiOnly: false,
+      trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   return appLayer(cfg, {

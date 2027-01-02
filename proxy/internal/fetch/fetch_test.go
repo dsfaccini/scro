@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -717,5 +719,102 @@ func TestNoGateProcess(t *testing.T) {
 func TestMintGuardBound(t *testing.T) {
 	if proxy.MintGuardMaxBytes != DefaultMaxResponseBytes {
 		t.Fatalf("mint guard bound %d, fetch bound %d", proxy.MintGuardMaxBytes, DefaultMaxResponseBytes)
+	}
+}
+
+type staticFetchResolver map[string][]netip.Addr
+
+func (r staticFetchResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	addrs, ok := r[host]
+	if !ok {
+		return nil, errors.New("unknown host")
+	}
+	return addrs, nil
+}
+
+func TestFetchDialRefusesBlockedEndpoint(t *testing.T) {
+	hs := newHarness(t)
+	blocked := proxy.NewEndpointBlocker([]netip.AddrPort{
+		netip.MustParseAddrPort("127.0.0.1:3000"),
+	}, nil)
+	var dialed []string
+	cfg := hs.h.cfg
+	cfg.BlockedEndpoints = blocked
+	cfg.Resolver = staticFetchResolver{
+		"gate.local": {netip.MustParseAddr("127.0.0.1")},
+		"ok.local":   {netip.MustParseAddr("127.0.0.1")},
+	}
+	cfg.Dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := h.upstream.Transport.(*http.Transport)
+	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:3000"); err == nil {
+		t.Fatal("expected blocked IP literal to be refused")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "[::ffff:127.0.0.1]:3000"); err == nil {
+		t.Fatal("expected blocked mapped IPv6 literal to be refused")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "gate.local:3000"); err == nil {
+		t.Fatal("expected blocked resolved hostname to be refused")
+	}
+	if len(dialed) != 0 {
+		t.Fatalf("unexpected dial attempts to blocked endpoints: %v", dialed)
+	}
+	c, err := tr.DialContext(context.Background(), "tcp", "ok.local:9443")
+	if err != nil {
+		t.Fatalf("expected unblocked endpoint to dial, got %v", err)
+	}
+	_ = c.Close()
+	if !slices.Equal(dialed, []string{"127.0.0.1:9443"}) {
+		t.Fatalf("unexpected dialed list: %v", dialed)
+	}
+}
+
+func TestFetchMultiEncodingScrubbed(t *testing.T) {
+	hs := newHarness(t)
+	special := "ghp_ab/cd+ef gh&12345"
+	hs.state.mu.Lock()
+	hs.state.secrets["github-ro"] = special
+	hs.state.mu.Unlock()
+
+	pctUpper := strings.ReplaceAll(strings.ReplaceAll(special, "/", "%2F"), "+", "%2B")
+	pctUpper = strings.ReplaceAll(strings.ReplaceAll(pctUpper, " ", "%20"), "&", "%26")
+	b64Off2 := base64.StdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))
+	core2 := base64.RawStdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))
+	core2 = core2[3 : len(core2)-1]
+	if (2+len(special))%3 == 0 {
+		core2 = base64.RawStdEncoding.EncodeToString(append([]byte{0x33, 0x44}, []byte(special)...))[3:]
+	}
+
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Etag", pctUpper)
+		io.WriteString(w, `{"p":"`+pctUpper+`","b":"`+b64Off2+`"}`)
+	}))
+	t.Cleanup(up.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(up.Certificate())
+	hs.h.upstream = &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, up.Listener.Addr().String())
+			},
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	resp, body := decode(t, hs.do(t, seamSecret, fetchBody("github-ro", "GET", "https://api.example.com/repos/o/r/pulls/1", "")))
+	if resp.Headers["etag"] != proxy.Redacted {
+		t.Fatalf("etag = %q, want %q", resp.Headers["etag"], proxy.Redacted)
+	}
+	if strings.Contains(string(body), pctUpper) || strings.Contains(string(body), core2) || strings.Count(string(body), proxy.Redacted) != 2 {
+		t.Fatalf("body = %q", body)
 	}
 }

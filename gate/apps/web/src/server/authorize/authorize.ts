@@ -59,11 +59,19 @@ const readCall = (request: Request) =>
  * gate's declared headers pass, `x-amz-meta-*` with any key S3 takes among
  * them.
  */
+const hasDisallowedHeaderControl = (value: string): boolean => {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if ((c < 0x20 && c !== 0x09) || c === 0x7f) return true
+  }
+  return false
+}
+
 const wellFormed = (call: AuthorizeRequest) =>
   Effect.gen(function* () {
     if (!/^[A-Z]+$/.test(call.method) || URL.parse(call.url)?.protocol !== "https:") return false
     for (const [name, value] of Object.entries(call.headers)) {
-      if (!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || /[\r\n\0]/.test(value)) return false
+      if (!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || hasDisallowedHeaderControl(value)) return false
     }
     const body = authorizeRequestBody(call)
     if (call.body_streamed === true) return body.length === 0

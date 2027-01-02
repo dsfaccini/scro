@@ -36,13 +36,17 @@ import type { ApprovalStoreOf } from "./store"
 export const pollEvery = Duration.seconds(15)
 
 /**
- * Ends `record` with reason `restart`, in one transaction with its audit
- * record, unless it left pending since the read, a retry joined it and named
- * a request the read did not cover, or its hour ran out: the proxy process
- * drops a record up to its gate timeout after that, with no restart.
- * Whether it ended it.
+ * Ends `record` with reason `restart` (or as normal deadline expiry when
+ * `reason === "expired"`), in one transaction with its audit record, unless it
+ * left pending since the read, a retry joined it and named a request the read
+ * did not cover, or its wall-clock hour ran out.
  */
-const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRecordOf<I, G>, gate: string) =>
+const endForGoneRecord = <I, G>(
+  store: ApprovalStoreOf<I, G>,
+  record: ApprovalRecordOf<I, G>,
+  gate: string,
+  cause: "restart" | "expired",
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const audit = yield* Audit
@@ -54,14 +58,16 @@ const endAfterRestart = <I, G>(store: ApprovalStoreOf<I, G>, record: ApprovalRec
       const current = yield* store.find(record.id)
       if (Option.isNone(current) || current.value.state._tag !== "Pending" || current.value.requestId !== record.requestId) return false
       if ((approvalDeadline(current.value.state) ?? now) <= now) return false
-      const ended = yield* Effect.option(store.apply(record.id, { _tag: "Expire", at: now, reason: "restart" }))
+      const expireEvent =
+        cause === "restart" ? { _tag: "Expire" as const, at: now, reason: "restart" as const } : { _tag: "Expire" as const, at: now }
+      const ended = yield* Effect.option(store.apply(record.id, expireEvent))
       if (Option.isNone(ended)) return false
       yield* audit.record({
         kind: "approval.expire",
         gate,
         agentId: record.agentId,
         approvalId: record.id,
-        data: { reason: "restart", requestId: record.requestId },
+        data: cause === "restart" ? { reason: "restart", requestId: record.requestId } : { requestId: record.requestId },
       })
       return true
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (error) => Effect.die(error)))
@@ -116,9 +122,15 @@ export const restartCheck = Effect.gen(function* () {
       // An approval past its hour expires by its deadline first, so it never reads as ended by a restart.
       yield* gate.expireOverdue
       const ended: Array<string> = []
+      const readStatus = (requestId: string) =>
+        records.status !== undefined
+          ? records.status(requestId)
+          : Effect.map(records.kept(requestId), (ok) => (ok ? ("kept" as const) : ("missing" as const)))
       for (const record of yield* store.listPending) {
-        const kept = yield* Effect.result(records.kept(record.requestId))
-        if (Result.isSuccess(kept) && !kept.success && (yield* endAfterRestart(store, record, gate.module.id))) ended.push(record.id)
+        const recordStatus = yield* Effect.result(readStatus(record.requestId))
+        if (Result.isFailure(recordStatus) || recordStatus.success === "kept") continue
+        const cause = recordStatus.success === "expired" ? "expired" : "restart"
+        if (yield* endForGoneRecord(store, record, gate.module.id, cause)) ended.push(record.id)
       }
       return ended
     }),

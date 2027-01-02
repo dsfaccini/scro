@@ -185,10 +185,10 @@ describe("sign out everywhere", () => {
       const picks = yield* RememberedPicks
       const sql = yield* SqlClient.SqlClient
 
-      // Seed pending signins for alice and bob.
-      yield* sql`INSERT INTO signins (nonce_hash, cookie_hash, principal_id, expires_at)
-                 VALUES ('n_alice', 'c_alice', 'alice', 999999999999),
-                        ('n_bob', 'c_bob', 'bob', 999999999999)`
+      // Seed verified signins for alice and bob.
+      yield* sql`INSERT INTO signins (nonce_hash, cookie_hash, code_hash, passkey_id, principal_id, expires_at)
+                 VALUES ('n_alice', 'c_alice', 'ch_alice', 'pk_a', 'alice', 999999999999),
+                        ('n_bob', 'c_bob', 'ch_bob', 'pk_b', 'bob', 999999999999)`
       const aliceTok = yield* sessions.start("pk_a", "alice")
       const bobTok = yield* sessions.start("pk_b", "bob")
       const aliceHash = sha256Base64Url(aliceTok)
@@ -207,11 +207,46 @@ describe("sign out everywhere", () => {
         1,
       )
 
-      // Calling endAll("alice") clears Alice's pending signins without touching Bob's.
+      // Calling endAll("alice") clears Alice's verified signins without touching Bob's.
       yield* sessions.endAll("alice")
       assert.lengthOf(yield* sql`SELECT nonce_hash FROM signins WHERE principal_id = 'alice'`, 0)
       assert.lengthOf(yield* sql`SELECT nonce_hash FROM signins WHERE principal_id = 'bob'`, 1)
       assert.isTrue(Option.isSome(yield* sessions.find(bobTok)))
+
+      // Calling endAll("owner") does NOT wipe an unverified pre-verify in-flight sign-in
+      // (whose default principal_id column is 'owner' before a passkey identifies the principal).
+      yield* sql`INSERT INTO signins (nonce_hash, cookie_hash, principal_id, expires_at)
+                 VALUES ('n_unverified', 'c_unverified', 'owner', 999999999999)`
+      yield* sessions.endAll("owner")
+      assert.lengthOf(yield* sql`SELECT nonce_hash FROM signins WHERE nonce_hash = 'n_unverified'`, 1)
+
+      // Snapshotting principal_signout_epoch at verifyWithWitness prevents a pre-endAll verification
+      // from minting a live session afterward.
+      const { SignIns, finishSignIn } = yield* Effect.promise(() => import("./signin"))
+      const signIns = yield* SignIns
+      const started = yield* signIns.start
+      const verified = yield* signIns.verifyWithWitness(sha256Base64Url(started.nonce), "pk_carol", undefined, "carol")
+      assert.isTrue(Option.isSome(verified))
+      const [snapRow] = yield* sql`SELECT principal_signout_epoch FROM signins WHERE nonce_hash = ${sha256Base64Url(started.nonce)}`
+      assert.strictEqual(Reflect.get(Object(snapRow), "principal_signout_epoch"), 0)
+      // Simulate endAll("carol") bumping Carol's epoch from 0 -> 1 without deleting the row (race window).
+      yield* sql`INSERT INTO principal_signout_epochs (principal_id, epoch) VALUES ('carol', 1)
+                 ON CONFLICT (principal_id) DO UPDATE SET epoch = epoch + 1`
+      const staleFinish = yield* finishSignIn(
+        new Request("https://scro.example.com/api/signin/finish", {
+          method: "POST",
+          headers: {
+            origin: "https://scro.example.com",
+            "content-type": "application/json",
+            cookie: `__Host-scro-signin=${started.cookie}`,
+          },
+          body: JSON.stringify({ code: Option.getOrThrow(verified).code }),
+        }),
+      )
+      assert.strictEqual(staleFinish.status, 401)
+      // Direct Sessions.start with the snapshotted pre-endAll epoch also fails validation immediately.
+      const staleTok = yield* sessions.start("pk_carol", "carol", 0)
+      assert.isTrue(Option.isNone(yield* sessions.find(staleTok)))
 
       // Cross-principal { grantId } forget IDOR protection: Alice cannot delete Bob's remembered pick.
       yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at)

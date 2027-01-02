@@ -638,3 +638,39 @@ func TestInitrdSevGuestCryptoModules(t *testing.T) {
 		}
 	}
 }
+
+func TestScroInitRunGateDisablesUpdateCheck(t *testing.T) {
+	fn := extractInitFunc(t, "run_gate")
+	dir, err := os.MkdirTemp("", "scro-init-gate-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	stub := filepath.Join(dir, "stub-bb")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n/usr/bin/env\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Replace cd /app/apps/web with the temp dir so the stub executes in a local test environment.
+	customFn := strings.Replace(fn, "cd /app/apps/web", "cd "+shellQuote(dir), 1)
+	script := "set -eu\n" +
+		"PATH=/usr/bin:/bin\n" +
+		"BB=" + shellQuote(stub) + "\n" +
+		"SEAM=test-seam-secret\n" +
+		"VAULT_HOST=vault.scro.invalid\n" +
+		"UI_HOST=app.scro.invalid\n" +
+		customFn + "\nrun_gate\n"
+	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run_gate failed: %v\n%s", err, out)
+	}
+	got := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	if got["SCRO_UPDATE_CHECK"] != "off" {
+		t.Fatalf("SCRO_UPDATE_CHECK = %q, want off", got["SCRO_UPDATE_CHECK"])
+	}
+}

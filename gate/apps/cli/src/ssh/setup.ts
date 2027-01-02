@@ -64,11 +64,42 @@ export const renderSshConfig = ({ home, self }: Pick<SshSetup, "home" | "self">)
 }
 
 /** OpenSSH puts `exec` before a `ProxyCommand` itself, and dash refuses a second one. `Match final all` runs on OpenSSH's second pass, so a host's `Match final` route above it wins. */
+const lifelineMatch = (self: ReadonlyArray<string>): ReadonlyArray<string> => [
+  "Match final all",
+  `    ProxyCommand ${commandWords(self)} ssh dial --host %h --port %p`,
+]
+
 const renderLifelineConfig = (self: ReadonlyArray<string>): string =>
   [
     "# Written by scro setup ssh --lifeline. Change it with that command; scro setup ssh without --lifeline takes it out.",
-    "Match final all",
-    `    ProxyCommand ${commandWords(self)} ssh dial --host %h --port %p`,
+    ...lifelineMatch(self),
+    "",
+  ].join("\n")
+
+/** A path as one quoted word of a directive that expands `%`. */
+const configPath = (path: string): string => `"${configString(path.replaceAll("%", "%%"))}"`
+
+export interface SandboxSshConfig {
+  /** The command that runs this CLI inside the sandbox. */
+  readonly self: ReadonlyArray<string>
+  readonly socketPath: string
+  /** Where OpenSSH keeps the host keys it accepts in the sandbox. */
+  readonly userKnownHosts: string
+  /** The host keys of the SSH targets. */
+  readonly targetKnownHosts: string
+}
+
+/** The SSH config of a whole-agent sandbox, where `scro ssh dial` is the only way out. */
+export const renderSandboxSshConfig = ({ self, socketPath, userKnownHosts, targetKnownHosts }: SandboxSshConfig): string =>
+  [
+    "# Written by scro run for this whole-agent session.",
+    `IdentityAgent ${configPath(socketPath)}`,
+    "ForwardAgent no",
+    "ControlMaster no",
+    "ControlPath none",
+    `UserKnownHostsFile ${configPath(userKnownHosts)}`,
+    `GlobalKnownHostsFile ${configPath(targetKnownHosts)} /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2`,
+    ...lifelineMatch(self),
     "",
   ].join("\n")
 

@@ -215,7 +215,7 @@ func (p *Proxy) servePublicGitHubRelease(ctx context.Context, bw *bufio.Writer, 
 		return false
 	}
 	if err != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, nil), &l)
 	}
 	defer resp.Body.Close()
 	loc, detail, ok := validateGitHubReleaseRedirect(resp)

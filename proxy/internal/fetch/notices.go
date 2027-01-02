@@ -199,9 +199,9 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if i := slices.IndexFunc(tokens, func(t store.Token) bool { return t.ID == q.Sender.TokenID }); i >= 0 {
-				_, answered := presets.Answer(tokens[i], creds, q.Preset, q.Env, q.NamesOf)
+				_, answered := presets.AnswerWithFormat(tokens[i], creds, q.Preset, q.Env, q.NamesOf, q.PlaceholderFormat)
 				if q.Custom != nil {
-					_, answered = q.Custom.AnsweredBy(presets.TokenCredentials(tokens[i], creds), q.Env)
+					_, answered = q.Custom.AnsweredBy(presets.TokenCredentials(tokens[i], creds), q.Env, q.PlaceholderFormat)
 				}
 				if answered {
 					continue

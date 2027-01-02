@@ -47,6 +47,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
@@ -175,6 +176,9 @@ type Config struct {
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
+	// BlockedEndpoints refuses connections to local scro service endpoints on
+	// both blind tunnels and credentialed routes.
+	BlockedEndpoints *EndpointBlocker
 	// TunnelRatePerMin bounds sustained blind-tunnel CONNECT attempts per
 	// machine token; 0 means DefaultTunnelRatePerMin.
 	TunnelRatePerMin int
@@ -191,6 +195,9 @@ type Config struct {
 	// BodyBudgetBytes bounds the request body bytes held at once, at least
 	// MaxBodyBytes; 0 means MaxBodyBytes plus 16 MiB.
 	BodyBudgetBytes int64
+	// RedactorBudget bounds the total live automaton memory held concurrently
+	// by active requests and sockets; nil defaults to redact.DefaultBudgetBytes.
+	RedactorBudget *redact.Budget
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Logger receives request logs; nil means slog.Default().
@@ -306,6 +313,8 @@ type Proxy struct {
 	srv   *http.Server
 	// bodies is the body budget (C303).
 	bodies *bodyBudget
+	// redactors bounds concurrent compiled Redactor memory.
+	redactors *redact.Budget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
 	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,
@@ -316,7 +325,8 @@ type Proxy struct {
 	sessions *sessionTracker
 
 	// retries serves connections kept open after a 407 (D128).
-	retries *retryListener
+	retries     *retryListener
+	retriesOnce sync.Once
 
 	mu          sync.Mutex
 	conns       map[net.Conn]struct{}
@@ -429,6 +439,9 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.BodyBudgetBytes < cfg.MaxBodyBytes {
 		return nil, errors.New("proxy: BodyBudgetBytes must be at least MaxBodyBytes")
 	}
+	if cfg.RedactorBudget == nil {
+		cfg.RedactorBudget = redact.NewBudget(redact.DefaultBudgetBytes)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -466,6 +479,7 @@ func New(cfg Config) (*Proxy, error) {
 		upstreamByCred:      map[string]upstreamRecord{},
 		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
 		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
+		redactors:           cfg.RedactorBudget,
 		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
 		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
 		sessions:            newSessionTracker(),
@@ -538,6 +552,8 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.GateClient != nil {
 		c := *cfg.GateClient
 		p.agentHTTP = &c
+	} else if cfg.GateProcess != nil {
+		p.agentHTTP = &http.Client{Transport: gate.GateTransportFor(*cfg.GateProcess)}
 	} else {
 		p.agentHTTP = &http.Client{Transport: gate.GateTransport()}
 	}
@@ -592,7 +608,7 @@ func (p *Proxy) Serve(l net.Listener) error {
 			NextProtos:     []string{"http/1.1", "h2"},
 		})
 	}
-	go p.srv.Serve(p.retries)
+	p.retriesOnce.Do(func() { go p.srv.Serve(p.retries) })
 	return p.srv.Serve(l)
 }
 

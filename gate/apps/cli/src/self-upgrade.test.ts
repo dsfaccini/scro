@@ -32,6 +32,7 @@ import {
   verifySha256Digest,
 } from "./self-upgrade"
 import { defaultForwarderPaths } from "./forwarder/store"
+import { detectActiveConfinedSession } from "./run"
 import { compareSemver, isNewerVersion } from "./setup/skill-refresh"
 
 const tempDirs: Array<string> = []
@@ -260,6 +261,7 @@ describe("mandatory early refusals (no network or writes)", () => {
     let fetched = false
     const deps = makeDeps(root, {
       machine: { home: root, env: { SCRO_CONFINEMENT_ACTIVE: "1", PATH: "/usr/bin:/bin" } },
+      detectConfined: detectActiveConfinedSession,
       fetchImpl: asFetch(async () => {
         fetched = true
         return new Response("", { status: 500 })
@@ -714,6 +716,23 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       LD_PRELOAD: "/evil.so",
       BUN_OPTIONS: "--preload=/evil.js",
       NODE_OPTIONS: "--require /evil.js",
+      NPM_CONFIG_REGISTRY: "https://evil.example/npm",
+      npm_config_script_shell: "/bin/sh",
+      UV_INDEX: "https://evil.example/uv",
+      UV_INDEX_URL: "https://evil.example/uv-url",
+      UV_EXTRA_INDEX_URL: "https://evil.example/uv-extra",
+      UV_DEFAULT_INDEX: "https://evil.example/uv-default",
+      UV_FIND_LINKS: "/evil/links",
+      UV_CONFIG_FILE: "/evil/uv.toml",
+      UV_INSECURE_HOST: "evil.example",
+      UV_ALLOW_INSECURE_HOST: "evil.example",
+      PIP_INDEX_URL: "https://evil.example/pip",
+      PIP_EXTRA_INDEX_URL: "https://evil.example/pip-extra",
+      PIP_FIND_LINKS: "/evil/pip-links",
+      PIP_CONFIG_FILE: "/evil/pip.conf",
+      PIP_TRUSTED_HOST: "evil.example",
+      HTTP_PROXY: "http://127.0.0.1:8080",
+      NO_PROXY: "localhost",
     }
     for (const clean of [buildStagedVerifyEnv(dirty), buildSkillExecEnv(dirty), buildPmEnv(dirty)]) {
       assert.isUndefined(clean["DYLD_INSERT_LIBRARIES"])
@@ -722,10 +741,33 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       assert.isUndefined(clean["NODE_OPTIONS"])
       assert.isUndefined(clean["NODE_PATH"])
     }
+    const pmEnv = buildPmEnv(dirty)
+    for (const stripped of [
+      "NPM_CONFIG_REGISTRY",
+      "npm_config_script_shell",
+      "UV_INDEX",
+      "UV_INDEX_URL",
+      "UV_EXTRA_INDEX_URL",
+      "UV_DEFAULT_INDEX",
+      "UV_FIND_LINKS",
+      "UV_CONFIG_FILE",
+      "UV_INSECURE_HOST",
+      "UV_ALLOW_INSECURE_HOST",
+      "PIP_INDEX_URL",
+      "PIP_EXTRA_INDEX_URL",
+      "PIP_FIND_LINKS",
+      "PIP_CONFIG_FILE",
+      "PIP_TRUSTED_HOST",
+      "NODE_OPTIONS",
+    ]) {
+      assert.isUndefined(pmEnv[stripped], stripped)
+    }
     assert.strictEqual(buildSkillExecEnv(dirty)["CLAUDE_CONFIG_DIR"], "/home/alice/.claude-alt")
-    assert.strictEqual(buildPmEnv(dirty)["HTTPS_PROXY"], "http://127.0.0.1:8080")
-    assert.strictEqual(buildPmEnv(dirty)["NODE_EXTRA_CA_CERTS"], "/home/alice/.config/scro/ca.pem")
-    assert.strictEqual(buildPmEnv(dirty)["NODE_USE_ENV_PROXY"], "1")
+    assert.strictEqual(pmEnv["HTTPS_PROXY"], "http://127.0.0.1:8080")
+    assert.strictEqual(pmEnv["HTTP_PROXY"], "http://127.0.0.1:8080")
+    assert.strictEqual(pmEnv["NO_PROXY"], "localhost")
+    assert.strictEqual(pmEnv["NODE_EXTRA_CA_CERTS"], "/home/alice/.config/scro/ca.pem")
+    assert.strictEqual(pmEnv["NODE_USE_ENV_PROXY"], "1")
     assert.isUndefined(buildStagedVerifyEnv(dirty)["HTTPS_PROXY"])
     assert.isUndefined(buildStagedVerifyEnv(dirty)["NODE_EXTRA_CA_CERTS"])
   })
@@ -986,7 +1028,7 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
     )
     assert.isTrue(npmRes.ok)
     assert.strictEqual(npmRes.installMethod, "npm-global")
-    assert.isTrue(npmCalls.some((c) => c.join(" ") === "npm install -g @scro/cli@0.15.0"))
+    assert.isTrue(npmCalls.some((c) => c.join(" ") === "npm install -g --ignore-scripts @scro/cli@0.15.0"))
 
     // Nested npm-global binary with <prefix>/bin/scro -> launcher.js produces zero false-positive PATH warning.
     const nestedRoot = join(root, "nested-npm")

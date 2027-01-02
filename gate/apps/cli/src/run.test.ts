@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -8,7 +8,7 @@ import { AgentMachine } from "./intake/source"
 import { caBundleLine, envFileText } from "./keys/env-file"
 import { serveFakeKeyHost } from "./keys/fake-key-host"
 import { githubLines, keyMachine, legacyCABundleLine, proxyLine } from "./keys/test-machine"
-import { envFileOf, proxyFromEnvFile, SelfCommand, setupEnvFile, subcommandOf } from "./run"
+import { collectWholeAgentExecAndBinds, envFileOf, proxyFromEnvFile, SelfCommand, setupEnvFile, subcommandOf } from "./run"
 import { runCli } from "./run-cli"
 
 const token = "scro_tok0000000001_secretsecretsecretsecret"
@@ -408,5 +408,74 @@ describe("scro run", () => {
         assert.isTrue(Option.isNone(local))
       }),
     )
+  })
+
+  describe("collectWholeAgentExecAndBinds shebang interpreter binding", () => {
+    it("binds a separate version-manager shebang interpreter and refuses Documents/secret shebangs", async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "scro-shebang-")))
+      try {
+        const realHome = join(root, "home")
+        const realScroDir = join(realHome, ".config", "scro")
+        const checkoutRoot = join(realHome, "repo")
+        const npmBin = join(realHome, ".npm-global", "bin")
+        const npmLib = join(realHome, ".npm-global", "lib")
+        const scroPkgBin = join(npmLib, "node_modules", "@scro", "cli", "bin")
+        const nvmRoot = join(realHome, ".nvm", "versions", "node", "v24.0.0")
+        const nvmBin = join(nvmRoot, "bin")
+        const docsDir = join(realHome, "Documents", "tools")
+        const sshDir = join(realHome, ".ssh")
+
+        mkdirSync(realScroDir, { recursive: true, mode: 0o700 })
+        mkdirSync(checkoutRoot, { recursive: true })
+        mkdirSync(npmBin, { recursive: true })
+        mkdirSync(scroPkgBin, { recursive: true })
+        mkdirSync(nvmBin, { recursive: true })
+        mkdirSync(docsDir, { recursive: true })
+        mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+
+        writeFileSync(join(nvmBin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        writeFileSync(join(scroPkgBin, "scro.mjs"), "#!/usr/bin/env node\nconsole.log('ok')\n", { mode: 0o755 })
+        symlinkSync("../lib/node_modules/@scro/cli/bin/scro.mjs", join(npmBin, "scro"))
+
+        const res = await collectWholeAgentExecAndBinds({
+          selfArgv: ["/usr/bin/env", "true"],
+          command: ["/bin/sh", "-c", "true"],
+          sanitizedPath: `${npmBin}:${nvmBin}:/usr/bin:/bin`,
+          realHome,
+          realScroDir,
+          checkoutRoot,
+        })
+        assert.isTrue(res.dirRoBinds.includes(npmLib), `expected ${npmLib} in dirRoBinds`)
+        assert.isTrue(res.dirRoBinds.includes(npmBin), `expected ${npmBin} in dirRoBinds`)
+        assert.isTrue(res.dirRoBinds.includes(nvmRoot), `expected ${nvmRoot} in dirRoBinds`)
+
+        // Refuses shebangs pointing into ~/Documents or ~/.ssh.
+        const docsExec = join(docsDir, "runner")
+        const sshExec = join(sshDir, "helper")
+        writeFileSync(docsExec, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        writeFileSync(sshExec, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        const evilDocs = join(checkoutRoot, "evil-docs.sh")
+        const evilSsh = join(checkoutRoot, "evil-ssh.sh")
+        writeFileSync(evilDocs, `#!${docsExec}\n`, { mode: 0o755 })
+        writeFileSync(evilSsh, `#!${sshExec}\n`, { mode: 0o755 })
+
+        for (const evil of [evilDocs, evilSsh]) {
+          const evilRes = await collectWholeAgentExecAndBinds({
+            selfArgv: ["/bin/sh"],
+            command: [evil],
+            sanitizedPath: `${docsDir}:/usr/bin:/bin`,
+            realHome,
+            realScroDir,
+            checkoutRoot,
+          })
+          assert.isFalse(
+            evilRes.extraRoBinds.some((b) => b.includes("/Documents") || b.includes("/.ssh")),
+            `unexpected sensitive bind for ${evil}: ${JSON.stringify(evilRes.extraRoBinds)}`,
+          )
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
   })
 })

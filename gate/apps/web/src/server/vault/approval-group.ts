@@ -44,6 +44,7 @@ import { sha256Hex } from "../device-proof"
 import { FenceError, linearizeRelayFinish } from "../fence"
 import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { PersonSettings } from "../person-settings"
+import { awaitUntilWallClock } from "../wall-clock"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, VaultError, vaultError } from "./http"
 import {
   approvalModel,
@@ -497,7 +498,7 @@ export const approvalsFinish = vaultCall(
           )
         }
       }
-      yield* Effect.forEach(held, (id) => signals.released(id).pipe(Effect.timeoutOption(outcomeWaitMillis)), { concurrency: "unbounded" })
+      yield* Effect.forEach(held, (id) => awaitUntilWallClock(outcomeWaitMillis, signals.released(id)), { concurrency: "unbounded" })
       const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
       return skipDone && !heterogeneous && !hasHighImpact ? { ...res, auto_return: true as const } : res
     }),

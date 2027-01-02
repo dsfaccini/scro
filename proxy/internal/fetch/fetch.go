@@ -43,6 +43,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
@@ -149,6 +150,11 @@ type Config struct {
 	UpstreamRoots *x509.CertPool
 	// Dial dials upstream "host:port"; nil means a net.Dialer with a 10 s timeout.
 	Dial DialFunc
+	// Resolver resolves upstream host names when checking BlockedEndpoints; nil
+	// uses net.DefaultResolver when Dial is nil.
+	Resolver proxy.Resolver
+	// BlockedEndpoints refuses connections to local scro service endpoints.
+	BlockedEndpoints *proxy.EndpointBlocker
 	// OnUpstream, if set, records the upstream HTTP status seen for a credential.
 	OnUpstream func(credentialID, stamp string, status int)
 	// DevicesSeam serves R21 /v1/devices/* and /v1/security-events seam routes.
@@ -167,6 +173,9 @@ type Config struct {
 	PGTargets PGTargets
 	// SSHTargets serves GET /v1/ssh-targets with seam bearer auth.
 	SSHTargets SSHTargets
+	// RedactorBudget bounds concurrent compiled Redactor memory; nil defaults
+	// to redact.DefaultBudgetBytes.
+	RedactorBudget *redact.Budget
 }
 
 // AzureTokens exchanges an Azure root for an access token.
@@ -182,10 +191,11 @@ type AzureTokens interface {
 // GET /v1/request-records/{request_id}.
 // Create it with New.
 type Handler struct {
-	cfg      Config
-	log      *slog.Logger
-	upstream *http.Client
-	budget   *budget
+	cfg       Config
+	log       *slog.Logger
+	upstream  *http.Client
+	budget    *budget
+	redactors *redact.Budget
 
 	gatesMu sync.RWMutex
 	gates   map[string]config.Gate
@@ -197,7 +207,7 @@ func New(cfg Config) (*Handler, error) {
 		return nil, errors.New("fetch: Credentials, Tokens, Vault, Audit, Passkeys, VaultStates and Requests are required")
 	}
 	if cfg.Now == nil {
-		cfg.Now = time.Now
+		cfg.Now = func() time.Time { return time.Now().Round(0) }
 	}
 	perMinute := map[string]int{}
 	for id, g := range cfg.Gates {
@@ -215,18 +225,31 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	customDial := cfg.Dial != nil
 	if cfg.Dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		cfg.Dial = d.DialContext
 	}
+	dial := cfg.Dial
+	if cfg.BlockedEndpoints != nil {
+		resolver := cfg.Resolver
+		if resolver == nil && !customDial {
+			resolver = net.DefaultResolver
+		}
+		dial = cfg.BlockedEndpoints.DialContext(cfg.Dial, resolver)
+	}
+	if cfg.RedactorBudget == nil {
+		cfg.RedactorBudget = redact.NewBudget(redact.DefaultBudgetBytes)
+	}
 	return &Handler{
-		cfg:    cfg,
-		log:    cfg.Logger,
-		budget: newBudget(perMinute, cfg.Now()),
-		gates:  maps.Clone(cfg.Gates),
+		cfg:       cfg,
+		log:       cfg.Logger,
+		budget:    newBudget(perMinute, cfg.Now()),
+		redactors: cfg.RedactorBudget,
+		gates:     maps.Clone(cfg.Gates),
 		upstream: &http.Client{
 			Transport: &http.Transport{
-				DialContext:         cfg.Dial,
+				DialContext:         dial,
 				TLSClientConfig:     &tls.Config{RootCAs: cfg.UpstreamRoots, MinVersion: tls.VersionTLS12},
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
@@ -575,6 +598,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			attach, rootSecrets, err = h.cfg.AzureTokens.AzureToken(r.Context(), cred, u.Host, secret)
 		}
 		defer clear(attach)
+		defer func() {
+			for _, f := range rootSecrets {
+				clear(f)
+			}
+		}()
 		if errors.Is(err, proxy.ErrVaultLocked) {
 			h.failCode(w, l, http.StatusServiceUnavailable, "vault_locked", "vault locked", "")
 			return
@@ -1060,15 +1088,24 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 	if err != nil {
 		return response{}, http.StatusServiceUnavailable, "injection failed", ""
 	}
-	forms := append(proxy.WireForms(inj, secret, signature), rootSecrets...)
+	forms, spec := proxy.WireSpec(inj, secret, signature)
+	if len(rootSecrets) > 0 {
+		spec.Seeds = append(spec.Seeds, rootSecrets...)
+		forms = append(forms, rootSecrets...)
+	}
 	defer func() {
 		for _, f := range forms {
 			clear(f)
 		}
 	}()
+	red, releaseRed, err := h.redactors.Compile(ctx, spec, []byte(proxy.Redacted))
+	if err != nil {
+		return response{}, http.StatusServiceUnavailable, "the proxy process holds as many active secret redactors as it may at once; send the request again in a minute", err.Error()
+	}
+	defer releaseRed()
 	resp, err := h.upstream.Do(out)
 	if err != nil {
-		return response{}, http.StatusBadGateway, "upstream request failed", upstreamError(err, forms)
+		return response{}, http.StatusBadGateway, "upstream request failed", upstreamError(err, red)
 	}
 	defer resp.Body.Close()
 	// The mint guard reads only whole answers (C64).
@@ -1083,7 +1120,7 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, h.cfg.MaxResponseBytes+1))
 	if err != nil {
-		return response{}, http.StatusBadGateway, "upstream request failed", upstreamError(err, forms)
+		return response{}, http.StatusBadGateway, "upstream request failed", upstreamError(err, red)
 	}
 	if int64(len(data)) > h.cfg.MaxResponseBytes {
 		return response{}, http.StatusBadGateway, "upstream response too large", ""
@@ -1102,43 +1139,32 @@ func (h *Handler) roundTrip(ctx context.Context, req request, u *url.URL, aws *s
 	}
 	return response{
 		Status:  resp.StatusCode,
-		Headers: filterHeaders(resp.Header, forms),
-		BodyB64: base64.RawURLEncoding.EncodeToString(scrub(data, forms)),
+		Headers: filterHeaders(resp.Header, red),
+		BodyB64: base64.RawURLEncoding.EncodeToString(red.RedactBytes(data)),
 	}, 0, "", ""
 }
 
 // filterHeaders keeps the response header names in responseHeaders, joins
-// repeated fields with ", " and scrubs the secret forms from every value.
-func filterHeaders(h http.Header, forms [][]byte) map[string]string {
+// repeated fields with ", " and scrubs every match from red in every value.
+func filterHeaders(h http.Header, red *redact.Redactor) map[string]string {
 	out := map[string]string{}
 	for _, name := range responseHeaders {
 		vals := h.Values(name)
 		if len(vals) == 0 {
 			continue
 		}
-		out[name] = string(scrub([]byte(strings.Join(vals, ", ")), forms))
+		out[name] = red.RedactString(strings.Join(vals, ", "))
 	}
 	return out
 }
 
 // upstreamError describes a transport error without the URL it carries.
-func upstreamError(err error, forms [][]byte) string {
+func upstreamError(err error, red *redact.Redactor) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	return string(scrub([]byte(err.Error()), forms))
-}
-
-// scrub replaces every occurrence of each secret form in b with
-// proxy.Redacted, in order; proxy.WireForms puts the wire form first.
-func scrub(b []byte, forms [][]byte) []byte {
-	for _, f := range forms {
-		if len(f) > 0 {
-			b = bytes.ReplaceAll(b, f, []byte(proxy.Redacted))
-		}
-	}
-	return b
+	return red.RedactString(err.Error())
 }
 
 func (h *Handler) logLine(ctx context.Context, l logLine, status int, reason string) {

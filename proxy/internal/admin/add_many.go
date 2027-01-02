@@ -80,6 +80,9 @@ func (h *Handler) checkAddMany(st store.State, a *credentialAddManyAction) (keyb
 		if err := checkOfferReach(entry.Offer, c); err != nil {
 			return fail(prefixError(i, err))
 		}
+		if !store.MatchesPlaceholderFormat(c.fields().credential(), entry.Offer.PlaceholderFormat) {
+			return fail(prefixError(i, badRequest("the action placeholder format does not match the offer's placeholder_format")))
+		}
 		switch entry.Check {
 		case keybox.CheckPassed:
 		case keybox.CheckFailed:

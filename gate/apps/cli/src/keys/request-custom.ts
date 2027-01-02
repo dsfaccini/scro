@@ -25,11 +25,13 @@ export interface CustomRequestInput {
   readonly inject: ReadonlyArray<string>
   readonly env: ReadonlyArray<string>
   readonly label: string
+  readonly placeholderFormat?: "default" | "jwt"
 }
 
 export interface CustomRequest extends HostRules {
   readonly env: ReadonlyArray<string>
   readonly label: string
+  readonly placeholderFormat?: "default" | "jwt"
 }
 
 /** Checks every flag of `scro key request custom` before any network call. */
@@ -61,7 +63,13 @@ export const validateCustomRequest = (input: CustomRequestInput): Effect.Effect<
     const injected = new Set(checked.inject.map((inj) => canonicalOf(inj.host)))
     const bare = hosts.find((host) => !injected.has(canonicalOf(host)))
     if (bare !== undefined) return yield* usage(`--host ${bare} needs an --inject that says how the key is sent there, such as "${bare} bearer"`)
-    return { ...checked, env: [...new Set(input.env)].sort(), label }
+    const placeholderFormat: "jwt" | undefined = input.placeholderFormat === "jwt" ? "jwt" : undefined
+    return {
+      ...checked,
+      env: [...new Set(input.env)].sort(),
+      label,
+      ...(placeholderFormat === undefined ? {} : { placeholderFormat }),
+    }
   })
 
 /** `scro key request custom` with the env file loaded: its exit code, after it printed why. */
@@ -78,6 +86,7 @@ export const requestCustom = (request: CustomRequest, timeoutMillis: number) =>
         label: request.label,
       },
       env: request.env,
+      ...(request.placeholderFormat === "jwt" ? { placeholder_format: "jwt" } : {}),
     }
     const asked = yield* Effect.result(client.call("POST", keyPaths.requests, RequestReply, { noNonce: true, body }))
     if (Result.isFailure(asked)) {
@@ -87,7 +96,11 @@ export const requestCustom = (request: CustomRequest, timeoutMillis: number) =>
         return 0
       }
       if (isOlderProxyStrictBody(asked.failure)) {
-        yield* Console.error(`scro key request: ${olderProxyMessage}`)
+        yield* Console.error(
+          request.placeholderFormat === "jwt"
+            ? "scro key request: this proxy process takes no --placeholder-format on credential requests yet. Ask the person to upgrade scro before requesting --placeholder-format jwt."
+            : `scro key request: ${olderProxyMessage}`,
+        )
         return 1
       }
       if (error === "bad_request" || error === "name_taken") {

@@ -9,6 +9,7 @@
 import { Clock, Context, Effect, FiberMap, Layer } from "effect"
 import { waitingId } from "../../lib/waiting-api"
 import { WebConfig } from "../config"
+import { sleepUntilWallClock } from "../wall-clock"
 import { noticeWindowMillis } from "./approval-notices"
 import { Notifier } from "./notifier"
 
@@ -61,7 +62,7 @@ export class ProposalNotices extends Context.Service<
         Effect.gen(function* () {
           while (unannounced.has(agentId)) {
             const now = yield* Clock.currentTimeMillis
-            yield* Effect.sleep((lastSent.get(agentId) ?? now) + noticeWindowMillis - now)
+            yield* sleepUntilWallClock((lastSent.get(agentId) ?? now) + noticeWindowMillis)
             yield* announce(agentId)
           }
         })

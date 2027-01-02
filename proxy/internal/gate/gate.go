@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -42,6 +43,8 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -400,6 +403,7 @@ type Client struct {
 	endpoint string
 	secret   config.Secret
 	timeout  time.Duration
+	clock    vault.Clock
 	http     *http.Client
 	records  Recorder
 	// bodyKey keys each record's body HMAC.
@@ -436,21 +440,40 @@ func (c *Client) PreviewLimit(gate string) int {
 // gets a 503.
 const GateIdleTimeout = 2 * time.Second
 
-// GateTransport returns a transport for calls to the gate process.
+// GateTransport returns a transport for TCP calls to the gate process.
 func GateTransport() *http.Transport {
 	return &http.Transport{IdleConnTimeout: GateIdleTimeout}
 }
 
+// GateTransportFor returns a transport for calls to the gate process p. When
+// p.UnixSocket is set, it dials only that Unix domain socket with zero TCP
+// fallback, validating directory mode/owner, socket type/mode/owner, and peer
+// EUID on every connection.
+func GateTransportFor(p config.GateProcess) *http.Transport {
+	if p.UnixSocket != "" {
+		sockPath := p.UnixSocket
+		return &http.Transport{
+			IdleConnTimeout: GateIdleTimeout,
+			Proxy:           nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return uds.DialContext(ctx, sockPath)
+			},
+		}
+	}
+	return GateTransport()
+}
+
 // New returns a client for the gate process p. timeout bounds each call. hc
-// carries the transport; nil uses GateTransport, which ignores proxy
-// environment variables. records keeps each call's request record; nil keeps
-// none. The client never follows a redirect.
+// carries the transport; nil uses GateTransportFor(p), which ignores proxy
+// environment variables and dials only p.UnixSocket when set. records keeps
+// each call's request record; nil keeps none. The client never follows a
+// redirect.
 func New(p config.GateProcess, timeout time.Duration, hc *http.Client, records Recorder) *Client {
 	var c http.Client
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u := *p.URL
@@ -634,7 +657,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		// The record of a call the table already evicted has nothing to mark.
 		defer func() { _ = c.records.Answered(r.RequestID, outcome(d, err)) }()
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -835,7 +858,7 @@ func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string
 	if timeout <= 0 || timeout > 10*time.Second {
 		timeout = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), timeout)
 	defer cancel()
 	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -872,6 +895,13 @@ func recordHeaders(h map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+func (c *Client) clk() vault.Clock {
+	if c != nil && c.clock != nil {
+		return c.clock
+	}
+	return vault.SystemClock()
 }
 
 // outcome is what an authorize call returned, for the request table.

@@ -43,7 +43,7 @@ David chose this over one credential per token.
   `scro-zai-coding-plan`, `hf_scro-huggingface`. The preset part keeps the
   prefixes SDKs check (D163).
 - The proxy process refuses a placeholder that another credential already
-  holds, and any value outside 1–128 of `A-Za-z0-9_.-` or without `scro`
+  holds, and any value outside 1–256 of `A-Za-z0-9_.-` or without `scro`
   (C106): `state.json` holds placeholders in plaintext, so a key pasted as
   one would land on disk.
 - Setup lines print each credential's placeholder in place of `scro`.

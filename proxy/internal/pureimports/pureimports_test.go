@@ -41,8 +41,7 @@ var purePackages = []packageSpec{
 	{relDir: "internal/counters"},
 	{relDir: "internal/sshkey"},
 	{
-		relDir:   "internal/redact",
-		optional: true,
+		relDir: "internal/redact",
 		allowedUnsafe: map[string]bool{
 			"Sizeof": true,
 		},

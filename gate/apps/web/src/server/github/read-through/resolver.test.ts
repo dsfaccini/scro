@@ -1236,7 +1236,9 @@ describe("makeBrokerFetchConfig", () => {
     { url: "https://vault.example.com/fetch/", fetch: "https://vault.example.com/fetch/v1/fetch" },
   ])("accepts $url", ({ url, fetch }) =>
     Effect.gen(function* () {
-      assert.strictEqual((yield* make(url)).url.href, fetch)
+      const { target } = yield* make(url)
+      assert.strictEqual(target._tag, "Tcp")
+      if (target._tag === "Tcp") assert.strictEqual(target.url.href, fetch)
     }),
   )
 

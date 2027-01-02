@@ -13,7 +13,7 @@
 import { CredentialId, CredentialStamp, GateId } from "@scro/core"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 import { countUsage } from "./telemetry/usage"
 
 const AwsRegion = Schema.String.check(Schema.isPattern(/^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[0-9]+$/))
@@ -67,18 +67,18 @@ export class ProxyCredentials extends Context.Service<
     ProxyCredentials,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyCredentials.of({
           list: Effect.fail(
             new CredentialsUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the credentials" }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/credentials").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/credentials").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,

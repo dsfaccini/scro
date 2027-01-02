@@ -420,6 +420,94 @@ describe("gate web approval UX", () => {
     }
   })
 
+  it("truncated agent-payload summary header aligns left with preview and keeps truncated tag inline", async () => {
+    const truncatedBody = `${`You are a careful assistant. Check every boundary before acting. `.repeat(66)}`.slice(0, 4095) + "…"
+    const base = makePayloadDetail("apr_payload_truncated")
+    const intent = {
+      actions: [{ action: "llm.invoke", facts: {}, mode: "ask", targets: { model: { name: "claude-sonnet", region: "us-east-1" } } }],
+      agentId: "laptop-claude",
+      agentText: [],
+      credential: { id: "llm-main" },
+      documents: [],
+      facts: [
+        { key: "llm:latest-user", label: "Latest user prompt", value: "Summarize the staging deploy checklist before I merge PR 42.", code: false },
+        { key: "llm:system", label: "System prompt", value: truncatedBody, code: false },
+      ],
+      request: { method: "POST", operation: "messages", userAgent: "sdk/1.0" },
+      version: 3,
+    }
+    const detail: ApprovalDetail = {
+      ...base,
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      view: [
+        { title: "Send message", items: [{ ref: "/agentId", label: "Machine name", style: "code" }] },
+        {
+          title: "What the request carries",
+          items: [
+            { ref: "/facts/0/value", label: "Latest user prompt", style: "agent" },
+            { ref: "/facts/1/value", label: "System prompt", style: "agent" },
+          ],
+        },
+      ],
+    }
+    const read = /\/api\/approval\?id=apr_payload_truncated/
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
+    try {
+      const checkAlignment = async (label: string) => {
+        const metrics = await page.locator("details.agent-payload").first().evaluate((el) => {
+          const meta = el.querySelector(".agent-payload-meta")
+          const metaText = meta?.querySelector("span:not(.agent-payload-tag)")
+          const tag = el.querySelector(".agent-payload-tag")
+          const preview = el.querySelector(".agent-payload-preview")
+          if (!meta || !metaText || !tag || !preview) return null
+          const metaRect = meta.getBoundingClientRect()
+          const metaTextRect = metaText.getBoundingClientRect()
+          const tagRect = tag.getBoundingClientRect()
+          const previewRect = preview.getBoundingClientRect()
+          return {
+            metaLeft: metaRect.left,
+            previewLeft: previewRect.left,
+            tagTop: tagRect.top,
+            metaTextTop: metaTextRect.top,
+          }
+        })
+        assert.isNotNull(metrics, `missing agent-payload summary elements on ${label}`)
+        assert.isAtMost(
+          Math.abs(metrics.metaLeft - metrics.previewLeft),
+          2,
+          `agent-payload meta left (${metrics.metaLeft}) misaligned with preview left (${metrics.previewLeft}) on ${label}`,
+        )
+        assert.isAtMost(
+          Math.abs(metrics.tagTop - metrics.metaTextTop),
+          8,
+          `agent-payload truncated tag top (${metrics.tagTop}) wrapped away from meta text top (${metrics.metaTextTop}) on ${label}`,
+        )
+      }
+
+      await page.setViewportSize(desktop)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.goto(`${origin}/approvals/${detail.id}`)
+      await page.locator("summary.payload-section-summary").click()
+      await page.locator("details.agent-payload .agent-payload-tag").waitFor()
+      await page.evaluate(() => document.fonts.ready)
+      await checkAlignment("desktop")
+      await saveShot(page, "agent-payload-truncated-light-1280x800.png")
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "agent-payload-truncated-dark-1280x800.png")
+
+      await page.setViewportSize(phone)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.evaluate(() => document.fonts.ready)
+      await checkAlignment("390px")
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok, "horizontal overflow on truncated agent-payload at 390px")
+      await saveShot(page, "agent-payload-truncated-light-390x844.png")
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "agent-payload-truncated-dark-390x844.png")
+    } finally {
+      await clearRoute(page, read)
+    }
+  })
+
   it("Now shows unified caller surfaces (brand marks, KEY/MCP tags, and PG touch meta)", async () => {
     const now = Date.now()
     const waitingReply = {

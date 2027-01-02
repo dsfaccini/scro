@@ -7,11 +7,14 @@
  * When the proxy listener refuses the tunnel with `407`, the error carries the
  * listener's own reason (`proxy-refusal.ts`), which `fetch` does not report.
  */
+import { homedir } from "node:os"
 import { AgentError } from "@scro/core/github"
 import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import packageJson from "../package.json" with { type: "json" }
+import { CONFINEMENT_ACTIVE_ENV } from "./confinement/env-extract"
 import { proxyRefusal } from "./proxy-refusal"
+import { detectActiveConfinedSession } from "./confinement/detect"
 
 export const defaultUrl = "https://scro.agent"
 
@@ -132,7 +135,43 @@ export class ScroClient extends Context.Service<
   static readonly layer = Layer.effect(
     ScroClient,
     Effect.gen(function* () {
-      const url = (yield* Config.String("SCRO_GATE_URL").pipe(Config.withDefault(defaultUrl))).replace(/\/+$/, "")
+      const confinementActiveEnv = (yield* Config.String(CONFINEMENT_ACTIVE_ENV).pipe(Config.withDefault(""))).trim()
+      const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()))
+      const httpsProxy = yield* Config.String("HTTPS_PROXY").pipe(Config.withDefault(""))
+      const httpsProxyLower = yield* Config.String("https_proxy").pipe(Config.withDefault(""))
+      const nodeExtraCaCerts = yield* Config.String("NODE_EXTRA_CA_CERTS").pipe(Config.withDefault(""))
+      const sslCertFile = yield* Config.String("SSL_CERT_FILE").pipe(Config.withDefault(""))
+      const requestsCaBundle = yield* Config.String("REQUESTS_CA_BUNDLE").pipe(Config.withDefault(""))
+      const probeEnv: Record<string, string> = {}
+      if (confinementActiveEnv !== "") probeEnv[CONFINEMENT_ACTIVE_ENV] = confinementActiveEnv
+      if (httpsProxy !== "") probeEnv["HTTPS_PROXY"] = httpsProxy
+      if (httpsProxyLower !== "") probeEnv["https_proxy"] = httpsProxyLower
+      if (nodeExtraCaCerts !== "") probeEnv["NODE_EXTRA_CA_CERTS"] = nodeExtraCaCerts
+      if (sslCertFile !== "") probeEnv["SSL_CERT_FILE"] = sslCertFile
+      if (requestsCaBundle !== "") probeEnv["REQUESTS_CA_BUNDLE"] = requestsCaBundle
+      const confinementActive = yield* Effect.promise(() =>
+        detectActiveConfinedSession({ home, env: probeEnv }).catch(() => true),
+      )
+      const rawUrl = (yield* Config.String("SCRO_GATE_URL").pipe(Config.withDefault(defaultUrl))).trim()
+      const parsedGateUrl = URL.parse(rawUrl)
+      const isCanonicalDefaultUrl =
+        parsedGateUrl !== null &&
+        parsedGateUrl.protocol === "https:" &&
+        parsedGateUrl.hostname.toLowerCase() === "scro.agent" &&
+        (parsedGateUrl.port === "" || parsedGateUrl.port === "443") &&
+        parsedGateUrl.username === "" &&
+        parsedGateUrl.password === "" &&
+        parsedGateUrl.search === "" &&
+        parsedGateUrl.hash === "" &&
+        (parsedGateUrl.pathname === "" || parsedGateUrl.pathname === "/")
+      if (confinementActive && !isCanonicalDefaultUrl) {
+        return yield* Effect.fail(
+          new ClientError({
+            message: `scro: refusing non-default SCRO_GATE_URL (${rawUrl}) while local confinement is active; unset SCRO_GATE_URL so the CLI calls ${defaultUrl} through the proxy process.`,
+          }),
+        )
+      }
+      const url = isCanonicalDefaultUrl ? defaultUrl : rawUrl.replace(/\/+$/, "")
       const proxy = yield* Config.option(Config.String("HTTPS_PROXY").pipe(Config.orElse(() => Config.String("https_proxy"))))
       // Only the default URL surely goes through the proxy: NO_PROXY may exempt another.
       const proxyUrl = url === defaultUrl ? Option.getOrUndefined(Option.flatMap(proxy, (p) => Option.fromNullishOr(URL.parse(p)))) : undefined

@@ -7,7 +7,7 @@
 import { ProxyCounterRead } from "@scro/core/telemetry"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget, fetchProxySeam, withSeamQuery } from "../fetch-listener"
 import { countUsage } from "./usage"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
@@ -29,20 +29,19 @@ export class ProxyCounters extends Context.Service<
   static readonly layer = Layer.effect(
     ProxyCounters,
     Effect.gen(function* () {
-      const { brokerFetchUrl, seamSecret } = yield* WebConfig
-      if (brokerFetchUrl === undefined || seamSecret === undefined) {
+      const { brokerFetch, seamSecret } = yield* WebConfig
+      if (brokerFetch === undefined || seamSecret === undefined) {
         return ProxyCounters.of({
           read: () => Effect.fail(new CountersUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the counters" })),
         })
       }
-      const base = yield* fetchListenerUrl(brokerFetchUrl, "/v1/counters").pipe(Effect.orDie)
+      const base = yield* fetchListenerTarget(brokerFetch, "/v1/counters").pipe(Effect.orDie)
       return ProxyCounters.of({
         read: (since, until) =>
           Effect.tryPromise({
             try: async (signal) => {
-              const url = new URL(base)
-              url.search = new URLSearchParams({ since: seconds(since), until: seconds(until) }).toString()
-              const response = await fetch(url, {
+              const target = withSeamQuery(base, new URLSearchParams({ since: seconds(since), until: seconds(until) }))
+              const response = await fetchProxySeam(target, {
                 headers: { authorization: `Bearer ${Redacted.value(seamSecret)}` },
                 redirect: "manual",
                 signal,

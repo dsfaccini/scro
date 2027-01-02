@@ -3,16 +3,16 @@
  * `scro run` for each session it opens.
  */
 import { spawn } from "node:child_process"
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Option, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
 import { writeAtomically } from "../intake/rewrite"
 import { readSshAgentStatus, startSshAgent } from "./agent-server"
-import { brokerEndpoint, type SshIdentity } from "./broker-client"
+import { brokerEndpoint, callSshBroker, type SshIdentity, TargetsReply } from "./broker-client"
 import { machineEndpoint, machineSocketPath, sessionSocketVariable } from "./paths"
-import { sshIsInstalled } from "./setup"
+import { renderSandboxSshConfig, sshIsInstalled } from "./setup"
 
 const startMillis = 5_000
 const startPollMillis = 50
@@ -96,13 +96,16 @@ export interface SessionSshAgent {
 /**
  * An SSH agent for one `scro run` session, which uses the session's own
  * credentials and ends with it. `undefined` on a machine without `scro setup
- * ssh`, whose SSH stays as it was.
+ * ssh`, whose SSH stays as it was. The socket goes in `sandboxDirectory`, which
+ * its owner removes, or else in a folder of its own.
  */
-export const startSessionAgent = async (home: string, proxyUrl: string): Promise<SessionSshAgent | undefined> => {
+export const startSessionAgent = async (home: string, proxyUrl: string, sandboxDirectory?: string): Promise<SessionSshAgent | undefined> => {
   if (!(await sshIsInstalled(home))) return undefined
   // A socket path holds about 100 bytes, which the folder macOS names in TMPDIR can use up.
-  const directory = await mkdtemp(join(await realpath("/tmp"), "scro-ssh-"))
-  const removeDirectory = () => rm(directory, { recursive: true, force: true })
+  const directory = sandboxDirectory ?? (await mkdtemp(join(await realpath("/tmp"), "scro-ssh-")))
+  const removeDirectory = async () => {
+    if (sandboxDirectory === undefined) await rm(directory, { recursive: true, force: true })
+  }
   try {
     const agent = await startSshAgent({ socketPath: join(directory, "agent.sock"), endpoint: () => brokerEndpoint(home, proxyUrl) })
     return {
@@ -117,4 +120,115 @@ export const startSessionAgent = async (home: string, proxyUrl: string): Promise
     await removeDirectory()
     throw error
   }
+}
+
+const targetsMillis = 3_000
+
+/** The key type an SSH public key blob starts with, or `undefined` for a blob that is none. */
+const keyTypeOf = (publicKey: string): string | undefined => {
+  const blob = Buffer.from(publicKey, "base64")
+  if (blob.length < 4) return undefined
+  const type = blob.subarray(4, 4 + blob.readUInt32BE(0)).toString("latin1")
+  return /^[a-z0-9@.-]+$/.test(type) ? type : undefined
+}
+
+/**
+ * The host keys of the SSH targets as `known_hosts` lines, so a sandbox without
+ * the person's own file still recognizes them. Empty when the proxy process does
+ * not answer in time: OpenSSH then asks about each server, as it does for a new one.
+ */
+const targetKnownHosts = async (home: string, proxyUrl: string): Promise<string> => {
+  const endpoint = await brokerEndpoint(home, proxyUrl)
+  if (typeof endpoint === "string") return ""
+  const reply = await Promise.race([
+    callSshBroker(endpoint, "GET", "/v1/targets", TargetsReply, { timeoutMillis: targetsMillis }),
+    sleep(targetsMillis, undefined, { ref: false }),
+  ])
+  if (reply === undefined || reply._tag !== "Ok") return ""
+  const lines = reply.value.targets.flatMap((target) => {
+    if (!/^[A-Za-z0-9.:_-]+$/.test(target.dial_host)) return []
+    const host = target.port === 22 ? target.dial_host : `[${target.dial_host}]:${target.port}`
+    return target.host_keys.flatMap((key) => {
+      const type = keyTypeOf(key.public_key_b64)
+      return type === undefined ? [] : [`${host} ${type} ${key.public_key_b64}\n`]
+    })
+  })
+  return lines.join("")
+}
+
+export interface SandboxSshFiles {
+  readonly home: string
+  /** The session's own proxy URL. */
+  readonly proxyUrl: string
+  /** The command that runs this CLI inside the sandbox. */
+  readonly self: ReadonlyArray<string>
+  /** The folder with the agent's socket, and where the sandbox sees it. */
+  readonly directory: string
+  readonly seenAt: string
+  readonly configFile: string
+  /** Where OpenSSH in the sandbox keeps the host keys it accepts. */
+  readonly userKnownHosts: string
+}
+
+/** Writes the SSH config of a whole-agent sandbox, and the host keys it names. */
+export const writeSandboxSsh = async (files: SandboxSshFiles): Promise<void> => {
+  const knownHosts = "ssh_known_hosts"
+  await writeFile(join(files.directory, knownHosts), await targetKnownHosts(files.home, files.proxyUrl), { mode: 0o600 })
+  await mkdir(dirname(files.configFile), { recursive: true, mode: 0o700 })
+  await writeFile(
+    files.configFile,
+    renderSandboxSshConfig({
+      self: files.self,
+      socketPath: join(files.seenAt, "agent.sock"),
+      userKnownHosts: files.userKnownHosts,
+      targetKnownHosts: join(files.seenAt, knownHosts),
+    }),
+    { mode: 0o600 },
+  )
+}
+
+const sshTools = ["ssh", "scp", "sftp"] as const
+
+const shellWord = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`
+
+const findTool = async (name: string, path: string): Promise<string | undefined> => {
+  for (const folder of path.split(":").filter((f) => isAbsolute(f))) {
+    const file = join(folder, name)
+    if (await access(file, constants.X_OK).then(() => true, () => false)) return file
+  }
+  return undefined
+}
+
+export interface SshWrappers {
+  /** `PATH` with the wrappers first. */
+  readonly path: string
+  /** The wrapper of each tool, by name. */
+  readonly tools: ReadonlyMap<string, string>
+}
+
+/**
+ * OpenSSH finds `~/.ssh/config` through the user database, not `HOME`, so a
+ * macOS sandbox with a HOME of its own needs `ssh`, `scp` and `sftp` wrappers that
+ * name the sandbox's config.
+ */
+export const writeSshWrappers = async (input: {
+  readonly sandboxTempDir: string
+  readonly sandboxHome: string
+  readonly configFile: string
+  readonly path: string
+}): Promise<SshWrappers> => {
+  const folder = join(input.sandboxTempDir, "bin")
+  await mkdir(folder, { mode: 0o700 })
+  const tools = new Map<string, string>()
+  for (const name of sshTools) {
+    const real = await findTool(name, input.path)
+    if (real === undefined) continue
+    const wrapper = join(folder, name)
+    await writeFile(wrapper, `#!/bin/sh\nexec ${shellWord(real)} -F ${shellWord(input.configFile)} "$@"\n`, { mode: 0o700 })
+    tools.set(name, wrapper)
+  }
+  // macOS's /etc/zprofile and /etc/profile put the system's folders first again in a login shell.
+  const profile = `export PATH=${shellWord(folder)}:"$PATH"\n`
+  for (const name of [".zprofile", ".profile"]) await writeFile(join(input.sandboxHome, name), profile, { mode: 0o600 })
+  return { path: `${folder}:${input.path}`, tools }
 }

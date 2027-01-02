@@ -102,6 +102,8 @@ export const TelemetryReport = Schema.Struct({
   proxy_seam_secret_file: flag,
   proxy_body_preview_overrides: Schema.optionalKey(closedMap(previewOverrideKeys, Schema.Boolean)),
   gate_seam_secret_file: Schema.Boolean,
+  gate_uds_seam: flag,
+  gate_cookie_free_session: flag,
 
   // §2.3 Inventory
   credentials: bucket,

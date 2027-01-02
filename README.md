@@ -158,9 +158,11 @@ scro covers today:
   audit record counts alert on rollback; upgrades check pending records and
   refuse unsafe rollbacks across schema versions.
 - **Opt-in detection & confinement:** breach canaries
-  (`SCRO_PROXY_BREACH_CANARIES=on`, default `off`) and per-command kernel
-  confinement (`--confinement=sandbox`, default `none`) are available when you
-  want extra alerting or local sandboxing.
+  (`SCRO_PROXY_BREACH_CANARIES=on`, default `off`), per-command kernel
+  confinement (`--confinement=sandbox`, default `none`), and whole-agent
+  confinement (`--confinement=whole-agent`) for
+  [laptop deployments](gate/docs/deploy/laptop.md) are available when you want
+  extra alerting, local sandboxing, or single-machine hosting.
 
 See [Security measures](docs/security/README.md), the
 [threat model](THREAT_MODEL.md), and

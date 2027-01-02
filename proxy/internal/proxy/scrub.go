@@ -3,12 +3,14 @@ package proxy
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -16,48 +18,32 @@ import (
 // Redacted replaces a secret in a scrubbed response.
 const Redacted = "[scro:redacted]"
 
-// scrubReader streams r with every occurrence of each secret replaced by
-// Redacted. It holds back the bytes that could start an occurrence split across
-// reads: the last len(longest secret)-1 bytes, and when no secret contains '\n'
-// only those after the last '\n'. The held length never depends on the secrets'
-// content, so the size or timing of what leaves cannot probe for a secret
-// prefix. Its buffers live as long as it does, and reset starts it on another
-// source, so one scrubReader serves every message of a carried socket.
-type scrubReader struct {
-	r       io.Reader
-	secrets [][]byte
-	keep    int
-	// lineSafe: no secret contains '\n', so no occurrence spans one.
-	lineSafe bool
-	carry    []byte
-	out      []byte
-	err      error
-	buf      []byte
-	// work holds carry and the bytes of the last read, which redact scrubs.
-	work []byte
+// newRedactor compiles secrets into a multi-encoding Redactor replacing
+// leftmost-longest matches with Redacted.
+func newRedactor(secrets ...[]byte) *redact.Redactor {
+	return redact.New(redact.Spec{Seeds: secrets}, []byte(Redacted))
 }
 
-func newScrubReader(r io.Reader, secrets ...[]byte) *scrubReader {
-	s := &scrubReader{r: r, buf: make([]byte, 32<<10), secrets: longestFirst(secrets), lineSafe: true}
-	if len(s.secrets) > 0 {
-		s.keep = len(s.secrets[0]) - 1
-	}
-	for _, sec := range s.secrets {
-		s.lineSafe = s.lineSafe && bytes.IndexByte(sec, '\n') < 0
-	}
-	return s
+// newRedactorSpec compiles spec into a Redactor replacing leftmost-longest
+// matches with Redacted.
+func newRedactorSpec(spec redact.Spec) *redact.Redactor {
+	return redact.New(spec, []byte(Redacted))
 }
 
-// holdBack returns how many trailing bytes of scrubbed data wait for the next
-// read. An occurrence that starts before them is complete in data, so it was
-// replaced: one that starts more than keep bytes from the end fits in data, and
-// one that starts at or before the last '\n' ends before it.
-func (s *scrubReader) holdBack(data []byte) int {
-	h := min(s.keep, len(data))
-	if s.lineSafe {
-		h = min(h, len(data)-1-bytes.LastIndexByte(data, '\n'))
-	}
-	return h
+// compileRedactor compiles spec through p.redactors while bounding the wait
+// by p.cfg.GateTimeout, proxy shutdown, and (when non-nil) windowEnd.
+func (p *Proxy) compileRedactor(ctx context.Context, spec redact.Spec, windowEnd <-chan struct{}) (*redact.Redactor, func(), error) {
+	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, p.cfg.GateTimeout)
+	defer cancelTimeout()
+	compileCtx, cancelStop := p.stopContext(timeoutCtx, windowEnd)
+	defer cancelStop()
+	return p.redactors.Compile(compileCtx, spec, []byte(Redacted))
+}
+
+// newScrubReader wraps r with a streaming Redactor. When red is nil or empty,
+// it still returns a passthrough *redact.Reader.
+func newScrubReader(r io.Reader, red *redact.Redactor) *redact.Reader {
+	return red.NewReader(r)
 }
 
 // longestFirst returns the non-empty secrets, longest first, so a wire form
@@ -110,55 +96,37 @@ func WireForms(inj store.Injection, secret []byte, signature string) [][]byte {
 	return append(out, bytes.Clone(secret))
 }
 
+// WireSpec returns the owned slices to clear on teardown and the redact.Spec
+// for this injection (D84). For SchemeBasic it puts the raw secret and
+// "{name}:{secret}" in Seeds (so secrets of at least redact.MinEncodedLen bytes
+// receive full multi-encoding expansion) and base64("{name}:{secret}") in
+// Literals (so short secrets are still matched in wire form without
+// double-encoding). For all other schemes every wire form is placed in Seeds.
+func WireSpec(inj store.Injection, secret []byte, signature string) ([][]byte, redact.Spec) {
+	if len(secret) == 0 {
+		return nil, redact.Spec{}
+	}
+	if inj.Scheme == store.SchemeBasic {
+		pair := append([]byte(inj.Name+":"), secret...)
+		enc := make([]byte, base64.StdEncoding.EncodedLen(len(pair)))
+		base64.StdEncoding.Encode(enc, pair)
+		sec := bytes.Clone(secret)
+		forms := [][]byte{enc, pair, sec}
+		spec := redact.Spec{
+			Seeds:    [][]byte{pair, sec},
+			Literals: [][]byte{enc},
+		}
+		return forms, spec
+	}
+	forms := longestFirst(WireForms(inj, secret, signature))
+	return forms, redact.Spec{Seeds: forms}
+}
+
 // clearAll zeroes every slice.
 func clearAll(b [][]byte) {
 	for _, s := range b {
 		clear(s)
 	}
-}
-
-// reset starts s on r, as newScrubReader would, keeping its buffers.
-func (s *scrubReader) reset(r io.Reader) {
-	s.r, s.carry, s.out, s.err = r, s.carry[:0], nil, nil
-}
-
-func (s *scrubReader) Read(p []byte) (int, error) {
-	for len(s.out) == 0 {
-		if s.err != nil {
-			return 0, s.err
-		}
-		n, err := s.r.Read(s.buf)
-		s.work = append(append(s.work[:0], s.carry...), s.buf[:n]...)
-		data := redact(s.work, s.secrets)
-		s.carry = s.carry[:0]
-		if err != nil {
-			s.out, s.err = data, err
-			break
-		}
-		cut := len(data) - s.holdBack(data)
-		s.out = data[:cut]
-		s.carry = append(s.carry, data[cut:]...)
-	}
-	n := copy(p, s.out)
-	s.out = s.out[n:]
-	if len(s.out) == 0 && s.err != nil {
-		return n, s.err
-	}
-	return n, nil
-}
-
-// redact returns data with every occurrence of each secret replaced by
-// Redacted, in the order given, which is longest first wherever a scrub reads
-// it. It scrubs a whole buffer, such as a control frame's payload, with no
-// reader and no carry. It returns data itself, not a copy, when no secret
-// occurs in it.
-func redact(data []byte, secrets [][]byte) []byte {
-	for _, sec := range secrets {
-		if bytes.Contains(data, sec) {
-			data = bytes.ReplaceAll(data, sec, []byte(Redacted))
-		}
-	}
-	return data
 }
 
 // hopByHop are response header names that never pass through the proxy.
@@ -168,9 +136,9 @@ var hopByHop = []string{
 }
 
 // scrubHeader copies an upstream response header without hop-by-hop fields and
-// with each secret replaced in every value. A field whose name contains a
-// secret is dropped.
-func scrubHeader(h http.Header, secrets ...[]byte) http.Header {
+// with each match from red replaced in every value. A field whose name matches
+// any pattern in red is dropped.
+func scrubHeader(h http.Header, red *redact.Redactor) http.Header {
 	out := h.Clone()
 	for _, f := range out.Values("Connection") {
 		for _, name := range strings.Split(f, ",") {
@@ -180,16 +148,16 @@ func scrubHeader(h http.Header, secrets ...[]byte) http.Header {
 	for _, name := range hopByHop {
 		out.Del(name)
 	}
-	secrets = longestFirst(secrets)
+	if red.Empty() {
+		return out
+	}
 	for name, vals := range out {
-		for _, sec := range secrets {
-			if strings.Contains(name, string(sec)) {
-				delete(out, name)
-				break
-			}
-			for i, v := range vals {
-				vals[i] = strings.ReplaceAll(v, string(sec), Redacted)
-			}
+		if red.Contains([]byte(name)) {
+			delete(out, name)
+			continue
+		}
+		for i, v := range vals {
+			vals[i] = red.RedactString(v)
 		}
 	}
 	return out

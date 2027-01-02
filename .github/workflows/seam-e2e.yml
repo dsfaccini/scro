@@ -85,7 +85,11 @@ on:
       - gate/apps/web/src/server/proxy-token-expiries.ts
       - gate/apps/web/src/server/proxy-request-records.ts
       - gate/apps/web/src/server/runtime.ts
+      - gate/apps/web/src/server/listeners.ts
       - gate/apps/web/src/server/signin.ts
+      - gate/apps/cli/src/laptop/**
+      - gate/apps/cli/src/doctor.ts
+      - gate/apps/cli/src/system-services.ts
       - gate/deploy/run-local.sh
       - gate/apps/web/test/next-second.ts
       - gate/e2e/**
@@ -254,7 +258,7 @@ jobs:
             needs_cf: false
             needs_chromium: true
           - shard: core
-            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/ssh.test.ts src/two-owners.test.ts"
+            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/ssh.test.ts src/two-owners.test.ts src/whole-agent-qualification.test.ts"
             needs_uv: true
             needs_cf: false
             needs_chromium: false

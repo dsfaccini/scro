@@ -455,7 +455,7 @@ const detailOf = <T extends GateTypes>(
       next: nextRequest(pending, record),
       afterDecision: yield* (yield* PersonSettings).forPrincipal(principalId).afterDecision,
       firstTime: { repos: yield* gate.pages.firstTargets(record), agent: !(yield* store.askedBefore(record.agentId, record.state.createdAt)) },
-      sameAddressAsAgent: addressMatch(record.agentAddr, clientAddress(request)),
+      sameAddressAsAgent: addressMatch(record.agentAddr, clientAddress(request, (yield* WebConfig).trustProxy)),
       previous: Option.match(previous, {
         onNone: () => null,
         onSome: (earlier) => ({

@@ -39,6 +39,7 @@ import { waitingId } from "../../lib/waiting-api"
 import { randomBase64Url } from "../crypto"
 import { ApiError } from "../http"
 import { Notifier } from "../notify/notifier"
+import { awaitUntilWallClock } from "../wall-clock"
 import { ApprovalSignals } from "./signals"
 
 export type CommsTargetKind = "approval" | "bundle_proposal" | "bundle_activation"
@@ -497,6 +498,7 @@ export const stampQuestionDelivered = (targetKind: CommsTargetKind, targetId: st
       UPDATE ${sql.literal(table)}
       SET question_delivered_at = ${now}
       WHERE id = ${targetId}
+        AND status = 'pending'
         AND turn_state = 'waiting_for_agent'
         AND question_delivered_at IS NULL
       RETURNING id
@@ -729,6 +731,18 @@ export const agentAck = (input: {
       }
       if (row.status !== "pending" || (row.deadline !== null && row.deadline <= now)) return "not_pending" as const
       if (row.turn_state !== "waiting_for_agent") return "not_waiting" as const
+      if (row.turn_deadline !== null && row.turn_deadline <= now) {
+        yield* sql`
+          UPDATE ${sql.literal(table)}
+          SET turn_state = 'timed_out'
+          WHERE id = ${input.targetId}
+            AND status = 'pending'
+            AND turn_state = 'waiting_for_agent'
+            AND turn_deadline IS NOT NULL
+            AND turn_deadline <= ${now}
+        `
+        return "timed_out" as const
+      }
       const updated = yield* sql`
         UPDATE ${sql.literal(table)}
         SET turn_deadline = ${turnDeadline},
@@ -737,6 +751,7 @@ export const agentAck = (input: {
           AND status = 'pending'
           AND (deadline IS NULL OR deadline > ${now})
           AND turn_state = 'waiting_for_agent'
+          AND (turn_deadline IS NULL OR turn_deadline > ${now})
         RETURNING id
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))))
       return updated.length === 1 ? ("ok" as const) : ("not_waiting" as const)
@@ -746,6 +761,9 @@ export const agentAck = (input: {
     }
     if (txResult === "not_pending") {
       return yield* failValidation("not_pending", "This item is no longer pending.", 409)
+    }
+    if (txResult === "timed_out") {
+      return yield* failValidation("not_waiting_for_agent", "The question deadline has passed.", 409)
     }
     if (txResult === "not_waiting") {
       return yield* failValidation("not_waiting_for_agent", "No active question is waiting for an acknowledgment.", 409)
@@ -955,7 +973,7 @@ export const waitOnCliSignal = <E, R>(input: {
         }))
       if (!(yield* input.stillPending) || input.signal?.aborted) return
       if (input.signal === undefined) {
-        yield* Deferred.await(woken).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
+        yield* awaitUntilWallClock(input.waitSeconds * 1000, Deferred.await(woken))
         return
       }
       const aborted = Effect.callback<void>((resume) => {
@@ -967,7 +985,7 @@ export const waitOnCliSignal = <E, R>(input: {
         input.signal?.addEventListener("abort", onAbort, { once: true })
         return Effect.sync(() => input.signal?.removeEventListener("abort", onAbort))
       })
-      yield* Effect.raceFirst(Deferred.await(woken), aborted).pipe(Effect.timeoutOption(input.waitSeconds * 1000))
+      yield* awaitUntilWallClock(input.waitSeconds * 1000, Effect.raceFirst(Deferred.await(woken), aborted))
     }),
   )
 

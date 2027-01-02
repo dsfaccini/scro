@@ -102,9 +102,13 @@ func (p *CustomProposal) equal(q *CustomProposal) bool {
 }
 
 // AnsweredBy is the first of creds that answers a request for p under names
-// env: it has every name and allows or asks on every host of p.
-func (p *CustomProposal) AnsweredBy(creds []store.Credential, env []string) (store.Credential, bool) {
+// env with placeholder format placeholderFormat: it has every name, allows or
+// asks on every host of p, and matches the requested placeholder format.
+func (p *CustomProposal) AnsweredBy(creds []store.Credential, env []string, placeholderFormat string) (store.Credential, bool) {
 	for _, c := range creds {
+		if !store.MatchesPlaceholderFormat(c, placeholderFormat) {
+			continue
+		}
 		hosts := map[string]bool{}
 		for _, r := range slices.Concat(c.Allow, c.Ask) {
 			if h, err := allowlist.CanonicalHost(r.Host); err == nil {
@@ -267,10 +271,13 @@ type Request struct {
 	// SecretPage is the preset's secret page built from the latest ask's
 	// params (presets.Preset.SecretPageFor); empty when it carried none.
 	SecretPage string
-	Sender     Sender
-	AskedAt    time.Time
-	ExpiresAt  time.Time
-	State      RequestState
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); ""
+	// keeps the default placeholder shape.
+	PlaceholderFormat string
+	Sender            Sender
+	AskedAt           time.Time
+	ExpiresAt         time.Time
+	State             RequestState
 }
 
 // IsChange reports whether r is a request to change a token's credentials by id.
@@ -323,12 +330,17 @@ func (b *Box) closeRequestsLocked() {
 	b.requests = nil
 }
 
-// answersLocked is the open request of preset a new offer with names env
-// answers, nil for none, and the offer's proposed agents with that request's
-// asking agent: a request with names takes an offer with the same names.
-func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byte, []string) {
+// answersLocked is the open request of preset a new offer o answers, nil for
+// none, and the offer's proposed agents with that request's asking agent: a
+// request with names takes an offer with the same names, and both must share
+// the same effective placeholder format.
+func (b *Box) answersLocked(o Offer) ([]byte, []string) {
+	agents := o.For
+	wantFormat := store.EffectivePlaceholderFormat(o.PlaceholderFormat)
 	for _, r := range b.requests {
-		if r.State == Asked && r.isPreset() && r.Preset == preset && (len(r.Env) == 0 || slices.Equal(r.Env, env)) {
+		if r.State == Asked && r.isPreset() && r.Preset == o.Preset &&
+			(len(r.Env) == 0 || slices.Equal(r.Env, o.Env)) &&
+			store.EffectivePlaceholderFormat(r.PlaceholderFormat) == wantFormat {
 			if !slices.Contains(agents, r.Sender.AgentID) {
 				agents = append(agents, r.Sender.AgentID)
 				slices.Sort(agents)
@@ -344,19 +356,29 @@ func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byt
 // with created false and secretPage in place of its own: the latest ask names
 // the page. It needs an unlocked vault and fewer than MaxRequests open.
 func (b *Box) Ask(preset, secretPage string, env []string, sender Sender) (Request, bool, error) {
+	return b.AskWithFormat(preset, secretPage, env, store.PlaceholderFormatDefault, sender)
+}
+
+// AskWithFormat is Ask with an explicit opt-in placeholder format ("" or "jwt").
+func (b *Box) AskWithFormat(preset, secretPage string, env []string, placeholderFormat string, sender Sender) (Request, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
 	if !b.o.Unlocked() {
 		return Request{}, false, ErrLocked
 	}
-	for _, r := range b.requests {
+	for i, r := range b.requests {
 		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.isPreset() && r.Preset == preset && slices.Equal(r.Env, env) {
-			r.SecretPage = secretPage
-			return r.copy(), false, nil
+			if r.PlaceholderFormat == placeholderFormat {
+				r.SecretPage = secretPage
+				return r.copy(), false, nil
+			}
+			r.State = RequestClosed
+			b.requests = slices.Delete(b.requests, i, i+1)
+			break
 		}
 	}
-	return b.openLocked(Request{Preset: preset, Env: slices.Clone(env), SecretPage: secretPage, Sender: sender})
+	return b.openLocked(Request{Preset: preset, Env: slices.Clone(env), SecretPage: secretPage, PlaceholderFormat: placeholderFormat, Sender: sender})
 }
 
 // AskNames opens a names request from sender for the credential id under
@@ -421,6 +443,11 @@ func (b *Box) DecideRulesRequests(credID string, allow, ask, deny []allowlist.Ru
 // returns it, and a different proposal closes it for a new one, so what the
 // person reads under an id never changes.
 func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Request, bool, error) {
+	return b.AskCustomWithFormat(prop, env, store.PlaceholderFormatDefault, sender)
+}
+
+// AskCustomWithFormat is AskCustom with an explicit opt-in placeholder format ("" or "jwt").
+func (b *Box) AskCustomWithFormat(prop CustomProposal, env []string, placeholderFormat string, sender Sender) (Request, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
@@ -428,13 +455,13 @@ func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Reque
 		return Request{}, false, ErrLocked
 	}
 	if r, ok := b.rejectedLocked(func(r *Request) bool {
-		return r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) && r.Custom.equal(&prop)
+		return r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) && r.PlaceholderFormat == placeholderFormat && r.Custom.equal(&prop)
 	}); ok {
 		return r, false, nil
 	}
 	for i, r := range b.requests {
 		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) {
-			if r.Custom.equal(&prop) {
+			if r.PlaceholderFormat == placeholderFormat && r.Custom.equal(&prop) {
 				return r.copy(), false, nil
 			}
 			r.State = RequestClosed
@@ -442,7 +469,7 @@ func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Reque
 			break
 		}
 	}
-	return b.openLocked(Request{Preset: "custom", Custom: prop.copy(), Env: slices.Clone(env), Sender: sender})
+	return b.openLocked(Request{Preset: "custom", Custom: prop.copy(), Env: slices.Clone(env), PlaceholderFormat: placeholderFormat, Sender: sender})
 }
 
 // AskDelete opens a delete request from sender for the stored credential id
@@ -501,10 +528,13 @@ func (b *Box) DeletedFor(tokenID, id string) (Request, bool) {
 }
 
 // Matches reports whether cred satisfies the custom credential proposal p:
-// no gate or fields, matching rule and injection sets, and every rule and
-// injection host contained in p.Hosts.
-func (p *CustomProposal) Matches(cred store.Credential) bool {
+// no gate or fields, matching placeholder format, matching rule and injection
+// sets, and every rule and injection host contained in p.Hosts.
+func (p *CustomProposal) Matches(cred store.Credential, wantFormat string) bool {
 	if p == nil || cred.Gate != "" || len(cred.Fields) > 0 {
+		return false
+	}
+	if !store.MatchesPlaceholderFormat(cred, wantFormat) {
 		return false
 	}
 	if !RulesEqual(p.Allow, cred.Allow) ||
@@ -550,7 +580,7 @@ func (b *Box) CheckCustomRequest(id []byte, cred store.Credential) error {
 			if r.State != Asked {
 				return ErrRequestDecided
 			}
-			if !r.Custom.Matches(cred) {
+			if !r.Custom.Matches(cred, r.PlaceholderFormat) {
 				return ErrRequestMismatch
 			}
 			return nil
@@ -719,7 +749,7 @@ func (b *Box) openLocked(r Request) (Request, bool, error) {
 	if _, err := io.ReadFull(b.o.Rand, r.ID); err != nil {
 		return Request{}, false, err
 	}
-	r.AskedAt = b.o.Now()
+	r.AskedAt = b.o.Now().Round(0)
 	r.ExpiresAt, r.State = r.AskedAt.Add(RequestTTL), Asked
 	b.requests = append(b.requests, &r)
 	return r.copy(), true, nil
@@ -764,7 +794,7 @@ func (b *Box) recordReleasesLocked(tokenID string, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	now := b.o.Now()
+	now := b.o.Now().Round(0)
 	b.sweepReleasesLocked(now)
 	b.releases = slices.DeleteFunc(b.releases, func(r Release) bool {
 		return r.TokenID == tokenID && slices.Contains(ids, r.CredentialID)
@@ -779,7 +809,7 @@ func (b *Box) recordReleasesLocked(tokenID string, ids []string) {
 func (b *Box) ReleasesFor(tokenID string) []Release {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.o.Now()
+	now := b.o.Now().Round(0)
 	b.sweepReleasesLocked(now)
 	var out []Release
 	for i := len(b.releases) - 1; i >= 0; i-- {

@@ -45,5 +45,7 @@ describe("scroVersion", () => {
     const untagged = archived(null)
     assert.deepStrictEqual(untagged.strings, ["", untagged.commit])
     assert.strictEqual(versionOf(untagged.strings[0] ?? "", untagged.strings[1] ?? ""), untagged.commit)
+    assert.strictEqual(versionOf("$Format:%(describe:tags)$", "$Format:%h$", "v0.14.0"), "v0.14.0")
+    assert.strictEqual(versionOf("v0.15.0", "$Format:%h$", "v0.14.0"), "v0.15.0")
   })
 })

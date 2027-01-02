@@ -150,7 +150,7 @@ An action is a JSON object with a `kind` and the full content of the change.
   `credential.put` and `put_many` carry it.
 - `placeholder` is the fake value the machine sends for a credential,
   which picks it when several of a token's credentials without a gate match a
-  request (`docs/ARCHITECTURE.md`, "Request path", step 5): 1 to 128
+  request (`docs/ARCHITECTURE.md`, "Request path", step 5): 1 to 256
   characters of `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`, containing `scro`,
   since `state.json` holds it in plaintext and a key pasted as one would land
   on disk; the vault page prints it in a shell line as is (C106). The proxy process refuses a put that
@@ -483,10 +483,24 @@ its record MAC and its actions keep their bytes.
   one JSON object: exactly the secret fields' names, each with its value, a
   string of 1 to 4096 printable ASCII characters with no space at either end.
   The seals do not change.
+- Each rendered placement value is bounded to `16 KiB` (`16384` bytes,
+  `store.MaxRenderedPlacementBytes`). Credential offers, rules requests,
+  creation, and rule edits enforce worst-case template expansion via
+  `store.ValidatePlacementBounds`; secret validation on creation, replacement,
+  and rule edits enforces actual rendered length via `store.FieldValues`.
+- Pre-upgrade `state.json` records whose placement templates exceed the
+  worst-case `16 KiB` expansion still load on `store.Open`; request-time
+  injection fails closed with `503` before forwarding if a pre-upgrade
+  credential's rendered placement exceeds `16 KiB`. Operators recover a
+  pre-upgrade credential with a `> 16 KiB` rendered placement by shortening
+  its placement template in **Edit rules** so it satisfies the `16 KiB` cap on
+  save.
 - Each secret field is used by at least one placement, and each host's
   injection sends a secret field.
 - A credential with fields has no gate and no credential group.
-- `store.ValidateFields` checks the record and `store.FieldValues` the secret.
+- `store.ValidateFields` checks the record, `store.ValidatePlacementBounds`
+  checks worst-case template expansion on writes, and `store.FieldValues`
+  checks the secret and actual rendered placement lengths.
 
 ## Passkey responses
 
@@ -1080,10 +1094,11 @@ change uses this format:
 
 ## State MAC
 
-`state.json` carries `state_seq` and `state_mac` (D82). Version 5 marks the
-known-device confirmation cutover so older builds refuse to open a migrated
-state file. The proxy process opens versions 1 through 4 and writes version 5
-on its next state update.
+`state.json` carries `state_seq` and `state_mac` (D82). The proxy process opens
+versions 1 through 6 and writes version 5 unless any stored credential carries
+a JWT-shaped or `>128`-byte placeholder, in which case it writes version 6 so
+older readers refuse it. Version 5 marks the known-device confirmation cutover
+so older builds refuse to open a migrated state file.
 
 C268 keeps version 4. A passkey without `recovery` keeps its record MAC and
 its ordinary authority. Older Proxy builds reject `recovery` records and

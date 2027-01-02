@@ -21,11 +21,29 @@ import (
 // FileName is the state file in the data directory (DECISIONS D3).
 const FileName = "state.json"
 
-// stateVersion is the state.json version this build writes. Version 2 (C492)
-// added the credential key hint (C472), version 3 added jwt_trusts, version 4
-// added native passkey offer status, and version 5 adds R21 known-device
-// confirmation cutover protection. Open accepts prior versions.
-const stateVersion = 5
+// baseStateVersion is the state.json version written when every stored
+// credential fits within the legacy placeholder rules (non-JWT and at most
+// LegacyMaxPlaceholderLen bytes). Version 2 (C492) added the credential key
+// hint (C472), version 3 added jwt_trusts, version 4 added native passkey
+// offer status, and version 5 adds R21 known-device confirmation cutover
+// protection.
+const baseStateVersion = 5
+
+// stateVersion is the highest state.json version this build writes. Version 6
+// is written whenever any stored credential carries a JWT-shaped placeholder
+// or a placeholder longer than LegacyMaxPlaceholderLen bytes. Open accepts
+// prior versions.
+const stateVersion = 6
+
+// requiredVersion returns the minimum state.json version needed for st.
+func (st State) requiredVersion() int {
+	for _, c := range st.Credentials {
+		if IsJWTPlaceholder(c.Placeholder) || len(c.Placeholder) > LegacyMaxPlaceholderLen {
+			return stateVersion
+		}
+	}
+	return baseStateVersion
+}
 
 var ErrInvalidState = errors.New("invalid state")
 
@@ -215,7 +233,7 @@ func (s *Store) SetBeforePersist(fn func(State) error) {
 // so startup stops instead of running on state it misread.
 func Open(dir string) (*Store, error) {
 	path := filepath.Join(dir, FileName)
-	s := &Store{path: path, state: State{Version: stateVersion}}
+	s := &Store{path: path, state: State{Version: baseStateVersion}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -232,8 +250,8 @@ func Open(dir string) (*Store, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("%s: %w: trailing data", FileName, ErrInvalidState)
 	}
-	if st.Version >= 1 && st.Version < stateVersion {
-		st.Version = stateVersion
+	if st.Version >= 1 && st.Version < baseStateVersion {
+		st.Version = baseStateVersion
 	}
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
@@ -498,7 +516,7 @@ func (s *Store) Update(f func(*State) error) error {
 	if err := f(&next); err != nil {
 		return err
 	}
-	next.Version = stateVersion
+	next.Version = next.requiredVersion()
 	if err := next.Validate(); err != nil {
 		return err
 	}
@@ -524,8 +542,9 @@ func (st State) Validate() error {
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalidState, fmt.Sprintf(format, a...))
 	}
-	if st.Version != stateVersion {
-		return fail("version %d is not %d", st.Version, stateVersion)
+	req := st.requiredVersion()
+	if st.Version < req || st.Version > stateVersion {
+		return fail("version %d must be between %d and %d", st.Version, req, stateVersion)
 	}
 	hashes := make(map[string]bool, len(st.HostedClaims))
 	rotations := make(map[string]bool, len(st.HostedClaims))

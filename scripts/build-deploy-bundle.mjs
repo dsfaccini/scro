@@ -96,7 +96,10 @@ const releaseFacts = (root, tag, images) => {
   const store = fs.readFileSync(path.join(root, "proxy/internal/store/store.go"), "utf8")
   const state = /^\s*const\s+stateVersion\s*=\s*(\d+)\b/m.exec(store)
   if (state === null) fail("could not read stateVersion in proxy/internal/store/store.go")
-  return { version: tag, images, gateMigrations, proxyStateVersion: Number(state[1]) }
+  const proxyStateVersion = Number(state[1])
+  const baseState = /^\s*const\s+baseStateVersion\s*=\s*(\d+)\b/m.exec(store)
+  const proxyBaseStateVersion = baseState === null ? proxyStateVersion : Number(baseState[1])
+  return { version: tag, images, gateMigrations, proxyStateVersion, proxyBaseStateVersion }
 }
 
 const octal = (value, width) => value.toString(8).padStart(width - 1, "0") + "\0"

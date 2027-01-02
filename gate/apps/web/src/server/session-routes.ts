@@ -81,6 +81,7 @@ const Empty = Schema.Struct({})
 export const sessionStatus = (request: Request) =>
   respond(
     Effect.gen(function* () {
+      const config = yield* WebConfig
       const [list, vault, meta] = yield* Effect.all(
         [Effect.option((yield* ProxyPasskeys).list), Effect.option((yield* ProxyVaultState).read), readLocalMeta],
         { concurrency: 3 },
@@ -103,7 +104,8 @@ export const sessionStatus = (request: Request) =>
           passkeysAvailable: Option.isSome(list),
           vault: Option.match(vault, { onNone: () => null, onSome: (state) => state.vault }),
           signedIn: Option.isSome(session),
-          vaultUrl: (yield* WebConfig).vaultUrl ?? null,
+          vaultUrl: config.vaultUrl ?? null,
+          ...(config.cookieFreeSession ? { sessionTransport: "header" as const } : {}),
           ...(meta.enforcementGeneration >= 1 || meta.enforcementMode !== "staged"
             ? {
                 vaultId: meta.vaultId,
@@ -120,7 +122,7 @@ export const sessionStatus = (request: Request) =>
           headers: {
             "cache-control": "no-store",
             pragma: "no-cache",
-            vary: "Cookie",
+            vary: config.cookieFreeSession ? "X-Scro-Session" : "Cookie",
           },
         },
       )
@@ -179,11 +181,12 @@ export const logout = (request: Request) =>
             .pipe(Effect.ignore)
         }
       }
+      const config = yield* WebConfig
       return Response.json(
         { ok: true },
         {
           headers: {
-            "set-cookie": yield* clearedSessionCookie,
+            ...(config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },
@@ -240,31 +243,35 @@ export const logoutEverywhere = (request: Request) =>
         let allowGlobalSignout = false
         if (principalId === defaultPrincipalId) {
           const passkeysOpt = yield* Effect.option((yield* ProxyPasskeys).list)
-          if (Option.isSome(passkeysOpt)) {
-            const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
-            const hasVaultAdmin =
-              matched !== undefined &&
-              hasAuthority(
-                {
-                  principalId: effectivePrincipalId(matched.principal_id),
-                  kind: matched.kind,
-                  roles: matched.roles,
-                },
-                "vault.admin",
-              )
-            const hasOtherPasskeyPrincipal = passkeysOpt.value.some(
-              (p) => effectivePrincipalId(p.principal_id) !== defaultPrincipalId,
+          if (Option.isNone(passkeysOpt)) {
+            return yield* new ApiError({
+              status: 503,
+              message: "Cannot verify sign-out scope while passkeys are unavailable.",
+            })
+          }
+          const matched = passkeysOpt.value.find((p) => p.credential_id === session.passkeyId)
+          const hasVaultAdmin =
+            matched !== undefined &&
+            hasAuthority(
+              {
+                principalId: effectivePrincipalId(matched.principal_id),
+                kind: matched.kind,
+                roles: matched.roles,
+              },
+              "vault.admin",
             )
-            if (hasVaultAdmin && !hasOtherPasskeyPrincipal) {
-              const sql = yield* SqlClient.SqlClient
-              const now = yield* Clock.currentTimeMillis
-              const otherActiveSessions = yield* sql`
-                SELECT 1 FROM sessions
-                WHERE principal_id != ${defaultPrincipalId} AND expires_at > ${now}
-                LIMIT 1
-              `.pipe(Effect.orDie)
-              allowGlobalSignout = otherActiveSessions.length === 0
-            }
+          const hasOtherPasskeyPrincipal = passkeysOpt.value.some(
+            (p) => effectivePrincipalId(p.principal_id) !== defaultPrincipalId,
+          )
+          if (hasVaultAdmin && !hasOtherPasskeyPrincipal) {
+            const sql = yield* SqlClient.SqlClient
+            const now = yield* Clock.currentTimeMillis
+            const otherActiveSessions = yield* sql`
+              SELECT 1 FROM sessions
+              WHERE principal_id != ${defaultPrincipalId} AND expires_at > ${now}
+              LIMIT 1
+            `.pipe(Effect.orDie)
+            allowGlobalSignout = otherActiveSessions.length === 0
           }
         }
         if (allowGlobalSignout) {
@@ -284,7 +291,7 @@ export const logoutEverywhere = (request: Request) =>
             globalSignoutEpoch: nextEpoch,
           })
         } else {
-          // Non-owner, non-admin owner passkey, multi-principal vault, or unavailable passkeys:
+          // Non-owner, non-admin owner passkey, or multi-principal vault:
           // revoke only the calling principal's sessions locally and notify Proxy per session.
           const ended = yield* (yield* Sessions).endAll(principalId)
           for (const s of ended) {
@@ -307,7 +314,7 @@ export const logoutEverywhere = (request: Request) =>
         { ok: true },
         {
           headers: {
-            ...(auth.enforced ? {} : { "set-cookie": yield* clearedSessionCookie }),
+            ...(auth.enforced || config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },
@@ -415,7 +422,7 @@ export const logoutEverywhereVaultWide = (request: Request) =>
             // sign-out reply cannot erase a replacement cookie installed at the same origin
             // (retired cookies fail server-side authority/epoch checks). Preserve the legacy
             // expiration header in pre-enforcement staged mode.
-            ...(auth.enforced ? {} : { "set-cookie": yield* clearedSessionCookie }),
+            ...(auth.enforced || config.cookieFreeSession ? {} : { "set-cookie": yield* clearedSessionCookie }),
             "cache-control": "no-store",
             pragma: "no-cache",
           },
@@ -1313,6 +1320,7 @@ export const createGateStartupCallbacks = (options?: {
                     maxLimit: m.maxLimit,
                     allowedAgents: sc.allowedAgents,
                   })),
+                  now: data.decided_at,
                   redo: true,
                 }).pipe(
                   Effect.mapError((err) =>
@@ -1437,6 +1445,7 @@ export const createGateStartupCallbacks = (options?: {
                       audience: sc.groupId === null ? "machine" : "group",
                       groupId: sc.groupId,
                     })),
+                  now: data.decided_at,
                   redo: true,
                 }).pipe(
                   Effect.mapError((err) =>
@@ -1647,11 +1656,17 @@ export const createGateStartupCallbacks = (options?: {
             typeof parsed.principal_id === "string" && parsed.principal_id.length > 0
               ? parsed.principal_id
               : defaultPrincipalId
+          const principalSignoutEpoch =
+            parsed.principal_signout_epoch !== undefined
+              ? parseSafePositiveInt(parsed.principal_signout_epoch) ??
+                (parsed.principal_signout_epoch === "0" ? 0 : undefined)
+              : undefined
           stageRow = (stagedRowId) =>
             sessions.stageEnforced({
               tokenHash: sessionHash,
               passkeyId: row.passkey_id,
               principalId,
+              ...(principalSignoutEpoch === undefined ? {} : { principalSignoutEpoch }),
               deviceId,
               uiDeviceId,
               bindingId,

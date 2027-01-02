@@ -219,6 +219,11 @@ func checkAWSRefusal(t *testing.T, host string, r result, kind refusal) {
 		t.Fatalf("status %d, want %d (%q)", r.status, spec.status, r.body)
 	}
 	want := strings.SplitN(spec.reason, "{route}", 2)[0]
+	if kind == refAWSProtocol {
+		if row, ok := sigv4.Lookup(host); ok {
+			want = strings.TrimPrefix(awsProtocolMessage(row), "scro: ")
+		}
+	}
 	code := "AccessDenied"
 	if spec.status >= 500 {
 		code = "ServiceUnavailable"
@@ -240,6 +245,11 @@ func checkAWSRefusal(t *testing.T, host string, r result, kind refusal) {
 		if ct != "application/xml" || !strings.HasPrefix(r.body, `<Error><Code>`+code+`</Code><Message>scro: `+xmlText(want)) ||
 			!strings.HasSuffix(r.body, `</Message></Error>`) {
 			t.Fatalf("rest-xml shape: %q %q", ct, r.body)
+		}
+	case "ec2.us-east-1.amazonaws.com":
+		if ct != "text/xml" || !strings.HasPrefix(r.body, `<Response><Errors><Error><Code>`+code+`</Code><Message>scro: `+xmlText(want)) ||
+			!strings.HasSuffix(r.body, `</Message></Error></Errors></Response>`) {
+			t.Fatalf("ec2 shape: %q %q", ct, r.body)
 		}
 	default:
 		wantCT := "application/json"
@@ -697,6 +707,21 @@ func TestAWSRefusalsBeforeGate(t *testing.T) {
 		"if-none-match on IAM":     {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-None-Match: \"e1\"\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
 		"if-modified-since on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-Modified-Since: Mon, 02 Jan 2006 15:04:05 GMT\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
 		"if-unmodified-since":      {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-Unmodified-Since: Mon, 02 Jan 2006 15:04:05 GMT\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
+		"smithy-protocol on IAM":   {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"smithy-protocol on S3":    {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\n\r\n", refAWSProtocol},
+		"smithy-protocol dup":      {awsSecrets, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nsmithy-protocol: rpc-v2-cbor\r\nContent-Length: 2\r\n\r\n{}", refAWSProtocol},
+		"smithy-protocol space":    {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol : rpc-v2-cbor\r\nContent-Length: 0\r\n\r\n", refHeaderName},
+		"x-amzn-target on IAM":     {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amzn-Target: IAM.ListUsers\r\nContent-Length: 0\r\n\r\n", refUndeclaredHeader},
+		"x-amzn-query-mode on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amzn-Query-Mode: true\r\nContent-Length: 0\r\n\r\n", refUndeclaredHeader},
+		"x-amz-target on IAM":      {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amz-Target: secretsmanager.GetSecretValue\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"x-amz-target on S3":       {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nX-Amz-Target: secretsmanager.GetSecretValue\r\n\r\n", refAWSProtocol},
+		"Accept cbor on IAM":       {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"Accept cbor dup on S3":    {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nAccept: application/xml\r\nAccept: application/vnd.x+cbor\r\n\r\n", refAWSProtocol},
+		"Content-Type cbor on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"Content-Type cbor on BR":  {awsRuntime, "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 2\r\n\r\n{}", refAWSProtocol},
+		"Content-Type twice":       {awsSecrets, "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-amz-json-1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}", refDuplicateHeader},
+		"Content-Encoding twice":   {awsS3, "PUT /b/k HTTP/1.1\r\nHost: {host}\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\nContent-Length: 0\r\n\r\n", refDuplicateHeader},
+		"Accept twice":             {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nAccept: application/xml\r\nAccept: text/xml\r\n\r\n", refDuplicateHeader},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -705,6 +730,196 @@ func TestAWSRefusalsBeforeGate(t *testing.T) {
 			checkAWSRefusal(t, c.host, h.awsDo(c.host, c.req), c.kind)
 			if len(h.authorizeCalls()) != 0 || len(h.hits()) != 0 || h.state.opens != 0 {
 				t.Fatal("the gate, upstream or the vault was reached")
+			}
+		})
+	}
+}
+
+// Even when an allow rule is wider than POST /, sigv4.Check refuses non-root
+// RPC paths (such as Smithy RPC v2 /service/<svc>/operation/<op>) before the
+// gate or upstream sees the request.
+func TestAWSRefusalsRPCPath(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ host, req string }{
+		"RPC v2 path on IAM":     {awsIAM, "POST /service/IAM/operation/ListUsers HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"},
+		"RPC v2 path on Secrets": {awsSecrets, "POST /service/SecretsManager/operation/GetSecretValue HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			h.state.mu.Lock()
+			for i := range h.state.creds {
+				if h.state.creds[i].ID == "aws-main" {
+					h.state.creds[i].Allow = append(h.state.creds[i].Allow,
+						allowlist.Rule{Host: awsIAM, Methods: []string{"POST"}, Path: "/**"},
+						allowlist.Rule{Host: awsSecrets, Methods: []string{"POST"}, Path: "/**"},
+					)
+				}
+			}
+			h.state.mu.Unlock()
+			checkAWSRefusal(t, c.host, h.awsDo(c.host, c.req), refAWSProtocol)
+			if len(h.authorizeCalls()) != 0 || len(h.hits()) != 0 || h.state.opens != 0 {
+				t.Fatal("the gate, upstream or the vault was reached")
+			}
+		})
+	}
+}
+
+// TestAWSProtocolRefusalMessages verifies that refAWSProtocol advises / only
+// for RPC protocols (query, EC2, json) and advises keeping the REST operation
+// path (without advising /) for REST protocols (REST-XML, REST-JSON).
+func TestAWSProtocolRefusalMessages(t *testing.T) {
+	t.Parallel()
+	const bedrockHost = "bedrock.us-east-1.amazonaws.com"
+	const ec2Host = "ec2.us-east-1.amazonaws.com"
+	for name, c := range map[string]struct {
+		host     string
+		req      string
+		wantText string
+		wantRoot bool
+	}{
+		"IAM RPC advises root path": {
+			host:     awsIAM,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"EC2 RPC advises root path": {
+			host:     ec2Host,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"Secrets Manager RPC advises root path": {
+			host:     awsSecrets,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"S3 GetObject REST-XML preserves operation path": {
+			host:     awsS3,
+			req:      "GET /my-bucket/object HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+			wantRoot: false,
+		},
+		"Bedrock ListFoundationModels REST-JSON preserves operation path": {
+			host:     bedrockHost,
+			req:      "GET /foundation-models HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+			wantRoot: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			if c.host == bedrockHost || c.host == ec2Host {
+				addSigV4(h, "aws-extra", c.host)
+			}
+			r := h.awsDo(c.host, c.req)
+			checkAWSRefusal(t, c.host, r, refAWSProtocol)
+			var gotMsg string
+			switch c.host {
+			case awsIAM, awsS3, ec2Host:
+				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
+					t.Fatalf("unexpected xml message: %q", r.body)
+				}
+				gotMsg = c.wantText
+			default:
+				var body struct {
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+					t.Fatalf("decode json body %q: %v", r.body, err)
+				}
+				if body.Message != c.wantText {
+					t.Fatalf("message = %q, want %q", body.Message, c.wantText)
+				}
+				gotMsg = body.Message
+			}
+			if c.wantRoot != strings.Contains(gotMsg, "on /") {
+				t.Fatalf("message %q: contains 'on /' = %v, want %v", gotMsg, strings.Contains(gotMsg, "on /"), c.wantRoot)
+			}
+			if !c.wantRoot && !strings.Contains(gotMsg, "REST operation path") {
+				t.Fatalf("REST message %q does not advise preserving the REST operation path", gotMsg)
+			}
+		})
+	}
+}
+
+// TestAWSInvalidMediaTypeRefusalMessages verifies that malformed, empty, or
+// multi-value Accept / Content-Type headers receive syntax-specific guidance
+// instead of CBOR removal advice, while actual CBOR headers keep CBOR advice.
+func TestAWSInvalidMediaTypeRefusalMessages(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		host     string
+		req      string
+		wantText string
+		noCBOR   bool
+	}{
+		"malformed Accept": {
+			host:     awsIAM,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/json (x)\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + awsInvalidAcceptReason,
+			noCBOR:   true,
+		},
+		"multi-value non-CBOR Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json, text/plain\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"multi-value CBOR-first Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor, application/json\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"multi-value CBOR-second Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json, application/cbor\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"empty Content-Type": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: \r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + awsInvalidContentTypeReason,
+			noCBOR:   true,
+		},
+		"CBOR Content-Type keeps CBOR guidance": {
+			host:     awsRuntime,
+			req:      "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			r := h.awsDo(c.host, c.req)
+			if r.status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (%q)", r.status, r.body)
+			}
+			var gotMsg string
+			if c.host == awsIAM {
+				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
+					t.Fatalf("unexpected xml message: %q", r.body)
+				}
+				gotMsg = c.wantText
+			} else {
+				var body struct {
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+					t.Fatalf("decode json body %q: %v", r.body, err)
+				}
+				gotMsg = body.Message
+				if gotMsg != c.wantText {
+					t.Fatalf("message = %q, want %q", gotMsg, c.wantText)
+				}
+			}
+			if c.noCBOR && strings.Contains(gotMsg, "CBOR") {
+				t.Fatalf("syntax refusal unexpectedly mentioned CBOR: %q", gotMsg)
 			}
 		})
 	}
@@ -1064,5 +1279,37 @@ func TestAWSMintGuardPartial(t *testing.T) {
 	}
 	if len(up.received()) != 12 {
 		t.Fatalf("upstream hits %d", len(up.received()))
+	}
+}
+
+// TestAWSSigV4MultiEncodingScrubbed verifies that a SigV4 secret access key
+// echoed percent-encoded or base64-encoded at any alignment is scrubbed from
+// response bodies and headers.
+func TestAWSSigV4MultiEncodingScrubbed(t *testing.T) {
+	t.Parallel()
+	h, up := newAWSHarness(t)
+	addSigV4(h, "aws-enc", awsRuntime)
+	pct := strings.ReplaceAll(testAWSSecret, "/", "%2F")
+	b64Off1 := base64.StdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))
+	core1 := base64.RawStdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))
+	core1 = core1[2 : len(core1)-1]
+	if (1+len(testAWSSecret))%3 == 0 {
+		core1 = base64.RawStdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))[2:]
+	}
+	up.setAnswer(func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Amzn-Requestid", pct)
+		io.WriteString(w, `{"p":"`+pct+`","b":"`+b64Off1+`"}`)
+	})
+	invoke := "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"
+	r := h.awsDo(awsRuntime, invoke)
+	if r.status != 200 {
+		t.Fatalf("status %d body %q", r.status, r.body)
+	}
+	if r.header.Get("X-Amzn-Requestid") != Redacted {
+		t.Fatalf("header = %q, want %q", r.header.Get("X-Amzn-Requestid"), Redacted)
+	}
+	if strings.Contains(r.body, pct) || strings.Contains(r.body, core1) || strings.Count(r.body, Redacted) != 2 {
+		t.Fatalf("body = %q", r.body)
 	}
 }

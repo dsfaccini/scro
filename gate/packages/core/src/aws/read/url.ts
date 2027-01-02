@@ -12,6 +12,7 @@
  * `;`, `#`, space or non-ASCII byte.
  */
 import { Result } from "effect"
+import { fold } from "../../fold"
 import type { Unclassified } from "../../gate-module"
 import { decodeUtf8 } from "../../github/classify/json"
 import { Refusal, refuse } from "./refusal"
@@ -125,9 +126,11 @@ export interface QueryPair {
 /**
  * One half of a query pair, decoded once. A raw `+` is refused, as the
  * proxy's signer does: it cannot tell space from plus. So is a raw `;`, which
- * a server might split a pair on; botocore percent-encodes it.
+ * a server might split a pair on; botocore percent-encodes it. Parameter names
+ * also refuse decoded CTLs and space; values refuse NUL while keeping `%0A`,
+ * `%0D` and `%09`.
  */
-const decodeQueryComponent = (raw: string): string => {
+const decodeQueryComponent = (raw: string, isName = false): string => {
   const bytes: Array<number> = []
   for (let i = 0; i < raw.length; i++) {
     const c = raw.charCodeAt(i)
@@ -136,7 +139,10 @@ const decodeQueryComponent = (raw: string): string => {
       const hi = hexValue(raw.charCodeAt(i + 1))
       const lo = hexValue(raw.charCodeAt(i + 2))
       if (hi < 0 || lo < 0) return refuse("bad-encoding", "a % not followed by two hex digits in the query")
-      bytes.push(hi * 16 + lo)
+      const b = hi * 16 + lo
+      if (isName && (b <= 0x20 || b === 0x7f)) return refuse("bad-encoding", "a control byte or space in a query parameter name")
+      if (!isName && b === 0x00) return refuse("bad-encoding", "a NUL byte in a query parameter value")
+      bytes.push(b)
       i += 2
     } else if (c > 0x20 && c < 0x7f && c !== 0x3b) bytes.push(c)
     else return refuse("bad-encoding", "a raw byte outside printable ASCII, or a raw ;, in the query")
@@ -176,18 +182,22 @@ export const hasQueryAuthentication = (query: string | undefined): boolean =>
     }
   })
 
-/** The query's pairs, each name once in its exact case. */
+/** The query's pairs, each name once in its exact case and never in two cases. */
 export const parseQuery = (query: string | undefined): ReadonlyArray<QueryPair> => {
   if (query === undefined) return []
   if (hasQueryAuthentication(query)) return refuse("query-authentication", "the URL carries query authentication")
   if (query === "") return refuse("bad-url", "an empty query after ?")
   const seen = new Set<string>()
+  const foldedSeen = new Set<string>()
   return query.split("&").map((raw) => {
     const eq = raw.indexOf("=")
-    const name = decodeQueryComponent(eq < 0 ? raw : raw.slice(0, eq))
+    const name = decodeQueryComponent(eq < 0 ? raw : raw.slice(0, eq), true)
     if (name === "") return refuse("bad-encoding", "a query pair with no name")
     if (seen.has(name)) return refuse("repeated-name", "a query key appears twice")
+    const folded = fold(name)
+    if (foldedSeen.has(folded)) return refuse("case-variant", "a query key appears in two cases")
     seen.add(name)
-    return { name, value: eq < 0 ? "" : decodeQueryComponent(raw.slice(eq + 1)), bare: eq < 0 }
+    foldedSeen.add(folded)
+    return { name, value: eq < 0 ? "" : decodeQueryComponent(raw.slice(eq + 1), false), bare: eq < 0 }
   })
 }

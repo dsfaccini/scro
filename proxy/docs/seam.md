@@ -184,9 +184,13 @@ Content-Type: application/json
   exactly one token-held credential that matches the request. The proxy signs
   an allowed request with the candidate (C-aws-placeholder-selection).
 - On a sigv4 host the proxy process refuses, before the call, a request that
-  carries an `x-amz-*` or `x-amzn-bedrock-*` header that is not declared and
-  not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`,
-  `x-amz-security-token`). `x-amz-user-agent` is dropped. It refuses the
+  carries an `x-amz-*`, `x-amzn-*` or `smithy-protocol*` header that is not
+  declared and not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`,
+  `x-amz-security-token`) or drops (`x-amz-user-agent`, `x-amzn-trace-id`). It
+  also refuses with `400` any `smithy-protocol` header, `x-amz-target` off a
+  `json` row, an `Accept` media range naming `application/cbor` or `+cbor` on
+  any AWS row, a `Content-Type` naming `application/cbor` or `+cbor` off S3,
+  and any path other than `/` on a `query`, `ec2` or `json` row. It refuses the
   request rather than drop the header: without `x-amz-copy-source`, a
   `CopyObject` becomes a `PutObject` of an empty body. Other headers outside
   the set are dropped, as with any gate (proxy D23, D143).
@@ -1026,10 +1030,21 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   leaves the table when it returns: no pending approval needs it, since the
   allow either consumed the approval or had none.
   - The table lives in memory. Each record lives 1 h plus
-    `SCRO_PROXY_GATE_TIMEOUT` from its call, so it outlives every approval the
-    call opened: the gate opens one during the call, and a pending approval
-    lives 1 h. When a later call joins the approval, the approval names that
-    call instead (C21), whose record is younger.
+    `SCRO_PROXY_GATE_TIMEOUT` from its call on both wall time and the
+    suspend-aware continuous clock, so under monotonic wall time it outlives
+    every approval the call opened (the gate opens one during the call, and a
+    pending approval lives 1 h). Under a backward NTP step, however, the
+    continuous clock can expire the record before the gate's wall-clock
+    approval deadline passes; when that happens, the request record read (§11)
+    answers `{"kept": false, "reason": "expired"}` so the gate expires the
+    approval as a normal deadline expiry rather than claiming a proxy restart.
+    When a later call joins the approval, the approval names that call instead
+    (C21), whose record is younger. Records aged out by TTL in the current
+    proxy process are remembered in a bounded in-memory FIFO ring of at most
+    `MaxRecords` (16 384) expired request IDs so §11 distinguishes TTL expiry
+    from a proxy restart; if more than 16 384 records age out by TTL before the
+    gate polls an older expired ID, that ID rolls off the ring and falls back
+    to `{"kept": false}` without `reason` (§11).
   - The table holds at most 16 384 records and 32 MiB of them, measured as
     the length of the URL, the header names and values, and the other
     strings, plus 256 bytes each. Past either bound it evicts the oldest
@@ -1361,13 +1376,17 @@ request record read:
 GET {fetch listener}/v1/request-records/{request_id}
 Authorization: Bearer {seam secret}
 → 200 {"kept": true}
+→ 200 {"kept": false, "reason": "expired"}
 → 200 {"kept": false}
 ```
 
 - `kept` is whether the proxy process holds the record of `request_id`, as
   `GET /v1/requests/{request_id}` on the vault listener would find it (§5).
-  `false` means it is gone: after a restart, its hour or an eviction. No
-  other member: the read serves nothing of the record.
+  `{"kept": false, "reason": "expired"}` means the current proxy process
+  aged that record out by its wall-clock or continuous-clock TTL without
+  restarting (for example across a backward NTP clock step). `{"kept": false}`
+  with no `reason` means the record is missing, such as after a proxy restart
+  or capacity eviction. No other member: the read serves nothing of the record.
 - An id that is not `^req_[A-Za-z0-9_-]{22}$` gets `400`.
 - **Only while unlocked**, as the token expiry read (§9): while locked, and
   before the first unlock, it answers `503` `{"error": "vault locked"}`. The
@@ -1380,10 +1399,13 @@ Authorization: Bearer {seam secret}
   pending approval each time it polls, so the proxy process logs only a
   refused bearer, method or id.
 - **Fail closed:** the gate process ends an approval only on `200`
-  `{"kept": false}`. Any other status, or a body it cannot decode, ends
-  nothing, and the next poll reads again.
-- The gate process polls every 15 s, and once at its start. It ends each
-  pending approval whose record is gone with reason `restart`
+  `{"kept": false}` (with or without `"reason": "expired"`). Any other status,
+  or a body it cannot decode, ends nothing, and the next poll reads again.
+- The gate process polls every 15 s, and once at its start. On
+  `{"kept": false, "reason": "expired"}`, it expires the pending approval as a
+  normal deadline expiry (`approval.expire` with no `restart` reason), never
+  claiming a restart occurred. On `{"kept": false}` without `reason`, it ends
+  each pending approval whose record is gone with reason `restart`
   (`approval.expire`), unless a retry joined the approval since the read and
   names another request. The person and the agent read that scro restarted
   before the person decided, and the agent sends the request again, which
@@ -1660,3 +1682,50 @@ Authorization: Bearer {seam secret}
   `cloudflare_policy: {"account_id", "account_name"?, "allows", "policy_version"}`.
   On any other answer or timeout, `cloudflare_policy` is omitted and the vault
   page falls back to offering the store choice.
+
+## Unix domain socket transport
+
+When the proxy process and the gate process run on the same host under the same
+effective user, both directions of the seam may use private Unix domain sockets
+in place of loopback TCP:
+
+| Direction | Proxy process | Gate process | TCP counterpart (mutually exclusive) |
+|---|---|---|---|
+| proxy process → gate process | `SCRO_PROXY_GATE_SOCKET` | `SCRO_GATE_SEAM_SOCKET` | `SCRO_PROXY_GATE_URL` |
+| gate process → proxy process fetch listener | `SCRO_PROXY_FETCH_SOCKET` | `SCRO_GATE_PROXY_FETCH_SOCKET` | explicit `SCRO_PROXY_FETCH_ADDR` / `SCRO_GATE_PROXY_FETCH_URL` |
+
+- **Mutual exclusion and path validation:** setting both a socket variable and
+  its TCP counterpart is rejected at startup. Each socket path must be a
+  cleaned absolute path with no `..` segments, no NUL bytes, no trailing `/`,
+  not `/`, and at most 103 bytes (Darwin `sun_path` limit minus NUL).
+- **No TCP fallback:** when `SCRO_PROXY_GATE_SOCKET` is set, the proxy process
+  sets the gate base URL internally to `http://gate.invalid` (empty path) and
+  dials only `("unix", path)` with proxy environment variables ignored. When
+  `SCRO_PROXY_FETCH_SOCKET` is set, `FetchAddr` is empty and no TCP fetch
+  listener is bound.
+- **Directory, socket, and peer invariants (fail closed):**
+  - Parent directory (`os.Lstat`): must be a real directory (not a symlink),
+    mode `0700`, owned by the process effective UID.
+  - Socket file (`os.Lstat`): must be a socket (`os.ModeSocket`, never a symlink
+    or regular file), mode `0600`, owned by the process effective UID.
+  - Existing stale path before binding: must pass `os.Lstat` as `os.ModeSocket`
+    owned by the current effective UID before removal.
+  - Peer identity: the Go proxy process verifies on every dialed and accepted
+    Unix socket connection that the peer effective UID matches `os.Geteuid()`
+    via `SO_PEERCRED` on Linux or `LOCAL_PEERCRED` on Darwin; unsupported
+    platforms fail closed. The Node gate process enforces the `0700` directory,
+    `0600` socket, and `euid` checks via `lstatSync` and relies on the Go
+    peer's credentials check plus the seam secret.
+  - Listener peer check: a Unix-socket fetch listener accepts `RemoteAddr`
+    `"@"` (Linux) or `""` (Darwin); a TCP fetch listener continues to accept
+    only loopback and private TCP peers and refuses `"@"` and `""`.
+  - Clean shutdown unlinks the bound socket.
+- **Local endpoint blocking:** `SCRO_PROXY_BLOCKED_ENDPOINTS` accepts an
+  optional comma-separated list of `IP:port` literals (IPv4-mapped IPv6
+  addresses are unmapped; `0.0.0.0` and `::` expand to loopback, unspecified,
+  and interface addresses on that port). Upstream dialers in the proxy process
+  (including credentialed routes), the fetch listener, and the key-hint client
+  refuse connections to `SCRO_PROXY_BLOCKED_ENDPOINTS` as well as the proxy
+  process's own bound proxy, vault, and TCP fetch listeners. Blind tunnels and
+  JWKS lookups skip TCP DNS resolution for `gate.invalid` when
+  `SCRO_PROXY_GATE_SOCKET` is set.

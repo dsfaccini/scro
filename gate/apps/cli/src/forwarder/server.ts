@@ -531,6 +531,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     readonly secretSha256Hex: string
     readonly expiresAtMs: number
     readonly options: RequestContextOptions
+    readonly pinned?: boolean
   }
   interface RootStandingDefaultsEntry {
     readonly secretSha256Hex: string
@@ -556,15 +557,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     JSON.stringify(value).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
 
   const principalKeyOf = (agentId: string, secretSha256Hex: string): string => `${agentId.toLowerCase()}:${secretSha256Hex}`
-
-  const countAgentRequestContexts = (agentKey: string): number => {
-    const prefix = `${agentKey}:`
-    let count = 0
-    for (const [pKey, bucket] of requestContextsByPrincipal) {
-      if (pKey.startsWith(prefix)) count += bucket.size
-    }
-    return count
-  }
 
   const countTotalStandingSessions = (): number => {
     let count = 0
@@ -999,6 +991,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     opts: {
       readonly allowStanding: boolean
       readonly isSession: boolean
+      readonly isKeyBound: boolean
       readonly maxExpiresAtMs?: number | undefined
     },
   ): void => {
@@ -1109,8 +1102,25 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       }
       ctxOpts.reply_timeout_millis = rawReply
     }
+    const wantsPinned = obj["pinned"] === true
+    if (wantsPinned) {
+      if (!opts.allowStanding) {
+        sendJson(client, "HTTP/1.1 403 Forbidden", { error: "pinned session request contexts cannot be created on confinement lease ports" })
+        return
+      }
+      if (!opts.isSession) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", { error: "pinned request contexts require a forwarder session" })
+        return
+      }
+    }
     const rawNote = obj["agent_note"]
     if (rawNote !== undefined) {
+      if (!opts.isKeyBound) {
+        sendJson(client, "HTTP/1.1 400 Bad Request", {
+          error: "agent_note requires a key-bound machine forwarder record; re-enroll with sudo scro setup forwarder --enroll or remove --note / SCRO_NOTE",
+        })
+        return
+      }
       if (typeof rawNote !== "string" || rawNote.length > 2_000) {
         sendJson(client, "HTTP/1.1 400 Bad Request", { error: "agent_note must be a string up to 2000 characters" })
         return
@@ -1127,7 +1137,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       return
     }
     const rawTtl = obj["ttl_seconds"]
-    let ttlMs = defaultRequestContextTtlMs
+    let ttlMs = wantsPinned ? maxRequestContextTtlMs : defaultRequestContextTtlMs
     if (rawTtl !== undefined) {
       if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl < 1) {
         sendJson(client, "HTTP/1.1 400 Bad Request", { error: "ttl_seconds must be a positive number" })
@@ -1138,7 +1148,11 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     const currentMs = nowMs()
     sweepRequestContexts(currentMs)
     const expiresAtMs =
-      opts.maxExpiresAtMs === undefined ? currentMs + ttlMs : Math.min(currentMs + ttlMs, opts.maxExpiresAtMs)
+      wantsPinned && opts.maxExpiresAtMs !== undefined
+        ? opts.maxExpiresAtMs
+        : opts.maxExpiresAtMs === undefined
+          ? currentMs + ttlMs
+          : Math.min(currentMs + ttlMs, opts.maxExpiresAtMs)
     if (expiresAtMs <= currentMs) {
       sendJson(client, "HTTP/1.1 403 Forbidden", { error: "session or lease has expired" })
       return
@@ -1148,20 +1162,56 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       bucket = new Map<string, RequestContextEntry>()
       requestContextsByPrincipal.set(pKey, bucket)
     }
-    // Evict strictly within the caller's own bucket; never evict another principal's contexts.
-    while (bucket.size >= maxRequestContextsPerPrincipal) {
-      const oldest = bucket.keys().next().value
-      if (oldest === undefined) break
-      bucket.delete(oldest)
-      requestContextOwnerById.delete(oldest)
-    }
-    if (
-      countAgentRequestContexts(agentKey) >= maxRequestContextsPerAgent ||
-      requestContextOwnerById.size >= maxTotalRequestContexts
-    ) {
-      if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
-      sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
-      return
+    if (wantsPinned) {
+      // Each session holds at most one pinned context, exempt from short-lived FIFO eviction.
+      let pinnedCountForAgent = 0
+      let totalPinnedCount = 0
+      for (const [otherKey, otherBucket] of requestContextsByPrincipal) {
+        for (const [existingId, existing] of otherBucket) {
+          if (existing.pinned !== true) continue
+          if (otherKey === pKey) {
+            otherBucket.delete(existingId)
+            requestContextOwnerById.delete(existingId)
+            continue
+          }
+          totalPinnedCount += 1
+          if (otherKey.startsWith(`${agentKey}:`)) pinnedCountForAgent += 1
+        }
+      }
+      if (pinnedCountForAgent >= maxStandingSessionsPerAgent || totalPinnedCount >= maxTotalStandingSessions) {
+        if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+        sendJson(client, "HTTP/1.1 429 Too Many Requests", {
+          error: "forwarder pinned request-context capacity reached; end unused sessions and retry",
+        })
+        return
+      }
+    } else {
+      // Evict strictly non-pinned contexts within the caller's own bucket; never evict pinned session contexts or another principal's contexts.
+      const unpinnedIds: Array<string> = []
+      for (const [existingId, existing] of bucket) {
+        if (existing.pinned !== true) unpinnedIds.push(existingId)
+      }
+      while (unpinnedIds.length >= maxRequestContextsPerPrincipal) {
+        const oldest = unpinnedIds.shift()
+        if (oldest === undefined) break
+        bucket.delete(oldest)
+        requestContextOwnerById.delete(oldest)
+      }
+      let unpinnedForAgent = 0
+      let totalUnpinned = 0
+      for (const [otherKey, otherBucket] of requestContextsByPrincipal) {
+        const isAgent = otherKey.startsWith(`${agentKey}:`)
+        for (const existing of otherBucket.values()) {
+          if (existing.pinned === true) continue
+          totalUnpinned += 1
+          if (isAgent) unpinnedForAgent += 1
+        }
+      }
+      if (unpinnedForAgent >= maxRequestContextsPerAgent || totalUnpinned >= maxTotalRequestContexts) {
+        if (bucket.size === 0) requestContextsByPrincipal.delete(pKey)
+        sendJson(client, "HTTP/1.1 429 Too Many Requests", { error: "forwarder request-context capacity reached; retry shortly" })
+        return
+      }
     }
     const ctxId = `ctx_${randomBytes(12).toString("base64url")}`
     bucket.set(ctxId, {
@@ -1169,6 +1219,7 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       secretSha256Hex: secretHashHex,
       expiresAtMs,
       options: ctxOpts,
+      ...(wantsPinned ? { pinned: true } : {}),
     })
     requestContextOwnerById.set(ctxId, pKey)
     sendJson(client, "HTTP/1.1 201 Created", {
@@ -1315,9 +1366,12 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     }
 
     if (method === "POST" && target === "/_scro/v1/request-context") {
+      const isKeyBound =
+        record.key_tier !== undefined && record.public_key !== undefined && record.key_file !== undefined
       handleRegisterRequestContext(client, record.agent_id, sha256Hex(auth?.secret ?? ""), obj, {
         allowStanding: true,
         isSession: session !== undefined,
+        isKeyBound,
         ...(session !== undefined && session.expiresAt > 0 ? { maxExpiresAtMs: session.expiresAt * 1000 } : {}),
       })
       return
@@ -1359,8 +1413,16 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
     const agentKey = record.agent_id.toLowerCase()
 
     // Resolve hop-by-hop Scro-Request-Options before dialing upstream so invalid/cross-session ctxIds fail closed.
+    // Merge ~ctx_ overrides onto standing defaults so note-only contexts preserve standing timeouts.
     let requestOptions: RequestContextOptions | undefined
     const callerHashHex = sha256Hex(callerSecret)
+    const standingDefaults =
+      activeSession !== undefined
+        ? sessionStandingDefaultsByAgent.get(agentKey)?.get(callerHashHex)
+        : (() => {
+            const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
+            return rootEntry !== undefined && rootEntry.secretSha256Hex === callerHashHex ? rootEntry.options : undefined
+          })()
     if (ctxId !== "") {
       const currentMs = nowMs()
       sweepRequestContexts(currentMs)
@@ -1382,18 +1444,22 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         options.onLog?.({ agent: record.agent_id, target, status: 403, bytesIn: 0, bytesOut: 0 })
         return
       }
-      if (
-        entry.options.hold_millis !== undefined ||
-        entry.options.reply_timeout_millis !== undefined ||
-        entry.options.agent_note !== undefined
-      ) {
-        requestOptions = entry.options
+      const merged: { hold_millis?: number; reply_timeout_millis?: number; agent_note?: string } = {
+        ...(standingDefaults?.hold_millis === undefined ? {} : { hold_millis: standingDefaults.hold_millis }),
+        ...(standingDefaults?.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: standingDefaults.reply_timeout_millis }),
+        ...(entry.options.hold_millis === undefined ? {} : { hold_millis: entry.options.hold_millis }),
+        ...(entry.options.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: entry.options.reply_timeout_millis }),
+        ...(entry.options.agent_note === undefined ? {} : { agent_note: entry.options.agent_note }),
       }
-    } else if (activeSession !== undefined) {
-      requestOptions = sessionStandingDefaultsByAgent.get(agentKey)?.get(callerHashHex)
+      if (
+        merged.hold_millis !== undefined ||
+        merged.reply_timeout_millis !== undefined ||
+        merged.agent_note !== undefined
+      ) {
+        requestOptions = merged
+      }
     } else {
-      const rootEntry = rootStandingDefaultsByAgent.get(agentKey)
-      requestOptions = rootEntry !== undefined && rootEntry.secretSha256Hex === callerHashHex ? rootEntry.options : undefined
+      requestOptions = standingDefaults
     }
     const currentForAgent = agentTunnels.get(agentKey) ?? 0
     if (currentForAgent >= maxTunnelsPerAgent || totalTunnels >= maxTotalTunnels) {
@@ -2144,9 +2210,14 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
               : leaseSession.expiresAt > 0
                 ? leaseSession.expiresAt
                 : lease.expiresAt
+          const isKeyBound =
+            leaseRecord.key_tier !== undefined &&
+            leaseRecord.public_key !== undefined &&
+            leaseRecord.key_file !== undefined
           handleRegisterRequestContext(client, leaseRecord.agent_id, sha256Hex(leaseAuth?.secret ?? ""), obj, {
             allowStanding: false,
             isSession: true,
+            isKeyBound,
             ...(leaseMaxExpSec > 0 ? { maxExpiresAtMs: leaseMaxExpSec * 1000 } : {}),
           })
           return

@@ -113,16 +113,19 @@ when a counter is in the schema or in the tables below and not in both.
 | `version` | version | `scroVersion` (`gate/apps/web/src/lib/version.ts`), cut to its tag; `dev` when it names no tag. One version covers both processes (C201) | A release name. Never the commit: a fork's own commit names that fork |
 | `ahead` | flag | `scroVersion` names commits after its tag | Says "patched", not which patch |
 | `arch` | enum `x64`, `arm64`, `other` | Node's `process.arch` in the gate process (`gate/apps/web/Dockerfile` runs Node) | Two common values |
-| `deployment` | enum `host-kit`, `compose`, `fly`, `railway`, `other` | `SCRO_GATE_DEPLOYMENT`: the host kit passes `host-kit`, `compose.yml` defaults to `compose`, `gate/deploy/fly/deploy.sh`'s gate configuration sets `fly`, `railway.md`'s gate service variables set `railway` | A packaging name |
+| `deployment` | enum `host-kit`, `compose`, `fly`, `railway`, `laptop`, `other` | `SCRO_GATE_DEPLOYMENT`: the host kit passes `host-kit`, `compose.yml` defaults to `compose`, `gate/deploy/fly/deploy.sh`'s gate configuration sets `fly`, `railway.md`'s gate service variables set `railway`, `sudo scro setup laptop` sets `laptop` | A packaging name |
 | `network` | enum `public`, `tailnet`, `unknown` | `SCRO_HOST_NETWORK`, which `compose.yml` passes to the gate process | The network model's name |
 | `proxy_mount_wait` | flag | Proxy configuration: `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` is positive | One bit; no mount path or timeout |
 | `proxy_seam_secret_file` | flag | Proxy configuration: `SCRO_PROXY_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
 | `proxy_body_preview_overrides` | map `default`, `github`, `aws`, `azure`, `gcp`, `googleworkspace`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `mcp`, `llm`, `route` → flag | **New count** from proxy configuration: `SCRO_PROXY_BODY_PREVIEW_LIMIT` (`default`) or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` (gate id) is configured away from its built-in default (C-configurable-body-preview-cap) | Closed key list (`default` plus gate registry ids) and booleans only; no byte size or payload content |
 | `gate_seam_secret_file` | flag | Gate configuration: `SCRO_GATE_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
+| `gate_uds_seam` | flag | Gate configuration: `SCRO_GATE_SEAM_SOCKET` is set | One bit; no socket path |
+| `gate_cookie_free_session` | flag | Gate configuration: `SCRO_GATE_COOKIE_FREE_SESSION` is active (`cookieFreeSession === true`) | One bit; no origin, host or session data |
 
-Not sent: the operating system, always Linux in the gate's image; the host's
-distribution, which the container cannot see and the host kit fixes at
-Ubuntu 24.04; Node's version; the proxy's build id (§2.7).
+Not sent: the operating system (Linux in the gate's container image; Linux or
+macOS for a native laptop deployment); the host's distribution, which a
+container cannot see and the host kit fixes at Ubuntu 24.04; Node's version;
+the proxy's build id (§2.7).
 
 ### 2.3 Inventory
 
@@ -215,7 +218,7 @@ fixed public list, so per action reveals no more than per category.
 |---|---|---|---|
 | `deny_reasons` | map gate id → map reason → bucket | Gate: the `reason` code of each deny `decision` record, such as `policy`, `unreviewable`, `credential`, `expired`, `abandoned`, `denied-by-person`, `malformed`, `internal`, `waiting`, `account-mismatch`. The schema lists every code the gate sets; any other counts as `other` | A code. Never `deny_reason`, the text the person wrote to the agent (`0019_deny_reason.ts`) |
 | `ceremony_refusals` | map code → bucket | Gate: refusals by `vaultErrorCodes` key (`gate/apps/web/src/server/vault/http.ts`) | A code, never the message |
-| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. A closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `key_proof`, `tunnel_rate_limit`, `no_rule`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check, the E2B sandbox-create check, the R2 S3 upload checks and the anonymous public GitHub release check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call`, `e2b_sandbox_create`, `cloudflare_r2_credential`, `cloudflare_r2_digest`, `cloudflare_r2_body_too_large`, `github_release_body` and `github_release_redirect` (`proxy/docs/design/websocket.md` §7, C-e2b-preset, C-r2-s3-uploads, C-public-github-release-assets, C-blind-tunnel-connect-limit) | A kind, never the text |
+| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. A closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `key_proof`, `tunnel_rate_limit`, `no_rule`, `aws_protocol`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check, the E2B sandbox-create check, the R2 S3 upload checks and the anonymous public GitHub release check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call`, `e2b_sandbox_create`, `cloudflare_r2_credential`, `cloudflare_r2_digest`, `cloudflare_r2_body_too_large`, `github_release_body` and `github_release_redirect` (`proxy/docs/design/websocket.md` §7, C-e2b-preset, C-r2-s3-uploads, C-public-github-release-assets, C-blind-tunnel-connect-limit) | A kind, never the text |
 | `seam_failures` | map `passkeys`, `vault_state`, `credentials`, `token_expiries`, `counters` → bucket | **New count** in the gate: failed seam reads, per read. A locked vault's answer to the credential read is no failure | Names of fixed reads |
 | `push_relay_failures` | map `unregistered`, `expired`, `rate_limited`, `unreachable`, `other` → bucket | Gate: failed APNs sends by `RelayOutcome` (`gate/apps/web/src/server/notify/push-relay.ts`). `expired` includes sends skipped because the relay token expired | A closed list of outcomes |
 
@@ -246,7 +249,7 @@ default must add each counter's name, §2.1 type, source, and safety proof.
 | `agent_user` (C127) | Needs a third deployment variable for one rare deviation |
 | CLI commands that never reach scro (`scro doctor`, `scro run`, `scro cloudflare token-url`, `scro setup gateway`) | The CLI sends nothing (§7) |
 | Loopback gateway and bearer-token forwarder requests | Neither adds a marker header; key-bound forwarder enrollment is counted only via `tokens_by_key_tier` and `machine_offers` above, never per request |
-| Local command confinement (`--confinement=sandbox`) | Adds zero upstream marker headers and zero telemetry counters |
+| Local command and whole-agent confinement (`--confinement=sandbox`, `--confinement=whole-agent`) | Adds zero upstream marker headers and zero telemetry counters |
 | Page views, clicks | No page sends anything (§7) |
 
 ### 2.8 An example report

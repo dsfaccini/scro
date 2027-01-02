@@ -1639,8 +1639,14 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 		return offersOff()
 	}
 	if rules, ok := a.body.(*credentialSetRulesAction); ok {
-		_, err := setRules(h.o.Store.Snapshot(), rules)
-		return err
+		cred, err := setRules(h.o.Store.Snapshot(), rules)
+		if err != nil {
+			return err
+		}
+		if len(cred.Fields) > 0 && h.o.Vault.State() == vault.Unlocked {
+			return h.checkFieldsSecret(cred)
+		}
+		return nil
 	}
 	if env, ok := a.body.(*credentialSetEnvAction); ok {
 		_, err := setEnv(h.o.Store.Snapshot(), env)

@@ -15,8 +15,18 @@
 const UI_KEY_DB_NAME = "scro-ui-device-keys"
 const UI_KEY_STORE_NAME = "keys"
 const UI_KEY_RECORD_ID = "primary"
+const SESSION_TOKEN_RECORD_ID = "cookie-free-session-token"
 const EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 const swUtf8 = new TextEncoder()
+
+const isCookieFreeOrigin = () => {
+  try {
+    const url = new URL(self.location.origin)
+    return url.protocol === "http:" && url.hostname.toLowerCase() === "scro-gate.localhost"
+  } catch {
+    return false
+  }
+}
 
 const swB64u = (bytes) => {
   let bin = ""
@@ -79,6 +89,46 @@ const loadUiKeyFromIdb = () =>
       resolve(null)
     }
   })
+
+const loadCookieFreeSessionTokenFromIdb = () =>
+  new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") return resolve(null)
+    try {
+      const openReq = indexedDB.open(UI_KEY_DB_NAME, 1)
+      openReq.onupgradeneeded = () => {
+        const db = openReq.result
+        if (!db.objectStoreNames.contains(UI_KEY_STORE_NAME)) db.createObjectStore(UI_KEY_STORE_NAME)
+      }
+      openReq.onerror = () => resolve(null)
+      openReq.onsuccess = () => {
+        const db = openReq.result
+        try {
+          const tx = db.transaction(UI_KEY_STORE_NAME, "readonly")
+          const getReq = tx.objectStore(UI_KEY_STORE_NAME).get(SESSION_TOKEN_RECORD_ID)
+          getReq.onerror = () => {
+            db.close()
+            resolve(null)
+          }
+          getReq.onsuccess = () => {
+            const token = getReq.result
+            db.close()
+            resolve(typeof token === "string" && token.length > 0 ? token : null)
+          }
+        } catch {
+          db.close()
+          resolve(null)
+        }
+      }
+    } catch {
+      resolve(null)
+    }
+  })
+
+const readSessionHeaders = async () => {
+  if (!isCookieFreeOrigin()) return undefined
+  const token = await loadCookieFreeSessionTokenFromIdb()
+  return token === null ? undefined : { "X-Scro-Session": token }
+}
 
 let pinnedVaultOrigin = null
 
@@ -162,7 +212,8 @@ const sameOrigin = (url) => {
 const vaultPage = async (url) => {
   try {
     const target = new URL(url)
-    const response = await fetch("/api/session").catch(() => null)
+    const sessionHeaders = await readSessionHeaders()
+    const response = await fetch("/api/session", sessionHeaders ? { headers: sessionHeaders } : undefined).catch(() => null)
     if (response && response.ok) {
       const session = await response.json().catch(() => null)
       const origin = rememberPinnedVaultOrigin(session?.vaultUrl)
@@ -281,11 +332,13 @@ self.addEventListener("message", (event) => {
   if (event.data !== "sweep") return
   event.waitUntil(
     (async () => {
-      const session = await readJson("/api/session")
+      const sessionHeaders = await readSessionHeaders()
+      const session = await readJson("/api/session", sessionHeaders ? { headers: sessionHeaders } : undefined)
       if (session?.sessionBinding) {
         const proof = await buildGateWaitingProof(session)
         if (proof === null) return
-        const waiting = waitingOf(await readJson("/api/waiting", { headers: { "X-Scro-Device-Proof": proof } }))
+        const headers = sessionHeaders ? { ...sessionHeaders, "X-Scro-Device-Proof": proof } : { "X-Scro-Device-Proof": proof }
+        const waiting = waitingOf(await readJson("/api/waiting", { headers }))
         if (waiting !== null) await sweep(waiting)
         return
       }
@@ -295,7 +348,7 @@ self.addEventListener("message", (event) => {
         if (session?.signedIn === false) await sweepVault(session?.vault)
         return
       }
-      const waiting = waitingOf(await readJson("/api/waiting"))
+      const waiting = waitingOf(await readJson("/api/waiting", sessionHeaders ? { headers: sessionHeaders } : undefined))
       if (waiting !== null) return sweep(waiting)
       await sweepVault(session?.vault)
     })(),

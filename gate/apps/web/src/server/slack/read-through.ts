@@ -11,7 +11,7 @@ import type { AuthorizeRequest } from "@scro/core"
 import { SlackLookupFailed, type SlackFetched, SlackResolver, unavailableSlackResolver } from "@scro/core/slack"
 import { Clock, Effect, Option, Schema } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -57,10 +57,10 @@ export const brokerSlackResolver = (listener: FetchListener, call: Pick<Authoriz
 
 const resolverFor = (call: AuthorizeRequest, always: boolean) =>
   Effect.gen(function* () {
-    const { brokerFetchUrl, seamSecret } = yield* WebConfig
-    if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableSlackResolver
-    const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-    return Option.isNone(url) ? unavailableSlackResolver : yield* brokerSlackResolver({ url: url.value, secret: seamSecret, timeout: defaultFetchTimeout }, call, always)
+    const { brokerFetch, seamSecret } = yield* WebConfig
+    if (brokerFetch === undefined || seamSecret === undefined) return unavailableSlackResolver
+    const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+    return Option.isNone(target) ? unavailableSlackResolver : yield* brokerSlackResolver({ target: target.value, secret: seamSecret, timeout: defaultFetchTimeout }, call, always)
   })
 
 export const withSlackLookups = <A, E, R>(effect: Effect.Effect<A, E, R>, call: AuthorizeRequest) =>
