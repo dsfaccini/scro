@@ -886,6 +886,18 @@ func credentialIDs(creds []store.Credential) []string {
 
 // exactURL builds scheme://authority{target} and checks that the client
 // writes exactly target as the request-target.
+// countHeaderValues counts all values whose header key matches lowerName
+// case-insensitively, matching sigv4's header lookup behavior.
+func countHeaderValues(h http.Header, lowerName string) int {
+	n := 0
+	for k, vals := range h {
+		if strings.EqualFold(k, lowerName) {
+			n += len(vals)
+		}
+	}
+	return n
+}
+
 func exactURL(scheme, authority, target string) (*url.URL, error) {
 	u, err := url.Parse(scheme + "://" + authority + target)
 	if err != nil || u.Host != authority || u.User != nil || u.Fragment != "" || u.RequestURI() != target {
@@ -1163,6 +1175,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if r, name := sigv4.Check(*s.aws, u, req.Header); r != 0 {
 			if r == sigv4.RefuseUnsupportedProtocol {
 				if (name == "accept" || name == "content-type") && sigv4.HeaderMediaType(req.Header, name) == sigv4.MediaTypeInvalid {
+					if name == "content-type" && countHeaderValues(req.Header, name) > 1 {
+						return p.reject(bw, req, s, refDuplicateHeader, "", &l)
+					}
 					return p.rejectWith(bw, req, s, refAWSProtocol, awsInvalidMediaTypeMessage(name), name, &l)
 				}
 				return p.rejectWith(bw, req, s, refAWSProtocol, awsProtocolMessage(*s.aws), name, &l)

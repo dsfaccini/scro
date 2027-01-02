@@ -1668,3 +1668,60 @@ test("verifyBatchSummary derives highImpact, heterogeneous, autoReturnAllowed, a
   assert.equal(clamped.ok, true);
   assert.equal(clamped.autoReturnAllowed, false);
 });
+
+test("isMemberHighImpact matches per-gate high-impact sets for shared and non-high-impact actions", () => {
+  const member = (gate, action, method = "POST") => ({
+    id: "apr_AAAAAAAAAAAAAAAA",
+    model: { gate, context: [] },
+    v: { change: { agentId: "laptop", actions: [{ action, mode: "ask", targets: {} }] } },
+    record: { gate, method, body_truncated: false },
+    highImpact: false,
+  });
+
+  // Actions that are NOT high-impact in Gate must not be upgraded by Vault Web.
+  const nonHighImpact = [
+    ["github", "branch.delete"],
+    ["cloudflare", "worker.delete"],
+    ["cloudflare", "secret.write"],
+    ["fly", "secret.write"],
+    ["polar", "subscription.cancel"],
+    ["route", "request"],
+  ];
+  for (const [gate, action] of nonHighImpact) {
+    const m = member(gate, action);
+    assert.equal(rm.isMemberHighImpact(m.model, m.v.change, m.record, false), false, `${gate}:${action} must not be high-impact`);
+    // A valid batch placing these after a low-impact item must not be refused.
+    const low = member("github", "label.add");
+    const res = rm.verifyBatchSummary([low, m], true);
+    assert.equal(res.ok, true, `${gate}:${action} must not trigger false batch refusal`);
+    assert.equal(res.hasHighImpact, false, `${gate}:${action} must stay low-impact`);
+  }
+
+  // Per-gate differentiation on shared action names and representative high-impact actions.
+  const highImpact = [
+    ["github", "pr.merge"],
+    ["github", "secret.write"],
+    ["aws", "secret.write"],
+    ["azure", "subscription.cancel"],
+    ["cloudflare", "worker.deploy"],
+    ["fly", "app.delete"],
+    ["gcp", "iam.act_as"],
+    ["googleworkspace", "mail.send"],
+    ["hetzner", "server.delete"],
+    ["llm", "llm.tool_invoke"],
+    ["mcp", "mcp.tool_call"],
+    ["pg", "pg.read"],
+    ["pg", "pg.mutation"],
+    ["polar", "refund.create"],
+    ["railway", "service.deploy"],
+    ["slack", "message.post"],
+    ["ssbroker", "broker.machine.enroll"],
+  ];
+  for (const [gate, action] of highImpact) {
+    const m = member(gate, action);
+    assert.equal(rm.isMemberHighImpact(m.model, m.v.change, m.record, false), true, `${gate}:${action} must be high-impact`);
+    const low = member("github", "label.add");
+    const res = rm.verifyBatchSummary([low, m], true);
+    assert.equal(res.ok, false, `${gate}:${action} after low-impact must fail closed`);
+  }
+});

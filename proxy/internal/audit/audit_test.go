@@ -1207,15 +1207,27 @@ func TestRotateAndVerifySegmentedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopening active segment preserves segmentSeq and cumulative Records().
-	l2, err := Open(active)
+	// Unkeyed Open must refuse a validly-signed leading audit.checkpoint.
+	if _, err := Open(active); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open(active) with valid leading checkpoint err = %v, want ErrBrokenChain", err)
+	}
+	// OpenWithCheckpointKey must reject short and wrong keys.
+	if _, err := OpenWithCheckpointKey(active, []byte("too-short")); err == nil {
+		t.Fatal("OpenWithCheckpointKey accepted short key")
+	}
+	if _, err := OpenWithCheckpointKey(active, []byte("wrong-key-0123456789abcdef012345")); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey with wrong key err = %v, want ErrBrokenChain", err)
+	}
+
+	// Reopening active segment with its checkpoint key verifies the chain and preserves segmentSeq and cumulative Records().
+	l2, err := OpenWithCheckpointKey(active, hmacKey)
 	if err != nil {
 		t.Fatalf("reopen active rotated segment: %v", err)
 	}
 	if l2.Records() != 5 {
 		t.Fatalf("reopened Records() = %d, want 5", l2.Records())
 	}
-	seg1, err := l2.Rotate(hmacKey)
+	seg1, err := l2.Rotate(nil)
 	if err != nil {
 		t.Fatalf("second Rotate: %v", err)
 	}
@@ -1224,6 +1236,70 @@ func TestRotateAndVerifySegmentedChain(t *testing.T) {
 	}
 	if err := l2.Close(); err != nil {
 		t.Fatal(err)
+	}
+
+	// Both unkeyed Open on forged checkpoint and keyed OpenWithCheckpointKey on tampered first_record_seq must fail closed.
+	forgedActiveDir := t.TempDir()
+	forgedActive := filepath.Join(forgedActiveDir, "audit.jsonl")
+	rawSeg0, _ := os.ReadFile(seg0)
+	if err := os.WriteFile(segmentArchivePath(forgedActive, 0), rawSeg0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawSeg1, _ := os.ReadFile(seg1)
+	seg1Lines := strings.Split(strings.TrimSuffix(string(rawSeg1), "\n"), "\n")
+	var forgedCPHead record
+	if err := json.Unmarshal([]byte(seg1Lines[0]), &forgedCPHead); err != nil {
+		t.Fatal(err)
+	}
+	var forgedCPAction CheckpointAction
+	if err := json.Unmarshal(forgedCPHead.Action, &forgedCPAction); err != nil {
+		t.Fatal(err)
+	}
+	forgedCPAction.TipHashHMAC = strings.Repeat("f", 64)
+	forgedCPHead.Action, _ = json.Marshal(forgedCPAction)
+	forgedHeadLine, _ := encode(forgedCPHead)
+	if err := os.WriteFile(forgedActive, append(forgedHeadLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(forgedActive); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open(forgedActive) err = %v, want ErrBrokenChain", err)
+	}
+	if _, err := OpenWithCheckpointKey(forgedActive, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey(forgedActive) err = %v, want ErrBrokenChain", err)
+	}
+
+	// Tampered first_record_seq (even with recomputed prev links) must fail closed under OpenWithCheckpointKey.
+	tamperedDir := t.TempDir()
+	tamperedActive := filepath.Join(tamperedDir, "audit.jsonl")
+	if err := os.WriteFile(segmentArchivePath(tamperedActive, 0), rawSeg0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tamHead record
+	if err := json.Unmarshal([]byte(seg1Lines[0]), &tamHead); err != nil {
+		t.Fatal(err)
+	}
+	var tamCP CheckpointAction
+	if err := json.Unmarshal(tamHead.Action, &tamCP); err != nil {
+		t.Fatal(err)
+	}
+	tamCP.FirstRecordSeq = 999
+	tamHead.Action, _ = json.Marshal(tamCP)
+	tamHeadLine, _ := encode(tamHead)
+	tamLines := []string{string(tamHeadLine)}
+	tamPrev := hashLine(tamHeadLine)
+	for _, ln := range seg1Lines[1:] {
+		var r record
+		_ = json.Unmarshal([]byte(ln), &r)
+		r.Prev = tamPrev
+		b, _ := encode(r)
+		tamPrev = hashLine(b)
+		tamLines = append(tamLines, string(b))
+	}
+	if err := os.WriteFile(tamperedActive, []byte(strings.Join(tamLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenWithCheckpointKey(tamperedActive, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey(tamperedActive) err = %v, want ErrBrokenChain", err)
 	}
 
 	segments := []string{seg0, seg1, active}
@@ -1363,8 +1439,11 @@ func TestRotateAndVerifySegmentedChain(t *testing.T) {
 	if err := os.WriteFile(ovfPath, append(ovfRec, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(ovfPath); err == nil {
-		t.Fatal("Open accepted overflowing FirstRecordSeq")
+	if _, err := Open(ovfPath); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("Open accepted overflowing FirstRecordSeq: err = %v", err)
+	}
+	if _, err := OpenWithCheckpointKey(ovfPath, hmacKey); !errors.Is(err, ErrBrokenChain) {
+		t.Fatalf("OpenWithCheckpointKey accepted overflowing FirstRecordSeq: err = %v", err)
 	}
 
 	// Archived segment present while active log is missing or empty must fail closed.
