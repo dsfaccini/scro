@@ -11,7 +11,6 @@ func TestCACachedConcurrentSingleflightAndLRU(t *testing.T) {
 
 	// Concurrent misses for the same host coalesce into one certificate.
 	const workers = 16
-	certs := make([]*byte, workers)
 	serials := make([]string, workers)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -25,7 +24,6 @@ func TestCACachedConcurrentSingleflightAndLRU(t *testing.T) {
 				t.Errorf("Leaf: %v", err)
 				return
 			}
-			_ = certs[idx]
 			serials[idx] = leaf.Leaf.SerialNumber.String()
 		}(i)
 	}

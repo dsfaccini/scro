@@ -911,7 +911,7 @@ func (l *Log) Tail(n int) ([]json.RawMessage, error) {
 
 	end := size
 	var lastByte [1]byte
-	if _, err := rf.ReadAt(lastByte[:], end-1); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := rf.ReadAt(lastByte[:], end-1); err != nil {
 		return nil, err
 	}
 	if lastByte[0] == '\n' {
@@ -927,7 +927,7 @@ func (l *Log) Tail(n int) ([]json.RawMessage, error) {
 	for pos > 0 {
 		start := max(int64(0), pos-tailChunkSize)
 		chunk := make([]byte, pos-start)
-		if _, err := rf.ReadAt(chunk, start); err != nil && !errors.Is(err, io.EOF) {
+		if _, err := rf.ReadAt(chunk, start); err != nil {
 			return nil, err
 		}
 		cut := -1

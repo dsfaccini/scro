@@ -15,9 +15,12 @@ const (
 	maxPooledReaderCap = 256 << 10
 )
 
-var readerPool = sync.Pool{
-	New: func() any { return &Reader{} },
+type readerBufs struct {
+	work    []byte
+	scratch []byte
 }
+
+var readerPool = sync.Pool{}
 
 // appendZeroed appends src to dst, clearing the entire retired backing array if
 // dst must be reallocated.
@@ -64,6 +67,7 @@ func resetZeroed(dst []byte, need int) []byte {
 type Reader struct {
 	red       *Redactor
 	r         io.Reader
+	bufs      *readerBufs
 	keep      int
 	work      []byte
 	workStart int
@@ -130,51 +134,61 @@ func (r *Redactor) AcquireReader(src io.Reader) *Reader {
 	if r.maxLen > 1 {
 		keep = r.maxLen - 1
 	}
-	rd, _ := readerPool.Get().(*Reader)
-	if rd == nil {
-		rd = &Reader{}
+	b, _ := readerPool.Get().(*readerBufs)
+	if b == nil {
+		b = &readerBufs{}
 	}
-	rd.red = r
-	rd.r = src
-	rd.keep = keep
-	rd.workStart = 0
-	rd.workEnd = 0
-	rd.out = nil
-	rd.err = nil
+	rd := &Reader{
+		red:  r,
+		r:    src,
+		bufs: b,
+		keep: keep,
+	}
 	need := rd.initialWorkCap()
-	if cap(rd.work) < need {
-		clear(rd.work[:cap(rd.work)])
-		rd.work = make([]byte, need)
+	if cap(b.work) < need {
+		clear(b.work[:cap(b.work)])
+		b.work = make([]byte, need)
 	} else {
-		rd.work = rd.work[:cap(rd.work)]
+		b.work = b.work[:cap(b.work)]
 	}
-	rd.scratch = rd.scratch[:0]
+	b.scratch = b.scratch[:0]
+	rd.work = b.work
+	rd.scratch = b.scratch
 	return rd
 }
 
 // Release deterministically zeroes all internal buffers of rd, drops its
-// Redactor and source references, and returns reasonably sized buffers to the
-// pool for reuse. Safe on a nil or already-released Reader.
+// Redactor and source references, and returns reasonably sized pooled buffers
+// at most once. Safe on a nil or already-released Reader.
 func (rd *Reader) Release() {
 	if rd == nil {
 		return
 	}
 	clear(rd.work[:cap(rd.work)])
 	clear(rd.scratch[:cap(rd.scratch)])
+	b := rd.bufs
+	work, scratch := rd.work, rd.scratch
+	rd.bufs = nil
 	rd.red = nil
 	rd.r = nil
 	rd.keep = 0
+	rd.work = nil
 	rd.workStart = 0
 	rd.workEnd = 0
+	rd.scratch = nil
 	rd.out = nil
 	rd.err = nil
-	rd.scratch = rd.scratch[:0]
-	if cap(rd.work) == 0 || cap(rd.work) > maxPooledReaderCap || cap(rd.scratch) > maxPooledReaderCap {
-		rd.work = nil
-		rd.scratch = nil
+	if b == nil {
 		return
 	}
-	readerPool.Put(rd)
+	if cap(work) == 0 || cap(work) > maxPooledReaderCap || cap(scratch) > maxPooledReaderCap {
+		b.work = nil
+		b.scratch = nil
+		return
+	}
+	b.work = work[:cap(work)]
+	b.scratch = scratch[:0]
+	readerPool.Put(b)
 }
 
 // Reset rebinds the Reader to src while retaining its allocated buffers,
@@ -195,6 +209,11 @@ func (rd *Reader) Clear() {
 	}
 	clear(rd.work[:cap(rd.work)])
 	clear(rd.scratch[:cap(rd.scratch)])
+	if b := rd.bufs; b != nil {
+		b.work = nil
+		b.scratch = nil
+		rd.bufs = nil
+	}
 	rd.work = nil
 	rd.workStart = 0
 	rd.workEnd = 0

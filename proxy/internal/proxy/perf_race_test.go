@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -345,8 +343,46 @@ func TestUpstreamHTTP2AndWebSocketHTTP11(t *testing.T) {
 	if got, _ := seenProto.Load().(string); got != "HTTP/1.1" {
 		t.Fatalf("wsUpstream negotiated %q (body=%q), want HTTP/1.1", got, string(wsBody))
 	}
-	_ = bufio.NewReader
-	_ = bytes.NewReader
+}
+
+func TestRedactorCacheClearedOnProxyClose(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.mu.Lock()
+	h.upstream = func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("echo:" + r.Header.Get("Authorization")))
+	}
+	h.mu.Unlock()
+
+	if r := h.get("/repos/o/r", nil); r.status != http.StatusOK {
+		t.Fatalf("warmup request: %d %q", r.status, r.body)
+	}
+	cred := h.state.Credentials()[0]
+	inj, err := InjectionFor(cred, h.ghHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, credGen := h.proxy.redactorCache.generation(cred.ID)
+	red, rel, ok := h.proxy.redactorCache.get(h.proxy.redactors, redactorKeyFor(cred, inj), gen, credGen)
+	if !ok {
+		t.Fatal("expected cached redactor before Proxy.Close")
+	}
+	rel()
+	if h.proxy.redactors.Free() == h.proxy.redactors.Size() {
+		t.Fatal("expected cached redactor to hold budget bytes before Proxy.Close")
+	}
+	if err := h.proxy.Close(); err != nil {
+		t.Fatalf("Proxy.Close: %v", err)
+	}
+	if got := h.proxy.redactorCache.len(); got != 0 {
+		t.Fatalf("cache len = %d, want 0 after Proxy.Close", got)
+	}
+	if !red.Empty() {
+		t.Fatal("cached redactor must be zeroed on Proxy.Close")
+	}
+	if free, size := h.proxy.redactors.Free(), h.proxy.redactors.Size(); free != size {
+		t.Fatalf("budget free = %d, want %d after Proxy.Close", free, size)
+	}
 }
 
 func TestRedactorCacheConcurrentRace(t *testing.T) {

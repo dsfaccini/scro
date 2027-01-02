@@ -668,6 +668,9 @@ func (p *Proxy) Close() error {
 	p.conns = map[net.Conn]struct{}{}
 	p.idle = map[net.Conn]struct{}{}
 	p.mu.Unlock()
+	if p.redactorCache != nil {
+		p.redactorCache.clear()
+	}
 	return err
 }
 

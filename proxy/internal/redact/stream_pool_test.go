@@ -43,6 +43,54 @@ func TestAcquireReaderZeroesAndPoolsBuffers(t *testing.T) {
 	rd.Release()
 }
 
+func TestAcquireReaderDoubleReleaseDoesNotAlias(t *testing.T) {
+	secretA := []byte("sk-double-release-AAAA-0123456789")
+	secretB := []byte("sk-double-release-BBBB-9876543210")
+	redA := New(Spec{Seeds: [][]byte{secretA}}, []byte(testRepl))
+	redB := New(Spec{Seeds: [][]byte{secretB}}, []byte(testRepl))
+	defer redA.Clear()
+	defer redB.Clear()
+
+	rd0 := redA.AcquireReader(bytes.NewReader(secretA))
+	if _, err := io.ReadAll(rd0); err != nil {
+		t.Fatal(err)
+	}
+	rd0.Release()
+	rd0.Release() // must not double-put buffers or alias future readers
+
+	rd1 := redA.AcquireReader(strings.NewReader("alpha " + string(secretA) + " end"))
+	rd2 := redB.AcquireReader(strings.NewReader("beta " + string(secretB) + " end"))
+	defer rd1.Release()
+	defer rd2.Release()
+
+	if rd1 == rd2 || rd1 == rd0 || rd2 == rd0 {
+		t.Fatal("AcquireReader returned aliased *Reader pointer after double Release")
+	}
+	if rd1.bufs == rd2.bufs {
+		t.Fatal("AcquireReader returned aliased buffer holder after double Release")
+	}
+	if len(rd1.work) > 0 && len(rd2.work) > 0 && &rd1.work[0] == &rd2.work[0] {
+		t.Fatal("AcquireReader returned aliased work backing array after double Release")
+	}
+
+	// Ensure a concurrent extra Release on rd0 does not clear rd1/rd2.
+	rd0.Release()
+	out1, err := io.ReadAll(rd1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out2, err := io.ReadAll(rd2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out1, secretA) || bytes.Contains(out1, secretB) || !bytes.Contains(out1, []byte(testRepl)) {
+		t.Fatalf("rd1 output corrupted or leaked: %q", out1)
+	}
+	if bytes.Contains(out2, secretA) || bytes.Contains(out2, secretB) || !bytes.Contains(out2, []byte(testRepl)) {
+		t.Fatalf("rd2 output corrupted or leaked: %q", out2)
+	}
+}
+
 func TestAcquireReaderDropsOversizedBuffer(t *testing.T) {
 	// A pattern larger than maxPooledReaderCap forces work buffer past the pool cap.
 	huge := bytes.Repeat([]byte("A"), maxPooledReaderCap+1024)
