@@ -2634,7 +2634,7 @@ run for an hour (C-machine-block, C-hardware-machine-identity).
 ## Gate and read-through fetch
 
 The wire format is `docs/seam.md`. That file owns the format. Change it only
-together with the gate PM.
+together with the gate.
 
 - A credential carries the gate of its preset in its record, under the
   record MAC (C4; `docs/formats.md` "Actions and challenges"). One gate

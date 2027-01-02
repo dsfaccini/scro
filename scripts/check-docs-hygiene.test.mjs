@@ -56,10 +56,14 @@ describe("G7 internal-bleed and rename-hygiene linter", () => {
     )
   })
 
-  it("flags AGENTS.md in user-facing published docs only", () => {
-    assert.equal(scanG7("gate/docs/deploy/vm.md", "See AGENTS.md for rules.\n").length, 1)
+  it("flags internal AGENTS.md citations while permitting the user's own repository AGENTS.md", () => {
+    assert.equal(scanG7("gate/docs/deploy/vm.md", "Add it to the\nrepository's `AGENTS.md`.\n").length, 0)
+    assert.equal(scanG7("gate/docs/deploy/vm.md", "Update your repository's `AGENTS.md`.\n").length, 0)
+    assert.equal(scanG7("gate/docs/deploy/vm.md", "See root `AGENTS.md` for rules.\n").length, 1)
+    assert.equal(scanG7("docs/design/telemetry.md", "See gate/AGENTS.md.\n").length, 1)
+    assert.equal(scanG7("docs/design/telemetry.md", "See root `AGENTS.md`.\n").length, 1)
     assert.equal(scanG7("docs/guides/setup.md", "See AGENTS.md.\n").length, 1)
-    assert.equal(scanG7("proxy/docs/vault-relay.md", "See AGENTS.md.\n").length, 1)
+    assert.equal(scanG7("proxy/docs/vault-relay.md", "See proxy/AGENTS.md.\n").length, 1)
     assert.equal(scanG7("docs/design/recovery.md", "See AGENTS.md.\n").length, 0)
   })
 
@@ -144,6 +148,8 @@ describe("G8 relative link and backtick local-path checks", () => {
       const archDoc = [
         "Real: `packages/core/src/github/chatops-discovery.ts`",
         "Real parent: `../../GLOSSARY.md`",
+        "Glob ignored: `gate/docs/deploy/*.md`",
+        "Template ignored: `gate/docs/{foo,bar}.md`",
         "Wrong parent: `../GLOSSARY.md`",
         "Missing: `classify/rest-routes-unpublished.ts`",
       ].join("\n")
@@ -156,8 +162,8 @@ describe("G8 relative link and backtick local-path checks", () => {
       assert.deepEqual(
         scanG8Links(dir, "gate/docs/ARCHITECTURE.md", archDoc).map((h) => [h.line, h.rule]),
         [
-          [3, "broken-backtick-path"],
-          [4, "broken-backtick-path"],
+          [5, "broken-backtick-path"],
+          [6, "broken-backtick-path"],
         ],
       )
       assert.deepEqual(

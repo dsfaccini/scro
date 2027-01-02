@@ -5310,7 +5310,7 @@ print(s["proxy"]["image"], s["gate"]["image"])
 }
 
 # migrate-from OLD [--rollback|--finish]: the move from cram, run once from this tree after the person
-# copies it next to OLD (docs/rename-scro.md, "Migrating a running deployment"). Old names appear
+# copies it next to OLD. Old names appear
 # only here: the processes refuse every CRAM_ variable.
 cmd_migrate_from() {
   [[ $# -ge 1 && $# -le 2 ]] || die "migrate-from takes the cram tree, such as /opt/cram, then --rollback, --finish or nothing"

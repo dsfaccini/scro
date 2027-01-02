@@ -245,9 +245,10 @@ and the proxy process's own refusals. A software authenticator plays the
 phone.
 [agent_docs/e2e.md](agent_docs/e2e.md) lists the scenarios.
 
-**Deployment checks:** [docs/deploy/vm.md](docs/deploy/vm.md) ("How this
-guide was checked") and the other deploy
-guides record how each deployment target was verified.
+**Deployment checks:** [docs/deploy/README.md](docs/deploy/README.md) and the
+deploy guides record each deployment target and verification notes, and
+[agent_docs/rehearse.md](agent_docs/rehearse.md) covers local end-to-end
+rehearsal.
 
 **Known limits:** a request
 that acts on several GitHub owners at once is denied, since one fine-grained

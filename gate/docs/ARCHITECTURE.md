@@ -288,7 +288,7 @@ agent and on the page.
   for the person to sign. The draft edits the rule that decided the request,
   or narrows the new rule to beat a tie, and is offered only when it allows
   the request and still asks for its exclusions. A high-impact change
- is reviewed on the approval page before the hand-off. An
+  is reviewed on the approval page before the hand-off. An
   agent never picks an option. Deny opens its own
   screen: a note for the agent, and a picker with
   the other ways to say no, a deny that stands for 1 h, a block of the

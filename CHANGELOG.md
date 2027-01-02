@@ -557,4 +557,4 @@ back below v0.11.0.
 
 ## v0.1.0 — 2026-11-25
 
-**From cram**, scro's name before this release: a deployment in `/opt/cram` moves once. Copy scro to `/opt/scro`, run `sudo /opt/scro/gate/deploy/host/scro-host migrate-from /opt/cram`, mint every capability token again and revoke the old ones, then run `sudo scro-host migrate-from /opt/cram --finish` ([the steps](docs/rename-scro.md#migrating-a-running-deployment)).
+**From cram**, scro's name before this release: a deployment in `/opt/cram` moves once. Copy scro to `/opt/scro`, run `sudo /opt/scro/gate/deploy/host/scro-host migrate-from /opt/cram`, mint every capability token again and revoke the old ones, then run `sudo scro-host migrate-from /opt/cram --finish`.

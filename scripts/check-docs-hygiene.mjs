@@ -24,7 +24,7 @@ const G7_EXPLICIT_DESIGN_FILES = new Set([
 const G7_DESIGN_DIR_RE = /^(?:(?:gate|proxy)\/)?docs\/design\//
 
 const G7_USER_FACING_AGENTS_MD_RE =
-  /^(?:README\.md|docs\/why-scro\.md|docs\/guides\/|docs\/security\/|gate\/docs\/(?!design\/|reviews\/|canary\/|research\/)|proxy\/docs\/(?!design\/|reviews\/|canary\/|research\/)|gate\/skills\/)/
+  /^(?:README\.md|docs\/why-scro\.md|docs\/guides\/|docs\/security\/|docs\/design\/telemetry\.md$|gate\/docs\/(?!design\/|reviews\/|canary\/|research\/)|proxy\/docs\/(?!design\/|reviews\/|canary\/|research\/)|gate\/skills\/)/
 
 const G7_LINE_RULES = [
   {
@@ -54,9 +54,12 @@ const G7_MULTILINE_RULES = [
 
 const G7_AGENTS_MD_RULE = {
   rule: "no-agents-md-in-published-doc",
-  re: /\bAGENTS\.md\b/g,
+  re: /(?:(?:gate|proxy)\/)?`?AGENTS\.md`?\b/gi,
   detail: () => "internal AGENTS.md reference in user-facing doc",
 }
+
+// Permits guidance about a user's own repository (e.g. "the repository's `AGENTS.md`").
+const USER_REPO_AGENTS_MD_PREFIX_RE = /\b(?:the|your)\s+repository['’]s\s+$/i
 
 const G8_FIXED_FILES = new Set([
   "README.md",
@@ -76,7 +79,7 @@ const G8_BACKTICK_FILES = new Set([
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
 const INLINE_CODE_RE = /(`+)([^`\n]*?)\1/g
 const BACKTICK_LOCAL_PATH_RE =
-  /`((?:(?:\.\.\/)+|(?:agent_docs|docs|classify|packages|apps|scripts|proxy|gate)\/)[^`\s]+\.(?:md|ts|tsx|go|js|mjs|json|yml|yaml))`/g
+  /`((?:(?:\.\.\/)+|(?:agent_docs|docs|classify|packages|apps|scripts|proxy|gate)\/)[^`\s*{}<>]+\.(?:md|ts|tsx|go|js|mjs|json|yml|yaml))`/g
 
 function toPosix(relPath) {
   return relPath.split(path.sep).join("/")
@@ -214,18 +217,19 @@ export function scanG7(relPath, text) {
   }
 
   if (G7_USER_FACING_AGENTS_MD_RE.test(norm)) {
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      G7_AGENTS_MD_RULE.re.lastIndex = 0
-      let m
-      while ((m = G7_AGENTS_MD_RULE.re.exec(line)) !== null) {
-        failures.push({
-          file: norm,
-          line: i + 1,
-          rule: G7_AGENTS_MD_RULE.rule,
-          detail: G7_AGENTS_MD_RULE.detail(m[0]),
-        })
+    G7_AGENTS_MD_RULE.re.lastIndex = 0
+    let m
+    while ((m = G7_AGENTS_MD_RULE.re.exec(scannable)) !== null) {
+      const prefix = scannable.slice(Math.max(0, m.index - 40), m.index)
+      if (!/^(?:gate|proxy)\//i.test(m[0]) && USER_REPO_AGENTS_MD_PREFIX_RE.test(prefix)) {
+        continue
       }
+      failures.push({
+        file: norm,
+        line: lineAt(m.index),
+        rule: G7_AGENTS_MD_RULE.rule,
+        detail: G7_AGENTS_MD_RULE.detail(m[0]),
+      })
     }
   }
 
