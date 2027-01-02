@@ -147,6 +147,10 @@ type Options struct {
 	// NoProxy are the setup lines' NO_PROXY entries, proxy.NoProxy: the
 	// destinations the network guard refuses. GET /v1/status reports them.
 	NoProxy []string
+	// EgressIPs returns the vault egress IPs, read at each call because an
+	// interface can gain or lose an address; nil for none. Only the signed-in
+	// GET /v1/status serves them (C-vault-egress-ips).
+	EgressIPs func() []string
 	// UpstreamCA summarizes SCRO_PROXY_UPSTREAM_CA_FILE when configured.
 	// Never contains raw certificate PEM or full directory paths.
 	UpstreamCA *UpstreamCAInfo
@@ -764,6 +768,10 @@ type statusView struct {
 	CASHA256 string `json:"ca_sha256,omitempty"`
 	// NoProxy are the entries the setup lines put in NO_PROXY; [] for none.
 	NoProxy []string `json:"no_proxy"`
+	// EgressIPs are the vault egress IPs, which the vault page shows for a
+	// provider's IP filter; absent when unknown. bootstrapView never holds
+	// them, and no agent host route serves them (C-vault-egress-ips).
+	EgressIPs []string `json:"egress_ips,omitempty"`
 	// NetworkSubstrate reports optional corporate network overrides; omitted
 	// completely when unset so standard installs carry no extra metadata.
 	NetworkSubstrate *NetworkSubstrate `json:"network_substrate,omitempty"`
@@ -869,6 +877,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		CASHA256:              caSHA256,
 		NoProxy:               append([]string{}, h.o.NoProxy...),
 		NetworkSubstrate:      h.networkSubstrate(),
+	}
+	if h.o.EgressIPs != nil {
+		v.EgressIPs = h.o.EgressIPs()
 	}
 	if !h.o.StartedAt.IsZero() {
 		started := h.o.StartedAt.UTC().Truncate(time.Second)

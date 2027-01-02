@@ -1,0 +1,8 @@
+- C-vault-egress-ips [vault] Only the signed-in vault page shows the vault egress IPs; no agent surface does, and scro asks no outside host to find them. — A person can limit a key to scro's addresses, and scro never hands an agent the list of addresses that providers trust.
+
+- **Source.** `SCRO_EGRESS_IPS` names up to 16 public addresses or CIDR prefixes, in canonical form; `serve` stops on any other value. Unset, `Config.VaultEgressIPs` lists the public addresses of the machine's own interfaces. Behind NAT, in a bridged container, or with `SCRO_PROXY_UPSTREAM_PROXY_URL` set, those are not what a provider sees, or there are none, so the setting is the only source.
+- **Where they show.** `GET /v1/status` serves `egress_ips` only to a reader with a read cookie. The vault page shows them on the add, replace and key request screens, whatever the provider: an address list of the account or the organization can take them when a key cannot.
+- **Where they never show.** The bootstrap status, the agent host, the CLI, the MCP server and every refusal. The CLI tells the person to read them on the vault page (`docs/design/agent-state-audit.md`).
+- **Limit.** An agent that may open a blind tunnel can ask an outside host which address it came from. The ruling keeps scro from stating the configured list, its CIDR prefixes and its other addresses; it does not hide the address of a tunnel.
+- **Partial lists.** With NAT for one address family alone, the interfaces show the other family only, so the page's hint says to set `SCRO_EGRESS_IPS` behind NAT.
+- **Tests.** `egress_test.go` (the setting and the interface filter), `egress_ips_test.go` (both status views), and the "egress IPs" checks of `browser.mjs`.

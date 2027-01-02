@@ -537,6 +537,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		ProxyHost:              primaryProxyHost,
 		ProxyPort:              cfg.ProxyPort(),
 		NoProxy:                proxy.NoProxy(),
+		EgressIPs:              cfg.VaultEgressIPs,
 		UpstreamCA:             upstreamCAInfo,
 		UpstreamProxyURL:       cfg.UpstreamProxyURL,
 		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,

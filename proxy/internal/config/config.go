@@ -139,6 +139,9 @@ type Config struct {
 	// blind tunnel never reaches them, on any port (D100). Behind NAT they are
 	// not interface addresses.
 	SelfAddrs []netip.Prefix
+	// EgressIPs are the public addresses and CIDR prefixes SCRO_EGRESS_IPS
+	// names, in its order; nil when unset. Read them through VaultEgressIPs.
+	EgressIPs []string
 	// AdminOrigin is the vault page origin WebAuthn checks, e.g. https://vault.example.com.
 	AdminOrigin string
 	// RPID is the WebAuthn relying party id: exactly the admin origin's host (D41).
@@ -443,7 +446,7 @@ func Parse(environ []string) (Config, error) {
 			errs = append(errs, fmt.Errorf("%s: an old name, refused since cram became scro; set SCRO_%s instead", k, strings.TrimPrefix(k, oldPrefix)))
 			continue
 		}
-		if !ok || !strings.HasPrefix(k, prefix) {
+		if !ok || (!strings.HasPrefix(k, prefix) && k != egressIPsVar) {
 			continue
 		}
 		if _, dup := env[k]; dup {
@@ -587,6 +590,9 @@ func Parse(environ []string) (Config, error) {
 	}
 	if c.SelfAddrs, err = parseSelfAddrs(get("SCRO_PROXY_SELF_ADDRS", "")); err != nil {
 		fail("SCRO_PROXY_SELF_ADDRS", err)
+	}
+	if c.EgressIPs, err = parseEgressIPs(get(egressIPsVar, "")); err != nil {
+		fail(egressIPsVar, err)
 	}
 	if c.AdminOrigin, c.RPID, err = parseOrigin(get("SCRO_PROXY_VAULT_ORIGIN", "")); err != nil {
 		fail("SCRO_PROXY_VAULT_ORIGIN", err)

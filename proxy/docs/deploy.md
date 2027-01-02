@@ -59,6 +59,7 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_DATA_DIR_MOUNT_POINT` | `SCRO_PROXY_DATA_DIR` | Absolute mount point for the startup wait. Set it when the data directory is below the mount point. Requires a positive wait timeout. |
 | `SCRO_PROXY_PROXY_ADDR` / `SCRO_PROXY_VAULT_ADDR` / `SCRO_PROXY_FETCH_ADDR` | `:8080` / `:8081` / `127.0.0.1:8082` | listen addresses; a compose file sets `SCRO_PROXY_FETCH_ADDR=:8082` |
 | `SCRO_PROXY_SELF_ADDRS` | empty | this VM's public addresses, comma-separated IPs or CIDR prefixes (`203.0.113.7,2001:db8::/64`); blind tunnels never reach them |
+| `SCRO_EGRESS_IPS` | the public addresses of this VM's interfaces | the vault egress IPs, which the vault page shows for a provider's IP filter: 1 to 16 public IP addresses or CIDR prefixes, comma-separated without spaces, in canonical form. Any other value stops `serve`. Set it behind NAT, in a container on a bridge network, or with `SCRO_PROXY_UPSTREAM_PROXY_URL`, where scro cannot know them and asks no outside host. `gate/deploy/compose.yml` does not pass it yet (#425): on a Compose install, set it under `services.proxy.environment` in `deploy/compose.local.yml`. `GET /v1/status` serves them as `egress_ips`, only with a read cookie (C-vault-egress-ips) |
 | `SCRO_PROXY_PROXY_TLS` | `true` | `false` only behind a private network or tunnel |
 | `SCRO_PROXY_PROXY_HOSTS` | the vault origin's host | the proxy hosts, the names machines give the proxy in `HTTPS_PROXY`, such as `you-proxy.fly.dev`: the certificate for a client that sends no server name names each, besides the listener's address. 1 to 8 host names, comma-separated, lower case, a single label allowed; it replaces the default. An IP address, a port, a wildcard, a trailing dot, an empty value or `SCRO_PROXY_PROXY_TLS=false` stops `serve` |
 | `SCRO_PROXY_PROXY_PORT` | the port of `SCRO_PROXY_PROXY_ADDR` | the port machines give the proxy in `HTTPS_PROXY`, where a platform maps another public port to the proxy listener, such as Railway's TCP proxy. `GET /v1/status` serves it as `proxy_port`, and the vault page's setup lines name it. A value outside 1 to 65535 stops `serve` |
@@ -523,8 +524,9 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
   reads an `s3Location` that way. If it uses a service role, the statement
   denies nothing, and the gate's `object.read` is the only control.
 - **`DenyOffTheVM`: the key works only from the VM.** Put the VM's public
-  egress address in `aws:SourceIp`; on the VM,
-  `curl https://checkip.amazonaws.com` prints it. A copy of the key used
+  egress address in `aws:SourceIp`, and its IPv6 address too when it has one.
+  The vault page shows them as Vault egress IPs when you add the key; on the VM,
+  `curl https://checkip.amazonaws.com` prints the one it uses. A copy of the key used
   anywhere else is denied. `aws:ViaAWSService` `false` leaves out the calls
   AWS services make on the key's behalf, such as Bedrock's, and both conditions must
   hold. It does not bound a compromised gate, whose calls leave from the VM.

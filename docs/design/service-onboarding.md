@@ -380,8 +380,11 @@ token prefixes `cfk_`, `cfut_`, `cfat_` and `cfoat_`
 
 A new narrow token's IP filter, set to the scro VM's egress addresses, is the
 one bound that holds when a copy leaks (CF§2). `api.cloudflare.com` answers
-over IPv4 and IPv6, so a dual-stack scro VM needs both addresses. No screen
-shows them: G12.
+over IPv4 and IPv6, so a dual-stack scro VM needs both addresses. The vault
+page shows them beside the field that takes the key, with what the provider's
+filter takes (C-vault-egress-ips). Behind NAT or in a container on a bridge
+network, it shows them once `SCRO_EGRESS_IPS` names them for the proxy
+process, which a Compose install does in `deploy/compose.local.yml` (#425).
 
 ### 6.3 Move
 
@@ -572,7 +575,7 @@ attaching. Its release notes name such credentials.
 | G9 | Doctor says `scro import` moves a `.env` `ASIA` pair, which `pairAws` refuses | `fromImportSources` |
 | G10 | Doctor says `scro import` moves R2 keys, which the import does not map; `scro key add cloudflare-r2` takes them | `fromImportSources` |
 | G11 | Doctor lacks Cloudflare's token prefixes | `prefixes`, `doctor.ts` |
-| G12 | No screen shows the scro VM's egress addresses for a token's IP filter | the `cloudflare` secret page hint (`how`, `app.js`) |
+| G12 | ~~No screen shows the scro VM's egress addresses for a token's IP filter~~ Fixed (C-vault-egress-ips): the add, replace and key request screens show the vault egress IPs, each with a Copy button, and how the provider limits a key to them. A Compose install needs `SCRO_EGRESS_IPS` set by hand (#425) | `egressBox`, `SECRET_PAGE_COPY` (`app.js`), `VaultEgressIPs` (`egress.go`) |
 | G13 | ~~The import sends only GitHub keys to the single-key flow, so a Cloudflare token fails the seal once the gate ships~~ Fixed (C357): a Cloudflare token goes to the Cloudflare flow | `SINGLE_ONLY` (`dotenv.js`), `PUT_MANY_GATES`, `importRefuses` (`app.js`) |
 | G14 | ~~Doctor's Cloudflare fixes say plain `wrangler logout` and `cf auth logout`~~ Fixed: `fromCloudflareLogins` withholds copyable automatic direct-logout commands and instructs deleting the reported profile file or running the verified absolute binary outside scro in a clean environment targeting that config root and profile | `fromCloudflareLogins` |
 | G15 | ~~Replace and Edit rules of a gateless key on a now-gated host are refused~~ Fixed: Replace (C358) and Edit rules (C368) store it with the gate and the preset's rules (C367) | `fillCredentialDialog`, `fillRulesDialog`, `setRules` |
