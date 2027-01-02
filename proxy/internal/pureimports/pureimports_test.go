@@ -39,6 +39,7 @@ var purePackages = []packageSpec{
 	{relDir: "internal/claim"},
 	{relDir: "internal/wsframe"},
 	{relDir: "internal/counters"},
+	{relDir: "internal/sshkey"},
 	{
 		relDir: "internal/redact",
 		allowedUnsafe: map[string]bool{

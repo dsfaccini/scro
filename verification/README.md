@@ -129,6 +129,25 @@ removing selected safeguards produces an invariant violation.
   `holdWithOpenConn`, `claimRefusedOnAmbiguousDrop`) exiting 12 and five
   reachability witnesses. Paired with
   [action-commit.test.ts](../gate/apps/web/src/server/pg/action-commit.test.ts).
+- `SshHostboundSign.tla` checks how the proxy process signs SSH logins while the
+  gate process is the adversary: it may answer any login with any assertion the
+  person made, or with any grant id. Two machines, two servers, three logins and
+  one lock, one block, or one target deleted and enrolled again. It proves `NoCrossHostOrUnboundSignature`,
+  `NoSignatureWithoutVerifiedPhoneProof`, `NoForwardedHopWhenDenied`,
+  `NoSignOrActiveLifelineAfterLockOrBlock` (an open `scro ssh dial` connection
+  outlives a lock or a block by less than its lease), `NoSignatureAfterDeadline`,
+  `NoGrantAfterLockOrBlock` and `NoGrantResurrectionAfterTargetDelete`. Each
+  weakened config in `run.sh` (`skipBind`, `trustGate`, `anyNonce`, `anyTarget`, `endlessGrant`,
+  `allowBrowserWhenPhoneRequired`, `ignoreForward`, `skipRecheck`, `skipEpoch`,
+  `keepOpen`, `timerOnly`, `grantTimerOnly`, `grantAfterBlock`,
+  `grantAfterDeadline`, `resurrectGrant`) exits 12. Eight witnesses, each
+  exiting 12 too, show what the guards still allow. Among them,
+  `NoOtherMachineSignsAcrossBlock` finds machine `b` signing while machine `a` is
+  blocked, and `NoLifelineEnds` finds an open connection that a lock or a block
+  closed. It models no key
+  imported with `--legacy-target`, whose logins may name no host key. Paired with the
+  schedule replay tests in
+  [sign_replay_test.go](../proxy/internal/sshbroker/sign_replay_test.go).
 - `CanaryResponse.tla` checks breach-canary safety and queue isolation across
   two machines (`M1`, `M2`), session groups (`G1`, `G2`, `G3`), token
   generations, decoy states (`prepared`, `active`, `retired`), response

@@ -43,6 +43,7 @@ import { knownValues } from "../approvals/observed-values"
 import { containedYeses, replacesLines, staysDenied, staysDeniedLines } from "../approvals/replace"
 import { alsoLetsThrough, waitingLetThrough } from "../approvals/settle"
 import { outcomeWaitMillis } from "../approvals/handlers"
+import { CallerNonces } from "../approvals/caller-nonces"
 import { ApprovalSignals } from "../approvals/signals"
 import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { Ceremonies } from "../ceremonies"
@@ -65,6 +66,7 @@ const ApprovalCeremony = Schema.fromJsonString(
 export const notPending = vaultError("not_pending", "This approval was decided, used or expired. Nothing to approve.")
 const withdrawn = vaultError("not_pending", "The agent withdrew this request. Nothing to approve.")
 const notFound = vaultError("not_found", "No such approval.")
+const callerGone = vaultError("not_pending", "The program that asked stopped waiting. Nothing to approve.")
 export const intentChanged = vaultError(
   "intent_changed",
   "The request changed since this page opened it. Nothing was approved. Open the approval again.",
@@ -87,10 +89,14 @@ const approvalContext = <T extends GateTypes>(
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   policy: T["policy"],
   offer: GrantOffer | null,
+  hint: string | undefined,
 ) =>
   Effect.gen(function* () {
     const store = yield* gate.approvals
-    const lines: Array<ContextLine> = [...gate.pages.approvalContext(policy, record.intent, offer)]
+    const lines: Array<ContextLine> = [
+      ...gate.pages.approvalContext(policy, record.intent, offer),
+      ...(gate.pages.callerNonce?.hintContext(policy, hint) ?? []),
+    ]
     for (const target of yield* gate.pages.firstTargets(record)) {
       lines.push(contextLine("First time", `You have not approved anything in ${target} before.`, "warning"))
     }
@@ -161,9 +167,17 @@ const chosenGrantLines = <T extends GateTypes>(
     const scope = gate.pages.checkedGrant(policy, record.intent, text.success, yield* knownValues(gate, record, policy))
     if (Result.isFailure(scope)) return []
     const now = yield* Clock.currentTimeMillis
-    const grant: GrantOf<T["grantScope"]> = { id: "chosen", scope: scope.success, createdAt: now, used: 0 }
+    const grant: GrantOf<T["grantScope"]> = {
+      id: "chosen",
+      scope: scope.success,
+      createdAt: now,
+      used: gate.pages.callerNonce !== undefined ? 1 : 0,
+    }
     const waiting = yield* waitingLetThrough(gate, { agentId: record.agentId, policy, grants: [grant], exceptId: record.id })
-    const also = alsoLetsThrough(gate, waiting, room, "The grant you chose also lets through, waiting now")
+    const also = alsoLetsThrough(gate, waiting, room, [
+      "The grant you chose also lets through, waiting now",
+      "The grant you chose also covers, once the agent runs it again",
+    ])
     const contained = yield* containedYeses(gate, { grant, policy, approvalId: record.id, now })
     const replaces = replacesLines(gate, contained, room - also.length)
     const denied = yield* staysDenied(gate, { grant, policy, now })
@@ -207,16 +221,21 @@ export const resolveClientCapabilities = (input?: {
  * caps (`choice.cap ?? offer.cap`), never widening any choice. Drops `chosen`
  * to `null` if its width was dropped or if its `minutes`/`uses` exceeds the
  * lowered legacy `offer.cap`.
+ *
+ * An offer with a `group` goes out only behind `grant_group_v1`. A client
+ * without it refuses the member it does not know, and a grant without the
+ * group would reach the whole machine, so it gets no offer and approves once.
  */
 export const shapeOfferForLegacyClient = (
   offer: GrantOffer | null,
   capabilities: ReadonlySet<string>,
-): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean } => {
-  if (offer === null) return { offer: null, droppedWidth: false }
+): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean; readonly droppedGroup: boolean } => {
+  if (offer === null) return { offer: null, droppedWidth: false, droppedGroup: false }
+  if (offer.group !== undefined && !capabilities.has(clientCapabilities.grantGroupV1)) return { offer: null, droppedWidth: false, droppedGroup: true }
   const hasChoiceCap = capabilities.has(clientCapabilities.choiceCapV1)
   const keptChoices = offer.choices.filter((choice) => !droppedWidthFor(choice.width, capabilities))
   const droppedWidth = keptChoices.length !== offer.choices.length
-  if (keptChoices.length === 0) return { offer: null, droppedWidth }
+  if (keptChoices.length === 0) return { offer: null, droppedWidth, droppedGroup: false }
 
   let nextCap = offer.cap
   let choices: ReadonlyArray<GrantOffer["choices"][number]> = keptChoices
@@ -259,7 +278,7 @@ export const shapeOfferForLegacyClient = (
           const { uses: _uses, ...restChosen } = rawChosen
           return restChosen
         })()
-  return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth }
+  return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth, droppedGroup: false }
 }
 
 /**
@@ -275,6 +294,8 @@ export const withGrantDurations = (
   offer === null || grantDurations === undefined || !capabilities.has(clientCapabilities.grantDurationsV1)
     ? offer
     : { ...offer, durations: grantDurations }
+
+const groupFallbackText = "This version of the app cannot limit a grant to one session. It approves this request once."
 
 const legacyFallbackText = (action: string, width: string): string => {
   if (width === teardownWidth) return "This version of the page cannot allow the delete too. It approves this request once."
@@ -304,7 +325,8 @@ const legacyFallbackText = (action: string, width: string): string => {
  * and `chosenGrantLines` run against the unstripped offer so per-width cap
  * validation and preview lines stay accurate for legacy clients too. The
  * policy's `grantDurations` go out as `grant.durations` only behind
- * `grant_durations_v1`.
+ * `grant_durations_v1`, and an offer with a session `group` only behind
+ * `grant_group_v1`.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
@@ -328,15 +350,18 @@ export const approvalModel = <T extends GateTypes>(
     // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
     // Keep `uses` through `shapeOfferForLegacyClient` so it can drop picks exceeding lowered legacy `offer.cap.uses` before stripping `uses`.
     const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: true }) : null
-    const { offer: wireOffer, droppedWidth } = shapeOfferForLegacyClient(checkedOffer, capabilities)
+    const { offer: wireOffer, droppedWidth, droppedGroup } = shapeOfferForLegacyClient(checkedOffer, capabilities)
     const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
-    const fallbackLine =
-      grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
+    const fallbackLine = droppedGroup
+      ? [contextLine("Grant", groupFallbackText, "info")]
+      : grant && droppedWidth && record.chosen != null && droppedWidthFor(record.chosen.width, capabilities) && rawOffer !== null
         ? [contextLine("Grant", legacyFallbackText(rawOffer.action, record.chosen.width), "info")]
         : []
-    const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
+    const caller = gate.pages.callerNonce === undefined ? undefined : yield* (yield* CallerNonces).find(record.id)
+    if (caller !== undefined && Option.isNone(caller)) return yield* callerGone
+    const baseContext = yield* approvalContext(gate, record, policy, wireOffer, caller?.value.hint)
     const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)
-    const nonce = yield* randomBase64Url(challengeNonceLength)
+    const nonce = caller === undefined ? yield* randomBase64Url(challengeNonceLength) : caller.value.nonce
     const model: ApprovalModel = {
       v: renderModelVersion,
       gate: gate.module.id,
@@ -460,6 +485,15 @@ const finish = <T extends GateTypes>(
       { gate: gate.module.id },
       "Approving this request",
     )
+    if (gate.pages.callerNonce !== undefined) {
+      const caller = yield* (yield* CallerNonces).find(record.id)
+      if (Option.isNone(caller) || caller.value.nonce !== input.nonce) return yield* callerGone
+      const issue = gate.pages.callerNonce.approverIssue(policy, record.intent, {
+        phone: signer.iphone?.signed === true,
+        phonePaired: signer.iphone?.paired === true,
+      })
+      if (issue !== undefined) return yield* vaultError("assertion_refused", issue)
+    }
     const signals = yield* ApprovalSignals
     const waiting = yield* signals.held(record.id)
     const decidedAt = yield* Clock.currentTimeMillis

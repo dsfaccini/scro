@@ -49,11 +49,15 @@ export interface FakeKeyHostOptions {
   readonly token?: Answer
   /** Serves only the P-256 `seal_key`, as an older proxy process does. */
   readonly legacySealKey?: boolean
+  /** More routes by path, each with the answer of its `n`-th call, from 0. */
+  readonly routes?: Readonly<Record<string, (n: number) => Answer>>
 }
 
 export interface FakeKeyWorld {
   /** Each request's method and path. */
   readonly calls: Array<string>
+  /** Each body a route of `routes` got, in order. */
+  readonly routed: Array<Record<string, unknown>>
   /** The offer's body as sent. */
   offer: Record<string, unknown> | undefined
   /** The batch's body as sent, and each of its keys as the vault page opens it. */
@@ -101,7 +105,7 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
     const pair = yield* Effect.promise(() => deriveKeyPair(bytes(sealIkm)))
     const recipient = yield* Effect.promise(() => importKeyPair(pair))
     const pqRecipient = yield* Effect.promise(() => generateMlkem768X25519Recipient())
-    const world: FakeKeyWorld = { calls: [], offer: undefined, batch: undefined, openedValues: [], check: undefined, request: undefined, opened: undefined, setupLinesHeaders: undefined }
+    const world: FakeKeyWorld = { calls: [], routed: [], offer: undefined, batch: undefined, openedValues: [], check: undefined, request: undefined, opened: undefined, setupLinesHeaders: undefined }
     const openSealed = async (sealed: { readonly enc: Uint8Array<ArrayBuffer>; readonly ciphertext: Uint8Array<ArrayBuffer> }, info: Uint8Array<ArrayBuffer>) => {
       const options = { aead: aes256Gcm, enc: sealed.enc, info, aad: new Uint8Array(0), ciphertext: sealed.ciphertext }
       const opened =
@@ -149,6 +153,11 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
       }
       const body: unknown = JSON.parse(raw)
       if (!isRecord(body)) return send(res, { status: 400, body: { error: "bad_request", message: "scro: JSON object" } })
+      const route = options.routes?.[path]
+      if (route !== undefined) {
+        world.routed.push(body)
+        return send(res, route(world.calls.filter((call) => call.endsWith(` ${path}`)).length - 1))
+      }
       if (path === "/v1/credential-offers") {
         world.offer = body
         const offerId = text(body, "offer_id")

@@ -17,6 +17,7 @@ import { clockTime, formatTime } from "../lib/time"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
 import { ProviderLabel } from "./ProviderIcon"
+import { endsWhenCovered } from "../lib/approval-status"
 import { ListTitle } from "./QueueItem"
 import { Ago, Badge, Button, Card, EmptyState } from "./ui"
 
@@ -25,6 +26,7 @@ type Tone = "ask" | "allow" | "deny" | "neutral"
 /** An approval's outcome as a badge and one line (in-force-now §3.4). */
 export const outcomeWords = (
   outcome: ApprovalOutcome,
+  gate: string,
 ): { readonly badge: string; readonly tone: Tone; readonly line: string } => {
   switch (outcome) {
     case "waiting":
@@ -34,7 +36,7 @@ export const outcomeWords = (
     case "approved-unused":
       return { badge: "approved", tone: "allow", line: "not sent yet" }
     case "approved-used":
-      return { badge: "approved", tone: "allow", line: "went through" }
+      return { badge: "approved", tone: "allow", line: endsWhenCovered(gate) ? "passed on to be signed" : "went through" }
     case "approved-never-retried":
       return { badge: "expired", tone: "neutral", line: "approved; the agent did not send it within 15 min" }
     case "approved-ended":
@@ -52,8 +54,10 @@ export const outcomeWords = (
     case "expired-by-upgrade":
       return { badge: "ended", tone: "neutral", line: "ended when scro was upgraded" }
     case "settled-by-grant":
+      if (endsWhenCovered(gate)) return { badge: "now allowed", tone: "allow", line: "what you allowed for now covers it, once the agent runs it again" }
       return { badge: "went through", tone: "allow", line: "what you allowed for now covers it" }
     case "settled-by-policy":
+      if (endsWhenCovered(gate)) return { badge: "now allowed", tone: "allow", line: "your policy now covers it, once the agent runs it again" }
       return { badge: "went through", tone: "allow", line: "your policy now allows it" }
     case "withdrawn":
       return { badge: "withdrawn", tone: "neutral", line: "withdrawn by the agent" }
@@ -442,7 +446,7 @@ export function HistoryList({
         <ul className="list card-list">
           {history.map((item) => {
             const [action, ...target] = item.summary.split(" ")
-            const words = outcomeWords(item.outcome)
+            const words = outcomeWords(item.outcome, item.gate)
             return (
               <li key={item.id}>
                 <Link to="/approvals/$id" params={{ id: item.id }} className="list-row">

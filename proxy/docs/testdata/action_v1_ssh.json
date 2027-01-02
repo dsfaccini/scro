@@ -1,0 +1,119 @@
+{
+  "seam_secret": "0123456789abcdef0123456789abcdef",
+  "action": {
+    "schema": "action.v1",
+    "gate": "ssh",
+    "identity": {
+      "tenant_id": "owner",
+      "tenant_label": "owner",
+      "agent_id": "box",
+      "token_id": "tok",
+      "instance_id": "fw:AAECAwQFBgc:g_build1/m_1",
+      "session_generation": 1,
+      "agent_addr": "198.51.100.20",
+      "origin_tool": "ssh",
+      "target_id": "web",
+      "target_revision": 1,
+      "environment": "production",
+      "endpoint_host_port_db": "[2001:db8::7]:2222",
+      "protocol": "ssh",
+      "dialect_version": "2.0",
+      "adapter_revision": "sshbroker.v1"
+    },
+    "operation": {
+      "request_id": "req_AAAAAAAAAAAAAAAAAAAAAA",
+      "action_id": "act_AAAAAAAAAAAAAAAAAAAAAA",
+      "sequence": 1,
+      "kind": "mutation",
+      "operation_id": "ssh.connect",
+      "mcp_tool_name": "sign",
+      "resource_type": "ssh_target",
+      "resource_id": "web",
+      "arg_types": {},
+      "display_args": {
+        "facts": [
+          {
+            "key": "ssh:target",
+            "label": "Target",
+            "value": "WEB",
+            "code": false
+          },
+          {
+            "key": "ssh:target_id",
+            "label": "Target id",
+            "value": "web",
+            "code": true
+          },
+          {
+            "key": "ssh:environment",
+            "label": "Environment",
+            "value": "production",
+            "code": false
+          },
+          {
+            "key": "ssh:address",
+            "label": "Address",
+            "value": "[2001:db8::7]:2222",
+            "code": true
+          },
+          {
+            "key": "ssh:host_key",
+            "label": "Host key",
+            "value": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "code": true
+          },
+          {
+            "key": "ssh:user",
+            "label": "Remote user",
+            "value": "root",
+            "code": true
+          },
+          {
+            "key": "ssh:key",
+            "label": "SSH key",
+            "value": "deploy (ecdsa-sha2-nistp384)",
+            "code": true
+          },
+          {
+            "key": "ssh:authority",
+            "label": "Authority",
+            "value": "Full SSH connection",
+            "code": false
+          }
+        ],
+        "target_label": "WEB",
+        "remote_user": "root",
+        "key_algorithm": "ecdsa-sha2-nistp384",
+        "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "approver_requirement": "ios_if_paired",
+        "approver_floor": "ios_required",
+        "phone_paired": true
+      },
+      "display_effect": "SSH login · root@WEB",
+      "requested_role": "exec",
+      "credential_id": "deploy",
+      "credential_stamp": "e0afcdbf6ad4adf566c572d7f7c34d4d",
+      "output_schema_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "limits": {
+        "max_rows": 0,
+        "max_bytes": 0,
+        "timeout_ms": 92000
+      }
+    },
+    "state": {
+      "connection_epoch": 1,
+      "contract_sha256": "cc8321d6375c494d043fdd0260f21bc0ec51dacc9f6abb7f909cdcd3041b78bf",
+      "op_sha256": "428821350e9691491f616b754cd8315fb86d797ab35d843479e732ef90665324",
+      "sql_revision": "ecdsa-sha2-nistp384",
+      "expected_object_sha256": "568af50282cce162b257b4100cc889359994586bd4fbb45bb4fdfddaa8f22007",
+      "tls_ca_sha256": "568af50282cce162b257b4100cc889359994586bd4fbb45bb4fdfddaa8f22007",
+      "request_commitment": "fd5c4039ee02df701b221d8d6e9da1e2097977b90abd147525670f19c2bd417c"
+    },
+    "authority": {
+      "issued_at_ms": 1800000000000,
+      "deadline_at_ms": 1800000092000,
+      "grant_mode": "policy_or_grant"
+    },
+    "ssh_nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }
+}

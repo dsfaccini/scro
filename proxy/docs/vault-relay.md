@@ -178,16 +178,19 @@ still enforces tighter server-side width caps unconditionally). When
 `grant_durations_v1`, the grant offer carries `durations`, the
 `grantDurations` of the policy in force, when that policy sets them; without
 it, the gate omits the member, since an older page refuses a member it does
-not know (C-policy-grant-durations). A stored pick whose width
+not know (C-policy-grant-durations). When the request comes from a session
+group or a run, the grant offer carries `group`, which only a client with
+`grant_group_v1` gets: any other gets `grant: null` and an unsigned `info`
+context line, and approves the request once. A stored pick whose width
 was omitted (or whose limits exceed the lowered legacy `offer.cap`) drops to
 `chosen: null` (or `grant: null` if no other choice remains), and when a
 stored pick's width was omitted, the gate prepends an unsigned `info` context
 line explaining the approve-once fallback so it is never truncated out. Clients discover supported capabilities
-from `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` (and legacy
-`choice_cap_v1: true`) on `GET /api/health`; the vault page sends
+from `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1",
+"grant_group_v1"]` (and legacy `choice_cap_v1: true`) on `GET /api/health`; the vault page sends
 `supports_choice_cap: true` and `client_capabilities: ["choice_cap_v1",
-"teardown_v1", "grant_durations_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
-true` alone and then to the bare body during rolling upgrades.
+"teardown_v1", "grant_durations_v1", "grant_group_v1"]`, falling back on
+`400 bad_request` to `supports_choice_cap: true` alone and then to the bare body during rolling upgrades.
 
 The page, before the tap:
 

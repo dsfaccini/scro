@@ -29,7 +29,7 @@ describe("health", () => {
       version: scroVersion,
       r21_device_auth_v1: true,
       choice_cap_v1: true,
-      capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"],
+      capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"],
       boot_id: gateBootId,
       vault_id: null,
       mode: "uninitialized",

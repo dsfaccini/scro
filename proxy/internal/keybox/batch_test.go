@@ -81,6 +81,20 @@ func TestBatch(t *testing.T) {
 	if err := e.box.Reject(id(3)); !errors.Is(err, ErrNotBatch) {
 		t.Fatalf("rejected an offer of one key: %v", err)
 	}
+	sshKey := offer(4, SSHPreset)
+	sshKey.SSH = &SSHOffer{CredentialID: "deploy-key"}
+	if _, err := e.box.Send(sshKey, code); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.box.Reject(id(4)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.box.Reject(id(4)); !errors.Is(err, ErrNotWaiting) {
+		t.Fatalf("rejected an SSH key twice: %v", err)
+	}
+	if o, err := e.box.Result(id(4), mac.TokenID); err != nil || o.State != Rejected || o.Enc != nil || o.Ciphertext != nil {
+		t.Fatalf("rejected SSH key = %+v, %v", o, err)
+	}
 }
 
 // Each batch offer reports its end once: stored, rejected, or closed by its

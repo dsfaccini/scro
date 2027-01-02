@@ -163,6 +163,10 @@ type env struct {
 	setCredentialsOff bool
 	// passkeyOffers is SCRO_PROXY_PASSKEY_OFFERS=on.
 	passkeyOffers bool
+	// sshOff is SCRO_PROXY_SSH_BROKER=off.
+	sshOff                 bool
+	onSSHTargetChanged     func(string)
+	onSSHCredentialChanged func(string)
 	// uiOrigin is SCRO_PROXY_UI_ORIGIN.
 	uiOrigin string
 	// proxyPort is the port of SCRO_PROXY_PROXY_ADDR.
@@ -312,6 +316,9 @@ func (e *env) open() {
 		JWKSAllowCIDRs:         e.jwksAllowCIDRs,
 		TokenSetCredentialsOff: e.setCredentialsOff,
 		PasskeyOffers:          e.passkeyOffers,
+		DisableSSHOffers:       e.sshOff,
+		OnSSHTargetChanged:     e.onSSHTargetChanged,
+		OnSSHCredentialChanged: e.onSSHCredentialChanged,
 		Intakes:                intakes,
 		Keys:                   keys,
 		KeyChecker:             e.keyChecker,

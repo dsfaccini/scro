@@ -16,6 +16,7 @@ import {
   actionDigestFromAction,
   actionRequestCommitment,
   actionV1Schema,
+  approvalSchemas,
   canonicalJson,
 } from "@scro/core"
 import {
@@ -458,6 +459,16 @@ describe("NamedActionCommit replay (TypeScript)", () => {
     })
     const outRes = await Effect.runPromise(actionOutcome(outcomeReq).pipe(Effect.provide(layer)))
     assert.strictEqual(outRes.status, 200)
+
+    // The consumed approval keeps its dates and grant, so History can still read it.
+    const consumed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return yield* sql`SELECT state FROM approvals WHERE status = 'consumed'`
+      }).pipe(Effect.provide(layer)),
+    )
+    const [record] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ state: Schema.fromJsonString(approvalSchemas(Schema.Unknown).ApprovalState) })))(consumed)
+    assert.strictEqual(record?.state._tag, "Consumed")
   })
 
   it("fails closed with 503 targets_unavailable when proxyTargets.list is unavailable", async () => {

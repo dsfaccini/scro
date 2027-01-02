@@ -19,6 +19,8 @@ const PasskeysPath = "/v1/passkeys"
 // proxy process started. The caller must not modify the list.
 type Passkeys interface {
 	VerifiedPasskeys() (passkeys []store.Passkey, ok bool)
+	// IOSDeviceEnrolled reports whether a known iPhone is paired with the passkey.
+	IOSDeviceEnrolled(credentialID []byte) bool
 }
 
 type passkeyView struct {
@@ -32,8 +34,12 @@ type passkeyView struct {
 	// PrincipalID is the durable principal owning this passkey, absent for legacy solo passkeys.
 	PrincipalID string `json:"principal_id,omitempty"`
 	// Roles are optional role assignments for this passkey, absent for legacy solo passkeys.
-	Roles     []string  `json:"roles,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Roles []string `json:"roles,omitempty"`
+	// App is set for a passkey of the scro app on a phone.
+	App bool `json:"app,omitempty"`
+	// IOSDeviceEnrolled is set for a passkey whose iPhone is a known device.
+	IOSDeviceEnrolled bool      `json:"ios_device_enrolled,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // servePasskeys answers GET /v1/passkeys: the public keys the gate process
@@ -60,7 +66,7 @@ func (h *Handler) servePasskeys(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]passkeyView, 0, len(list))
 	for _, p := range list {
-		out = append(out, passkeyView{p.CredentialID, p.Name, p.PublicKey, p.Alg, passkeyKindForGate(p), p.BackupEligible, p.PrincipalID, p.Roles, p.CreatedAt})
+		out = append(out, passkeyView{p.CredentialID, p.Name, p.PublicKey, p.Alg, passkeyKindForGate(p), p.BackupEligible, p.PrincipalID, p.Roles, p.IsApp(), h.cfg.Passkeys.IOSDeviceEnrolled(p.CredentialID), p.CreatedAt})
 	}
 	body, err := json.Marshal(map[string]any{"passkeys": out})
 	if err != nil {

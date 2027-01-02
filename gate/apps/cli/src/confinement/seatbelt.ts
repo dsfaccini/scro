@@ -7,7 +7,8 @@
  *   for the forwarder management port, every sibling lease pool port, and any
  *   other forwarder port configured in `~/.config/scro/env*`,
  * - canonicalized `realpath` file denials on `~/.config/scro` (and the
- *   forwarder token store), keeping only public CA files readable (read-only),
+ *   forwarder token store), keeping only public CA files and scro's SSH configs
+ *   readable (read-only), and no connection to the machine's SSH agent,
  * - write denials on high-value persistence targets, `.git/config*`, and
  *   `<gitHooksDir>`.
  */
@@ -221,9 +222,11 @@ export const renderSeatbeltProfile = (policy: ConfinementPolicy): string => {
     if (rule.category === "scro-secrets") {
       lines.push(`(deny file-read* file-write* (subpath "${escaped}"))`)
       lines.push(`(allow file-read-metadata (literal "${escaped}"))`)
+      // The machine's SSH agent uses the machine's credentials, which may be more than the session's.
+      lines.push(`(deny network-outbound (remote unix-socket (subpath "${escaped}/ssh")))`)
       continue
     }
-    if (rule.category === "scro-ca") {
+    if (rule.category === "scro-ca" || rule.category === "ssh-config") {
       lines.push(`(allow file-read* (${rule.match} "${escaped}"))`)
       lines.push(`(deny file-write* (${rule.match} "${escaped}"))`)
       continue

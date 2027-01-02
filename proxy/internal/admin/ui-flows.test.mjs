@@ -511,7 +511,7 @@ test("approval.begin tells the gate the page reads grant durations, and an older
     return bodies;
   };
   const id = { approval_id: "apr_AbCdEfGhIjKlMnOp" };
-  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] };
+  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"] };
 
   assert.deepEqual(await begins(() => true), [current]);
   assert.deepEqual(await begins((b) => !("client_capabilities" in b)), [current, { ...id, supports_choice_cap: true }]);
@@ -623,4 +623,16 @@ test("Vault matrix security, concurrency, and a11y guards hold in app.js and sty
   assert.ok(app.includes('status?.vault === "unlocked"') && app.includes('!document.querySelector("dialog[open]")') && app.includes("syncGen !== vaultReadGeneration"), "syncTask must gate on unlocked vault, no open dialogs, and read generation");
   assert.ok(/button\.chip-btn\s*\{[^}]*overflow:\s*visible;/.test(style), "button.chip-btn must keep overflow: visible so ::after 44px target is not clipped");
   assert.ok(style.includes("button.chip-btn > .chip-label"), "inner .chip-label handles ellipsis truncation");
+});
+
+test("sshHostPort brackets IPv6 addresses in sshTargetFacts", () => {
+  const hostPortMatch = /function sshHostPort\(host, port\) \{[\s\S]*?\n\}/.exec(app);
+  const factsMatch = /function sshTargetFacts\(t\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(hostPortMatch && factsMatch, "sshHostPort and sshTargetFacts must exist in app.js");
+  assert.ok(factsMatch[0].includes("sshHostPort(t.dial_host, t.port)"), "sshTargetFacts must format address via sshHostPort");
+  const sshHostPort = new Function(`${hostPortMatch[0]}; return sshHostPort;`)();
+  assert.equal(sshHostPort("2001:db8::1", 22), "[2001:db8::1]:22");
+  assert.equal(sshHostPort("2001:db8::1", 2222), "[2001:db8::1]:2222");
+  assert.equal(sshHostPort("build.example.com", 22), "build.example.com:22");
+  assert.equal(sshHostPort("198.51.100.7", 2222), "198.51.100.7:2222");
 });

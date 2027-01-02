@@ -896,10 +896,12 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   const rows = rendered.children[1].children;
   assert.equal(rows.length, 4);
   for (const idx of [0, 1, 2]) {
-    assert.equal(rows[idx].attrs.role, null);
+    assert.equal(rows[idx].attrs.role, undefined);
+    assert.equal(rows[idx].children[1].attrs.role, null);
     assert.equal(rows[idx].children[0].children[0], "⚠");
   }
-  assert.equal(rows[3].attrs.role, null);
+  assert.equal(rows[3].attrs.role, undefined);
+  assert.equal(rows[3].children[1].attrs.role, null);
   assert.equal(rows[3].children[0].attrs.class, "gate-line-dot info");
 
   // Individual signed binding rows skip lead duplicate only on cloudflare with valid grouped lines; fail open otherwise.
@@ -1686,6 +1688,7 @@ test("isMemberHighImpact matches per-gate high-impact sets for shared and non-hi
     ["fly", "secret.write"],
     ["polar", "subscription.cancel"],
     ["route", "request"],
+    ["ssh", "ssh.connect"],
   ];
   for (const [gate, action] of nonHighImpact) {
     const m = member(gate, action);
@@ -1716,6 +1719,8 @@ test("isMemberHighImpact matches per-gate high-impact sets for shared and non-hi
     ["railway", "service.deploy"],
     ["slack", "message.post"],
     ["ssbroker", "broker.machine.enroll"],
+    ["ssh", "ssh.connect_unknown_host"],
+    ["ssh", "ssh.forward_auth"],
   ];
   for (const [gate, action] of highImpact) {
     const m = member(gate, action);

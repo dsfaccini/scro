@@ -55,6 +55,7 @@ import { canonicalJson } from "./intent"
 import { buildLlmIntent, classifyLlmCall, evaluateLlm, llmApprovalContext, llmDefaultPolicy, llmFacts, llmPresenter, llmReachChips, llmReachWords } from "./llm"
 import { buildMcpIntent, evaluateMcp, gatherMcpIntent, mcpApprovalContext, mcpDefaultPolicy, mcpPresenter } from "./mcp"
 import { buildPgIntentFromAction, pgApprovalContext, pgDefaultPolicy, pgPresenter } from "./pg"
+import { buildSshIntent, sshApprovalContext, sshDefaultPolicy, sshPresenter } from "./ssh"
 import { buildPolarIntent, evaluatePolar, gatherPolarIntent, polarApprovalContext, polarDefaultPolicy, polarPresenter } from "./polar"
 import { buildRailwayIntent, classifyRailwayCall, evaluateRailway, railwayApprovalContext, railwayDefaultPolicy, railwayFacts, railwayFindingText, railwayPresenter, railwayReachChips, railwayReachWords } from "./railway"
 import { evaluateWith } from "./policy"
@@ -590,6 +591,30 @@ describe("approval surface contract", () => {
       const slackDecision = evaluateSlack(slackDefaultPolicy, { agentId: "laptop", actions: [slackAction] })
       const slackIntent = buildSlackIntent({ call: slackCall, url: slackCall.url, decision: slackDecision, gathered: { facts: [], agentText: [], unreviewable: [] }, credential: { id: "crd_test" }, bodyHmac })
       assertRenderModelContract("slack", slackIntent, slackPresenter.approval(slackIntent), slackApprovalContext(slackDefaultPolicy, slackIntent, null))
+
+      // ssh
+      const sshIntent = buildSshIntent({
+        agentId: "laptop",
+        instanceId: undefined,
+        bodyHmac,
+        action: {
+          action: "ssh.connect",
+          unresolved: [],
+          targetId: "build-box",
+          targetLabel: "Build box",
+          environment: "staging",
+          remoteUser: "deploy",
+          hostKeyFingerprint: "SHA256:AAAA",
+          keyAlgorithm: "ssh-ed25519",
+          credentialId: "crd_test",
+          approverRequirement: "ios_if_paired",
+          phonePaired: false,
+          dataSha256: "0".repeat(64),
+          requestCommitment: "0".repeat(64),
+          facts: [{ key: "ssh:target", label: "Target", value: "Build box", code: false }],
+        },
+      })
+      assertRenderModelContract("ssh", sshIntent, sshPresenter.approval(sshIntent), sshApprovalContext(sshDefaultPolicy, sshIntent, null))
 
       // ssbroker
       const sbCall = callOf({ gate: "ssbroker", method: "DELETE", url: "https://broker.example.test/v1/pending/dev_1" })

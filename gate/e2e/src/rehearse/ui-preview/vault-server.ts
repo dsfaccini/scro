@@ -375,6 +375,7 @@ export interface VaultPreviewServerState {
   actionFailure: ActionFailureFixture | null
   extraPresets: Array<PresetDefinition>
   fetchMocks: Array<FetchMock>
+  sshTargets: Array<Record<string, unknown>>
   notices: Array<Record<string, unknown>>
 }
 
@@ -430,6 +431,7 @@ export class VaultPreviewServer {
       actionFailure: null,
       extraPresets: [],
       fetchMocks: [],
+      sshTargets: [],
       notices: [],
     }
   }
@@ -446,6 +448,7 @@ export class VaultPreviewServer {
     this.state.actionFailure = null
     this.state.extraPresets = []
     this.state.fetchMocks = []
+    this.state.sshTargets = []
     this.state.notices = []
     this.state.credentials = [
       { id: "github-main", label: "octo bot", gate: "github", group: "github", env: ["GH_TOKEN", "GITHUB_TOKEN"], updated_at: "2026-11-26T09:00:00Z" },
@@ -635,6 +638,10 @@ export class VaultPreviewServer {
         })
         return
       }
+      if (method === "GET" && pathname === "/v1/ssh-targets") {
+        writeJson(res, 200, { targets: this.state.sshTargets })
+        return
+      }
       if (method === "POST" && pathname === "/v1/fetch") {
         const envelope = await readBody(req)
         const matched = this.state.fetchMocks.find((m) => {
@@ -666,7 +673,7 @@ export class VaultPreviewServer {
         setup_needed: false,
         max_window_s: 168 * 3600,
         max_token_ttl_s: 30 * 24 * 3600,
-        gates: ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "pg", "polar", "railway", "route", "slack", "ssbroker"],
+        gates: ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "pg", "polar", "railway", "route", "slack", "ssbroker", "ssh"],
         passkeys: this.state.passkeys.map((p) => ({
           credential_id: p.credential_id,
           name: p.name,
@@ -766,6 +773,10 @@ export class VaultPreviewServer {
     }
     if (method === "GET" && pathname === "/v1/pg-targets") {
       writeJson(res, 200, { targets: [] })
+      return
+    }
+    if (method === "GET" && pathname === "/v1/ssh-targets") {
+      writeJson(res, 200, { ssh_targets: this.state.sshTargets })
       return
     }
     if (method === "GET" && pathname === "/v1/canaries") {

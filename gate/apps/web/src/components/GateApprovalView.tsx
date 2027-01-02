@@ -501,15 +501,22 @@ export function GateApprovalDeciding({
                   </AskNote>
                 )),
               ]
-            : findingItems.map((found) => {
-                const tone = toneForFinding(found.item.label, valueText(found.value))
-                return (
-                  <AskNote key={found.item.ref} tone={tone}>
-                    <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
-                    <ItemValue {...values} {...found} />
+            : [
+                ...(detail.gate === "ssh" ? (contextLines ?? []).filter((line) => !skippedContextLine(line.label)) : []).map((line, i) => (
+                  <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
+                    <strong>{revealInvisible(line.label)}:</strong> {revealInvisible(line.text)}
                   </AskNote>
-                )
-              })}
+                )),
+                ...findingItems.map((found) => {
+                  const tone = toneForFinding(found.item.label, valueText(found.value))
+                  return (
+                    <AskNote key={found.item.ref} tone={tone}>
+                      <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                      <ItemValue {...values} {...found} />
+                    </AskNote>
+                  )
+                }),
+              ]}
           <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
           {blockedUntil !== null && (
             <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />

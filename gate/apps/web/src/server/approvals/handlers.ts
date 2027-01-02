@@ -268,7 +268,8 @@ const detailOf = <T extends GateTypes>(
     const previous = yield* store.lastApproved(record.agentId, record.subject, record.id)
     const pending = yield* pendingSummaries
     const agentPending = pending.flatMap((p) => (p.agentId === record.agentId ? [p.summary] : []))
-    const groupKey = record.state._tag === "Pending" ? approvalGroupKey(record.intent) : null
+    const alone = gate.pages.callerNonce !== undefined || record.state._tag !== "Pending"
+    const groupKey = alone ? null : approvalGroupKey(record.intent)
     const others =
       groupKey === null
         ? []
@@ -279,14 +280,14 @@ const detailOf = <T extends GateTypes>(
             .map((r) => r.id)
     // Collect all pending approvals for this agent across every gate for generalized burst signing (`approval.batch`).
     const batchCandidates =
-      record.state._tag !== "Pending"
+      alone
         ? []
         : (
             yield* everyGate((g) =>
               Effect.flatMap(g.approvals, (s) =>
                 Effect.map(s.listPending, (rows) =>
                   rows
-                    .filter((r) => r.agentId.toLowerCase() === record.agentId.toLowerCase())
+                    .filter((r) => g.pages.callerNonce === undefined && r.agentId.toLowerCase() === record.agentId.toLowerCase())
                     .map((r) => {
                       const gKey = approvalGroupKey(r.intent)
                       return {

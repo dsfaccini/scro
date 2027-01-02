@@ -515,6 +515,9 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.route == routePG {
 		return p.servePG(ctx, bw, req, s, tok, l)
 	}
+	if s.route == routeSSH {
+		return p.serveSSH(ctx, bw, req, s, tok, l)
+	}
 	if s.route == routeAgent {
 		return p.serveAgent(ctx, bw, req, s, tok, l)
 	}

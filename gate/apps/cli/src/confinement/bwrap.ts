@@ -14,7 +14,7 @@
  * 4. Protective `--ro-bind` overlays after all writable binds for
  *    `.git/config*`, `<gitHooksDir>`, and high-value shell/git/ssh/systemd targets.
  * 5. Trailing `--tmpfs <realScroDir>` mask plus `--ro-bind` for public CA
- *    files (`ca.pem`, `ca-bundle.pem`, `certs/`).
+ *    files (`ca.pem`, `ca-bundle.pem`, `certs/`) and scro's SSH configs.
  */
 import { realpathSync } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
@@ -26,6 +26,7 @@ import {
   type ConfinementPolicy,
   type ConfinementProfile,
   isWithin,
+  SYSTEM_SSH_CONFIG_DIR,
   WHOLE_AGENT_BRIDGE_MOUNT_DIR,
 } from "./policy"
 
@@ -33,12 +34,16 @@ export interface BwrapArgsInput {
   readonly home: string
   readonly cwd: string
   readonly command: ReadonlyArray<string>
+  /** Folders under the private `/tmp` that the command still sees, such as the one with its session's SSH agent. */
+  readonly visibleDirs?: ReadonlyArray<string>
   readonly realpathFn?: (path: string) => Promise<string>
   readonly policy?: ConfinementPolicy
   readonly profile?: ConfinementProfile
   readonly bridgeSocketDir?: string
   readonly sandboxHomeDir?: string
   readonly sandboxSkillDir?: string
+  /** The file a whole-agent sandbox sees as `~/.ssh/config`, when its session has an SSH agent. */
+  readonly sshConfigFile?: string
   readonly extraRoBinds?: ReadonlyArray<string>
 }
 
@@ -253,6 +258,15 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
       }
     }
 
+    if (input.sshConfigFile !== undefined) {
+      if (!isWithin(input.sshConfigFile, bridgeSocketDir) || input.sshConfigFile.split("/").includes("..")) {
+        throw new Error(`scro: refusing SSH config outside the bridge socket directory (${input.sshConfigFile})`)
+      }
+      args.push("--ro-bind", input.sshConfigFile, join(policy.realHome, ".ssh", "config"))
+      const snippets = await lstat(SYSTEM_SSH_CONFIG_DIR).catch(() => undefined)
+      if (snippets?.isDirectory() === true) args.push("--tmpfs", SYSTEM_SSH_CONFIG_DIR, "--remount-ro", SYSTEM_SSH_CONFIG_DIR)
+    }
+
     const seenExtraRo = new Set<string>()
     const realpathFn = input.realpathFn ?? realpath
     for (const roPath of input.extraRoBinds ?? []) {
@@ -435,10 +449,10 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
     args.push("--tmpfs", p, "--remount-ro", p)
   }
 
-  // Trailing scro secret mask + read-only public CA re-binds.
+  // Trailing scro secret mask + read-only re-binds of public files.
   args.push("--tmpfs", policy.realScroDir)
   for (const rule of policy.filesystem) {
-    if (rule.category !== "scro-ca" || rule.sourcePath === undefined) continue
+    if ((rule.category !== "scro-ca" && rule.category !== "ssh-config") || rule.sourcePath === undefined) continue
     if (rule.sourcePath === join(policy.realScroDir, "certs")) continue
     args.push("--ro-bind", rule.path, rule.sourcePath)
   }
@@ -460,6 +474,8 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
       args.push("--ro-bind", certsRule.path, certsRule.sourcePath ?? join(policy.realScroDir, "certs"))
     }
   }
+
+  for (const dir of input.visibleDirs ?? []) args.push("--ro-bind", dir, dir)
 
   args.push("--", ...input.command)
   return args

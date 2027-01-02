@@ -29,6 +29,56 @@ afterEach(async () => {
   }
 })
 
+describe("scro's SSH setup in a sandbox", () => {
+  const machine = async () => {
+    const home = await realpath(await makeTempDir("scro-policy-ssh-"))
+    const scroDir = join(home, ".config", "scro")
+    const repo = join(home, "repo")
+    await mkdir(join(scroDir, "ssh"), { recursive: true, mode: 0o700 })
+    await mkdir(repo)
+    await mkdir(join(home, ".ssh"), { mode: 0o700 })
+    await writeFile(join(scroDir, "ca.pem"), "ca\n")
+    await writeFile(join(scroDir, "ssh_config"), "# scro\n")
+    return { home, scroDir, repo }
+  }
+
+  it("keeps its config readable under the command profile, and the machine's SSH agent out of reach", async () => {
+    const { home, scroDir, repo } = await machine()
+    const lease = { port: 49_101, pool_start: 49_100, pool_end: 49_103, management_port: 49_050 }
+    const config = join(scroDir, "ssh_config")
+    for (const backend of ["darwin-seatbelt", "linux-bwrap"] as const) {
+      const policy = await buildConfinementPolicy({ home, cwd: repo, backend, ...(backend === "darwin-seatbelt" ? { lease } : {}) })
+      expect(await evaluatePolicyPath(policy, config, "read")).toMatchObject({ allowed: true, category: "ssh-config" })
+      expect(await evaluatePolicyPath(policy, config, "write")).toMatchObject({ allowed: false, category: "ssh-config" })
+      expect(await evaluatePolicyPath(policy, join(scroDir, "ssh", "agent.sock"), "read")).toMatchObject({ allowed: false, category: "scro-secrets" })
+    }
+    const profile = await buildSeatbeltProfile({ home, cwd: repo, lease })
+    expect(profile).toContain(`(allow file-read* (literal "${config}"))`)
+    expect(profile).toContain(`(deny network-outbound (remote unix-socket (subpath "${scroDir}/ssh")))`)
+    const args = await buildBwrapArgs({ home, cwd: repo, command: ["/bin/true"] })
+    expect(args.join(" ")).toContain(`--ro-bind ${config} ${config}`)
+  })
+
+  it("mounts the session's own config in a Linux whole-agent HOME, and takes it from the bridge folder alone", async () => {
+    const { home, repo } = await machine()
+    const bridge = await realpath(await makeTempDir("scro-policy-ssh-bridge-"))
+    const sshConfigFile = join(bridge, "ssh_config")
+    await writeFile(sshConfigFile, "# session\n")
+    const seen = join(home, ".ssh", "config")
+    const input = { home, cwd: repo, backend: "linux-bwrap", profile: "whole-agent" } as const
+    const policy = await buildConfinementPolicy({ ...input, sessionSsh: true })
+    expect(await evaluatePolicyPath(policy, seen, "read")).toMatchObject({ allowed: true, category: "ssh-config" })
+    expect(await evaluatePolicyPath(policy, seen, "write")).toMatchObject({ allowed: false, category: "ssh-config" })
+    expect(await evaluatePolicyPath(policy, join(home, ".ssh", "id_ed25519"), "read")).toMatchObject({ allowed: false })
+    expect(await evaluatePolicyPath(await buildConfinementPolicy(input), seen, "read")).toMatchObject({ allowed: false })
+
+    const bwrap = { home, cwd: repo, command: ["/bin/true"], profile: "whole-agent", bridgeSocketDir: bridge } as const
+    const args = (await buildBwrapArgs({ ...bwrap, sshConfigFile })).join(" ")
+    expect(args.indexOf(`--ro-bind ${sshConfigFile} ${seen}`)).toBeGreaterThan(args.indexOf(`--tmpfs ${home}`))
+    await expect(buildBwrapArgs({ ...bwrap, sshConfigFile: join(home, ".ssh", "config") })).rejects.toThrow(/outside the bridge/)
+  })
+})
+
 describe("ConfinementPolicy IR and shared evaluators", () => {
   it("evaluates Darwin paths and loopback ports in parity with buildSeatbeltProfile", async () => {
     const home = await makeTempDir("scro-policy-mac-home-")

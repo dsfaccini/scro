@@ -79,6 +79,9 @@ var allowedUpstreamHeaders = map[string]bool{
 var binPath string
 
 func TestMain(m *testing.M) {
+	if addr := os.Getenv("SCRO_E2E_TCP_BRIDGE"); addr != "" {
+		os.Exit(runSSHE2EBridge(addr))
+	}
 	dir, err := os.MkdirTemp("", "scro-proxy-e2e-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

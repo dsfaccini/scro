@@ -37,6 +37,7 @@
 #   SCRO_PROXY_PASSKEY_OFFERS   passed to the proxy process; "on" only for a test or the canary box
 #   SCRO_PROXY_BREACH_CANARIES  passed to the proxy process; "on" to enable breach-detection canaries
 #   SCRO_PROXY_PG_BROKER        passed to the proxy process; "on" to enable named PostgreSQL broker
+#   SCRO_PROXY_SSH_BROKER       passed to the proxy process; "off" signs no SSH logins (default: on)
 #   SCRO_PROXY_TEST_CLOCK_FILE  offset in seconds for the test build's clock
 #   SCRO_GATE_SEAM_SECRET   the seam secret; default: a fresh random one
 #   SCRO_GATE_ORIGIN       logical UI origin for both processes, independent of the listener
@@ -249,6 +250,7 @@ start() {
   [ -n "${SCRO_PROXY_PASSKEY_OFFERS:-}" ] && test_vars+=("SCRO_PROXY_PASSKEY_OFFERS=$SCRO_PROXY_PASSKEY_OFFERS")
   [ -n "${SCRO_PROXY_BREACH_CANARIES:-}" ] && test_vars+=("SCRO_PROXY_BREACH_CANARIES=$SCRO_PROXY_BREACH_CANARIES")
   [ -n "${SCRO_PROXY_PG_BROKER:-}" ] && test_vars+=("SCRO_PROXY_PG_BROKER=$SCRO_PROXY_PG_BROKER")
+  [ -n "${SCRO_PROXY_SSH_BROKER:-}" ] && test_vars+=("SCRO_PROXY_SSH_BROKER=$SCRO_PROXY_SSH_BROKER")
 
   # What start_proxy and start_gate read, here and at a restart. It holds the seam secret.
   write_settings

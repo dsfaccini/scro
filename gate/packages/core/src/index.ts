@@ -13,6 +13,7 @@ export {
   ActionOperation,
   ActionOutcomeReport,
   ActionOutcomeState,
+  ActionProof,
   ActionState,
   ActionV1,
   ActionV1Decision,

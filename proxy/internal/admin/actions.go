@@ -119,6 +119,12 @@ const (
 	// operation targets (pg.target.v1). Both require an unlocks passkey.
 	KindPGTargetPut    = "pg_target.put"
 	KindPGTargetRemove = "pg_target.remove"
+	// KindSSHKeyGenerate makes an SSH key inside the vault; KindSSHTargetPut
+	// and KindSSHTargetDelete manage SSH targets (ssh.target.v1). Each
+	// requires an unlocks passkey (docs/design/ssh-keys.md).
+	KindSSHKeyGenerate  = "ssh_key.generate"
+	KindSSHTargetPut    = "ssh_target.put"
+	KindSSHTargetDelete = "ssh_target.delete"
 	// KindBlockLift lifts a block before its end; it needs an unlocks passkey.
 	KindBlockLift = audit.KindBlockLift
 )
@@ -221,6 +227,9 @@ type credentialFields struct {
 	Fields      []store.Field      `json:"fields,omitempty"`
 	MCPOAuth    *store.MCPOAuth    `json:"mcp_oauth,omitempty"`
 	PGPrincipal *store.PGPrincipal `json:"pg_principal,omitempty"`
+	// SSH is the public half of an SSH key. Only credential.add and
+	// ssh_key.generate set it: a put has no member for it.
+	SSH *store.SSHKeyMeta `json:"-"`
 }
 
 // credential is the store.Credential record f describes, without its
@@ -240,6 +249,7 @@ func (f credentialFields) credential() store.Credential {
 		Fields:      f.Fields,
 		MCPOAuth:    f.MCPOAuth,
 		PGPrincipal: f.PGPrincipal,
+		SSH:         f.SSH,
 	}
 }
 
@@ -562,6 +572,9 @@ var actionKinds = map[string]func() actionBody{
 	KindJWTTrustRemove:           func() actionBody { return &jwtTrustRemoveAction{} },
 	KindPGTargetPut:              func() actionBody { return &pgTargetPutAction{} },
 	KindPGTargetRemove:           func() actionBody { return &pgTargetRemoveAction{} },
+	KindSSHKeyGenerate:           func() actionBody { return &sshKeyGenerateAction{} },
+	KindSSHTargetPut:             func() actionBody { return &sshTargetPutAction{} },
+	KindSSHTargetDelete:          func() actionBody { return &sshTargetDeleteAction{} },
 	KindBlockLift:                func() actionBody { return &blockLiftAction{} },
 	KindDeviceEnrollInitialStart: func() actionBody { return &deviceEnrollInitialStartAction{} },
 	KindDeviceEnrollStart:        func() actionBody { return &deviceEnrollStartAction{} },
@@ -819,6 +832,21 @@ func (a *credentialFields) check() error {
 	}
 	if !sha256HexPattern.MatchString(a.CiphertextSHA256) {
 		return errors.New("ciphertext_sha256 must be 64 lowercase hex digits")
+	}
+	if a.SSH != nil || a.Gate == store.SSHGate {
+		if a.SSH == nil {
+			return errors.New("an SSH key is stored with scro ssh key create or scro ssh key import, not with this action")
+		}
+		if a.Group != "" {
+			return errors.New("an SSH key credential joins no group")
+		}
+		if a.Deny == nil || a.Inject == nil || a.Env == nil {
+			return errors.New("an SSH key credential's deny, inject and env are empty lists")
+		}
+		if err := store.ValidateSSHCredential(a.credential()); err != nil {
+			return err
+		}
+		return store.ValidateFolder(a.Folder)
 	}
 	if a.PGPrincipal != nil || a.Gate == "pg" {
 		if a.Gate != "pg" || a.PGPrincipal == nil {
@@ -1267,6 +1295,9 @@ func usesSigV4(inject []store.Injection) bool {
 // *failed.
 func secretCheck(c store.Credential, failed *error) (func([]byte) error, string) {
 	gate, placeholder, inject := c.Gate, c.Placeholder, c.Inject
+	if c.SSH != nil {
+		return sshSecretCheck(*c.SSH, failed), "the private half of the SSH key shown"
+	}
 	if len(inject) == 0 {
 		return nil, ""
 	}

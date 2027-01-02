@@ -69,7 +69,7 @@ import {
   parseForwarderProxyUrl,
   setForwarderStandingDefaults,
 } from "./forwarder/session-client"
-import { detectActiveConfinedSession, envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import { detectActiveConfinedSession, envFileOf, proxyFromEnvFile, runWithEnvFile, SelfCommand, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { type ServiceCheck, checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
@@ -127,7 +127,7 @@ import { proposeKeyRules, validateRulesProposalInput } from "./keys/propose-rule
 import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { rules } from "./keys/rules"
-import { type Field, type Injection, mergePlacements, parseField, parseInjection } from "./keys/wire"
+import { clockTime, type Field, type Injection, mergePlacements, parseField, parseInjection } from "./keys/wire"
 import { mcpServer } from "./mcp"
 import { formatAdoptLines, mcpAdoptCommandEffect, runMcpAdoptWithEnv } from "./mcp-adopt/adopt"
 import { mcpWrap } from "./mcp-wrap/wrap"
@@ -184,6 +184,14 @@ import {
   withdrawProposal,
 } from "./operations"
 import { makeDefaultSelfUpgradeDeps, runSelfUpgrade } from "./self-upgrade"
+import { readSshAgentStatus } from "./ssh/agent-server"
+import { callSshBroker, IdentitiesReply, TargetsReply } from "./ssh/broker-client"
+import { dialSsh } from "./ssh/dial"
+import { ensureMachineAgent, serveMachineAgent } from "./ssh/host"
+import { createSshKey, importSshKey, offerSshTarget, sshKeyTypes } from "./ssh/offers"
+import { agentSocketOf, commandEndpoint, sessionSocketVariable } from "./ssh/paths"
+import { removeSshSetup, setUpSsh, sshIsInstalled, sshSetupFix, sshSetupState } from "./ssh/setup"
+import { hostKeysOf, parseSshTargetFile, sshApprovers, sshEnvironments, sshTargetOf } from "./ssh/targets"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
 
@@ -447,7 +455,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm or mcp"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm, mcp or ssh"),
   Flag.optional,
 )
 
@@ -1992,6 +2000,46 @@ const setupFlyCommand = Command.make(
   ]),
 )
 
+const setupSshCommand = Command.make(
+  "ssh",
+  {
+    lifeline: Flag.Boolean("lifeline").pipe(
+      Flag.withDescription("Also carry connections through scro ssh dial, except to a host with a route of its own. It ends one when the vault locks, the machine is blocked or its session ends"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(Flag.withDescription("Take scro out of this machine's SSH config"), Flag.withDefault(false)),
+  },
+  ({ lifeline, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        yield* validateOutputFlags()
+        if (remove && lifeline) return yield* new UsageError({ message: "--remove does not go with --lifeline" })
+        const machine = yield* AgentMachine
+        const self = yield* SelfCommand
+        const changed = yield* Effect.tryPromise({
+          try: () => (remove ? removeSshSetup(machine.home) : setUpSsh({ home: machine.home, self: self.argv, lifeline })),
+          catch: (error) => new UsageError({ message: `could not change this machine's SSH config: ${error instanceof Error ? error.message : String(error)}` }),
+        })
+        yield* output({ action: remove ? "remove" : "write", changed, lifeline }, () =>
+          remove
+            ? [changed ? "Took scro out of ~/.ssh/config. SSH uses its own keys again." : "scro was not in ~/.ssh/config."]
+            : [
+                changed ? "Wrote ~/.config/scro/ssh_config, which ~/.ssh/config now includes first." : "SSH on this machine already goes through scro.",
+                "SSH now asks scro's SSH agent for keys, in place of any other agent. Check with scro ssh key list.",
+              ],
+        )
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "Send this machine's SSH logins to the vault's keys: write ~/.config/scro/ssh_config and include it first in ~/.ssh/config.",
+      "It names scro's SSH agent for every host, in place of another agent, and turns off agent forwarding and shared connections, which would carry a login nobody approved. Key files that ~/.ssh/config names still work.",
+      "Under scro run --session or --confinement, SSH uses an agent of that session. A whole-agent sandbox has SSH only after this setup, and its ssh connects through scro ssh dial.",
+    ].join(" "),
+  ),
+)
+
 const setupLaptopCommand = Command.make(
   "laptop",
   {
@@ -2137,7 +2185,7 @@ const setupLaptopCommand = Command.make(
 
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder, laptop scro-proxy and scro-gate system services for laptop deployment. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder, ssh this machine's SSH config, laptop scro-proxy and scro-gate system services for laptop deployment. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -2154,6 +2202,7 @@ const setupCommand = Command.make("setup").pipe(
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
+    setupSshCommand,
     setupLaptopCommand,
   ]),
 )
@@ -3889,11 +3938,17 @@ const forwarderConfinementWhyCommand = Command.make(
           effectiveProfile === "whole-agent" && matchesActiveSession
             ? parseConfinementRoBindsFromEnv(machine.env)
             : []
+        const sessionSsh =
+          backend === "linux-bwrap" && effectiveProfile === "whole-agent" &&
+          (matchesActiveSession
+            ? (machine.env[sessionSocketVariable] ?? "") !== ""
+            : yield* Effect.promise(() => sshIsInstalled(machine.home)))
         const policy = yield* Effect.tryPromise({
           try: () =>
             buildConfinementPolicy({
               home: machine.home,
               cwd: effectiveCwd,
+              sessionSsh,
               backend,
               profile: effectiveProfile,
               ...(bridgePort === undefined ? {} : { bridgePort }),
@@ -4258,6 +4313,327 @@ const pgCommand = Command.make("pg", {}).pipe(
   Command.withSubcommands([pgTargetCommand]),
 )
 
+/** Runs an SSH offer in this process when it already names a proxy, else again with the env file loaded. */
+const sshOffer = <R>(args: ReadonlyArray<string>, offer: Effect.Effect<number, ClientError | UsageError, R>) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const named = ["HTTPS_PROXY", "https_proxy"].some((name) => (machine.env[name] ?? "") !== "")
+    return yield* named ? offer : withEnvFileLoaded(["ssh", ...args], offer)
+  })
+
+/** Reads one list from the SSH broker. */
+const sshRead = <A>(path: string, schema: Schema.Decoder<A>) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    const endpoint = yield* Effect.promise(() => commandEndpoint(machine))
+    if (typeof endpoint === "string") return yield* new UsageError({ message: endpoint })
+    const reply = yield* Effect.promise(() => callSshBroker(endpoint, "GET", path, schema))
+    return reply._tag === "Ok" ? reply.value : yield* new UsageError({ message: reply.message })
+  })
+
+const sshIdArgument = (what: string) => Argument.String("id").pipe(Argument.withDescription(what))
+const sshLabelFlag = (what: string) => Flag.String("label").pipe(Flag.withDescription(`${what}. Left out: the id`), Flag.optional)
+
+const sshKeyCreateCommand = Command.make(
+  "create",
+  {
+    id: sshIdArgument("The credential id to store the key under, such as deploy-key"),
+    type: Flag.Literals("type", sshKeyTypes).pipe(
+      Flag.withDescription("p384 (default), mldsa44-ed25519 (post-quantum, needs OpenSSH 10.6 on both sides), p521, or rsa3072"),
+      Flag.withDefault("p384"),
+    ),
+    label: sshLabelFlag("The name the person sees for the key"),
+  },
+  ({ id, type, label }) =>
+    reported(
+      exited(
+        sshOffer(
+          ["key", "create", id, "--type", type, ...(Option.isSome(label) ? ["--label", label.value] : [])],
+          createSshKey({ id, type, label: Option.getOrUndefined(label) }),
+        ),
+      ),
+    ),
+).pipe(
+  Command.withDescription("Ask the person to make a new SSH key in the vault, and print its public key once they did. No machine ever holds the private key."),
+)
+
+const sshKeyImportCommand = Command.make(
+  "import",
+  {
+    id: sshIdArgument("The credential id to store the key under, such as deploy-key"),
+    file: Flag.String("file").pipe(Flag.withDescription("The private key file, without a passphrase. Left out, or -, it reads stdin"), Flag.optional),
+    label: sshLabelFlag("The name the person sees for the key"),
+    for: Flag.String("for").pipe(Flag.withDescription("An agent id that may use the key. Repeat for several. Left out: this machine's"), Flag.atLeast(0)),
+    legacyTarget: Flag.String("legacy-target").pipe(
+      Flag.withDescription("Also sign logins that name no host key, and only to this SSH target. For a server that does not support host-bound logins, such as OpenSSH before 8.9"),
+      Flag.optional,
+    ),
+  },
+  ({ id, file, label, for: agents, legacyTarget }) =>
+    reported(
+      exited(
+        sshOffer(
+          [
+            "key",
+            "import",
+            id,
+            ...(Option.isSome(file) ? ["--file", file.value] : []),
+            ...(Option.isSome(label) ? ["--label", label.value] : []),
+            ...agents.flatMap((agent) => ["--for", agent]),
+            ...(Option.isSome(legacyTarget) ? ["--legacy-target", legacyTarget.value] : []),
+          ],
+          importSshKey({
+            id,
+            file: Option.getOrUndefined(file),
+            label: Option.getOrUndefined(label),
+            for: agents,
+            legacyTarget: Option.getOrUndefined(legacyTarget),
+          }),
+        ),
+      ),
+    ),
+).pipe(
+  Command.withDescription("Seal an existing SSH private key for the vault and ask the person to store it. It never prints the key, and the proxy process gets it sealed."),
+)
+
+const sshKeyListCommand = Command.make("list", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const reply = yield* sshRead("/v1/identities", IdentitiesReply)
+      yield* output(reply, ({ identities }) =>
+        identities.length === 0
+          ? ["No SSH key in the vault for this machine. Make one with scro ssh key create ID."]
+          : identities.map((k) =>
+              [
+                escapeTerminal(`${k.credential_id}  ${k.algorithm}  ${k.fingerprint_sha256}`),
+                ...(k.deprecated_after === undefined ? [] : [escapeTerminal(`(replace it by ${k.deprecated_after})`)]),
+              ].join("  "),
+            ),
+      )
+    }),
+  ),
+).pipe(Command.withDescription("List the vault's SSH keys this machine may use: id, algorithm and fingerprint"))
+
+const sshKeyPubkeyCommand = Command.make("pubkey", { id: sshIdArgument("The SSH key's credential id, as scro ssh key list shows it") }, ({ id }) =>
+  reported(
+    Effect.gen(function* () {
+      const { identities } = yield* sshRead("/v1/identities", IdentitiesReply)
+      const key = identities.find((k) => k.credential_id === id)
+      if (key === undefined) return yield* new UsageError({ message: `this machine has no SSH key ${id} in the vault; scro ssh key list shows the ones it has` })
+      yield* output(key, (k) => [escapeTerminal(k.public_key_line)])
+    }),
+  ),
+).pipe(Command.withDescription("Print the public key of one of the vault's SSH keys, as authorized_keys takes it"))
+
+const sshKeyCommand = Command.make("key", {}).pipe(
+  Command.withDescription("The vault's SSH keys: make, import, list"),
+  Command.withSubcommands([sshKeyCreateCommand, sshKeyImportCommand, sshKeyListCommand, sshKeyPubkeyCommand]),
+)
+
+const sshTextFile = (path: string) => readFile(path).pipe(Effect.map((bytes) => new TextDecoder().decode(bytes)))
+
+const sshTargetPutCommand = Command.make(
+  "put",
+  { file: Flag.String("file").pipe(Flag.withDescription("Path to an ssh.target.v1 JSON file")) },
+  ({ file }) =>
+    reported(
+      exited(
+        sshOffer(
+          ["target", "put", "--file", file],
+          Effect.gen(function* () {
+            const target = parseSshTargetFile(yield* sshTextFile(file))
+            if (typeof target === "string") return yield* new UsageError({ message: target })
+            return yield* offerSshTarget(target, `scro ssh target put --file ${escapeTerminal(shellArg(file))}`)
+          }),
+        ),
+      ),
+    ),
+).pipe(Command.withDescription("Ask the person to store an SSH target, or a change to one, from a JSON file"))
+
+const sshTargetAddCommand = Command.make(
+  "add",
+  {
+    id: sshIdArgument("The SSH target's id, such as build-box"),
+    host: Flag.String("host").pipe(Flag.withDescription("The host name or IP address SSH dials")),
+    port: Flag.Int("port").pipe(Flag.withDescription("Its SSH port"), Flag.withDefault(22)),
+    user: Flag.String("user").pipe(Flag.withDescription("A remote user that may log in. Repeat for several"), Flag.atLeast(1)),
+    hostkeyFile: Flag.String("hostkey-file").pipe(
+      Flag.withDescription("The server's public host key file, or a known_hosts file whose lines for this host you trust"),
+    ),
+    environment: Flag.Literals("env", sshEnvironments).pipe(Flag.withDescription("What the server is for"), Flag.withDefault("production")),
+    key: Flag.String("key").pipe(Flag.withDescription("An SSH key that may log in, by credential id. Repeat for several. Left out: any"), Flag.atLeast(0)),
+    approver: Flag.Literals("approver", sshApprovers).pipe(Flag.withDescription("Who may approve a login. Left out: ios_if_paired"), Flag.optional),
+    label: sshLabelFlag("The name the person sees for the target"),
+  },
+  ({ id, host, port, user, hostkeyFile, environment, key, approver, label }) =>
+    reported(
+      exited(
+        sshOffer(
+          [
+            "target",
+            "add",
+            id,
+            "--host",
+            host,
+            "--port",
+            String(port),
+            "--hostkey-file",
+            hostkeyFile,
+            "--env",
+            environment,
+            ...user.flatMap((u) => ["--user", u]),
+            ...key.flatMap((k) => ["--key", k]),
+            ...(Option.isSome(approver) ? ["--approver", approver.value] : []),
+            ...(Option.isSome(label) ? ["--label", label.value] : []),
+          ],
+          Effect.gen(function* () {
+            const hostKeys = hostKeysOf(yield* sshTextFile(hostkeyFile), host, port)
+            if (typeof hostKeys === "string") return yield* new UsageError({ message: hostKeys })
+            return yield* offerSshTarget(
+              sshTargetOf({
+                id,
+                label: Option.getOrUndefined(label),
+                env: environment,
+                host,
+                port,
+                users: user,
+                keys: key,
+                approver: Option.getOrUndefined(approver),
+                hostKeys,
+              }),
+              `scro ssh target add ${escapeTerminal(id)}`,
+            )
+          }),
+        ),
+      ),
+    ),
+).pipe(
+  Command.withDescription("Ask the person to store an SSH target: the host key scro knows a server by, and who may log in there"),
+  Command.withExamples([
+    {
+      command: "scro ssh target add build-box --host build.example.com --user deploy --hostkey-file ~/.ssh/known_hosts",
+      description: "Enroll a server whose host key this machine already knows",
+    },
+  ]),
+)
+
+const formatSshHostPort = (host: string, port: number): string =>
+  host === "" ? `?:${port}` : host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`
+
+const sshTargetListCommand = Command.make("list", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const reply = yield* sshRead("/v1/targets", TargetsReply)
+      yield* output(reply, ({ targets }) =>
+        targets.length === 0
+          ? ["No SSH target. Enroll a server with scro ssh target add."]
+          : targets.map((t) =>
+              escapeTerminal(
+                `${t.id}  ${t.env}  ${t.allowed_users.join(",")}@${formatSshHostPort(t.dial_host, t.port)}  ${t.approver_requirement}  keys ${t.allowed_credential_ids.join(",") || "any"}  ${t.host_keys.map((k) => k.fingerprint_sha256).join(" ")}`,
+              ),
+            ),
+      )
+    }),
+  ),
+).pipe(Command.withDescription("List the SSH targets: id, environment, users, address, approver, allowed keys and host key fingerprints"))
+
+const sshTargetCommand = Command.make("target", {}).pipe(
+  Command.withDescription("The SSH targets: the servers scro knows by their host keys"),
+  Command.withSubcommands([sshTargetAddCommand, sshTargetPutCommand, sshTargetListCommand]),
+)
+
+const sshStatusCommand = Command.make("status", {}, () =>
+  reported(
+    Effect.gen(function* () {
+      const machine = yield* AgentMachine
+      const socket = agentSocketOf(machine)
+      // A whole-agent sandbox hides the machine's own setup, and gets one from scro run when there is one.
+      const sandboxed = machine.env[CONFINEMENT_PROFILE_ENV] === "whole-agent"
+      const staged = (machine.env[sessionSocketVariable] ?? "") !== ""
+      const setup = sandboxed
+        ? { installed: staged, lifeline: staged, gaps: [] }
+        : yield* Effect.promise(() => sshSetupState(machine.home))
+      const setUp = setup.installed && setup.gaps.length === 0
+      const agent = yield* Effect.promise(() => readSshAgentStatus(socket))
+      yield* output({ installed: setup.installed, set_up: setUp, lifeline: setup.lifeline, gaps: setup.gaps.map((g) => `${g.source}: ${g.what}`), agent: agent ?? null }, () => [
+        ...(setUp
+          ? [sandboxed ? "SSH in this sandbox goes through scro." : "SSH on this machine goes through scro."]
+          : setup.gaps.length > 0
+            ? ["SSH on this machine is set up for scro, but something changed since:", ...setup.gaps.map((g) => `${g.source}: ${g.what}.`), sshSetupFix(setup)]
+            : sandboxed
+              ? ["SSH does not work in this sandbox: scro's SSH setup was missing when it started. Ask the person to run scro setup ssh outside it, then start a new session."]
+              : ["SSH on this machine does not go through scro. Run scro setup ssh."]),
+        ...(agent === undefined
+          ? [setUp && !sandboxed ? "scro's SSH agent is not running; the next ssh starts it." : "scro's SSH agent is not running."]
+          : agent.refusals.length === 0
+            ? ["No refused login since its SSH agent started."]
+            : ["Refused logins, newest last:", ...agent.refusals.map((r) => escapeTerminal(`${clockTime(r.at)}  ${r.message}`))]),
+      ])
+    }),
+  ),
+).pipe(Command.withDescription("Say whether SSH here goes through scro, and why the last logins were refused"))
+
+const sshDialCommand = Command.make(
+  "dial",
+  {
+    host: Flag.String("host").pipe(Flag.withDescription("The host to connect to, %h in ssh_config")),
+    port: Flag.Int("port").pipe(Flag.withDescription("Its port, %p in ssh_config"), Flag.withDefault(22)),
+  },
+  ({ host, port }) =>
+    exited(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        return yield* Effect.promise(() =>
+          dialSsh({
+            host,
+            port,
+            endpoint: () => commandEndpoint(machine),
+            agentSocket: agentSocketOf(machine),
+            input: process.stdin,
+            output: process.stdout,
+            say: (line) => {
+              for (const text of escapeLines(line)) process.stderr.write(`${text}\n`)
+            },
+          }),
+        )
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Carry one SSH connection, as ssh's ProxyCommand: it ends the connection when the vault locks, the machine is blocked or its session ends. scro setup ssh --lifeline and whole-agent sandboxes use it.",
+  ),
+)
+
+const sshAgentCommand = Command.make(
+  "agent",
+  { ensure: Flag.Boolean("ensure").pipe(Flag.withDescription("Start it in the background unless it runs, then return"), Flag.withDefault(false)) },
+  ({ ensure }) =>
+    exited(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        if (!ensure) {
+          yield* Effect.callback<void>((resume) => {
+            const stop = new AbortController()
+            const end = () => stop.abort()
+            process.once("SIGTERM", end)
+            process.once("SIGINT", end)
+            void serveMachineAgent(machine.home, stop.signal).then(() => resume(Effect.void), (error: unknown) => resume(Effect.die(error)))
+          })
+          return 0
+        }
+        const self = yield* SelfCommand
+        if (yield* Effect.promise(() => ensureMachineAgent(machine.home, self.argv, machine.env))) return 0
+        yield* Console.error("scro: could not start scro's SSH agent; run scro ssh agent to see why")
+        return 1
+      }),
+    ),
+).pipe(Command.withDescription("Run this machine's SSH agent, which passes each login to the vault. ssh starts it on demand after scro setup ssh."))
+
+const sshCommand = Command.make("ssh", {}).pipe(
+  Command.withDescription("SSH logins with keys that stay in the vault: the proxy process signs a login once the person approved it, or under a grant they made"),
+  Command.withSubcommands([sshKeyCommand, sshTargetCommand, sshStatusCommand, sshDialCommand, sshAgentCommand]),
+)
+
 const selfUpgradeCommand = Command.make(
   "upgrade",
   {
@@ -4376,6 +4752,7 @@ export const scro = Command.make("scro").pipe(
     skillCommand,
     mcpCommand,
     pgCommand,
+    sshCommand,
     selfCommand,
     attestCommand,
     // Hidden top-level aliases kept for one release

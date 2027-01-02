@@ -288,6 +288,7 @@ export const mintForwarderSession = async (
     readonly allowedCredentialIds?: ReadonlyArray<string>
     readonly ttlSeconds?: number
     readonly lease?: boolean
+    readonly allowSshDial?: boolean
   },
 ): Promise<MintedSession> => {
   const res = await controlRequest(endpoint, "POST", "/_scro/v1/sessions", {
@@ -296,6 +297,7 @@ export const mintForwarderSession = async (
     ...(req.allowedCredentialIds === undefined ? {} : { allowed_credential_ids: req.allowedCredentialIds }),
     ...(req.ttlSeconds === undefined ? {} : { ttl_seconds: req.ttlSeconds }),
     ...(req.lease === true ? { lease: true } : {}),
+    ...(req.allowSshDial === true ? { allow_ssh_dial: true } : {}),
   })
   if (res.status !== 201) {
     throw new Error(readError(res.text, res.status))

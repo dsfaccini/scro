@@ -232,9 +232,9 @@ func viewBatch(o keybox.Offer) []batchEntryView {
 }
 
 // credentialOfferReject serves DELETE /v1/credential-offers/{offer_id}: the
-// person rejects a batch offer, which can then store nothing. Like a machine
+// person rejects a batch offer or an SSH key's, which can then store nothing. Like a machine
 // offer's dismissal it only drops what waits in memory, so it takes a reader
-// and no assertion. It holds h.mu, so a batch is stored or rejected, never
+// and no assertion. It holds h.mu, so an offer is stored or rejected, never
 // both.
 func (h *Handler) credentialOfferReject(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "offer_id")
@@ -244,15 +244,15 @@ func (h *Handler) credentialOfferReject(w http.ResponseWriter, r *http.Request) 
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, err := h.waitingBatch(id); err != nil {
-		h.writeError(w, err)
+	if h.o.Keys == nil {
+		h.writeError(w, keysOff())
 		return
 	}
 	if err := h.o.Keys.Reject(id); err != nil {
 		h.writeError(w, noCredentialOffer())
 		return
 	}
-	h.o.Logger.Info("batch offer rejected")
+	h.o.Logger.Info("credential offer rejected")
 	writeJSON(w, http.StatusOK, okResponse)
 }
 

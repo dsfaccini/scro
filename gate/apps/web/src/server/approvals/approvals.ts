@@ -480,10 +480,12 @@ export const approveApproval = <T extends GateTypes, R>(
         yield* input.beforeCommitInTx
       }
       yield* recordEndorsed(gate, { at, intent: approved.intent, scope: input.grantScope })
+      // Caller-nonce gates (SSH) count the approved login itself as use #1 of the grant, matching proxy RAM accounting.
+      const initialUsed = gate.pages.callerNonce !== undefined ? 1 : 0
       const grant =
         input.grantScope === null
           ? null
-          : yield* (yield* gate.grants).create({ approvalId: approved.id, scope: input.grantScope, now: at })
+          : yield* (yield* gate.grants).create({ approvalId: approved.id, scope: input.grantScope, now: at, used: initialUsed })
       if (grant !== null) {
         yield* audit.record({
           kind: "grant.create",
@@ -626,8 +628,8 @@ export const approveApproval = <T extends GateTypes, R>(
       const finalApproved = approvalEnded ? Option.getOrElse(yield* store.find(approved.id), () => approved) : approved
 
       // Preserve effective expiry & narrowing semantics on late historic recovery: only settle live
-      // waiting requests or replace contained yeses when the grant is still live and unrevoked.
-      if (grant === null || grantRevoked || grantExpiresAt(grant) <= wallNow) {
+      // waiting requests or replace contained yeses when the grant is still live, unrevoked, and has uses left.
+      if (grant === null || grantRevoked || grantExpiresAt(grant) <= wallNow || grant.used >= grant.scope.limit.uses) {
         const emptySettled: Array<string> = []
         return { approved: finalApproved, settled: emptySettled }
       }

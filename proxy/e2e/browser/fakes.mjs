@@ -495,6 +495,7 @@ function begin(name, body) {
     const model = approvalModel(body.approval_id);
     // As the gate does: a page that does not say it reads grant.durations gets none.
     if (model?.grant && !(body.client_capabilities ?? []).includes("grant_durations_v1")) delete model.grant.durations;
+    if (model?.grant?.group && !(body.client_capabilities ?? []).includes("grant_group_v1")) model.grant = null;
     return model;
   }
   if (name === "policy.begin") {

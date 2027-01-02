@@ -34,6 +34,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
@@ -78,6 +79,7 @@ type Vault interface {
 	CheckCiphertext(credentialID string, ciphertext []byte, check func(secret []byte) error) error
 	// SealKey, Reseal and OpenSealed are the seal key's (docs/formats.md, "Seal key").
 	SealKey() ([]byte, error)
+	SealToSealKey(info, secret []byte) (enc, ciphertext []byte, err error)
 	Reseal(info, enc, ciphertext []byte, credentialID string, check func(secret []byte) error) ([]byte, error)
 	OpenSealed(info, enc, ciphertext []byte, use func(secret []byte) error) error
 	RecordMAC(macMessage []byte) ([]byte, error)
@@ -221,6 +223,14 @@ type Options struct {
 	OnPGTargetChanged func(targetID string)
 	// DisablePGTargetOffers disables /v1/pg-target-offers* (returning 503) when SCRO_PROXY_PG_BROKER is off.
 	DisablePGTargetOffers bool
+	// DisableSSHOffers refuses SSH key and SSH target offers and actions: SCRO_PROXY_SSH_BROKER=off.
+	DisableSSHOffers bool
+	// OnSSHTargetChanged is called after an SSH target is added, edited, or deleted
+	// so the SSH broker drops matching in-memory grants and pending logins.
+	OnSSHTargetChanged func(targetID string)
+	// OnSSHCredentialChanged is called after an SSH key credential is deleted or replaced
+	// so the SSH broker drops matching in-memory grants and pending logins.
+	OnSSHCredentialChanged func(credentialID string)
 	// OnMCPOAuthStored is called after credential.add commits an mcp_oauth
 	// offer so the proxy seals pending RAM tokens into oauth_sessions.json
 	// and returns the validated harness callback redirect URL.
@@ -291,6 +301,10 @@ type Handler struct {
 	attestLimits *attestationRateLimiter
 	// pgTargetOffers holds waiting pg.target.v1 enrollment offers in memory.
 	pgTargetOffers *PGTargetOfferBox
+	// sshKeyOffers and sshTargetOffers hold waiting SSH offers in memory; nil
+	// with DisableSSHOffers.
+	sshKeyOffers    *sshOffers[keybox.SSHKeyRequest]
+	sshTargetOffers *sshOffers[store.SSHTarget]
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
 	// genesisRefresh coalesces concurrent proxy->gate first-setup witness
@@ -383,6 +397,10 @@ func New(o Options) (*Handler, error) {
 		attestLimits:  newAttestationRateLimiter(o.Now),
 		mux:           http.NewServeMux(),
 	}
+	if !o.DisableSSHOffers {
+		h.sshKeyOffers = newSSHOffers[keybox.SSHKeyRequest](h.o.Now, sshKeyOfferCodeDomain)
+		h.sshTargetOffers = newSSHOffers[store.SSHTarget](h.o.Now, sshTargetOfferCodeDomain)
+	}
 	if !o.DisablePGTargetOffers {
 		h.pgTargetOffers = NewPGTargetOfferBox(o.Now)
 	}
@@ -421,6 +439,11 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/tokens", h.readers(h.tokens))
 	h.mux.HandleFunc("GET /v1/jwt-trusts", h.readers(h.jwtTrusts))
 	h.mux.HandleFunc("POST /v1/jwt-trusts/check", h.readers(h.checkJWTTrust))
+	h.mux.HandleFunc("GET /v1/ssh-targets", h.readers(h.sshTargetsList))
+	h.mux.HandleFunc("GET /v1/ssh-key-offers/{offer_id}", h.readers(h.sshKeyOfferRead))
+	h.mux.HandleFunc("GET /v1/ssh-target-offers/{offer_id}", h.readers(h.sshTargetOfferRead))
+	h.mux.HandleFunc("DELETE /v1/ssh-key-offers/{offer_id}", h.readers(sshOfferReject(h, h.sshKeyOffers)))
+	h.mux.HandleFunc("DELETE /v1/ssh-target-offers/{offer_id}", h.readers(sshOfferReject(h, h.sshTargetOffers)))
 	h.mux.HandleFunc("GET /v1/pg-targets", h.readers(h.pgTargetsList))
 	h.mux.HandleFunc("GET /v1/pg-target-offers/{offer_id}", h.readers(h.pgTargetOfferRead))
 	h.mux.HandleFunc("GET /v1/blocks", h.readers(h.blockList))
@@ -1133,6 +1156,8 @@ type credentialView struct {
 	// Fields are absent from a credential with a single secret. A secret
 	// field carries no value.
 	Fields []store.Field `json:"fields,omitempty"`
+	// SSH is the public half of an SSH key, absent for any other credential.
+	SSH *store.SSHKeyMeta `json:"ssh,omitempty"`
 }
 
 // credentials lists the stored credentials and the retired credential ids,
@@ -1141,7 +1166,7 @@ func (h *Handler) credentials(w http.ResponseWriter, _ *http.Request) {
 	st := h.o.Store.Snapshot()
 	out := []credentialView{}
 	for _, c := range st.Credentials {
-		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt.UTC(), c.GoogleGrant, c.Fields})
+		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt.UTC(), c.GoogleGrant, c.Fields, c.SSH})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": out, "retired_credential_ids": nonNilStrings(st.RetiredCredentialIDs)})
 }
@@ -1652,6 +1677,15 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 	if rep, ok := a.body.(*credentialReplaceAction); ok {
 		_, _, err := h.checkReplace(h.o.Store.Snapshot(), rep)
 		return err
+	}
+	if gen, ok := a.body.(*sshKeyGenerateAction); ok {
+		return h.checkSSHKeyGenerate(h.o.Store.Snapshot(), gen)
+	}
+	if put, ok := a.body.(*sshTargetPutAction); ok {
+		return h.checkSSHTargetPutAction(h.o.Store.Snapshot(), put)
+	}
+	if del, ok := a.body.(*sshTargetDeleteAction); ok {
+		return checkSSHTargetDelete(h.o.Store.Snapshot(), del.ID)
 	}
 	return h.checkIntakeAllowed(a)
 }

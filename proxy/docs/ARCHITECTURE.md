@@ -3094,3 +3094,18 @@ HTTP MCP calls against passkey-enrolled `pg.target.v1` records stored in
 digests, refuses blocked local endpoints, dials through the
 corporate upstream proxy when one is configured, closes preflight connections before calling `POST /v1/authorize-action`,
 and clears in-memory rate/semaphore state on `Vault.OnClose`.
+
+## SSH logins (`internal/sshbroker`, `internal/sshkey`)
+
+`ssh.scro.agent` is permanently reserved on the proxy listener. With
+`SCRO_PROXY_SSH_BROKER=off` its routes answer `503 ssh_broker_disabled`. With
+`on` (default), `internal/sshbroker` signs SSH logins as
+`../../docs/design/ssh-keys.md` describes. Waiting logins, their nonces and
+verified grants live in memory. `Vault.OnClose` clears them. The start of a
+machine's block clears that machine's, and a session group's block that group's;
+a block of one session ends its waiting logins and no grant. `internal/sshkey` parses and signs with the
+standard library alone.
+
+A blind tunnel refuses SSH, on port 22 and on an `SSH-` version string on any
+port, for a token that may use an SSH key, and for every token with
+`SCRO_PROXY_BLOCK_BLIND_SSH=on` (default `off`).
