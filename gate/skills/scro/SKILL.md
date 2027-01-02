@@ -1,6 +1,6 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), Session Syncer broker admin calls, or npm, PyPI, TestPyPI or crates.io on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), Session Syncer broker admin calls, SSH (ssh, scp, rsync), or npm, PyPI, TestPyPI or crates.io on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
@@ -42,6 +42,7 @@ Read a file when its row matches, before you run the command:
 | You enroll or revoke a machine on a Session Syncer broker, or call its admin API | `references/ss-broker.md` |
 | You run `e2b` | `references/e2b.md` |
 | You publish or yank with `npm`, `pnpm`, `bun`, `uv`, `twine` or `cargo`, or set up trusted publishing | `references/package-registries.md` |
+| You run `ssh`, `scp`, `sftp` or `rsync`, or an SSH login fails | `references/ssh.md` |
 | You connect, adopt or call an MCP server through scro | `references/mcp.md` |
 | You use a PostgreSQL target on `pg.scro.agent`, or see a `SCRO_PG_`, `SCRO_PENDING_APPROVAL` or `SCRO_OUTCOME_UNKNOWN` code | `references/postgres.md` |
 | A gate message has no row under "Act on every gate message" | `references/gate-messages.md` |
@@ -195,13 +196,13 @@ minutes and uses.
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm` or `mcp`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm`, `mcp` or `ssh`. The MCP tools take it as `gate`.
 
 When one kind of request keeps asking outside GitHub, tell the person they
 can pick "from now on" on its approval page. It stops asking for that target,
 or the whole account, project, app or org, with no proposal. Polar refunds,
-charges, subscription writes (`references/polar.md`) and R2 S3 uploads never
-offer it.
+charges, subscription writes (`references/polar.md`), R2 S3 uploads and `ssh`
+never offer it (`ssh` rules take only `ask` or `deny`, never `allow`).
 
 When a policy blocks work the person wants done, and no bundle fits, propose
 the narrowest change that unblocks it:
@@ -264,9 +265,11 @@ See `references/commands.md`.
 - `scro audit <export|export wait|export withdraw>`
 - `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,
   `scro cloudflare token-url`, `scro pg target put`
+- `scro ssh <status|dial|agent>`, `scro ssh key <create|import|list|pubkey>`,
+  `scro ssh target <add|put|list>`
 - `scro session <init|fork|spawn|list|end>`,
   `scro forwarder confinement <status|check|set|why>`
-- `scro setup <env|skill|gateway|forwarder|laptop|gh|aws|gcloud|google-workspace|azure|cloudflare|hcloud|railway|fly|e2b>`
+- `scro setup <env|skill|gateway|forwarder|laptop|gh|aws|gcloud|google-workspace|azure|cloudflare|hcloud|railway|fly|e2b|ssh>`
 - `scro mcp` serves these tools: `whoami`, `actions`, `policy`, `can`,
   `can_request`, `propose_policy_change`, `proposals`, `withdraw_proposal`,
   `approvals`, `wait_for_approval`, `reply_to_approval`, `withdraw_approval`,

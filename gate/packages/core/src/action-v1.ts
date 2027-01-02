@@ -88,14 +88,33 @@ export const ActionAuthority = Schema.Struct({
 })
 export type ActionAuthority = typeof ActionAuthority.Type
 
+/** 32 bytes, base64url without padding. */
+const Nonce32 = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))
+
 export const ActionV1 = Schema.Struct({
   schema: Schema.Literal(actionV1Schema),
+  /** The gate that decides; absent for `pg`. */
+  gate: Schema.optionalKey(Schema.Literal("ssh")),
   identity: ActionIdentity,
   operation: ActionOperation,
   state: ActionState,
   authority: ActionAuthority,
+  /** The nonce the person's passkey signs for an SSH login, which the proxy process minted and checks. */
+  ssh_nonce: Schema.optionalKey(Nonce32),
+  /** The grants whose assertion the proxy process verified and still holds: an SSH login may use no other. */
+  proxy_verified_grant_ids: Schema.optionalKey(Schema.Array(NonEmptyText).check(Schema.isMaxLength(1024))),
+  /** The command the client's machine reports, unverified: shown while the login waits, and never stored, signed or hashed. */
+  peer_hint: Schema.optionalKey(Schema.String),
 })
 export type ActionV1 = typeof ActionV1.Type
+
+/** The person's assertion over an SSH login, which the proxy process verifies itself. */
+export const ActionProof = Schema.Struct({
+  intent_text: NonEmptyText,
+  grant_text: NonEmptyText,
+  assertion: Schema.Json,
+})
+export type ActionProof = typeof ActionProof.Type
 
 export const ActionV1Decision = Schema.Struct({
   schema: Schema.Literal(actionV1DecisionSchema),
@@ -114,6 +133,7 @@ export const ActionV1Decision = Schema.Struct({
   message: Schema.optionalKey(Schema.String),
   pending_approval: Schema.optionalKey(Schema.Boolean),
   approval_url: Schema.optionalKey(Schema.String),
+  proof: Schema.optionalKey(ActionProof),
 })
 export type ActionV1Decision = typeof ActionV1Decision.Type
 

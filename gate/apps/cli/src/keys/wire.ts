@@ -229,7 +229,7 @@ export type OfferReply = typeof OfferReply.Type
 
 /** `POST /v1/credential-offers/result`; a closed offer answers `404`. */
 export const OfferResult = Schema.Struct({
-  state: Schema.Literals(["waiting", "stored"]),
+  state: Schema.Literals(["waiting", "stored", "rejected"]),
   credential_id: Schema.String,
   agents: Schema.Array(Schema.String),
   env: Schema.Array(Schema.String),

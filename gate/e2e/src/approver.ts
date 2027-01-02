@@ -270,9 +270,12 @@ export const signFirstPolicy = (
   extra: Partial<Policy> = {},
 ) => signPolicy(browser, authenticator, null, { ...defaultPolicy(owners), ...extra })
 
+/** Capabilities the Vault page declares on `approval.begin` (matching `proxy/internal/admin/assets/app.js`). */
+const vaultClientCapabilities = ["choice_cap_v1", "teardown_v1", "grant_durations_v1", "grant_group_v1"] as const
+
 /** Begins an approval on the vault page and leaves the ceremony: the request it names and the intent text it serves. */
 export const beginApproval = async (browser: ApproverBrowser, approvalId: string) => {
-  const begun = await browser.vault.relay("approval.begin", { approval_id: approvalId }, Begun)
+  const begun = await browser.vault.relay("approval.begin", { approval_id: approvalId, client_capabilities: vaultClientCapabilities }, Begun)
   return { ceremonyId: begun.ceremony_id, requestId: begun.model.request_id, intent: begun.model.signed.change, context: begun.model.context }
 }
 
@@ -323,7 +326,7 @@ const BegunWhole = Schema.Struct({ ceremony_id: Schema.String, model: Schema.Unk
  * Resolves with the request the page checked and the intent text it signed.
  */
 export const approveOnce = async (browser: ApproverBrowser, authenticator: Authenticator, approvalId: string, grant?: GrantPick) => {
-  const whole = await browser.vault.relay("approval.begin", { approval_id: approvalId }, BegunWhole)
+  const whole = await browser.vault.relay("approval.begin", { approval_id: approvalId, client_capabilities: vaultClientCapabilities }, BegunWhole)
   const begun = Schema.decodeUnknownSync(Begun)(whole)
   const requestId = begun.model.request_id
   if (requestId === undefined) throw new Error("the approval model names no request")

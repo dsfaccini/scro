@@ -48,16 +48,27 @@ on:
       - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
+      - gate/apps/web/src/server/ssh/**
       - gate/apps/web/src/routes/v1/authorize-action.ts
       - gate/apps/web/src/routes/v1/action-outcome.ts
       - gate/apps/web/src/server/authorize/action-executions.ts
+      - gate/apps/web/src/server/authorize/action-reply.ts
       - gate/apps/web/src/server/authorize/authorize-action.ts
+      - gate/apps/web/src/server/authorize/authorize-ssh.ts
+      - gate/apps/web/src/server/authorize/served-gate.ts
       - gate/apps/web/src/server/proxy-pg-targets.ts
+      - gate/apps/web/src/server/proxy-ssh-targets.ts
       - proxy/internal/pgbroker/**
+      - proxy/internal/sshbroker/**
+      - proxy/internal/sshkey/**
       - proxy/internal/gate/action_v1.go
       - proxy/internal/fetch/pg_targets.go
+      - proxy/internal/fetch/ssh_targets.go
       - proxy/internal/admin/pg_targets.go
+      - proxy/internal/admin/ssh.go
+      - proxy/internal/proxy/ssh_broker.go
       - proxy/docs/testdata/action_v1.json
+      - proxy/docs/testdata/action_v1_ssh.json
       - proxy/internal/mcp/**
       - proxy/internal/mcpoauth/**
       - proxy/internal/oauthcache/**
@@ -112,6 +123,7 @@ on:
       - proxy/internal/gate/relay.go
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
+      - proxy/internal/admin/approver.go
       - proxy/internal/admin/blocks.go
       - proxy/internal/admin/machine_offers.go
       - proxy/internal/admin/mutate.go
@@ -198,6 +210,7 @@ on:
       - gate/apps/cli/src/setup/**
       - gate/apps/cli/src/keys/**
       - gate/apps/cli/src/run.ts
+      - gate/apps/cli/src/ssh/**
       - proxy/internal/keybox/**
       - proxy/internal/proxy/keys.go
       - proxy/internal/proxy/keyrequests.go
@@ -248,7 +261,7 @@ jobs:
             needs_cf: false
             needs_chromium: true
           - shard: core
-            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/two-owners.test.ts src/whole-agent-qualification.test.ts"
+            files: "src/slack.test.ts src/canary.test.ts src/confinement.test.ts src/hw-identity.test.ts src/keys.test.ts src/mcp.test.ts src/native-vault-fixture.test.ts src/passkey-offer.test.ts src/r21-old-image-rollback.test.ts src/r21-seam-controls.test.ts src/ssh.test.ts src/two-owners.test.ts src/whole-agent-qualification.test.ts"
             needs_uv: true
             needs_cf: false
             needs_chromium: false
@@ -280,7 +293,8 @@ jobs:
           go-version-file: proxy/go.mod
           cache: false
       # The agent runs with PATH=/usr/bin:/bin (gh), railway/fly trace with strace,
-      # confinement runs real bwrap, and breach-canaries runs ripgrep.
+      # confinement runs real bwrap, breach-canaries runs ripgrep, and ssh logs in
+      # with the real ssh to a real sshd.
       - name: Install system tools
         run: |
           missing=()
@@ -288,6 +302,8 @@ jobs:
           command -v strace >/dev/null || missing+=(strace)
           command -v bwrap >/dev/null || missing+=(bubblewrap)
           command -v rg >/dev/null || missing+=(ripgrep)
+          test -x /usr/bin/ssh || missing+=(openssh-client)
+          test -x /usr/sbin/sshd || missing+=(openssh-server)
           if [ ${#missing[@]} -gt 0 ]; then
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends "${missing[@]}"

@@ -5814,6 +5814,10 @@ html:has(.ask) {
   gap: var(--space-2);
 }
 
+.decision-cards:has(> :nth-child(2):last-child) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .dec-card {
   appearance: none;
   border: 1px solid var(--border);

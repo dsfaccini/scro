@@ -28,7 +28,12 @@ export interface Signer {
   readonly principalId?: PrincipalId | undefined
   /** Optional enterprise roles assigned to this principal (defaults to `["owner"]` when omitted). */
   readonly roles?: ReadonlyArray<PrincipalRole> | undefined
+  /** Whether the person's iPhone signed, and whether the list names any iPhone; absent when replayed from a stored decision. */
+  readonly iphone?: { readonly signed: boolean; readonly paired: boolean } | undefined
 }
+
+/** Whether a passkey is one of the person's iPhone. */
+const onIphone = (passkey: ProxyPasskey): boolean => passkey.app === true || passkey.ios_device_enrolled === true
 
 /** The signer as the stores keep it beside the assertion. */
 export const signerRecord = (signer: Signer): string =>
@@ -155,6 +160,7 @@ export const verifyAssertion = (response: AuthenticationResponseJSON, challenge:
       kind: passkey.kind,
       ...(passkey.principal_id === undefined ? {} : { principalId: passkey.principal_id }),
       ...(passkey.roles === undefined ? {} : { roles: passkey.roles }),
+      iphone: { signed: onIphone(passkey), paired: list.some(onIphone) },
     }
     return signer
   })

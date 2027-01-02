@@ -16,6 +16,7 @@ const names: ReadonlyMap<string, string> = new Map([
   ["llm", "Direct LLM"],
   ["mcp", "MCP"],
   ["pg", "PostgreSQL"],
+  ["ssh", "SSH"],
   ["route", "API key"],
 ])
 

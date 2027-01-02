@@ -4,7 +4,11 @@ import { request as httpRequest, createServer, type RequestListener } from "node
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { assert, describe, expect, it } from "@effect/vitest"
+import { Effect, Fiber, Redacted } from "effect"
+import { approve, brokerSecret, newAuthenticator, setUp, TestBrowser, TestWorld, worldLayer } from "../../test/harness"
+import { held, target } from "../../test/ssh-login"
 import { clientAddress } from "./client-address"
+import { WebConfig } from "./config"
 import { fetchProxySeam, withSeamQuery, withSeamSuffix } from "./fetch-listener"
 import {
   createSeamHandler,
@@ -14,6 +18,7 @@ import {
   startSeamUnixListener,
   startUiListener,
 } from "./listeners"
+import { ProxySshTargets } from "./proxy-ssh-targets"
 
 const makeTempSocketDir = (prefix: string): string => {
   const dir = mkdtempSync(join("/tmp", prefix))
@@ -136,6 +141,51 @@ describe("fetchProxySeam (Unix domain socket)", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+describe("SSH logins when only the proxy process's socket is configured", () => {
+  it.effect("reads the SSH targets over the socket, and lets an approved login through", () =>
+    Effect.gen(function* () {
+      const dir = makeTempSocketDir("scro-uds-ssh-")
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(dir, { recursive: true, force: true })))
+      const socketPath = join(dir, "proxy.sock")
+      const reads: Array<string> = []
+      yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          listenUnix(socketPath, 0o600, (req, res) => {
+            reads.push(`${req.method} ${req.url} ${req.headers.authorization === `Bearer ${brokerSecret}`}`)
+            res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ targets: [target] }))
+          }),
+        ),
+        (backend) => Effect.promise(() => backend.close()),
+      )
+      yield* Effect.gen(function* () {
+        const config = yield* WebConfig
+        const socketOnly = WebConfig.of({
+          origin: config.origin,
+          databasePath: config.databasePath,
+          brokerFetch: { _tag: "Unix", socketPath },
+          seamSecret: Redacted.make(brokerSecret),
+          secureCookies: config.secureCookies,
+          sessionIdleMillis: config.sessionIdleMillis,
+          uiOnly: config.uiOnly,
+          trustProxy: config.trustProxy,
+          cookieFreeSession: config.cookieFreeSession,
+        })
+        assert.isUndefined(socketOnly.brokerFetchUrl)
+        const browser = new TestBrowser()
+        const passkey = newAuthenticator()
+        assert.strictEqual((yield* setUp(browser, passkey)).status, 200)
+        const { call, approvalId } = yield* held().pipe(
+          Effect.provide(ProxySshTargets.layer),
+          Effect.provideService(WebConfig, socketOnly),
+        )
+        assert.strictEqual((yield* approve(browser, passkey, approvalId)).status, 200)
+        assert.strictEqual((yield* Fiber.join(call)).decision, "allow")
+      }).pipe(Effect.provide(worldLayer(new TestWorld())))
+      assert.deepStrictEqual(reads, ["GET /v1/ssh-targets true"])
+    }).pipe(Effect.scoped),
+  )
 })
 
 describe("UI-only isolation and private UDS seam listener", () => {

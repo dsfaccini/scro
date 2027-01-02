@@ -76,6 +76,12 @@ A proxy that attaches stored credentials only to requests that match that creden
 - An OIDC token does not unlock the vault. OIDC identifies a person. It does not wrap a key.
 - A second passkey can wrap the same vault key. Adding or removing a passkey requires an assertion from a passkey that already wraps it.
 
+## SSH logins
+
+- The proxy signs an SSH login with a private key that stays in the vault. No machine receives the key.
+- It signs only for the server whose host key signed that session, except with a key the person imported for one older server. It signs only under a passkey assertion it verified itself, or a grant such an assertion made. The gate process's `allow` alone is not enough.
+- The SSH connection runs from the machine to the server. The proxy does not carry it and does not see its commands.
+
 ## Access changes
 
 - Changing an allowlist, an unlock duration, a stored credential, or a passkey requires a fresh passkey assertion.
@@ -90,7 +96,7 @@ A proxy that attaches stored credentials only to requests that match that creden
 
 ## Out of scope
 
-- SSH keys, `git+ssh`, and browser cookies.
+- Browser cookies, and SSH key files that stay on a machine.
 - A sandbox runner, a conversation store, or any other part of OneCLI beyond the CONNECT proxy, the vault, and scro's policy and approval UI.
 - A local MITM, a local service that holds or watches for credentials (outside a verified laptop deployment under a dedicated OS user with whole-agent confinement), or a local uploader other than `scro key import`, `scro key add`, `scro key add-batch` and `scro key replace`.
 - Using an OIDC login as the vault unlock.

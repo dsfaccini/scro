@@ -18,6 +18,12 @@ import {
 } from "../lib/rule-builder-schema"
 import { Icon } from "./icons"
 
+const decisionCards: ReadonlyArray<{ readonly mode: Mode; readonly name: string; readonly effect: string }> = [
+  { mode: "allow", name: "Allow", effect: "Runs without asking" },
+  { mode: "ask", name: "Ask", effect: "Passkey tap to approve" },
+  { mode: "deny", name: "Deny", effect: "Blocked silently" },
+]
+
 /**
  * 3-step progressive sentence builder sheet (`1 Action` -> `2 Scope` -> `3 Decision`)
  * for creating or editing a policy rule across any scro gate.
@@ -389,42 +395,23 @@ export function RuleBuilderSheet({
                 <span>3. What should scro do?</span>
               </p>
               <div className="decision-cards">
-                <button
-                  type="button"
-                  className="dec-card m-allow"
-                  aria-pressed={mode === "allow"}
-                  onClick={() => {
-                    setMode("allow")
-                    setSaveError(null)
-                  }}
-                >
-                  <strong>Allow</strong>
-                  <span>Runs without asking</span>
-                </button>
-                <button
-                  type="button"
-                  className="dec-card m-ask"
-                  aria-pressed={mode === "ask"}
-                  onClick={() => {
-                    setMode("ask")
-                    setSaveError(null)
-                  }}
-                >
-                  <strong>Ask</strong>
-                  <span>Phone tap to approve</span>
-                </button>
-                <button
-                  type="button"
-                  className="dec-card m-deny"
-                  aria-pressed={mode === "deny"}
-                  onClick={() => {
-                    setMode("deny")
-                    setSaveError(null)
-                  }}
-                >
-                  <strong>Deny</strong>
-                  <span>Blocked silently</span>
-                </button>
+                {decisionCards
+                  .filter((card) => schema.modes.includes(card.mode))
+                  .map((card) => (
+                    <button
+                      key={card.mode}
+                      type="button"
+                      className={`dec-card m-${card.mode}`}
+                      aria-pressed={mode === card.mode}
+                      onClick={() => {
+                        setMode(card.mode)
+                        setSaveError(null)
+                      }}
+                    >
+                      <strong>{card.name}</strong>
+                      <span>{card.effect}</span>
+                    </button>
+                  ))}
               </div>
 
               {promoteWarnings.length > 0 && (

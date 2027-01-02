@@ -27,6 +27,7 @@ import railway from "../../../../skills/scro/references/railway.md" with { type:
 import setup from "../../../../skills/scro/references/setup.md" with { type: "text" }
 import slack from "../../../../skills/scro/references/slack.md" with { type: "text" }
 import ssBroker from "../../../../skills/scro/references/ss-broker.md" with { type: "text" }
+import ssh from "../../../../skills/scro/references/ssh.md" with { type: "text" }
 
 /** `SKILL.md`: what every task needs, and when to read each reference. */
 export const skillText: string = skill
@@ -55,6 +56,7 @@ export const skillReferences: Readonly<Record<string, string>> = {
   setup,
   slack,
   "ss-broker": ssBroker,
+  ssh,
 }
 
 /** Each reference by its path from the skill's directory. */

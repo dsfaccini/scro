@@ -13,6 +13,8 @@ on:
       - .github/workflows/gate-ci.yml
       - .github/workflows/cli-release.yml
       - .github/workflows/images-release.yml
+      - .github/workflows/seam-e2e.yml
+      - .github/workflows/formal-verification.yml
       - releases/latest.json
       - CHANGELOG.md
       - scripts/**
@@ -56,6 +58,7 @@ on:
       - proxy/docs/testdata/r21-known-device-v1.json
       - proxy/docs/testdata/canary_events.json
       - proxy/docs/testdata/action_v1.json
+      - proxy/docs/testdata/action_v1_ssh.json
       - proxy/docs/testdata/counter_read.json
       - docs/testdata/notice_hpke.json
       # apps/web/test/r21-gate-integration.test.ts builds ./cmd/scro-proxy

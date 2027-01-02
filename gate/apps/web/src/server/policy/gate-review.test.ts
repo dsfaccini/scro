@@ -38,6 +38,8 @@ describe("a gate's review as the policy page decodes it", () => {
           const whole = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy)
           const rules = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)))(whole["rules"])
           const i = rules.findIndex((r) => r["mode"] === "ask")
+          // No rule allows an SSH login, so its loosened draft turns the denied action into an ask.
+          if (gate === "ssh") return { ...whole, rules: rules.map((r) => ({ ...r, mode: "ask" })) }
           return { ...whole, rules: rules.map((r, j) => (j === i ? { ...r, mode: "allow" } : r)) }
         })
         assert.isTrue(result._tag === "Success", `${gate}: ${String(result._tag === "Failure" ? result.failure : "")}`)

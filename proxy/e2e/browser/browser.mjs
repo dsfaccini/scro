@@ -5070,6 +5070,92 @@ await settle(() => page.evaluate(() => !document.querySelector("dialog[open]") &
 checks.infoClosed = await page.evaluate((sel) => document.activeElement === document.querySelector(sel) || document.activeElement?.outerHTML.slice(0, 80), infoOpener);
 expect("dialogs: Escape closes one, and once the history is back the focus is on the button that opened it", checks.infoClosed === true, checks.infoClosed);
 
+// ---- an SSH key sent with scro ssh key import (docs/design/ssh-keys.md) ----
+// sshKeyFile is a P-384 private key file as ssh-keygen -m PEM writes it, with
+// its authorized_keys line; explicit spells the curve out, as macOS does.
+function sshKeyFile(explicit) {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384", paramEncoding: explicit ? "explicit" : "named" });
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const string = (b) => Buffer.concat([Buffer.from([0, 0, b.length >> 8, b.length & 255]), b]);
+  const blob = Buffer.concat(["ecdsa-sha2-nistp384", "nistp384"].map((s) => string(Buffer.from(s))).concat(string(spki.subarray(-97))));
+  return { file: privateKey.export({ type: "sec1", format: "pem" }), line: `ecdsa-sha2-nistp384 ${blob.toString("base64")}` };
+}
+const sendSSHKey = (id, key, machines) => sendOffer("ssh", key.file, { gate: "ssh", label: id, for: machines, ssh: { credential_id: id, public_key: key.line } });
+const openSSHOffer = async (fragment) => {
+  await openLink(fragment);
+  await page.waitForSelector("#ssh-offer-dialog[open]", { timeout: 15000 });
+};
+const sshTicks = () => page.evaluate(() => [...document.querySelectorAll("#ssh-offer-give input")].map((i) => [i.value, i.checked]));
+const signedActions = [];
+const recordAction = (req) => {
+  if (req.method() === "POST" && new URL(req.url()).pathname === "/v1/actions") signedActions.push(JSON.parse(req.postData()).action);
+};
+page.on("request", recordAction);
+{
+  const wanted = ["laptop-codex", "laptop-import"];
+  const wantedIds = (await vaultRead("/v1/tokens")).tokens.filter((t) => wanted.includes(t.agent_id)).map((t) => t.id).sort();
+  const sshOffer = await sendSSHKey("ssh-two-machines", sshKeyFile(false), wanted);
+  expect("ssh import: the agent host takes the offer", sshOffer.sent.status === 201, sshOffer.sent);
+  await openSSHOffer(`#offer=${sshOffer.id}`);
+  const shown = await sshTicks();
+  expect("ssh import: the machines --for names are ticked, and the sender is not offered", wantedIds.length >= 2
+    && JSON.stringify(shown.map(([id]) => id).sort()) === JSON.stringify(wantedIds) && shown.every(([, on]) => on), [wantedIds, shown]);
+  await capture("ssh-key-import");
+  await page.click("#ssh-offer-approve");
+  await page.waitForSelector("#tap[open]");
+  if (await page.locator("#tap label.confirm input").count()) await page.check("#tap label.confirm input");
+  await page.click("#tap-approve");
+  await page.waitForSelector("#ssh-offer-dialog", { state: "detached", timeout: 15000 });
+  const added = signedActions.find((a) => a.kind === "credential.add" && a.id === "ssh-two-machines");
+  const holders = (await vaultRead("/v1/tokens")).tokens.filter((t) => t.credentials.includes("ssh-two-machines")).map((t) => t.id).sort();
+  expect("ssh import: the tap signs exactly the ticked machines' tokens", JSON.stringify(added?.tokens) === JSON.stringify(wantedIds)
+    && JSON.stringify(holders) === JSON.stringify(wantedIds), [added, holders]);
+  await openLink("#credentials");
+  await page.waitForSelector(credRow("ssh-two-machines"));
+  await rowAction(credRow("ssh-two-machines"), "Delete");
+  await page.waitForSelector("#tap[open]");
+  await page.click("#tap-approve");
+  await page.waitForFunction(() => /ssh-two-machines/.test(document.getElementById("notice").textContent));
+
+  const spelledOut = await sendSSHKey("ssh-explicit-curve", sshKeyFile(true), wanted);
+  await openSSHOffer(`#offer=${spelledOut.id}`);
+  await page.click("#ssh-offer-approve");
+  await page.waitForSelector("#tap[open]");
+  if (await page.locator("#tap label.confirm input").count()) await page.check("#tap label.confirm input");
+  await page.click("#tap-approve");
+  await page.waitForSelector("#ssh-offer-dialog .dialog-error:not([hidden])", { timeout: 15000 });
+  const refused = await page.evaluate(() => {
+    const box = document.querySelector("#ssh-offer-dialog .dialog-error");
+    const r = box.getBoundingClientRect();
+    return { text: box.textContent, open: document.getElementById("ssh-offer-dialog").open, behind: !document.getElementById("error").hidden,
+      onTop: box.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) };
+  });
+  expect("ssh import: a key that needs converting says so in the open dialog, on top of its backdrop",
+    refused.open && refused.onTop && !refused.behind && /ssh-keygen -p/.test(refused.text), refused);
+  await capture("ssh-key-import-refused");
+  await page.click("#ssh-offer-dismiss");
+  await page.waitForSelector("#ssh-offer-dialog", { state: "detached", timeout: 15000 });
+  const importEnd = await agentJSON("/v1/credential-offers/result", { offer_id: spelledOut.id });
+  expect("ssh import: Dismiss ends the offer, and the machine reads it", importEnd.body.state === "rejected", importEnd);
+
+  // Dismiss frees the slot of a key the vault would make.
+  const ask = (n) => agentJSON("/v1/ssh-key-offers", { id: `ssh-slot-${n}`, type: "p384" });
+  const slots = [];
+  for (let n = 0; n < 16; n++) slots.push(await ask(n));
+  const full = await ask(16);
+  await openSSHOffer(`#ssh-key=${slots[0].body.offer_id}`);
+  await capture("ssh-key-make");
+  await page.click("#ssh-offer-dismiss");
+  await page.waitForSelector("#ssh-offer-dialog", { state: "detached", timeout: 15000 });
+  const makeEnd = await agentJSON("/v1/ssh-key-offers/result", { offer_id: slots[0].body.offer_id });
+  const reused = await ask(17);
+  expect("ssh key: Dismiss frees the offer's slot at once, and the machine reads it", slots.every((s) => s.status < 300) && full.status >= 400
+    && makeEnd.body.state === "rejected" && reused.status < 300, [slots.map((s) => s.status), full, makeEnd, reused]);
+  await page.goto("about:blank");
+  await page.goto("https://broker.test/#tokens");
+  await page.waitForSelector("#token-list li");
+}
+
 // ---- Renew a token on the vault page: a new expiry, the same id and secret (proxy D122) ----
 // The renew icon shows only where a renewal adds at least half the longest lifetime (C176). It opens a dial of the lifetimes over the page, which moves nothing.
 const awsToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-aws");
@@ -7728,8 +7814,35 @@ await page.click('#nav a[href="#vault"]');
     }
   }
   await checkMobile("ceremony-pg-target");
+  // Enroll reaches the passkey tap and signs the target as the offer gave it. This proxy process has no PostgreSQL broker, so the two writes are stubbed.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const pgNonce = new Uint8Array(32).fill(7);
+  await setRoute("https://broker.test/v1/challenges", async (route) => {
+    const { action } = JSON.parse(route.request().postData());
+    await route.fulfill({ json: { nonce: vault.b64u(pgNonce), challenge: vault.b64u(await vault.challenge(vault.canonicalBytes(action), pgNonce)) } });
+  });
+  let pgEnrolled = null;
+  await setRoute("https://broker.test/v1/actions", async (route) => {
+    pgEnrolled = JSON.parse(route.request().postData());
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.click("#pg-target-enroll-btn");
+  const pgTap = await settle(() => page.evaluate(() => ({
+    open: document.getElementById("tap").open,
+    rows: [...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]),
+    error: document.querySelector("#pg-target-dialog .dialog-error")?.textContent ?? "",
+  })), (s) => s.open || s.error !== "");
+  const pgTarget = pgTap.last.rows.find(([k]) => k === "Target")?.[1] ?? "";
+  expect("pg target: Enroll opens the tap with the whole PostgreSQL target", pgTap.last.open && ["jobs-prod", "10.0.10.25", "scro_jobs_retry_exec", "v_jobs_status"].every((s) => pgTarget.includes(s)), pgTap.last);
+  if (pgTap.last.open) {
+    await page.click("#tap-approve");
+    await page.waitForSelector("#pg-target-dialog", { state: "detached", timeout: 15000 });
+  }
+  expect("pg target: the passkey signs pg_target.put for the offer", pgEnrolled?.action.kind === "pg_target.put" && pgEnrolled.action.offer_id === pgOfferId
+    && pgEnrolled.action.target.target_id === "jobs-prod" && Boolean(pgEnrolled.assertion?.signature), pgEnrolled);
+  await clearRoute("https://broker.test/v1/challenges");
+  await clearRoute("https://broker.test/v1/actions");
   await clearRoute(`**/v1/pg-target-offers/${pgOfferId}`);
-  await page.keyboard.press("Escape");
 }
 
 // ---- transient post-unlock 503 fence_admission_blocked startup wait & recovery ----

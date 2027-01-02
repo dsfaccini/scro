@@ -84,6 +84,8 @@ import { scanUnrewrittenMcpHosts } from "./mcp-adopt/adopt"
 import { agentIdOf, holdsOtherAgent, openEnvSource, proxyAgentId, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { setupTrustMessage, trustEnvFile, trustSetup } from "./keys/setup-trust"
 import { seedSandboxSkills } from "./setup/skill"
+import { startSessionAgent, writeSandboxSsh, writeSshWrappers } from "./ssh/host"
+import { sshIsInstalled } from "./ssh/setup"
 import { escapeTerminal } from "./terminal"
 import { proxyTooOldForOptions, withUpgradeHint } from "./request-options-compat"
 
@@ -1067,6 +1069,24 @@ export const acquireHostUdsBridge = (
   )
 }
 
+/** The SSH agent of a session, which ends with the scope. Without `scro setup ssh`, or with no `proxyUrl`, there is none. */
+export const acquireSessionSsh = (home: string, proxyUrl: string | undefined, sandboxDirectory?: string) =>
+  Effect.acquireRelease(
+    Effect.tryPromise({
+      try: async () => (proxyUrl === undefined ? undefined : await startSessionAgent(home, proxyUrl, sandboxDirectory)),
+      catch: (error) =>
+        new AcquireError(`could not start the session's SSH agent: ${error instanceof Error ? error.message : String(error)}`),
+    }),
+    (agent) => Effect.promise(async () => agent?.close().catch(() => undefined)),
+  )
+
+const stageSessionSsh = <A>(write: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: write,
+    catch: (error) =>
+      new AcquireError(`could not write the session's SSH config: ${error instanceof Error ? error.message : String(error)}`),
+  })
+
 export const spawnInherited = (
   binary: string,
   args: ReadonlyArray<string>,
@@ -1512,6 +1532,10 @@ export const runWithEnvFile = (
       const caBundlePath = caBundleRes.success
 
       const wantLease = preflight.backend === "darwin-seatbelt" || preflight.backend === "linux-bwrap"
+      const allowSshDial =
+        wantLease &&
+        restriction.allowedCredentialIds?.length !== 0 &&
+        (yield* Effect.promise(() => sshIsInstalled(machine.home)))
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const self = yield* SelfCommand
@@ -1525,6 +1549,7 @@ export const runWithEnvFile = (
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
+              ...(allowSshDial ? { allowSshDial: true } : {}),
             },
             undefined,
             "could not start whole-agent confinement session",
@@ -1584,6 +1609,7 @@ export const runWithEnvFile = (
             }
             const leaseInfo = minted.lease
             const { sandboxTempDir, sandboxHome, sandboxTmpDir, xcrunCachePath } = yield* acquireSandboxTempDir()
+            const sshAgent = yield* acquireSessionSsh(machine.home, effectiveSessionProxyUrl, sandboxTempDir)
             const certsDirExists = yield* Effect.promise(() =>
               stat(join(realHome, ".config", "scro", "certs")).then(
                 (s) => s.isDirectory() || s.isSymbolicLink(),
@@ -1632,6 +1658,7 @@ export const runWithEnvFile = (
                     sandboxTmpDir,
                     xcrunCachePath,
                     ...(extraPathPrefix === undefined ? {} : { extraPathPrefix }),
+                    ...(sshAgent === undefined ? {} : { sshAuthSock: join(sandboxTempDir, "agent.sock") }),
                   }),
                 catch: (error) => (error instanceof Error ? error.message : String(error)),
               }),
@@ -1641,7 +1668,7 @@ export const runWithEnvFile = (
             }
             const childEnv = childEnvRes.success
 
-            const { extraRoBinds, dirRoBinds, resolvedCommand } = yield* Effect.promise(() =>
+            const { extraRoBinds, dirRoBinds, resolvedSelfArgv, resolvedCommand } = yield* Effect.promise(() =>
               collectWholeAgentExecAndBinds({
                 selfArgv: self.argv,
                 command,
@@ -1657,6 +1684,26 @@ export const runWithEnvFile = (
             )
             if (filteredPath === undefined) delete childEnv["PATH"]
             else childEnv["PATH"] = filteredPath
+
+            let launched = resolvedCommand
+            if (sshAgent !== undefined) {
+              const configFile = join(sandboxHome, ".ssh", "config")
+              const wrappers = yield* stageSessionSsh(async () => {
+                await writeSandboxSsh({
+                  home: machine.home,
+                  proxyUrl: effectiveSessionProxyUrl,
+                  self: resolvedSelfArgv,
+                  directory: sandboxTempDir,
+                  seenAt: sandboxTempDir,
+                  configFile,
+                  userKnownHosts: join(sandboxHome, ".ssh", "known_hosts"),
+                })
+                return writeSshWrappers({ sandboxTempDir, sandboxHome, configFile, path: childEnv["PATH"] ?? "/usr/bin:/bin" })
+              })
+              childEnv["PATH"] = wrappers.path
+              const wrapper = wrappers.tools.get(command[0] ?? "")
+              if (wrapper !== undefined) launched = [wrapper, ...command.slice(1)]
+            }
 
             const policyRes =
               extraRoBinds.length === 0
@@ -1713,7 +1760,7 @@ export const runWithEnvFile = (
             }
             const code = yield* spawnInherited(
               SEATBELT_BINARY,
-              buildSeatbeltArgs(profileRes.success, resolvedCommand),
+              buildSeatbeltArgs(profileRes.success, launched),
               childEnv,
               { cwd: policyRes.success.realCwd },
             )
@@ -1743,6 +1790,8 @@ export const runWithEnvFile = (
           const targetHost: BridgeTargetHost = bridgeEndpoint.host
           // Bridge strictly to the data-only lease port, never the management port.
           const bridge = yield* acquireHostUdsBridge(targetHost, linuxLease.port)
+          const sshAgent = yield* acquireSessionSsh(machine.home, effectiveSessionProxyUrl, bridge.socketDir)
+          const sessionSsh = sshAgent !== undefined
           const sandboxSkillDir = yield* acquireSandboxSkillDir()
 
           const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
@@ -1770,6 +1819,7 @@ export const runWithEnvFile = (
                   lease: linuxLease,
                   bridgePort: linuxLease.port,
                   bridgeSocketPath,
+                  sessionSsh,
                   refuseUnsafeCwd: true,
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
@@ -1794,6 +1844,7 @@ export const runWithEnvFile = (
                   ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
                   certsDirExists,
                   writableRoots: basePolicy.writableRoots,
+                  ...(sessionSsh ? { sshAuthSock: `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/agent.sock` } : {}),
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
@@ -1835,6 +1886,7 @@ export const runWithEnvFile = (
                         bridgePort: linuxLease.port,
                         bridgeSocketPath,
                         extraRoBinds,
+                        sessionSsh,
                         refuseUnsafeCwd: true,
                       }),
                     catch: (error) => (error instanceof Error ? error.message : String(error)),
@@ -1855,6 +1907,21 @@ export const runWithEnvFile = (
               rawProxy: minted.proxy_url,
             }),
           )
+
+          const sshConfigFile = join(bridge.socketDir, "ssh_config")
+          if (sessionSsh) {
+            yield* stageSessionSsh(() =>
+              writeSandboxSsh({
+                home: machine.home,
+                proxyUrl: effectiveSessionProxyUrl,
+                self: resolvedSelfArgv,
+                directory: bridge.socketDir,
+                seenAt: WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+                configFile: sshConfigFile,
+                userKnownHosts: join(basePolicy.realHome, ".ssh", "known_hosts"),
+              }),
+            )
+          }
 
           const innerCommand = [
             ...resolvedSelfArgv,
@@ -1878,6 +1945,7 @@ export const runWithEnvFile = (
                   bridgeSocketDir: bridge.socketDir,
                   sandboxSkillDir,
                   extraRoBinds,
+                  ...(sessionSsh ? { sshConfigFile } : {}),
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
@@ -1962,6 +2030,10 @@ export const runWithEnvFile = (
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const wantLease = preflight.backend === "darwin-seatbelt"
+      const allowSshDial =
+        wantLease &&
+        restriction.allowedCredentialIds?.length !== 0 &&
+        (yield* Effect.promise(() => sshIsInstalled(machine.home)))
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const minted = yield* acquireForwarderLease(
@@ -1972,6 +2044,7 @@ export const runWithEnvFile = (
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
               ...(wantLease ? { lease: true } : {}),
+              ...(allowSshDial ? { allowSshDial: true } : {}),
             },
             undefined,
             "could not start local confinement session",
@@ -2067,6 +2140,9 @@ export const runWithEnvFile = (
             }),
           )
 
+          const sshAgent = yield* acquireSessionSsh(machine.home, childEnv["HTTPS_PROXY"])
+          const sessionEnv = { ...childEnv, ...sshAgent?.env }
+
           if (preflight.backend === "darwin-seatbelt" && minted.lease !== undefined) {
             const leaseInfo = minted.lease
             const profileRes = yield* Effect.result(
@@ -2084,7 +2160,7 @@ export const runWithEnvFile = (
             if (Result.isFailure(profileRes)) {
               return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
             }
-            const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), childEnv)
+            const code = yield* spawnInherited(SEATBELT_BINARY, buildSeatbeltArgs(profileRes.success, command), sessionEnv)
             return { _tag: "Exited", code } satisfies RunOutcome
           }
 
@@ -2103,6 +2179,7 @@ export const runWithEnvFile = (
                   cwd: realCwd,
                   command,
                   policy: policyRes.success,
+                  ...(sshAgent === undefined ? {} : { visibleDirs: [sshAgent.directory] }),
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
@@ -2110,7 +2187,7 @@ export const runWithEnvFile = (
           if (Result.isFailure(bwrapArgsRes)) {
             return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
           }
-          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
+          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, sessionEnv)
           return { _tag: "Exited", code } satisfies RunOutcome
         }),
       ).pipe(
@@ -2315,13 +2392,26 @@ export const runWithEnvFile = (
       sessionProxyOverride === undefined
         ? baseChildEnv
         : { ...baseChildEnv, SCRO_SESSION_PROXY_OVERRIDE: sessionProxyOverride }
-    const { code } = yield* runLoaded(machine.home, path, command, {
-      name: "scro run",
-      env: childEnv,
-      applyLabel: effectiveLabel !== undefined && !wantsNewSession,
-      clearScroNote: true,
-    })
-    return { _tag: "Exited", code } satisfies RunOutcome
+    // The machine's own SSH agent uses the machine's env file, so a new session or another agent's token needs its own.
+    const sshProxy = wantsNewSession
+      ? sessionProxyOverride
+      : lowerAgent !== undefined && !preserveInheritedSession
+        ? fileProxyForOptions
+        : undefined
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const sshAgent = yield* acquireSessionSsh(machine.home, sshProxy)
+        const { code } = yield* runLoaded(machine.home, path, command, {
+          name: "scro run",
+          env: { ...childEnv, ...sshAgent?.env },
+          applyLabel: effectiveLabel !== undefined && !wantsNewSession,
+          clearScroNote: true,
+        })
+        return { _tag: "Exited", code } satisfies RunOutcome
+      }),
+    ).pipe(
+      Effect.catchTag("AcquireError", (err) => Effect.succeed({ _tag: "Refused", reason: err.message } satisfies RunOutcome)),
+    )
   })
 
 /** Whether `path` exists as a regular file on disk. */

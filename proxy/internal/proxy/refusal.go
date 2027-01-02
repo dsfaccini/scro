@@ -700,8 +700,8 @@ func (p *Proxy) writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, 
 // POST to /graphql, status 200 with {"errors": [{"message": …}]} so gh shows
 // it (D115, as D111 for a gate's deny). A git smart HTTP route gets
 // text/plain, which git prints as "remote:" lines (D123). An intake route on
-// the agent host gets {"error": …, "message": …}, as its own refusals
-// (docs/intake.md §3). On a host of the sigv4 host table the refusal takes
+// the agent host and any route of ssh.scro.agent get
+// {"error": …, "message": …}, as their own refusals (docs/intake.md §3). On a host of the sigv4 host table the refusal takes
 // the error shape of its row's protocol, so the AWS SDK prints it. On a host
 // of the Google host table and on a Google Workspace host it takes Google's error shape with the reason
 // SCRO_DENIED, and on Google's token host OAuth's error shape, which
@@ -790,7 +790,7 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 		contentType, body := awsErrorBody(*s.aws, status, msg)
 		return writeSimple(bw, req, status, contentType, body, true)
 	}
-	if s.route == routeAgent && req != nil && isProxyRoute(req.RequestURI) {
+	if s.route == routeSSH || s.route == routeAgent && req != nil && isProxyRoute(req.RequestURI) {
 		body, _ := json.Marshal(map[string]string{"error": kind.code(), "message": msg})
 		return writeSimple(bw, req, status, "application/json", append(body, '\n'), true)
 	}

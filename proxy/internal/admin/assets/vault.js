@@ -322,6 +322,8 @@ export function keyTierLabel(tier) {
 //   the gate app's link to a machine or a cloud job:
 //   { kind: "machine", agentId, instanceId, returnPath }, with instanceId and
 //   returnPath null when left out;
+//   #ssh-key=<offer id> and #ssh-target=<offer id>, the links scro ssh key
+//   create and scro ssh target add print: { kind, offerId };
 //   #credential=<credential id>[&return=<return path>], the gate app's link to
 //   a credential on the vault page: { kind: "credential", credentialId,
 //   returnPath }, with returnPath null when left out.
@@ -330,7 +332,7 @@ export function keyTierLabel(tier) {
 // the fragment, makes the whole link { kind, refused: reason }, and the page
 // fills nothing from it.
 export function parseLinkFragment(hash) {
-  const m = /^#(setup|mint|renew|offer|request|machine-offer|machine|credential|pg-target)=/.exec(typeof hash === "string" ? hash : "");
+  const m = /^#(setup|mint|renew|offer|request|machine-offer|machine|credential|pg-target|ssh-key|ssh-target)=/.exec(typeof hash === "string" ? hash : "");
   if (!m) return null;
   const kind = m[1];
   const refused = (reason) => ({ kind, refused: reason });
@@ -342,8 +344,9 @@ export function parseLinkFragment(hash) {
     const code = params.get("setup");
     return SETUP_CODE.test(code) || CLAIM_SECRET.test(code) ? { kind, code } : refused("a setup code is 26 letters and digits 2–7");
   }
-  if (kind === "offer" || kind === "request" || kind === "machine-offer" || kind === "pg-target") {
-    if (keys.length !== 1) return refused(`a${kind === "offer" ? "n offer" : kind === "machine-offer" ? " machine offer" : kind === "pg-target" ? " PostgreSQL target offer" : " request"} link carries its id and nothing else`);
+  const offered = { offer: "an offer", request: "a request", "machine-offer": "a machine offer", "pg-target": "a PostgreSQL target offer", "ssh-key": "an SSH key offer", "ssh-target": "an SSH target offer" };
+  if (Object.hasOwn(offered, kind)) {
+    if (keys.length !== 1) return refused(`${offered[kind]} link carries its id and nothing else`);
     const id = params.get(kind);
     if (!KEY_ID.test(id)) return refused("an id is 22 of A-Z, a-z, 0-9, '_' and '-': 16 bytes");
     return kind === "request" ? { kind, requestId: id } : { kind, offerId: id };

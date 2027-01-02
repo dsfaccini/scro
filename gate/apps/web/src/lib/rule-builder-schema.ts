@@ -18,6 +18,8 @@ export interface RuleFieldSpec {
   readonly dimensions?: ReadonlyArray<string>
   /** Static suggested values (for closed enums like provider or tier). */
   readonly choices?: ReadonlyArray<string>
+  /** What a grant's scope calls this field, where its name differs from `key`. */
+  readonly grantKey?: string
   /** Required default written when left blank (e.g. `"*"` for GitHub's `repo`). */
   readonly requiredDefault?: string
 }
@@ -35,6 +37,8 @@ export interface RuleBuilderSchema {
   readonly name: string
   readonly actions: ReadonlyArray<RuleActionSpec>
   readonly fields: ReadonlyArray<RuleFieldSpec>
+  /** The modes a rule of this gate may have. */
+  readonly modes: ReadonlyArray<Mode>
   /** Optional filter selecting only the target fields that apply to `action`. */
   readonly fieldsForAction?: (action: string) => ReadonlyArray<RuleFieldSpec>
 }
@@ -45,6 +49,8 @@ export function makeRuleBuilderSchema<A extends string>(input: {
   readonly actionNames: ReadonlyArray<A>
   readonly meta: (action: A) => ActionMeta
   readonly fields: ReadonlyArray<RuleFieldSpec>
+  /** Absent: every mode. */
+  readonly modes?: ReadonlyArray<Mode>
   readonly fieldsForAction?: (action: string) => ReadonlyArray<RuleFieldSpec>
 }): RuleBuilderSchema {
   const actions: Array<RuleActionSpec> = []
@@ -64,6 +70,7 @@ export function makeRuleBuilderSchema<A extends string>(input: {
     name: input.name,
     actions,
     fields: input.fields,
+    modes: input.modes ?? ["allow", "ask", "deny"],
     ...(input.fieldsForAction === undefined ? {} : { fieldsForAction: input.fieldsForAction }),
   }
 }
@@ -365,7 +372,9 @@ export const valuesFromGrantTargets = (
       ? targets[field.key]
       : Object.hasOwn(targets, bare)
         ? targets[bare]
-        : undefined
+        : field.grantKey !== undefined && Object.hasOwn(targets, field.grantKey)
+          ? targets[field.grantKey]
+          : undefined
     if (typeof match === "string" && match.trim() !== "") {
       out[field.key] = match.trim()
     }
@@ -387,6 +396,7 @@ export const unrepresentablePromoteBounds = (
   for (const field of fields) {
     represented.add(field.key)
     if (field.key.startsWith("when.")) represented.add(field.key.slice(5))
+    if (field.grantKey !== undefined) represented.add(field.grantKey)
   }
   const missing: Array<string> = []
   for (const key of Object.keys(targets)) {

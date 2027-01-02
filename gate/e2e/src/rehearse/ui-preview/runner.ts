@@ -17,8 +17,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { canonicalJson } from "@scro/core"
-import { Result, Schema } from "effect"
+import { ActionV1, actionDigestFromAction, actionRequestCommitment, canonicalJson } from "@scro/core"
+import { Effect, Result, Schema } from "effect"
 import type { Page } from "playwright-core"
 import {
   checkActiveFocusNotObscured,
@@ -471,17 +471,57 @@ const triggerAuthorizeFixture = async (input: {
   readonly seamSecret: string
   readonly database: string
   readonly fixture: ApprovalFixture
-}): Promise<{ readonly approvalId: string; readonly requestId: string; readonly intentObj: Readonly<Record<string, unknown>> }> => {
+}): Promise<{
+  readonly approvalId: string
+  readonly requestId: string
+  readonly intentObj: Readonly<Record<string, unknown>>
+  readonly release: () => Promise<void>
+}> => {
   const endpoint = input.fixture.authorizeEndpoint ?? "/v1/authorize"
   const rawBody = input.fixture.authorize
   if (rawBody === undefined) {
     throw new Error(`authorize fixture ${input.fixture.id} missing authorize payload`)
   }
-  const requestId =
-    typeof rawBody["request_id"] === "string" && rawBody["request_id"].length > 0
-      ? rawBody["request_id"]
-      : `req_${randomBytes(16).toString("base64url").slice(0, 22)}`
-  const payload = { ...rawBody, request_id: requestId }
+  let requestId: string
+  let payload: unknown
+  if (endpoint === "/v1/authorize-action") {
+    const decoded = Schema.decodeUnknownSync(ActionV1)(rawBody)
+    requestId = `req_${randomBytes(16).toString("base64url").slice(0, 22)}`
+    const actionId = `act_${randomBytes(16).toString("base64url").slice(0, 22)}`
+    const nowMs = Date.now()
+    const baseAction: ActionV1 = {
+      ...decoded,
+      operation: {
+        ...decoded.operation,
+        request_id: requestId,
+        action_id: actionId,
+      },
+      authority: {
+        ...decoded.authority,
+        issued_at_ms: nowMs,
+        deadline_at_ms: nowMs + 92_000,
+      },
+    }
+    if (baseAction.state.request_commitment === "0".repeat(64)) {
+      const digest = await Effect.runPromise(actionDigestFromAction(baseAction))
+      const commitment = await Effect.runPromise(actionRequestCommitment(input.seamSecret, digest))
+      payload = {
+        ...baseAction,
+        state: {
+          ...baseAction.state,
+          request_commitment: commitment,
+        },
+      }
+    } else {
+      payload = baseAction
+    }
+  } else {
+    requestId =
+      typeof rawBody["request_id"] === "string" && rawBody["request_id"].length > 0
+        ? rawBody["request_id"]
+        : `req_${randomBytes(16).toString("base64url").slice(0, 22)}`
+    payload = { ...rawBody, request_id: requestId }
+  }
 
   const controller = new AbortController()
   let earlyResponse: { readonly status: number; readonly body: string } | undefined
@@ -532,10 +572,13 @@ const triggerAuthorizeFixture = async (input: {
     db.close()
   }
 
-  controller.abort()
-  await resPromise
+  const release = async () => {
+    controller.abort()
+    await resPromise
+  }
 
   if (row === undefined) {
+    await release()
     const detail =
       earlyResponse !== undefined
         ? ` (HTTP ${earlyResponse.status}: ${earlyResponse.body.slice(0, 400)})`
@@ -545,7 +588,7 @@ const triggerAuthorizeFixture = async (input: {
 
   const parsedIntent: unknown = JSON.parse(row.intent)
   const intentObj = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(parsedIntent)
-  return { approvalId: row.id, requestId, intentObj }
+  return { approvalId: row.id, requestId, intentObj, release }
 }
 
 const waitForVisibleOrExplain = async (page: Page, selector: string, label: string, timeout = 15_000): Promise<void> => {
@@ -890,108 +933,120 @@ const runApprovalFixture = async (input: {
   if (fixture.fetchMocks !== undefined) {
     vaultServer.state.fetchMocks = [...fixture.fetchMocks]
   }
+  if (fixture.sshTargets !== undefined) {
+    vaultServer.state.sshTargets = [...fixture.sshTargets]
+  }
   if (fixture.policyOverride !== undefined) {
     seedPolicyOverride(database, fixture.gate, fixture.policyOverride)
   }
 
-  const seeded =
-    fixture.intent !== undefined
-      ? seedApprovalInDb(database, fixture)
-      : await triggerAuthorizeFixture({ gatePort, seamSecret, database, fixture })
+  const seeded: {
+    readonly approvalId: string
+    readonly requestId: string
+    readonly intentObj: Readonly<Record<string, unknown>>
+    readonly release?: () => Promise<void>
+  } =
+    fixture.authorize !== undefined
+      ? await triggerAuthorizeFixture({ gatePort, seamSecret, database, fixture })
+      : seedApprovalInDb(database, fixture)
 
-  const reqFields = extractRequestFields(seeded.intentObj)
-  const agentId = fixture.agentId ?? (typeof seeded.intentObj["agentId"] === "string" ? seeded.intentObj["agentId"] : "laptop-claude")
-  vaultServer.state.requestRecords.set(seeded.requestId, {
-    request_id: seeded.requestId,
-    gate: fixture.gate,
-    method: reqFields.method,
-    url: reqFields.sentUrl,
-    sent_url: reqFields.sentUrl,
-    agent_id: agentId,
-    ...(reqFields.instanceId === undefined ? {} : { instance_id: reqFields.instanceId }),
-    agent_addr: fixture.agentAddr ?? "192.0.2.10",
-    viewer_addr: fixture.viewerAddr ?? "198.51.100.20",
-    body_hmac: reqFields.bodyHmac,
-    body_truncated: reqFields.bodyTruncated,
-    credential_ids: [reqFields.credentialId],
-    ...(reqFields.signing === null ? {} : { signing: reqFields.signing }),
-    arrived_at: isoUtc(Date.now() - 10_000),
-    held: fixture.held ?? true,
-    headers: fixture.requestHeaders ?? { "content-type": "application/json", "user-agent": "scro-preview/1.0" },
-  })
+  try {
+    const reqFields = extractRequestFields(seeded.intentObj)
+    const agentId = fixture.agentId ?? (typeof seeded.intentObj["agentId"] === "string" ? seeded.intentObj["agentId"] : "laptop-claude")
+    vaultServer.state.requestRecords.set(seeded.requestId, {
+      request_id: seeded.requestId,
+      gate: fixture.gate,
+      method: reqFields.method,
+      url: reqFields.sentUrl,
+      sent_url: reqFields.sentUrl,
+      agent_id: agentId,
+      ...(reqFields.instanceId === undefined ? {} : { instance_id: reqFields.instanceId }),
+      agent_addr: fixture.agentAddr ?? "192.0.2.10",
+      viewer_addr: fixture.viewerAddr ?? "198.51.100.20",
+      body_hmac: reqFields.bodyHmac,
+      body_truncated: reqFields.bodyTruncated,
+      credential_ids: [reqFields.credentialId],
+      ...(reqFields.signing === null ? {} : { signing: reqFields.signing }),
+      arrived_at: isoUtc(Date.now() - 10_000),
+      held: fixture.held ?? true,
+      headers: fixture.requestHeaders ?? { "content-type": "application/json", "user-agent": "scro-preview/1.0" },
+    })
 
-  const records: Array<ScreenCheckRecord> = []
-  const wantGate = surfaces.has("gate") && (fixture.surfaces === undefined || fixture.surfaces.includes("gate"))
-  const wantVault = surfaces.has("vault") && (fixture.surfaces === undefined || fixture.surfaces.includes("vault"))
+    const records: Array<ScreenCheckRecord> = []
+    const wantGate = surfaces.has("gate") && (fixture.surfaces === undefined || fixture.surfaces.includes("gate"))
+    const wantVault = surfaces.has("vault") && (fixture.surfaces === undefined || fixture.surfaces.includes("vault"))
 
-  if (wantGate) {
-    const gateCursor = snapshotErrorCursor(rb)
-    await rb.page.goto(`${gateOrigin}/approvals/${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
-    await waitForVisibleOrExplain(rb.page, ".ask .ask-foot", `${fixture.id} (gate)`)
-    records.push(
-      ...(await auditCurrentScreen({
-        rb,
-        errorCursor: gateCursor,
-        axeSource,
-        outDir,
-        fixture,
-        surface: "gate",
-        state: "default",
-        primarySelectors: [".ask-foot .ask-buttons button"],
-        requireAnyOf: [".ask-foot .ask-buttons button"],
-        checkDecision: true,
-        checkSigning: false,
-        checkPageHints: true,
-      })),
-    )
-
-    if (fixture.checkDenyScreen === true) {
-      const denyCursor = snapshotErrorCursor(rb)
-      await rb.page.getByRole("button", { name: "Deny", exact: true }).click()
-      await rb.page.locator(".ask.ask-no .ask-foot").waitFor({ state: "visible", timeout: 10_000 })
+    if (wantGate) {
+      const gateCursor = snapshotErrorCursor(rb)
+      await rb.page.goto(`${gateOrigin}/approvals/${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
+      await waitForVisibleOrExplain(rb.page, ".ask .ask-foot", `${fixture.id} (gate)`)
       records.push(
         ...(await auditCurrentScreen({
           rb,
-          errorCursor: denyCursor,
+          errorCursor: gateCursor,
           axeSource,
           outDir,
           fixture,
           surface: "gate",
-          state: "deny",
+          state: "default",
           primarySelectors: [".ask-foot .ask-buttons button"],
           requireAnyOf: [".ask-foot .ask-buttons button"],
           checkDecision: true,
           checkSigning: false,
+          checkPageHints: true,
+        })),
+      )
+
+      if (fixture.checkDenyScreen === true) {
+        const denyCursor = snapshotErrorCursor(rb)
+        await rb.page.getByRole("button", { name: "Deny", exact: true }).click()
+        await rb.page.locator(".ask.ask-no .ask-foot").waitFor({ state: "visible", timeout: 10_000 })
+        records.push(
+          ...(await auditCurrentScreen({
+            rb,
+            errorCursor: denyCursor,
+            axeSource,
+            outDir,
+            fixture,
+            surface: "gate",
+            state: "deny",
+            primarySelectors: [".ask-foot .ask-buttons button"],
+            requireAnyOf: [".ask-foot .ask-buttons button"],
+            checkDecision: true,
+            checkSigning: false,
+            checkPageHints: false,
+          })),
+        )
+      }
+    }
+
+    if (wantVault) {
+      await rb.page.goto("about:blank")
+      const vaultCursor = snapshotErrorCursor(rb)
+      await rb.page.goto(`${vaultOrigin}/#approval=${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
+      await waitForVisibleOrExplain(rb.page, "#ceremony-approve", `${fixture.id} (vault)`)
+      records.push(
+        ...(await auditCurrentScreen({
+          rb,
+          errorCursor: vaultCursor,
+          axeSource,
+          outDir,
+          fixture,
+          surface: "vault",
+          state: "default",
+          primarySelectors: ["#ceremony-approve"],
+          requireAnyOf: ["#ceremony-approve"],
+          checkDecision: false,
+          checkSigning: true,
           checkPageHints: false,
         })),
       )
     }
-  }
 
-  if (wantVault) {
-    await rb.page.goto("about:blank")
-    const vaultCursor = snapshotErrorCursor(rb)
-    await rb.page.goto(`${vaultOrigin}/#approval=${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
-    await waitForVisibleOrExplain(rb.page, "#ceremony-approve", `${fixture.id} (vault)`)
-    records.push(
-      ...(await auditCurrentScreen({
-        rb,
-        errorCursor: vaultCursor,
-        axeSource,
-        outDir,
-        fixture,
-        surface: "vault",
-        state: "default",
-        primarySelectors: ["#ceremony-approve"],
-        requireAnyOf: ["#ceremony-approve"],
-        checkDecision: false,
-        checkSigning: true,
-        checkPageHints: false,
-      })),
-    )
+    return records
+  } finally {
+    await seeded.release?.()
   }
-
-  return records
 }
 
 const runCredentialOfferFixture = async (input: {

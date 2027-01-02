@@ -26,6 +26,7 @@ import { PolarGrantScope } from "@scro/core/polar"
 import { RailwayGrantScope } from "@scro/core/railway"
 import { SlackGrantScope } from "@scro/core/slack"
 import { SsbrokerGrantScope } from "@scro/core/ssbroker"
+import { SshGrantScope } from "@scro/core/ssh"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import { grantStillAsks } from "../lib/grant-words"
@@ -59,6 +60,7 @@ const pgScope = Schema.decodeUnknownOption(PgGrantScope)
 const polarScope = Schema.decodeUnknownOption(PolarGrantScope)
 const railwayScope = Schema.decodeUnknownOption(RailwayGrantScope)
 const slackScope = Schema.decodeUnknownOption(SlackGrantScope)
+const sshScope = Schema.decodeUnknownOption(SshGrantScope)
 const ssbrokerScope = Schema.decodeUnknownOption(SsbrokerGrantScope)
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -383,6 +385,17 @@ export const extractGrantTargets = (scope: unknown, gateId?: string): Readonly<R
       const s = decoded.value
       putStr(out, "targetId", s.targetId)
       putStr(out, "operationId", s.operationId)
+      return out
+    }
+  }
+
+  if (gateId === "ssh") {
+    const decoded = sshScope(scope)
+    if (Option.isSome(decoded)) {
+      const s = decoded.value
+      putStr(out, "targetId", s.targetId)
+      putStr(out, "remoteUser", s.remoteUser)
+      putStr(out, "credentialId", s.credentialId)
       return out
     }
   }

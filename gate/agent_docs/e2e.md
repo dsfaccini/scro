@@ -57,8 +57,9 @@ bun run e2e
   `bun run e2e gcp` only `e2e/src/gcp.test.ts`,
   `bun run e2e cloudflare` only `e2e/src/cloudflare.test.ts`,
   `bun run e2e railway` only `e2e/src/railway.test.ts`,
-  `bun run e2e fly` only `e2e/src/fly.test.ts`, and
-  `bun run e2e slack` only `e2e/src/slack.test.ts`.
+  `bun run e2e fly` only `e2e/src/fly.test.ts`,
+  `bun run e2e slack` only `e2e/src/slack.test.ts`, and
+  `bun run e2e ssh.test` only `e2e/src/ssh.test.ts`.
 
 ## What starts
 

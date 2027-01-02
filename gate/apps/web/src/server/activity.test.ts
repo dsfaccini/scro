@@ -388,6 +388,28 @@ describe("activity page API", () => {
     }), `allow POST "/example" ("label.add on example label sample \\"text\\"⟨U+202E⟩\\nnext"): the policy`)
   })
 
+  it("says what an SSH grant covers, and no more of a login than scro knows", () => {
+    const ssh = (kind: string, data: object, grant_id: string | null = null) => auditText({ kind, gate: "ssh", data: JSON.stringify(data), grant_id, approval_id: null })
+    const scope = { agentId: "laptop", action: "ssh.connect", targetId: "build-box", remoteUser: "deploy", credentialId: "deploy-key", limit: { minutes: 60, uses: 5 } }
+    assert.strictEqual(
+      ssh("grant.create", { scope: JSON.stringify(scope) }),
+      `you granted "log in to build-box as deploy with deploy-key", for 60 min or 5 uses`,
+    )
+    assert.strictEqual(
+      ssh("grant.create", { scope: JSON.stringify({ ...scope, groupId: "fw:AAECAwQFBgc:g_build1" }) }),
+      `you granted "log in to build-box as deploy with deploy-key in session group g_build1", for 60 min or 5 uses`,
+    )
+    assert.strictEqual(ssh("approval.settle", {}, "grant_1"), "grant_1 now covers it, so this login ended: the agent has to run it again")
+    assert.strictEqual(ssh("approval.consume", { actionId: "act_1" }), "scro passed the approved login to the proxy process")
+    const outcome = (state: string, kind = "action.outcome") => ssh(kind, { state, targetId: "build-box", operationId: "ssh.connect" })
+    assert.strictEqual(outcome("succeeded"), "signed the login: build-box/ssh.connect")
+    assert.strictEqual(outcome("refused_pre_exec"), "did not sign the login: build-box/ssh.connect")
+    assert.strictEqual(outcome("outcome_unknown", "action.outcome_unknown"), "cannot tell whether it signed the login: build-box/ssh.connect")
+    const other = (kind: string, data: object) => auditText({ kind, gate: "github", data: JSON.stringify(data), grant_id: "grant_1", approval_id: null })
+    assert.strictEqual(other("approval.consume", {}), "the approved request went through")
+    assert.strictEqual(other("approval.settle", {}), "grant_1 lets it through, so it no longer waits")
+  })
+
   it.effect("persona-03: a GraphQL write's audit row names its repo and PR", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn

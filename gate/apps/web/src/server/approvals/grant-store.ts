@@ -46,7 +46,7 @@ export type LiveGrant = LiveGrantOf<GrantScope>
 
 /** One gate's grants, over its grant scope `S`. */
 export interface GrantStoreOf<S extends GrantScopeShape> {
-  create(input: { readonly approvalId: string; readonly scope: S; readonly now: number }): Effect.Effect<GrantOf<S>>
+  create(input: { readonly approvalId: string; readonly scope: S; readonly now: number; readonly used?: number }): Effect.Effect<GrantOf<S>>
   /** The agent's grants that have uses left, have not expired at `now` and were not revoked. When `groupId` is given, returns machine-wide grants and grants for that group; when omitted, returns machine-wide grants only. */
   active(agentId: string, now: number, groupId?: string): Effect.Effect<ReadonlyArray<GrantOf<S>>>
   /** Every agent's grants that are active at `now`, newest first. */
@@ -216,9 +216,10 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
       )
 
     const store: GrantStoreOf<S> = {
-      create: ({ approvalId, scope, now }) =>
+      create: ({ approvalId, scope, now, used }) =>
         Effect.gen(function* () {
-          const grant: GrantOf<S> = { id: `gr_${yield* randomBase64Url(12)}`, scope, createdAt: now, used: 0 }
+          const initialUsed = used ?? 0
+          const grant: GrantOf<S> = { id: `gr_${yield* randomBase64Url(12)}`, scope, createdAt: now, used: initialUsed }
           yield* sql`INSERT INTO grants ${sql.insert({
             id: grant.id,
             gate,
@@ -229,7 +230,7 @@ export const makeGrantStore = <S extends GrantScopeShape>(gate: string, scope: S
             created_at: now,
             expires_at: grantExpiresAt(grant),
             uses: scope.limit.uses,
-            used: 0,
+            used: initialUsed,
           })}`
           return grant
         }).pipe(Effect.orDie),

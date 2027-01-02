@@ -851,6 +851,7 @@ forwards nothing under those routes: the gate process never sees an intake's
 code, key or upload. Forwarder sessions (any connection carrying `instance_suffix` or an
 explicit `allowed_credential_ids` subset in `Scro-Key-Proof`) are refused
 `403 subsession_forbidden` on `/v1/intake/*` and non-GET `/v1/credential-*`,
+`/v1/ssh-key-offers*`, `/v1/ssh-target-offers*`, and `/v1/pg-target-offers`,
 and their `X-Scro-Agent-Credentials` carries only the intersection with
 `allowed_credential_ids`. Any other path on an authenticated agent-host
 connection gets `403`. On `CONNECT scro.agent:443` with
@@ -896,7 +897,7 @@ fetch listener, the passkey read:
 ```
 GET {fetch listener}/v1/passkeys
 Authorization: Bearer {seam secret}
-→ 200 {"passkeys": [{"credential_id": "…", "name": "iPhone", "public_key": "…", "alg": -7, "kind": "unlocks", "backup_eligible": true, "created_at": "2026-11-01T09:30:00Z"}]}
+→ 200 {"passkeys": [{"credential_id": "…", "name": "iPhone", "public_key": "…", "alg": -7, "kind": "unlocks", "backup_eligible": true, "ios_device_enrolled": true, "created_at": "2026-11-01T09:30:00Z"}]}
 ```
 
 - The bearer is the seam secret, raw, as for `/v1/fetch`. A missing or wrong
@@ -909,7 +910,9 @@ Authorization: Bearer {seam secret}
   gate's pages show for it. `backup_eligible` is the BE flag its registration
   carried, `true` for a passkey that can sync and `false` for one on this
   device only, and absent for a passkey stored before the proxy process read
-  it (C280). `created_at` is RFC 3339. The list is in
+  it (C280). `app` is `true` for a scro app passkey, and `ios_device_enrolled`
+  for one that paired or set up a known iPhone; each is absent otherwise.
+  `created_at` is RFC 3339. The list is in
   `state.json` order, and holds no other member: no sign count, PRF salt,
   wrapped vault key or record MAC.
 - On the review demo, the passkey read reports `"approves only"` for app
@@ -1592,6 +1595,69 @@ Non-HTTP named PostgreSQL operations use three seam endpoints when
   for policy pinning and drift checks.
 
 Shared canonical test vectors live in `proxy/docs/testdata/action_v1.json`.
+
+## SSH logins (`action.v1`, `ssh.scro.agent`)
+
+The SSH broker uses the same two calls for each login, with `gate` `ssh`
+(`SCRO_PROXY_SSH_BROKER`, default `on`; `docs/design/ssh-keys.md`). What differs
+from a named PostgreSQL operation:
+
+- The call also carries `ssh_nonce` (32 bytes, base64url), which the gate process
+  uses as the approval's nonce; `proxy_verified_grant_ids`, the only grants the
+  gate process may use for this login; and `peer_hint`, unverified text it never
+  signs.
+- An `allow` carries `proof` (`{intent_text, grant_text, assertion}`) after a tap,
+  or the `grant_id` of a verified grant. The proxy process verifies the assertion
+  over `ssh_nonce`, and signs nothing for an `allow` with neither.
+- `GET /v1/ssh-targets` on the fetch listener (seam bearer auth; `503` while
+  locked) answers the SSH targets. The gate process refuses a login when that
+  read fails.
+- `display_args` carries the target's `approver_requirement` and, when
+  `SCRO_PROXY_SSH_APPROVER_FLOOR` is set, `approver_floor`. The gate process
+  shows and applies the strictest of the two and its policy, and the proxy
+  process checks the first two again.
+- `target_id` is `unknown` for a server no SSH target names; no target may take
+  that id. Unenrolled servers, forwarded-agent logins, and plain `publickey`
+  logins on `--legacy-target` keys always run with `grant_mode: "single_use_only"`
+  and never match host-bound grants.
+- A login ends at a lock, when its SSH client leaves, and at a block of its
+  machine, its session group or its session, even when the lock or the block
+  ends first. A block of a session group (`fw:<token_id>:g_<group>/*` or
+  `fw:<token_id>:g_<group>`) or JWT run (`jwt:<trust>:<run>`) ends that
+  group's or run's logins and grants; a block of one group member ends its logins.
+  Enrolling or editing an SSH target ends waiting logins for that target and for
+  `unknown`, and detaching an SSH key from a token ends grants for that key. This
+  ends logins that wait for a signature. A connection that is already open stays,
+  unless `scro ssh dial` carries it (`scro setup ssh --lifeline`, or a whole-agent sandbox), which
+  `/v1/dial-check` tells to end it.
+- `docs/testdata/action_v1_ssh.json` is a shared vector of this call.
+
+The agent side, `https://ssh.scro.agent` on the proxy listener under the machine
+token:
+
+- `GET /v1/identities` and `GET /v1/targets` list the SSH keys the token may use
+  and the SSH targets one of them may log in to.
+- `POST /v1/sign` takes `{public_key_blob_b64, data_b64, flags, session_binds,
+  dial_host?, dial_port?, peer_hint?}` and answers `{signature_b64}`.
+  `dial_host` and `dial_port` are what the client's machine says it dials. They
+  can only refuse: when the server proves a host key no SSH target has, and a
+  target names that address, the answer is `hostkey_changed`. Without
+  `dial_port`, such as for a port set in `~/.ssh/config`, every target at
+  `dial_host` counts.
+- `POST /v1/dial-check` takes `{host, port, forwarder?, confined?}` and answers
+  `{ok, lease_ttl_ms}`. It requires the caller to hold at least one vaulted SSH
+  key (`no_ssh_credentials`), refuses self-SSH (`self_ssh_forbidden`),
+  unspecified/multicast/link-local/cloud-metadata addresses (`address_forbidden`),
+  and loopback when `forwarder` is `true`, and when `confined` is `true` requires
+  `(host, port)` to match an enrolled SSH target allowed for one of the caller's
+  SSH keys (`target_not_enrolled`).
+- A refusal is `{error, message, approval_id?, approval_url?}`.
+- `POST /v1/ssh-key-offers` and `/v1/ssh-target-offers` on `scro.agent`, each with
+  `/result`, propose a key or a target. They need a primary machine token.
+  `/result` answers `state`: `waiting`, `stored`, or `rejected` once
+  the person dismissed the offer on the vault page
+  (`DELETE /v1/ssh-key-offers/{offer_id}` or `/v1/ssh-target-offers/{offer_id}`
+  there), and `404 not_found` once the offer expired.
 
 ## Cloudflare store-choice policy read
 

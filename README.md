@@ -121,6 +121,10 @@ scro covers today:
 - **Named PostgreSQL operations** (`pg`, default off:
   `SCRO_PROXY_PG_BROKER=on`), exposing enrolled views and `SECURITY DEFINER`
   functions on `pg.scro.agent` with no database credentials on agent machines.
+- **SSH logins** (`ssh`), with private keys that stay in the vault: a login
+  asks you, unless a time and a number of uses you picked on an earlier approval
+  cover it, and scro signs it for that one server
+  ([design](docs/design/ssh-keys.md)).
 - **API-key presets** for model providers and other services, such as OpenAI,
   Anthropic, and Tailscale. Direct LLM presets stay ungated by default; OpenAI,
   Anthropic, Gemini, and OpenRouter credentials can opt into the shared `llm`

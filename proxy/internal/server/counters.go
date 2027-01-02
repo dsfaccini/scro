@@ -35,7 +35,7 @@ type counterSource struct {
 }
 
 func (c *counterSource) setPreviewLimits(l gate.PreviewLimits) {
-	overrides := l.Overrides(append(admin.CounterGates(), route.Gate))
+	overrides := l.Overrides(append(admin.PresetGates(), route.Gate))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.settings.BodyPreviewOverrides = overrides
