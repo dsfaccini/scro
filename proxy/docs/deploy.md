@@ -1,6 +1,8 @@
 # Deploying the proxy process
 
-The proxy process needs a VM that forwards raw TCP. Cloudflare Workers and
+The proxy process needs a VM that forwards raw TCP (or a verified laptop
+deployment under a dedicated OS user with whole-agent confinement,
+`gate/docs/deploy/laptop.md`). Cloudflare Workers and
 Containers cannot host it (`PRODUCT.md`, Proxy). Run the Docker image;
 configuration is environment variables (`internal/config`), plus the optional
 fetch-lists file named by `SCRO_PROXY_GATES_FILE`.
@@ -16,23 +18,22 @@ fetch-lists file named by `SCRO_PROXY_GATES_FILE`.
 - Never publish 8082. Publish 8081 only when the proxy process terminates TLS
   on it (`SCRO_PROXY_VAULT_TLS_*`); in plain-HTTP mode publish the reverse
   proxy's 443 instead. A plain-HTTP vault listener and the fetch listener answer only
-  loopback and private peers (RFC 1918, RFC 4193); any other peer gets `403`
-  (D98, D99).
+  loopback and private peers (RFC 1918, RFC 4193); any other peer gets `403`.
 - The proxy refuses blind tunnels to the VM's interface addresses and to the
-  addresses in `SCRO_PROXY_SELF_ADDRS`, on every port (D57, D100). Behind NAT the
+  addresses in `SCRO_PROXY_SELF_ADDRS`, on every port. Behind NAT the
   VM's public address is not an interface address, so set `SCRO_PROXY_SELF_ADDRS`
   to it; `serve` warns when it is empty.
 - Machines reach the proxy by DNS name, as the vault page's setup lines
   do. Without a server name the proxy's certificate names the address the
   connection arrived on, which behind NAT or Docker port publishing is not the
-  address the agent dialed (D121), and the proxy hosts: the vault origin's
+  address the agent dialed, and the proxy hosts: the vault origin's
   host, or `SCRO_PROXY_PROXY_HOSTS`. Node's `https` module connects to the
   proxy without a server name and checks that certificate against the proxy
   host, so set `SCRO_PROXY_PROXY_HOSTS` when machines reach the proxy
   by another name. Name the proxy by host, never by IP address: Node 26's
   `fetch` refuses a TLS proxy named by IP.
 - The vault origin's host serves nothing else. Its exact host name is the
-  WebAuthn RP ID (D41), so another page on that name could ask your passkey for assertions.
+  WebAuthn RP ID, so another page on that name could ask your passkey for assertions.
 
 ### Direct private approvals
 
@@ -57,40 +58,60 @@ variable, the names from before the scro rename; the error names the new one.
 | `SCRO_PROXY_DATA_DIR` | `/data` | `state.json`, `audit.jsonl`, `ca.key`, `ca.pem`, `read-cookie.key`, `blocks.json` |
 | `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` | `0` | Linux startup wait for a writable vault data mount. A positive duration up to `10m` enables the wait. See [Mount the vault data before startup](#mount-the-vault-data-before-startup). |
 | `SCRO_PROXY_DATA_DIR_MOUNT_POINT` | `SCRO_PROXY_DATA_DIR` | Absolute mount point for the startup wait. Set it when the data directory is below the mount point. Requires a positive wait timeout. |
-| `SCRO_PROXY_PROXY_ADDR` / `SCRO_PROXY_VAULT_ADDR` / `SCRO_PROXY_FETCH_ADDR` | `:8080` / `:8081` / `127.0.0.1:8082` | listen addresses; a compose file sets `SCRO_PROXY_FETCH_ADDR=:8082` |
+| `SCRO_PROXY_PROXY_ADDR` / `SCRO_PROXY_VAULT_ADDR` / `SCRO_PROXY_FETCH_ADDR` | `:8080` / `:8081` / `127.0.0.1:8082` | listen addresses; a compose file sets `SCRO_PROXY_FETCH_ADDR=:8082`. `SCRO_PROXY_FETCH_ADDR` is mutually exclusive with `SCRO_PROXY_FETCH_SOCKET` |
+| `SCRO_PROXY_FETCH_SOCKET` | unset | private Unix domain socket path for the fetch listener; mutually exclusive with an explicit `SCRO_PROXY_FETCH_ADDR`. When set, no TCP fetch listener is bound |
 | `SCRO_PROXY_SELF_ADDRS` | empty | this VM's public addresses, comma-separated IPs or CIDR prefixes (`203.0.113.7,2001:db8::/64`); blind tunnels never reach them |
-| `SCRO_EGRESS_IPS` | the public addresses of this VM's interfaces | the vault egress IPs, which the vault page shows for a provider's IP filter: 1 to 16 public IP addresses or CIDR prefixes, comma-separated without spaces, in canonical form. Any other value stops `serve`. Set it behind NAT, in a container on a bridge network, or with `SCRO_PROXY_UPSTREAM_PROXY_URL`, where scro cannot know them and asks no outside host. `gate/deploy/compose.yml` does not pass it yet (#425): on a Compose install, set it under `services.proxy.environment` in `deploy/compose.local.yml`. `GET /v1/status` serves them as `egress_ips`, only with a read cookie (C-vault-egress-ips) |
+| `SCRO_EGRESS_IPS` | the public addresses of this VM's interfaces | the vault egress IPs, which the vault page shows for a provider's IP filter: 1 to 16 public IP addresses or CIDR prefixes, comma-separated without spaces, in canonical form. Any other value stops `serve`. Set it behind NAT, in a container on a bridge network, or with `SCRO_PROXY_UPSTREAM_PROXY_URL`, where scro cannot know them and asks no outside host. On a Compose install, set it under `services.proxy.environment` in `deploy/compose.local.yml`. `GET /v1/status` serves them as `egress_ips`, only with a read cookie |
 | `SCRO_PROXY_PROXY_TLS` | `true` | `false` only behind a private network or tunnel |
+| `SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2` | `off` | `on` requires every incoming TCP connection on the proxy listener to arrive from `SCRO_PROXY_TRUSTED_ROUTERS` and begin with a valid PROXY protocol v2 header |
+| `SCRO_PROXY_TRUSTED_ROUTERS` | unset | comma-separated router peer IPs or CIDRs permitted to send PROXY protocol v2 headers; required when `SCRO_PROXY_REQUIRE_PROXY_PROTOCOL_V2=on` and refused when `off` |
 | `SCRO_PROXY_PROXY_HOSTS` | the vault origin's host | the proxy hosts, the names machines give the proxy in `HTTPS_PROXY`, such as `you-proxy.fly.dev`: the certificate for a client that sends no server name names each, besides the listener's address. 1 to 8 host names, comma-separated, lower case, a single label allowed; it replaces the default. An IP address, a port, a wildcard, a trailing dot, an empty value or `SCRO_PROXY_PROXY_TLS=false` stops `serve` |
 | `SCRO_PROXY_PROXY_PORT` | the port of `SCRO_PROXY_PROXY_ADDR` | the port machines give the proxy in `HTTPS_PROXY`, where a platform maps another public port to the proxy listener, such as Railway's TCP proxy. `GET /v1/status` serves it as `proxy_port`, and the vault page's setup lines name it. A value outside 1 to 65535 stops `serve` |
 | `SCRO_PROXY_VAULT_TLS_CERT`, `SCRO_PROXY_VAULT_TLS_KEY` | unset | vault listener terminates TLS itself |
 | `SCRO_PROXY_VAULT_PLAINTEXT` | unset | `private-network` allows a plain-HTTP vault listener on a non-loopback address, for a reverse proxy on a compose network; it still answers only private peers |
 | `SCRO_PROXY_MAX_WINDOW` | `168h` | longest unlock window; the vault page starts its unlock and Extend at 24 h, or at the cap below it |
 | `SCRO_PROXY_MAX_TOKEN_TTL` | `720h` | longest machine token lifetime, when you add a machine or renew its token |
-| `SCRO_PROXY_TOKEN_SET_CREDENTIALS` | `on` | `off` refuses `token.set_credentials`, `credential.set_tokens` and a `credential.add` or `credential.add_many` that names tokens, so a machine's credentials stay as they are and adding a key means a new token; any value other than `on` or `off` stops `serve` (D135) |
+| `SCRO_PROXY_TOKEN_SET_CREDENTIALS` | `on` | `off` refuses `token.set_credentials`, `credential.set_tokens` and a `credential.add` or `credential.add_many` that names tokens, so a machine's credentials stay as they are and adding a key means a new token; any value other than `on` or `off` stops `serve` |
+| `SCRO_PROXY_PG_BROKER` | `off` | `on` enables the built-in named PostgreSQL operations MCP broker on `pg.scro.agent`. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_SSH_BROKER` | `on` | `off` stops signing SSH logins on `ssh.scro.agent` and takes no SSH key or SSH target (`../../docs/design/ssh-keys.md`). Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_BLOCK_BLIND_SSH` | `off` | `on` refuses SSH through a blind tunnel for every machine. With `off`, only a machine that may use an SSH key is refused, and with the SSH broker off, none |
 | `SCRO_PROXY_SSH_APPROVER_FLOOR` | (empty) | `any_passkey`, `ios_if_paired` or `ios_required`: the least an SSH login's approver must be. The stricter of this and the SSH target applies. Any other value stops `serve` |
 | `SCRO_PROXY_PASSKEY_OFFERS` | `off` | `on` takes passkey offers on the vault listener: whoever reaches it can offer a passkey that approves only, which one tap on the vault page adds (`docs/design/ui-merge.md` §8). For the canary box only; **a production deployment never sets it**. With `on`, `serve` logs a warning at start and `GET /v1/status` reports `passkey_offers: true`, which the vault page shows. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_BREACH_CANARIES` | `off` | `on` enables calibrated CONNECT anomaly incidents, opt-in breach-detection canaries, `GET /v1/canaries`, `/v1/forwarder/canary-*`, and the Vault page's Breach detection and Security incidents UI. When `off` (the default), `serve` creates no `canary-meta.key`, `canaries.json`, or `security-incidents.json`, returns `404 breach_canaries_disabled` on canary routes and signed actions, returns `200 {"events":[]}` on `GET /v1/canary-events`, and hides canary UI. Authenticated `GET /v1/status` reports `breach_canaries_enabled`. Any value other than `on` or `off` stops `serve` |
 | `SCRO_PROXY_GATE_TIMEOUT` | `120s` | how long the proxy waits for an authorize answer or an agent host answer |
-| `SCRO_PROXY_BODY_PREVIEW_LIMIT` | `64KiB` (`1MiB` for `github`, `azure` and `ssbroker`) | proxy-wide default request-body preview cap sent on `/v1/authorize`, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Keeps `github`, `azure` and `ssbroker` at `max(value, 1MiB)` unless overridden per gate (C-configurable-body-preview-cap) |
-| `SCRO_PROXY_GATE_URL` | unset | the gate process's base URL, the one gate process every gate runs in; `http` only for loopback, private or single-label hosts, or a name under `.internal`, such as `gate.railway.internal`. Unset: no gate process, and a request that would use a credential with a gate gets `503` |
-| `SCRO_PROXY_SEAM_SECRET` | unset | The seam secret, at least 32 bytes. Set exactly one seam secret source with `SCRO_PROXY_GATE_URL`. |
+| `SCRO_PROXY_BODY_PREVIEW_LIMIT` | `64KiB` (`1MiB` for `github`, `azure` and `ssbroker`) | proxy-wide default request-body preview cap sent on `/v1/authorize`, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Keeps `github`, `azure` and `ssbroker` at `max(value, 1MiB)` unless overridden per gate |
+| `SCRO_PROXY_GATE_URL` | unset | the gate process's base URL, the one gate process every gate runs in; `http` only for loopback, private or single-label hosts, or a name under `.internal`, such as `gate.railway.internal`. Mutually exclusive with `SCRO_PROXY_GATE_SOCKET`. Unset (and no socket): no gate process, and a request that would use a credential with a gate gets `503` |
+| `SCRO_PROXY_GATE_SOCKET` | unset | private Unix domain socket path for the gate process; mutually exclusive with `SCRO_PROXY_GATE_URL`. When set, all gate traffic dials this socket only with zero TCP fallback |
+| `SCRO_PROXY_SEAM_SECRET` | unset | The seam secret, at least 32 bytes. Set exactly one seam secret source with `SCRO_PROXY_GATE_URL` or `SCRO_PROXY_GATE_SOCKET`. |
 | `SCRO_PROXY_SEAM_SECRET_FILE` | unset | Absolute path to a regular mode-`0600` file containing the seam secret. See [Read the seam secret from a file](#read-the-seam-secret-from-a-file). |
-| `SCRO_PROXY_AGENT_HOST` | unset | the agent host, e.g. `scro.agent`: the host agents use to reach the gate process's `/v1/agent/` endpoints; only with `SCRO_PROXY_GATE_URL` |
-| `SCRO_PROXY_GATES_FILE` | unset | absolute path to an env-style file holding the `SCRO_PROXY_GATE_*` per-gate settings below (fetch lists and body preview limits); mutually exclusive with `SCRO_PROXY_GATE_*` in the environment. `SIGHUP` reloads it live without restarting the proxy process, keeping the previous settings if the file does not parse (C484) |
+| `SCRO_PROXY_AGENT_HOST` | unset | the agent host, e.g. `scro.agent`: the host agents use to reach the gate process's `/v1/agent/` endpoints; only with `SCRO_PROXY_GATE_URL` or `SCRO_PROXY_GATE_SOCKET` |
+| `SCRO_PROXY_GATES_FILE` | unset | absolute path to an env-style file holding the `SCRO_PROXY_GATE_*` per-gate settings below (fetch lists and body preview limits); mutually exclusive with `SCRO_PROXY_GATE_*` in the environment. `SIGHUP` reloads it live without restarting the proxy process, keeping the previous settings if the file does not parse |
 | `SCRO_PROXY_GATE_{ID}_FETCH_PATHS` | empty (`hetzner`: `/v1/servers/*`; `polar`: the single items in `polar.DefaultFetchPaths`; `route`: `/api/v2/device/*,/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`; a value you set replaces them all; `azure`: the lookups its decisions need; never set for `slack`) | path globs the gate `{ID}` may `GET` through fetch; for `aws` each is `{service model}:{glob}`, such as `bedrock:/logging/modelinvocations` |
 | `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES` | empty | SHA-256 of each GraphQL query the gate `{ID}` may `POST` through fetch; never set for `aws` or `slack` |
 | `SCRO_PROXY_GATE_AWS_FETCH_OPERATIONS` | empty | AWS operations the gate `aws` may name in an operation fetch, as `{service model}:{Operation}`, such as `iam:GetRole`; a `Get`, `List` or `Describe` read off the never-fetch list, or `serve` stops |
 | `SCRO_PROXY_GATE_AWS_FETCH_SUBRESOURCES` | empty | S3 subresources the gate `aws` may `GET` through fetch, of `acl`, `policy`, `policyStatus`, `publicAccessBlock` and `ownershipControls` |
 | `SCRO_PROXY_GATE_{ID}_FETCH_GET_PER_MINUTE` | `60` | fetch budget: fetch `GET`s, and for `aws` operation fetches too, the gate `{ID}` may make in a burst, refilled at this many a minute; integer ≥ 1. Past it, fetch answers `429` |
-| `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` (C-configurable-body-preview-cap) |
+| `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` | proxy-wide default (at least `1MiB` for `github`, `azure` and `ssbroker`, `64KiB` otherwise) | per-gate request-body preview cap override, from `4KiB` (`4096`) to `4MiB` (`4194304`), as decimal bytes or with `B`, `KiB`, or `MiB` (case-insensitive); empty is treated as unset. Also accepted in `SCRO_PROXY_GATES_FILE` and reloaded live on `SIGHUP` |
+| `SCRO_PROXY_BLOCKED_ENDPOINTS` | empty | comma-separated local `IP:port` endpoints that proxy, fetch, and hint upstream dialers refuse to connect to, even on credentialed routes (for example, a co-located gate process loopback listener) |
+| `SCRO_PROXY_JWKS_ALLOW_CIDRS` | empty | explicit IPv4/IPv6 CIDRs permitted strictly for OIDC discovery and JWKS fetches; never widens general upstream, webhook, or MCP OAuth SSRF checks |
+| `SCRO_PROXY_FENCE_PATH` | unset | external-custody Fence JSON path strictly outside `SCRO_PROXY_DATA_DIR` enabling known-device confirmation |
+| `SCRO_PROXY_ADMISSION_KEY_FILE` | unset | host-only 32-byte secret file shared with `scro-ingress-fence` for `X-Scro-Admission-Ack` |
+| `SCRO_PROXY_UPSTREAM_CA_FILE` | unset | optional PEM bundle of custom root CAs appended to the system pool for upstream TLS connections |
 | `SCRO_PROXY_UPSTREAM_PROXY_URL` | unset | optional outbound corporate HTTP or HTTPS proxy URL for upstream requests (credentials in userinfo are redacted from logs and errors). See [Corporate upstream proxy requirements](#corporate-upstream-proxy-requirements). |
 | `SCRO_PROXY_UPSTREAM_PROXY_REMOTE_DNS` | unset (off) | `1` sends a name that local DNS cannot answer to the corporate proxy, which then resolves it. Needs `SCRO_PROXY_UPSTREAM_PROXY_URL`, and cannot be combined with `SCRO_PROXY_BLOCKED_ENDPOINTS`. Any value other than `1`, `0` or empty stops `serve`. See [Let the corporate proxy resolve names](#let-the-corporate-proxy-resolve-names). |
+| `SCRO_PROXY_HOSTED_CLAIM` | `off` | `on` enables hosted claim setup and disables printing `setup_code` to logs; requires `SCRO_PROXY_HOSTED_CLAIM_HASH`, `SCRO_PROXY_HOSTED_CLAIM_OPERATION` and `SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT`. Must be `on` when any claim variable is set |
+| `SCRO_PROXY_HOSTED_CLAIM_HASH` | unset | claim hash bound into the initial hosted setup link (only with `SCRO_PROXY_HOSTED_CLAIM=on`) |
+| `SCRO_PROXY_HOSTED_CLAIM_OPERATION` | unset | provisioner operation ID bound into the initial hosted setup link (only with `SCRO_PROXY_HOSTED_CLAIM=on`) |
+| `SCRO_PROXY_HOSTED_CLAIM_EXPIRES_AT` | unset | RFC 3339 expiry timestamp for the initial hosted setup link (only with `SCRO_PROXY_HOSTED_CLAIM=on`) |
+| `SCRO_PROXY_HOSTED_CLAIM_SOCKET` | `off` | `on` exposes the local provisioner Unix socket for hosted claims (requires `SCRO_PROXY_HOSTED_CLAIM=on`) |
+| `SCRO_PROXY_HOSTED_CLAIM_SOCKET_PATH` | `<DataDir>/claim.sock` | absolute socket file path override for the hosted claim socket (requires `SCRO_PROXY_HOSTED_CLAIM_SOCKET=on`). When set, its parent directory must be mode `0750` owned by the proxy UID and the socket is created with mode `0660` |
+| `SCRO_PROXY_ATTESTATION_INTERMEDIATE`, `SCRO_PROXY_ATTESTATION_ROOT` | unset | optional PEM/DER paths supplying AMD intermediate and root certificates when `/dev/sev-guest` returns only the VLEK leaf; must be set together |
+| `SCRO_PROXY_ATTESTATION_SETTINGS_SHA256` | unset | lowercase 64-hex SHA-256 digest of the canonical validated hosted settings bound into SEV-SNP `REPORT_DATA` |
+| `SCRO_PROXY_ATTESTATION_VAULT_CERT`, `SCRO_PROXY_ATTESTATION_UI_CERT` | unset | paths to public leaf TLS certificate files (never private keys) whose DER SPKI SHA-256 digests are bound into SEV-SNP `REPORT_DATA`; must be set together |
+| `SCRO_PROXY_ATTESTATION_AZURE_SKR_URL`, `SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT`, `SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE` | unset | Azure ACI SKR sidecar attestation provider settings; all three must be set together along with `SCRO_PROXY_ATTESTATION_SETTINGS_SHA256`, `SCRO_PROXY_ATTESTATION_VAULT_CERT` and `SCRO_PROXY_ATTESTATION_UI_CERT` |
 
 `{ID}` is a gate id in uppercase, e.g. `GITHUB` or `LLM`, and must be a gate some
-preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve` (D32). `SCRO_PROXY_GATE_{ID}_URL`,
+preset names, `ROUTE`, or `LLM`; any other `{ID}` stops `serve`. `SCRO_PROXY_GATE_{ID}_URL`,
 `_SECRET`, `_AGENT_HOST` and `_DASHBOARD_URL` are no longer read and stop
 `serve` with an error that names what to set instead.
 
@@ -107,8 +128,8 @@ The person's phone or laptop reaches the vault page in one of two ways:
   Only Caddy's 443 is published. The plaintext hop stays on the VM.
   `gate/deploy/compose.yml` gives Caddy a fixed address on the compose network
   and names it in `SCRO_PROXY_VAULT_TRUSTED_PROXY`, so the vault page sees the
-  approver's own address and warns when the person approves from the agent's
-  (gate D222). Without it the page compares the agent's address with Caddy's,
+  approver's own address and warns when the person approves from the agent's.
+  Without it the page compares the agent's address with Caddy's,
   which never matches, and the warning never shows.
 - **The proxy process terminates TLS (strictest).** Mount a certificate and key
   for the vault host (from certbot or any ACME client; the proxy process has no
@@ -216,7 +237,7 @@ process's user when the processes run under different users.
 ## The unlock body carries the vault key
 
 Every unlock sends the vault key from the vault page to the proxy process.
-Whatever terminates TLS for the vault page sees it (D42).
+Whatever terminates TLS for the vault page sees it.
 
 - Best: set `SCRO_PROXY_VAULT_TLS_CERT` and `SCRO_PROXY_VAULT_TLS_KEY` so the proxy
   process terminates TLS itself.
@@ -275,7 +296,7 @@ body.
   cookies its taps set.
 - Replace the proxy CA (if `ca.key` leaked or moving P-256 to P-384): while
   unlocked, tap **Replace proxy CA** under **Vault** → **Proxy CA** with a
-  passkey that unlocks (C521). The proxy process writes a P-384 CA and clears
+  passkey that unlocks. The proxy process writes a P-384 CA and clears
   its leaf cache with no restart or lock; machine tokens stay valid. From
   **Proxy CA replaced** (**CA command** or **Show setup lines** → **After the
   proxy CA changed**): run **Copy the CA command** on direct machines, or
@@ -294,17 +315,17 @@ body.
   `/data` without them
   gets a new proxy CA when the proxy process starts; each machine then
   needs it, from **Show setup lines** of its token on the vault page. A
-  restore of an older `state.json` is detected at the next unlock (D82),
+  restore of an older `state.json` is detected at the next unlock,
   and the gate process sends every device one lock alert, "The vault's files
   went back", once the vault state read serves a lower `state_seq` or fewer
-  audit records (C281).
+  audit records.
 
 ## Running agents unattended
 
 An agent that runs on a server day and night, such as a nightly job or an
 issue-triage bot, uses the same deployment and the same phone as a laptop
 agent. Setup does not change. Only a passkey tap opens the vault, and a restart
-locks it (D5, D124, C55). The design behind this section is
+locks it. The design behind this section is
 `docs/design/unattended.md`.
 
 ### Keep the window open longer
@@ -318,24 +339,24 @@ locks it (D5, D124, C55). The design behind this section is
   mostly sets how often you tap.
 - Before the window ends, tap Extend on the vault page. One tap of a passkey
   that unlocks sets a new end, at most the cap from now, and agents' requests
-  go on (`vault.extend`, C49). A window whose end has passed has locked;
+  go on (`vault.extend`). A window whose end has passed has locked;
   unlock again instead.
 - A machine token still ends after its lifetime, at most
   `SCRO_PROXY_MAX_TOKEN_TTL` (30 days by default). Renew it on the vault page
   while the vault is unlocked, once it has less than half the cap left. An
   expiry alert notifies your devices before it expires, with a link that opens
-  its renewal: by default a day before, for a token that lives 3 days or more
-  (C179). The Machines tab marks a token that expires within a day.
+  its renewal: by default a day before, for a token that lives 3 days or more.
+  The Machines tab marks a token that expires within a day.
 
 ### Bind each server's token
 
 - Add one machine per OS user or container that runs agents. With the token
   forwarder (`sudo scro setup forwarder --enroll`), the token binds to the
   machine's P-256 key (`secure_enclave`, `tpm2`, or OS-isolated `forwarder`),
-  so agents never read the token or key and a copy fails from any other host
-  (C-hardware-machine-identity). Without the forwarder, a direct bearer token
-  binds by default to the address of its first use, e.g. `198.51.100.20/32`
-  (C159), or to source CIDRs you name.
+  so agents never read the token or key and a copy fails from any other host.
+  Without the forwarder, a direct bearer token
+  binds by default to the address of its first use, e.g. `198.51.100.20/32`,
+  or to source CIDRs you name.
 - Run each agent as its own OS user or container, with its own token in its
   own `HTTPS_PROXY`, or split sessions under one forwarded user with
   `scro session` / `scro run --session`. Processes of one OS user can read
@@ -344,14 +365,13 @@ locks it (D5, D124, C55). The design behind this section is
 
 ### Watch the vault from outside
 
-The gate process sends lock alerts to your devices and the ntfy topic
-(C117): an hour before the window ends, when the vault locks and why, and
+The gate process sends lock alerts to your devices and the ntfy topic:
+an hour before the window ends, when the vault locks and why, and
 when it cannot reach the proxy process. A lock by the window's end, a restart
 or a failed write, and an unreachable proxy process, are announced again
 every 6 h while they last. The alerts run on the VM, so they stop when the VM
 goes down. Point an uptime monitor that runs off the VM at
-`https://vault.example.com/v1/status`. The `GET` needs no passkey and no token
-(D9).
+`https://vault.example.com/v1/status`. The `GET` needs no passkey and no token.
 
 - Alert when the request fails, or when `vault` is not `"unlocked"`.
 - To monitor the unlock deadline programmatically, read `window_ends_at`
@@ -360,11 +380,11 @@ goes down. Point an uptime monitor that runs off the VM at
 
 ### Restart only when someone can unlock
 
-A restart of the proxy process starts locked (D5). Until you unlock with a
+A restart of the proxy process starts locked. Until you unlock with a
 passkey, every request that needs the vault fails with "vault locked", and
 the gate process can check no passkey tap, so signing in and approving wait
 for the unlock too. The gate process's pages say the vault is locked and lead to the
-unlock on the vault page, which brings you back (C178). The proxy process
+unlock on the vault page, which brings you back. The proxy process
 restarts on:
 
 - an upgrade;
@@ -384,16 +404,15 @@ it.
 An agent nobody watches asks as any other agent does.
 
 - The gate process notifies the approver device by Web Push, and by ntfy when
-  `SCRO_GATE_NTFY_URL` is set, at most twice a minute per machine name (gate D112,
-  D238, C-approval-notice-deadline). Anyone who knows an ntfy topic can read it and post to it, so an
+  `SCRO_GATE_NTFY_URL` is set, at most twice a minute per machine name. Anyone who knows an ntfy topic can read it and post to it, so an
   "all clear" there means nothing; `SCRO_GATE_NTFY_TOKEN` sends an access
   token with each post, for a server that lets only that token post.
 - On GitHub the request holds 90 s, then fails with the approval id. The
-  approval stays pending for 1 h (gate D56). Once you approve it, one retry of
-  the same request goes through within 15 min (gate D27). On AWS the ask
-  refusal comes at once, and a retry after the approval goes through (C45).
+  approval stays pending for 1 h. Once you approve it, one retry of
+  the same request goes through within 15 min. On AWS the ask
+  refusal comes at once, and a retry after the approval goes through.
 - An ask you do not answer within the hour expires; the agent must ask again.
-  An agent keeps at most 15 approvals pending (gate D237).
+  An agent keeps at most 15 approvals pending.
 - Web Push on a device ends 30 days after its last signed-in visit to the gate
   process's pages. Sign in there at least once a month, or set ntfy too.
 
@@ -406,7 +425,7 @@ After a restart or a window end, the refusal tells the agent it can wait for the
 unlock, and the agent skill (`gate/skills/scro/SKILL.md`, "Act on every proxy
 message") tells it to notify you once, wait with `scro vault wait`, and resend
 the same request once the vault unlocks; after a lock you triggered (`vault.lock` or `scro-proxy lock`),
-the agent stops work through scro and tells you (C484). Whether a job can wait
+the agent stops work through scro and tells you. Whether a job can wait
 depends on its harness: give it a time limit that leaves room for your tap.
 
 ## Running the preset `aws`
@@ -414,11 +433,10 @@ depends on its harness: give it a time limit that leaves room for your tap.
 A credential from the preset `aws` holds one IAM user's long-term access key
 pair, and the proxy process signs each AWS request with it
 (`docs/design/aws-proxy.md`). Give scro an IAM user of its own, never the root
-user; the vault page and `credential.put` refuse a temporary `ASIA` key (C33,
-C59). The gate process runs the gate `aws`
+user; the vault page and `credential.put` refuse a temporary `ASIA` key. The gate process runs the gate `aws`
 (`gate/docs/design/aws-gate.md`). Behind a gate process that does not, every
 request through such a credential gets `503`: that gate process's `no-gate`
-deny is not an AWS deny shape (C44).
+deny is not an AWS deny shape.
 
 ### IAM policy backstop
 
@@ -543,7 +561,7 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
 ### Keep the VM's clock right
 
 The proxy process signs each AWS request with its own clock, one reading per
-request, and drops the client's `X-Amz-Date` (C51), so only the VM's clock
+request, and drops the client's `X-Amz-Date`, so only the VM's clock
 counts. "In most cases, a request must reach AWS within five minutes of the
 time stamp in the request. Otherwise, AWS denies the request"
 ([Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html),
@@ -577,7 +595,7 @@ s3 =
 to `AWS_CONFIG_FILE` or `~/.aws/config`, in `[default]` and in the profile
 `AWS_DEFAULT_PROFILE` or `AWS_PROFILE` names, since a profile does not read
 `[default]`. It keeps every other line, leaves the config unchanged on a second
-run, and refuses a symlink or a file botocore would read another way (C61). It
+run, and refuses a symlink or a file botocore would read another way. It
 also offers a managed `aws` shim (`--shim`/`--no-shim`/`--remove`; bare
 noninteractive runs update only the AWS config, and `--remove` leaves it
 untouched). Without `scro setup aws`, add the setting by hand, or name each
@@ -598,13 +616,12 @@ passkey.
 ## Lost passkeys
 
 Only the passkeys can open the vault key: there is no recovery code, and
-nothing on disk opens the vault (D124). Register a second passkey, on another
+nothing on disk opens the vault. Register a second passkey, on another
 device or a security key, once the first approval worked; the vault page asks
 for it then, and its Passkeys tab warns while only one unlocks. Removing
 another passkey that unlocks waits 24 h. Any passkey
-may cancel it, even while the vault is locked, and the signer finishes it
-(C289, C-cancel-while-locked). Lose every
-passkey and the stored credentials cannot be read again; start over:
+may cancel it, even while the vault is locked, and the signer finishes it.
+Lose every passkey and the stored credentials cannot be read again; start over:
 
 1. At each provider, revoke the credentials the vault held and issue
    replacements. Do this first if a device was stolen.
@@ -664,7 +681,7 @@ passkey and the stored credentials cannot be read again; start over:
      first unlock. Their devices get lock alerts for a day; one that signs in
      with a new passkey within that day keeps its notifications. After it,
      turn them on again with the bell.
-   - The rollback witness (C281) sends step 3's alert once, then keeps the
+   - The rollback witness sends step 3's alert once, then keeps the
      new vault's counts.
 
    Wipe the database only to start the gate process from nothing: no policy

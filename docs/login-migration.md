@@ -7,9 +7,9 @@ rest is not. Facts were checked on 2026-11-25 against the sources linked in
 
 ## 1. The problem
 
-`scro import` moves two credential sources into the vault, `.env` files and
-`~/.aws` profiles, and lists gh's login as left behind (`proxy/docs/intake.md`
-§2, C452). Agent CLIs
+`scro key import` moves `.env` files, `~/.aws` profiles, and package registry
+logins into the vault, and lists `gh`'s login as left behind (`proxy/docs/intake.md`
+§2). Agent CLIs
 that sign in with a subscription keep an OAuth login on the machine
 instead: Claude Code, OpenAI Codex and Grok Build. gcloud keeps user and
 service account credentials in `~/.config/gcloud`. Any process on the
@@ -78,12 +78,11 @@ Proposed terms, to join `GLOSSARY.md` once the product owner picks an option:
 - **The AWS source is the profile model**: one entry per key, named
   `[profile] key`, plus a setting entry for the region (`intake.md` §2,
   `gate/apps/cli/src/intake/sources/aws.ts`).
-- **PRODUCT.md conflicts with the mint guard**. `proxy/PRODUCT.md`, "CLIs":
-  "`gcloud` comes after AWS. The refresh token in `~/.config/gcloud` moves to
-  the proxy. An access token in `CLOUDSDK_AUTH_ACCESS_TOKEN` is an accepted
-  leak until it expires." The mint guard, written later for AWS, takes the
-  opposite rule: a session token never reaches the agent. §6 Q3 asks which
-  rule holds.
+- **Credential storage matches the mint guard**: `gcp` holds a Google root
+  (an ADC refresh token or a service account key) in the vault, and the proxy
+  process exchanges it for access tokens kept only in memory (`proxy/PRODUCT.md`,
+  "CLIs"; `docs/design/google-cloud.md`). The machine receives only a
+  placeholder.
 - **Deferred**: rotation through provider OAuth (proxy D136,
   `proxy/docs/design/unattended.md`).
 
@@ -306,10 +305,9 @@ one to gcloud's `auth/access_token_file`.
 - Exposes: a derived credential that works from anywhere, without the proxy,
   until it expires: 1 h for a Google user token, 6 h observed for Grok,
   unverified for Claude and Codex.
-- Build: the refresh client, plus an agent host route that hands out an
+- **Build:** the refresh client, plus an agent host route that hands out an
   access token.
-- Setup: as D. It contradicts the mint guard, and matches `PRODUCT.md`'s
-  gcloud line.
+- **Setup:** as D. It contradicts the mint guard and `proxy/PRODUCT.md` "CLIs".
 
 ### 4.1 Rotation and the refresh write
 
@@ -510,7 +508,7 @@ The order this section proposed; step 2 is now built, and step 1 holds for the o
    `GROK_AUTH_PROVIDER_COMMAND`, then D with E for Codex's ChatGPT login (Q5)
    and for ADC.
 
-Never F. G only if Q3 keeps `PRODUCT.md`'s gcloud line.
+Never F. G is rejected in favor of proxy-side access tokens kept in memory.
 
 Why this order: each step adds one mechanism, and the risk grows with each
 step.
@@ -536,9 +534,9 @@ step.
    No: rotating logins stay
    outside scro.
 3. **Does a derived access token on the machine stay acceptable
-   anywhere (`PRODUCT.md`'s gcloud line), or never (the mint guard's rule)?**
-   Acceptable: G is a cheaper path for gcloud and Grok. Never: a decision in
-   `decisions/` supersedes the `PRODUCT.md` line.
+   anywhere, or never (the mint guard's rule)?**
+   For `gcp`, the proxy already keeps Google access tokens in memory and
+   returns only a placeholder (`docs/design/google-cloud.md`).
 4. **gcloud: service account keys only, or user logins too, without a GCP
    gate?** Keys only: the picker lists user logins as left-behind. Users too:
    deny rules become the only control over the whole account, and a GCP gate

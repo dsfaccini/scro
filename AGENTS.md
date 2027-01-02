@@ -22,8 +22,8 @@ The iOS app's push relay lives in `push-relay/`. Its protocol is in
 `docs/design/push-relay.md`.
 
 The plan for the merged product is `gate/docs/design/scro.md`. Code, env
-prefixes, binaries and wire strings use the scro names (`docs/rename-scro.md`,
-C147; the first rename's map is `docs/rename.md`, C9). The old names remain
+prefixes, binaries and wire strings use the scro names (C147; the earlier
+rename decision is C9). The old names remain
 only where a string enters a signature, hash or MAC, such as the
 `egress-broker/v1/…` and `cram/v1/…` labels; in the placeholder marker, which
 takes `cram` too; in `scro-host migrate-from` and the refusal of `CRAM_*`

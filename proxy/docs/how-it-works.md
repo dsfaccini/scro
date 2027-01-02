@@ -25,13 +25,16 @@ it runs, copied off the machine, and used for any request the provider accepts.
   allowlist, and only while you have unlocked the vault with a passkey.
 - **The gate process** ([`gate/`](../../gate/)) runs the
   gates. A gate is what the proxy process asks before it attaches a credential
-  of one service. Twelve service gates are built — GitHub (`github`), AWS
-  (`aws`), Google Cloud (`gcp`), Google Workspace (`googleworkspace`), Azure (`azure`), Cloudflare (`cloudflare`), Railway (`railway`),
-  Fly.io (`fly`), Hetzner Cloud (`hetzner`), Slack (`slack`), Session Syncer's message broker (`ssbroker`) and Polar (`polar`) — plus the opt-in shared direct
-  LLM gate (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials
-  (ungated by default), the opt-in named PostgreSQL gate (`pg`, default off),
-  vaulted SSH logins (`ssh`), and the generic gate (`route`) for presets with ask
-  rules such as Tailscale. The GitHub gate
+  of one service. Seventeen gates are wired in
+  `gate/apps/web/src/server/gates.ts`: GitHub (`github`), AWS (`aws`), Google
+  Cloud (`gcp`), Google Workspace (`googleworkspace`), Azure (`azure`),
+  Cloudflare (`cloudflare`), Railway (`railway`), Fly.io (`fly`), Hetzner Cloud
+  (`hetzner`), Slack (`slack`), Session Syncer's message broker (`ssbroker`),
+  Polar (`polar`), MCP servers (`mcp`), the opt-in shared direct LLM gate
+  (`llm`) for OpenAI, Anthropic, Gemini and OpenRouter credentials (ungated by
+  default), the opt-in named PostgreSQL gate (`pg`, default off), vaulted SSH
+  logins (`ssh`), and the generic gate (`route`) for presets with ask rules
+  such as Tailscale. The GitHub gate
   lets routine GitHub work through, holds risky writes such as a merge or a push to the default
   branch until you approve them with a passkey, and denies the rest, such as
   changing repo settings. A credential's gate comes from its preset and is
@@ -41,11 +44,9 @@ it runs, copied off the machine, and used for any request the provider accepts.
   their presets' allow, ask and deny rules are the control, with any ask rule
   sent to the generic gate.
 
-Commands, environment variables, headers and messages use the scro names.
-Strings that enter a signature keep the old ones, such as the crypto domain
-labels (`egress-broker/v1/…`, [`formats.md`](formats.md)). One gate process
+One gate process
 runs every gate: the proxy process reads its URL from `SCRO_PROXY_GATE_URL`
-and shares one seam secret with it. Each authorize
+(or `SCRO_PROXY_GATE_SOCKET`) and shares one seam secret with it. Each authorize
 call names the credential's gate; GitHub's id is `github`. A gate's
 read-through fetch settings are `SCRO_PROXY_GATE_{ID}_*`.
 
@@ -361,8 +362,8 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
 
 The gate process runs beside the proxy process, e.g. in one Docker Compose file
 on the same VM ([deploy guide](../../gate/docs/deploy/vm.md)). It has no
-passkeys of its own: it checks every tap against the vault's passkey list
-(C2), and every tap happens on the vault page (C3). You store one fine-grained GitHub
+passkeys of its own: it checks every tap against the vault's passkey list, and
+every tap happens on the vault page. You store one fine-grained GitHub
 token per owner in the vault, each with the GitHub gate and, when there are
 several, in one credential group; the gate picks the token for each request.
 It classifies the HTTP request, not the command line: the REST route, each
@@ -385,7 +386,7 @@ edits it computes itself against the version in force, and the whole policy.
 A first version, or one over a base whose signature it cannot check, needs a
 second confirmation. An agent can propose a change (`scro policy propose`); it does
 nothing until you sign it. The vault page links to the UI only once a tap is
-done: one UI needs no dashboard link (C4).
+done: one UI needs no dashboard link.
 
 **How a held write gets approved:**
 
@@ -434,7 +435,6 @@ on Fly.io, or on Railway. Product and architecture decisions live in
   machine, admin API.
 - [`deploy.md`](deploy.md): ports, environment, operations, lost passkeys.
 - [`DECISIONS.md`](../../DECISIONS.md) and [`decisions/`](../../decisions) for
-  scro, and the frozen [`proxy/DECISIONS.md`](../DECISIONS.md) for why each
-  choice was made before the merge.
+  scro's recorded architecture decisions.
 - The gate process: [README](../../gate/README.md),
   [architecture](../../gate/docs/ARCHITECTURE.md).

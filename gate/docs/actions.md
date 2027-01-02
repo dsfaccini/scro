@@ -19,11 +19,11 @@ resolver lookup through the proxy process's read-through fetch.
 | `pr.retarget` | Change a PR's base branch (D19) | allow; `ask` when the new base is the default branch or `release/*` | 24 h, 100 uses | repo, base |
 | `pr.close` / `pr.reopen` | Close or reopen a PR | allow | 24 h, 100 uses | repo |
 | `pr.update_branch` | Merge the base into the PR head | allow | 24 h, 100 uses | repo |
-| `pr.merge` | Merge a PR (REST or GraphQL, any merge method); a chatops merge command freezes the PR's head branch until the PR closes (spar-08 §2) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
+| `pr.merge` | Merge a PR (REST or GraphQL, any merge method); a chatops merge command freezes the PR's head branch until the PR closes | ask | 24 h, 100 uses | repo, base, sensitive, fork |
 | `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue or Copilot's Agent Merge, until the PR closes (C-bot-start-routes) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
 | `review.comment` | Submit a COMMENT review, review comments, replies | allow | 24 h, 100 uses | repo |
 | `review.request_changes` | Submit a REQUEST_CHANGES review | allow | 24 h, 100 uses | repo |
-| `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes (spar-10 §1c) | ask | 1 h, 20 uses | repo, base |
+| `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes | ask | 1 h, 20 uses | repo, base |
 | `review.dismiss` | Dismiss a review; the gate looks up the review's author and the vaulted account (`~SELF`) (C231, C-comment-delete-conditions) | ask | 24 h, 100 uses | repo, author |
 | `review.resolve_thread` | Resolve or unresolve a review thread | allow | 24 h, 100 uses | repo |
 | `comment.create` / `comment.edit` | Issue, PR, commit and discussion comments | allow | 24 h, 100 uses | repo |
@@ -51,7 +51,7 @@ resolver lookup through the proxy process's read-through fetch.
 | `workflow.approve` | Approve a fork PR's workflow run | ask | none | repo, workflow |
 | `workflow.manage` | Enable or disable a workflow | ask | none | repo, workflow |
 | `status.set` | Create a commit status or check run | ask | none | repo, context |
-| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, request its review (spar-07 H5), or start it by a route of its own (C-bot-start-routes) | ask | none | repo, bot, command |
+| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, request its review, or start it by a route of its own (C-bot-start-routes) | ask | none | repo, bot, command |
 | `deployment.create` | Create a deployment or deployment status | ask | none | repo, environment |
 | `environment.approve` | Approve or reject a pending deployment | ask | none | repo, environment |
 | `secret.write` | Set or delete an Actions, Dependabot or agent secret, or an org private registry; Codespaces secrets are `codespace.access` | ask | none | repo, secret |
@@ -88,7 +88,7 @@ Prow, bors): `automerge`, `auto-merge`, `ready-to-merge`, `approved` and
 `lgtm` in every policy, and those the person adds to the policy's merge
 labels in the editor. Once the gate lets one be added to a PR, by approval,
 grant or rule, it freezes the PR's head branch at the head the PR has then,
-like an auto-merge (spar-10 §1b): pushes to it, merges into it, and updates or
+like an auto-merge: pushes to it, merges into it, and updates or
 retargets of the PR are denied until the label is gone from the PR, the PR
 merges or closes, or the person unfreezes it with a passkey that unlocks. A merge label
 on an issue freezes nothing; on a new issue or PR, which has no number yet, it
@@ -135,14 +135,14 @@ list per policy. A command that dispatches names no ref, so the default
 policy denies it (D178).
 
 The AI agents and review bots that act when mentioned are chatops commands
-too, each `bot.invoke` (spar-07 H5): `@claude`, `@copilot`, `@codex`,
+too, each `bot.invoke`: `@claude`, `@copilot`, `@codex`,
 `@coderabbitai`, `@sourcery-ai`, `@gemini-code-assist`, `/gemini`,
 `@devin-ai-integration`, `@cursor`, `@mergifyio`, `@dependabot` and
 `@renovate`. A text with a merge or approve command also carries the bare
 mention, so `@dependabot merge` is both `pr.merge` and `bot.invoke`.
 
-The approval page shows the whole text each bot reads, above the decision
-(persona-02 §1): the comment, issue, PR or review body that carries the
+The approval page shows the whole text each bot reads, above the decision:
+the comment, issue, PR or review body that carries the
 command, with a count of the invisible characters the page cannot show. An
 assignment or a review request sends no text, so the page shows the issue or
 PR title and body as GitHub has them when the agent asks; when the gate cannot
@@ -181,7 +181,7 @@ is `review`); `assign` or `review request` for an account. Any other text has
 no command: a bot reads it as free instructions. A rule may name both, so
 `allow bot.invoke` on `acme/web` with `bot: "@coderabbitai"` and
 `command: "review"` lets that exact comment through while every other text to
-the bot, `@coderabbitai approve` included, still asks (persona-03 §4). A
+the bot, `@coderabbitai approve` included, still asks. A
 `command` condition is an exact value, never `*` or a prefix, and never matches
 a text without a command. The approval page of such a bot command links to a
 draft of that rule, which the person reviews and signs; an agent can also
@@ -309,10 +309,10 @@ list, and `scro policy actions --json` marks each one `highImpact`.
   that names the ref (`ref: release/*`) lets it ask or pass; a rule that names
   only the repo does not. A dispatch pins the commit its ref points to when
   the agent asks, and the re-check denies it when the ref moved before it
-  went out (spar-10 §1a), so a push while the person reads, or after a late
+  went out, so a push while the person reads, or after a late
   approval, never runs on the approved dispatch.
-- A dispatch's inputs are part of what the person approves or denies
-  (persona-02 §1): a deny of `dry_run=true` stands for those inputs only, and
+- A dispatch's inputs are part of what the person approves or denies:
+  a deny of `dry_run=true` stands for those inputs only, and
   a grant covers the same inputs only. `gh workflow run` names the workflow
   by its id, which the gate looks up for the file name the policy's `workflow`
   condition matches. A `repository_dispatch` names no workflow, so a rule with
@@ -375,8 +375,7 @@ page. Some grants are narrower than the cap says (D121):
   PR whose head branch is in a fork, or that the gate could not look up: a
   wider grant would let the agent put `safe-to-test` or `automerge` on any
   PR, a stranger's fork PR or one it opens later from another account, and
-  on a fork's PR every push to the fork would run or merge under the label
-  (spar-10 §2).
+  on a fork's PR every push to the fork would run or merge under the label.
 
 - `pr.merge`, `pr.auto_merge`, a `git.push` to the default branch or
   `release/*` and `tag.push` never get a whole-repo grant: across the repo,

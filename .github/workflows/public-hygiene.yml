@@ -29,3 +29,7 @@ jobs:
         run: node --test scripts/check-public-hygiene.test.mjs
       - name: Public hygiene check
         run: node scripts/check-public-hygiene.mjs
+      - name: Docs hygiene self-tests
+        run: node --test scripts/check-docs-hygiene.test.mjs
+      - name: Docs hygiene check
+        run: node scripts/check-docs-hygiene.mjs

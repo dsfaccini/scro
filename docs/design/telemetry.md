@@ -70,8 +70,7 @@ The design follows from these. §4 says how each holds.
   counter read gives it counts and names from closed lists only (§4.1).
 - **Never sent:** a token, a machine token, a credential or secret, a
   request or its body, a repo name, an owner name, a host name, a path, an IP
-  address, a person's name, a passkey identifier (`gate/AGENTS.md`, "Security
-  invariants"). §2.7 lists every candidate
+  address, a person's name, a passkey identifier. §2.7 lists every candidate
   refused.
 - **Buckets, not counts.** Every count and duration goes out as a bucket. A
   point in time goes out as the week only.
@@ -237,7 +236,7 @@ default must add each counter's name, §2.1 type, source, and safety proof.
 | The commit, the proxy's build id | A fork's commit or a local build's hash is unique to it |
 | Exact counts | Buckets only |
 | A time of day, a timezone, a locale | The week only |
-| Repo, owner, branch, label, chatops text, rule patterns, policy JSON | `gate/AGENTS.md`, "Security invariants" |
+| Repo, owner, branch, label, chatops text, rule patterns, policy JSON | Security invariant: never leave the gate |
 | Machine names, instance ids, display hints, token labels, credential ids, display labels, folders, placeholders, placeholder names | Chosen by the person or derived from what they chose or from a workload identity; a placeholder name such as `ACME_INTERNAL_KEY` names internals |
 | Host params, AWS account ids, regions | Name buckets, accounts and where the infrastructure is |
 | Source CIDRs, agent addr, viewer addr | Addresses |
@@ -246,10 +245,10 @@ default must add each counter's name, §2.1 type, source, and safety proof.
 | Approval ids, fingerprints, request hashes, body HMACs | Ids of one request |
 | `deny_reason`, error messages, stack traces | Free text |
 | `agent_user` (C127) | Needs a third deployment variable for one rare deviation |
-| CLI commands that never reach scro (`scro doctor`, `scro run`, `scro cloudflare token-url`, `scro setup gateway`) | The CLI sends nothing (§7) |
+| CLI commands that never reach scro (`scro doctor`, `scro run`, `scro cloudflare token-url`, `scro setup gateway`) | The CLI sends nothing (§6) |
 | Loopback gateway and bearer-token forwarder requests | Neither adds a marker header; key-bound forwarder enrollment is counted only via `tokens_by_key_tier` and `machine_offers` above, never per request |
 | Local command and whole-agent confinement (`--confinement=sandbox`, `--confinement=whole-agent`) | Adds zero upstream marker headers and zero telemetry counters |
-| Page views, clicks | No page sends anything (§7) |
+| Page views, clicks | No page sends anything (§6) |
 
 ### 2.8 An example report
 
@@ -402,8 +401,8 @@ counted in `decisions`.
   the status only and discards the body: the endpoint has no channel back
   into a scro VM.
 - **Storage.** One row per `install_id`, `week` and `schema`; a repeat
-  replaces it, so a retry never counts twice. No arrival time is stored. How
-  long rows stay: owner question Q3.
+  replaces it, so a retry never counts twice. No arrival time is stored. Rows
+  are kept for 13 months, then weekly totals only (decided in §8).
 
 ### 4.4 Retries and failure
 
@@ -579,7 +578,7 @@ until a person answers yes. `SCRO_GATE_TELEMETRY=ask` opens it once more
 
 - Self-hosted, the gate app's overview page shows it as its last section
   until a person answers. No other page, notification or banner shows it.
-- Under the "Text on screen" rules of the root `AGENTS.md`:
+- Under the screen-text rules (minimal words, explanations behind info hints):
 
 | On screen | Behind it |
 |---|---|
@@ -628,16 +627,16 @@ weekly usage counts. It asks nothing and takes no tap. The EU question of
 - The line is the only telemetry text setup shows. The
   privacy policy line is in "Before the first release that sends".
 
-## 6. The standing rule
+## 5. The standing rule
 
-The rule lives in the root `AGENTS.md`, "Telemetry" (C269). It points at §2.
+The counter-list rule points at §2.
 
 A test fails when the schema and the list differ (§2), so the rule keeps only
 the judgment no test can make: whether a feature needs a counter. The list
 moves to a published page before the first release that sends, and the rule
 points there.
 
-## 7. Rejected alternatives
+## 6. Rejected alternatives
 
 - **The proxy process as sender.** It holds the vault key; it gets the
   fewest outbound paths.
@@ -672,13 +671,13 @@ points there.
 - **Asking in `scro-host install`.** An agent may run the install, and an
   agent cannot consent (§4.9).
 
-## 8. Terms
+## 7. Terms
 
 `GLOSSARY.md`, "Telemetry", defines them. One joins it when built: the
 **telemetry line**, the one line setup shows, "scro sends weekly usage
 counts", with a link to the counter list and how to turn it off (§4.10).
 
-## 9. Owner questions
+## 8. Decided retention and policy questions
 
 All decided; none is open.
 

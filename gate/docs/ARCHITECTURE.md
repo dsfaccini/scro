@@ -1,9 +1,9 @@
 # gate process architecture
 
-The gate process decides, per GitHub or AWS request, whether an AI coding agent may act now, must
-wait for a person's passkey, or is denied. The GitHub token and the AWS key pair never reach the
-machine. They live in the vault of the proxy process. Terms used here are defined in
-`../GLOSSARY.md`.
+The gate process decides, per request across every gated service, whether an AI
+coding agent may act now, must wait for a person's passkey, or is denied. The
+credentials never reach the machine; they live in the vault of the proxy
+process. Terms used here are defined in `../../GLOSSARY.md`.
 
 ## Topology
 
@@ -19,17 +19,16 @@ scro CLI / MCP ──HTTPS_PROXY───▶ agent host ──signed machine nam
 - The machine holds a machine token for the proxy process and placeholder
   credentials. It holds no GitHub token and no passkey.
 - The proxy process terminates TLS, matches its allowlist, then calls the
-  gate its credential carries, GitHub's or AWS's, before it attaches the
+  gate its credential carries across any of the 17 wired gates (`apps/web/src/server/gates.ts`) before it attaches the
   credential. An AWS request goes out signed `sigv4` with the vaulted pair
   (`proxy/docs/design/aws-proxy.md`).
 - The gate classifies the request into actions, evaluates the policy, and answers
   `allow`, `deny`, or holds the call while it asks the approver device.
 - The `scro` CLI and MCP server reach the gate process only through the proxy
-  process's agent host, which signs the machine name onto each call (D33).
+  process's agent host, which signs the machine name onto each call.
 - The approver device is the person's phone or one of their own machines,
-  never an agent factory (C153). Nothing can enforce that: the approval page
-  warns when the approver's address matches the agent's
-  (D254), a hint. The OS of the machines the agents work on does not matter: Linux boxes, Macs and
+  never an agent factory. Nothing can enforce that: the approval page
+  warns when the approver's address matches the agent's, a hint. The OS of the machines the agents work on does not matter: Linux boxes, Macs and
   containers all work the same way.
 
 ## Enforcement point: HTTP, not CLI parsing
@@ -37,12 +36,12 @@ scro CLI / MCP ──HTTPS_PROXY───▶ agent host ──signed machine nam
 The gate enforces on the HTTP request the proxy process is about to send, not on a CLI
 command line. Any client that uses the proxy works: `gh`, `git`, `curl`, and
 octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
-`urllib` go direct (`docs/agent-machine.md`, "Node, Bun and Python").
+`urllib` go direct (`agent-machine.md`, "Node, Bun and Python").
 
 - **REST**: method plus path template. The set is finite and published in
   GitHub's OpenAPI description; a script regenerates the route table from it.
   A route GitHub serves but does not publish can be kept by hand beside it
-  (`classify/rest-routes-unpublished.ts`, C184); none is now.
+  (`packages/core/src/github/classify/rest-routes-unpublished.ts`); none is now.
   Hand-named operations map to actions, every other write to
   `write.other:{operationId}`. A path no template matches → `deny`.
 - **GraphQL**: parse the document with a real GraphQL parser and classify every
@@ -68,37 +67,37 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
 1. The proxy process sends `POST /v1/authorize` with machine name, the candidate
    credentials and each one's credential stamp, method, URL, selected
    headers, the body preview (up to 64 KiB by default, 1 MiB for `github`,
-   `azure` and `ssbroker`, configurable from 4 KiB to 4 MiB per C-github-body-preview and
-   C-configurable-body-preview-cap), and the
+   `azure` and `ssbroker`, configurable from 4 KiB to 4 MiB), and the
    SHA-256 of the full body. The AWS
    gate first drops from its credential map each candidate whose credential
    stamp its account check has not read in the mapped account, checking it
-   inline once when the stamp is new (C85), so that candidate's account is
+   inline once when the stamp is new, so that candidate's account is
    unknown for the rest of the call.
 2. The gate classifies, resolves targets (repo, PR, base branch, label),
    evaluates the policy, and picks the credential from the policy's credential
-   map: the token of the owner the request acts on (D182). A request that
-   would move a frozen branch is denied (D176): letting an auto-merge through
+   map: the token of the owner the request acts on. A request that
+   would move a frozen branch is denied: letting an auto-merge through
    freezes its PR's head branch until GitHub shows the PR closed or merged, or
    auto-merge off and the PR out of its merge queue, because GitHub merges
    whatever that branch holds. A chatops
    command that makes a bot merge, queue or approve the PR freezes it the same
-   way, until the PR closes, as does enabling Copilot's Agent Merge
-   (C-bot-start-routes), and adding a merge label (a gate label a merge
-   bot merges on) until the label is gone or the PR closes (spar-10 §1b,
-   §1c); the person can unfreeze any branch with a passkey that unlocks, and an agent can
+   way, until the PR closes, as does enabling Copilot's Agent Merge,
+   and adding a merge label (a gate label a merge
+   bot merges on) until the label is gone or the PR closes; the person can unfreeze any branch with a passkey that unlocks, and an agent can
    ask them to with `scro branch unfreeze <repo>#<pr>`, whose first ask
-   notifies them (C229). A freeze names its
+   notifies them. A freeze names its
    repo, and a push matches it by that name only. GitHub still takes pushes
    to a repo's old name after a rename, so renaming a repo with a frozen
-   branch lets a push through under the other name (spar-08 §6). Renaming is
+   branch lets a push through under the other name. Renaming is
    `repo.settings`, `deny` in the default policy, so an agent cannot do it
    unless the policy lets it.
 3. `allow` and `deny` return at once. `allow` names the credential and carries
    `request_hash` over it, the method, URL, forwarded headers and body hash;
    the proxy process recomputes it over what it sends. `deny` carries an
-   error body in the gate's shape, GitHub's or the AWS protocol's error
-   template, which the proxy process returns verbatim, so `gh`, git and the AWS SDKs print the reason,
+   error body in the gate's shape (for example GitHub's, AWS's protocol error
+   template, Cloudflare's, Railway's, Fly.io's, Hetzner Cloud's, Slack's,
+   Polar's, Google's, Azure's, `ssbroker`'s, or MCP JSON-RPC), which the proxy
+   process returns verbatim so clients print the reason,
    and `pending_approval`: true only when the deny names a pending approval
    the call opened or joined (`proxy/docs/seam.md` §1).
 4. `ask` creates an approval, notifies the approver device (at most two
@@ -126,7 +125,7 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
   agent, base, branch, ref, tag, label, environment, workflow, event, context,
   secret, variable, bot, command, `ownerListed`, and the exclusions `forced`,
   `sensitive` and `fork` (`true` or `false`). A `command` condition is
-  exact and never matches a bot text without a command (persona-03 §4). A condition only applies to actions that have that target
+  exact and never matches a bot text without a command. A condition only applies to actions that have that target
   (`docs/actions.md`, Conditions column).
 - An exclusion is a fact the gate reads when the policy asks
   (`packages/core/src/github/exclusion-facts.ts`): whether a branch push drops
@@ -136,7 +135,7 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
   lookup); whether a push or PR changes a sensitive
   path; whether a PR's head is in a fork. The policy is then evaluated again
   with them. A rule whose exclusion fact the gate could not read decides at
-  most `ask` (C190).
+  most `ask`.
 - Patterns are `*`, `prefix*` or an exact value; no other wildcard. A repo
   pattern is `*`, `owner/*`, `owner/prefix*` or `owner/name`, never a glob in the
   owner. `~DEFAULT_BRANCH` in `branch`, `base` or `ref` matches the repo's
@@ -152,9 +151,9 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
   context-dependent defaults as ordinary rules: `ask` on `~DEFAULT_BRANCH` and
   `release/*` for pushes, branch deletes and retargets, `ask` on `~GATE_LABEL` for
   label add and remove, `allow` for rerunning a run a `pull_request` event
-  triggered (D123), and `ask` with `ownerListed: false` for every write that is
+  triggered, and `ask` with `ownerListed: false` for every write that is
   allow by default or in such a context. With a credential map, a write on an
-  owner no credential covers is denied whatever the rules say (D182), and the
+  owner no credential covers is denied whatever the rules say, and the
   policy page and `scro policy actions` show it as `deny`.
 - Gate labels are a list of label patterns. Adding or removing a gate label is
   `ask`; other labels are `allow`.
@@ -164,18 +163,18 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
   once. Absent, they offer 15 min, 1 h, 4 h, 8 h and 24 h. Each approval offers
   those under its grant cap and the cap itself, so the field raises no limit
   and the evaluator ignores it. Only the person sets it, on the policy page:
-  no proposal can change it (C-policy-grant-durations).
+  no proposal can change it.
 - Chatops commands are texts like `bors r+`. A comment, issue body or PR body
   that contains one is classified as the action that posts it plus the action
   the bot performs. The match folds both sides with `fold`
   (`packages/core/src/fold.ts`): case, accents, compatibility forms, format
   characters and whitespace spelling are ignored. Gate labels match through
   the same fold. A command matches `anywhere`, the default, or as a `word`,
-  where no letter, digit, `-`, `_` or `/` touches it (C187); `anywhere` to
+  where no letter, digit, `-`, `_` or `/` touches it; `anywhere` to
   `word` loosens.
 - Chatops discovery: on the policy page the person names a repo, and the gate
   reads its `.github/workflows/` files on the default branch through the
-  read-through fetch (`packages/core/src/chatops-discovery.ts`). Each command
+  read-through fetch (`packages/core/src/github/chatops-discovery.ts`). Each command
   or label a comment-, review-, issue- or label-triggered job's `if:` tests
   is offered as a chatops command for `bot.invoke` or a gate label; a job
   whose `if:` the gate cannot read, or a file it cannot parse, offers `ask`
@@ -276,12 +275,12 @@ agent and on the page.
   again with fresh lookups (the re-check) and denies it when its actions or
   targets changed since what was signed: a merge's base or head, a push's
   branch, a release's commit or assets, a label set's diff, an environment, a
-  rerun's workflow (D196).
+  rerun's workflow.
 - The approval page is one sentence whose last words are the option, at most
-  three, narrowest first (C-sentence-approval-form), "just once" picked on
-  every open unless the gate preselects a grant (C351) or the same tab
+  three, narrowest first, "just once" picked on
+  every open unless the gate preselects a grant or the same tab
   reloads the approval's page or comes back to it from the vault page, which
-  keeps the pick made there (C-approval-page-return): "just once"; "until 18:40", a grant whose
+  keeps the pick made there: "just once"; "until 18:40", a grant whose
   pick `POST /api/approvals/choose` stores and the vault page's offer names
   as `chosen`; or "from now on" ("Stop asking"), a policy
   change `POST /api/approvals/stop-asking`
@@ -289,21 +288,22 @@ agent and on the page.
   for the person to sign. The draft edits the rule that decided the request,
   or narrows the new rule to beat a tie, and is offered only when it allows
   the request and still asks for its exclusions. A high-impact change
-  (D177) is reviewed on the approval page before the hand-off. An
-  agent never picks an option (C192). Deny opens its own
-  screen (C-sentence-approval-form): a note for the agent, and a picker with
+  is reviewed on the approval page before the hand-off. An
+  agent never picks an option. Deny opens its own
+  screen: a note for the agent, and a picker with
   the other ways to say no, a deny that stands for 1 h, a block of the
   machine and the vault lock. The last two open the vault page, where they
-  happen (C-machine-block).
+  happen.
 - Once the person decides, on the approval page or on the vault page, whose
   Back to scro goes to `/approvals/<id>/next`, the app goes on by itself: to
   the next request, the same agent's oldest other pending approval, else the
   oldest of any agent's, or to the Now page when none waits or the
   person's setting after a decision says Show the list (`person_settings`,
   one row, `POST /api/settings`). The Now page starts with one line, read from
-  the server, of what the person decided (`?after=<id>`) (C217); active
+  the server, of what the person decided (`?after=<id>`); active
   approval screens omit it.
-- The person chooses on the vault page: approve once, approve with a grant (this action on this
+- The person chooses on the approval page (and confirms on the vault page,
+  which preselects and signs that choice): approve once, approve with a grant (this action on this
   repo for N minutes or N uses, capped per action, up to 24 h), or deny. A grant covers
   this target; the same kind of target on any issue or PR (fork PRs and PRs
   opened later included); for a merge, any PR into the same base; for a
@@ -311,17 +311,17 @@ agent and on the page.
   repo; the scope states the width. A grant keeps out its exclusions: force
   pushes from every push grant, PRs from forks from every merge grant, and
   sensitive paths from every newly offered merge, auto-merge and `git.push`
-  grant (C-sentence-approval-form, C-github-grant-scoping). A request its own
-  grant would keep out gets no grant (C-grants-cover-their-request). A merge,
+  grant. A request its own
+  grant would keep out gets no grant. A merge,
   auto-merge, default-branch or `release/*` push, or tag push never gets a
   whole-repo grant; `tag.push`, `workflow.dispatch`, and `status.set` have
   grant cap `none` because each pins its commit (tag and commit, ref and
-  commit, commit and state) (D121, D203, C190, C-github-grant-scoping), so the
+  commit, commit and state), so the
   page offers no timed grant while still offering a Stop asking rule. A gate label gets
   only the grant for this PR, and none on a PR whose head branch is in a
-  fork (spar-10 §2). An action a chatops command triggers, or a label
+  fork. An action a chatops command triggers, or a label
   rename, gets no grant. The Now page lists every grant in force, and End
-  ends one with the session (C226).
+  ends one with the session.
 - The WebAuthn challenge is `SHA-256(canonical intent ‖ grant scope ‖ nonce)`,
   each JSON part length-prefixed; `packages/core/src/intent.ts` documents the
   exact bytes. The assertion commits to exactly what the person saw. A signed approval cannot be
@@ -330,7 +330,7 @@ agent and on the page.
   `pending → approved | denied | settled | withdrawn | expired`,
   `approved → consumed | withdrawn | expired`. A
   pending approval expires after 1 h; an approved one expires 15 min after the
-  approval if no retry consumed it (D27), and gets its 15 min once again from
+  approval if no retry consumed it, and gets its 15 min once again from
   the unlock when a restart lock intervened (`approvals/restart-check.ts`). An agent may withdraw its own
   approval while it is pending, or approved and not yet sent
   (`POST /v1/agent/approvals/{id}/withdraw`, `scro approval withdraw`).
@@ -351,54 +351,54 @@ agent and on the page.
   locks it, so such an approval ends within one poll of the unlock. The
   person reads "Ended: scro restarted before you decided"; the agent reads
   `expired` with `expiredBy: restart`, `scro approval wait` exits 4, and its next try
-  opens a new approval (C442).
+  opens a new approval.
 - A grant or policy version the person signs settles the other waiting
   approvals it lets through, judged on their stored intents and facts: the
   agent's own for a grant, every agent's for a version. The vault page lists
   them before a policy tap. A held call whose approval settles starts over
   from the top of `decideCall` and goes through by the grant or the rule, or
   asks again when its request changed; the agent reads a settled approval as
-  `approved` (C191).
+  `approved`.
 - A new grant ends the agent's yeses it contains: its grants whose every
   request the new one covers, and its approved approvals not sent yet that
   the new one lets through, in the transaction that stores it, each as
   `replaced`. The vault page names them before the tap ("Replaces"). One
-  agent never holds two yeses where one is inside the other (C243).
+  agent never holds two yeses where one is inside the other.
 - A policy version ends each yes it makes pointless or no longer permits,
   judged on the request the yes was made for: `policy` when the version
   allows that request, `forbidden` when it denies it or caps the grant
-  below its time or uses. The vault page names each before the tap (C246).
+  below its time or uses. The vault page names each before the tap.
   A teardown grant ends only when the version denies the create or its delete,
-  or caps the delete lower (C-tracked-create-teardown).
+  or caps the delete lower.
   A deny that stands for an hour wins over both a later grant and a
   policy version: it is checked before any yes and before the policy's
   allow (`decideOnce` in `flow.ts`), and a version that would allow its
   request cannot be drafted or signed while it stands. The policy review
-  lists each such deny with Ask me again, which ends it (C273).
+  lists each such deny with Ask me again, which ends it.
 - Coalescing and retries match on the request fingerprint:
   `HMAC-SHA-256(retry key, machine name ‖ request_hash)`, or with an instance id
   `HMAC-SHA-256(retry key, machine name ‖ NUL ‖ instance id ‖ request_hash)`, where `request_hash` is the proxy process's hash
   of the credential it attaches, the exact method, URL, forwarded headers and
-  full-body hash it sends upstream (D122, D186). A retry that differs upstream
+  full-body hash it sends upstream. A retry that differs upstream
   in any of them, the token included, is a new request. A gate module may
   give a retry digest to hash in place of `request_hash`, which leaves out
   what its client fills afresh on each call: AWS idempotency tokens; of
   a git push, the pack, which git builds again on each push, so the GitHub
-  gate keys a push on its ref updates (C199); and of a secret write,
-  `encrypted_value`, which `gh` seals anew on each run (C-secret-write-retry).
+  gate keys a push on its ref updates; and of a secret write,
+  `encrypted_value`, which `gh` seals anew on each run.
   The re-check still classifies the retry as sent. The fingerprint is
   keyed, as the intent's body HMAC is, so nothing the gate stores lets a
-  reader test guesses at a secret in a body (C86).
+  reader test guesses at a secret in a body.
 
 ## Tamper resistance
 
 - All gate process state lives on the scro VM. The agent cannot log into the VM.
-- One passkey list (C2): the proxy process's. The gate process keeps no
+- One passkey list: the proxy process's. The gate process keeps no
   passkeys, no setup code and no recovery code. It reads the list from `GET
   /v1/passkeys` for every assertion check and fails closed when the read
   fails. The proxy process's setup code registers the first passkey; losing
-  every passkey that unlocks means a fresh setup (proxy D124).
-- Every passkey tap runs on the vault page (C3). The UI origin never calls
+  every passkey that unlocks means a fresh setup.
+- Every passkey tap runs on the vault page. The UI origin never calls
   WebAuthn, and its `Permissions-Policy` turns WebAuthn off. The vault page
   reaches the gate process through the relay, which only the proxy process
   can call, with the seam secret. The gate checks each assertion's origin
@@ -407,14 +407,16 @@ agent and on the page.
 - A UI session reads and narrows access: deny, revoke, sign out. It
   approves nothing. Sign-in is a `ui.session` tap on the vault page, traded
   for a session with a single-use code bound to a cookie of the browser that
-  started it (C18). A session ends once its passkey leaves the list.
+  started it. A session ends once its passkey leaves the list.
 - Every policy change, passkey add/remove and grant is signed by a registered
   passkey over the canonical change. The gate stores the signer's public key
   with each signature. The policy in force must match the latest
   signed policy version, or the gate fails closed.
-- The audit log is append-only and stores each passkey signature with the
-  intent, grant scope and nonce it signed, so every approval can be re-checked
-  offline with the registered public keys. No hash chain in v1 (D30).
+- The audit log is append-only in SQLite with a SHA-256 hash chain (`seq`,
+  `prev_hash`, `entry_hash`, anchored at `"genesis"` in
+  `apps/web/src/server/audit.ts`) and stores each passkey signature with the
+  intent, grant scope and nonce it signed, so both row integrity and every
+  approval can be re-checked offline with the registered public keys.
 - Agents can propose policy changes through the CLI or MCP. A proposal does
   nothing until a person signs it on the approver device.
 - Permission-fatigue defense: identical pending requests coalesce into one
@@ -433,8 +435,8 @@ agent and on the page.
 | `packages/core/src` | the generic core: modes, the policy evaluator, grants, the approval state machine and fingerprint, the intent, the re-check and standing deny, proposals, the `GateModule` interface; `@scro/core` | TypeScript, Effect |
 | `packages/core/src/github` | the GitHub gate module: action table, targets, rules, classifier, resolver, credential map, grants, intent facts, proposals; `@scro/core/github` | TypeScript, Effect, graphql-js |
 | `apps/web` | authorize API, approval pages, policy editor, the vault relay's gate ceremonies | TanStack Start, SQLite |
-| `apps/web/src/server/notify` | notifications to every device that does not mute their kind, by Web Push, and to ntfy: approval notices, proposal notices (`proposal-notices.ts`), each push with the pending approvals, which the service worker badges and sweeps stale notifications by (C193), the lock alerts' poller (`lock-alerts.ts`), which reads the vault state read every minute and alerts when the window nears its end, when the vault locks, and when the proxy process cannot be reached, and the expiry alerts' poller (`token-alerts.ts`), which reads the token expiry read every minute and alerts when a machine token reaches one of its expiry alerts (C179) | Effect, web-push |
-| `apps/web/src/server/telemetry` | telemetry, off by default: the hourly step that adds up the week's counts, the weekly report and its log, and the sender, which has no address in any build (C-telemetry-dark-default); the closed lists and the report's schema are `packages/core/src/telemetry`, `@scro/core/telemetry` | TypeScript, Effect, SQLite |
+| `apps/web/src/server/notify` | notifications to every device that does not mute their kind, by Web Push, and to ntfy: approval notices, proposal notices (`proposal-notices.ts`), each push with the pending approvals, which the service worker badges and sweeps stale notifications by, the lock alerts' poller (`lock-alerts.ts`), which reads the vault state read every minute and alerts when the window nears its end, when the vault locks, and when the proxy process cannot be reached, and the expiry alerts' poller (`token-alerts.ts`), which reads the token expiry read every minute and alerts when a machine token reaches one of its expiry alerts | Effect, web-push |
+| `apps/web/src/server/telemetry` | telemetry, off by default: the hourly step that adds up the week's counts, the weekly report and its log, and the sender, which has no address in any build; the closed lists and the report's schema are `packages/core/src/telemetry`, `@scro/core/telemetry` | TypeScript, Effect, SQLite |
 | `apps/web/src/server/github` | the GitHub gate's edge: deny shapes, the resolver over the read-through fetch, frozen branches, chatops discovery, the workflow scan, and the served gate (`gate.ts`) | TanStack Start, SQLite |
 | `packages/core/src/aws` | the AWS gate module: vendored service models, protocol readers, action table, classifier, policy, grants, intent and presenter, lookups, proposals; `@scro/core/aws` | TypeScript, Effect |
 | `apps/web/src/server/aws` | the AWS gate's edge: deny shapes, the resolver over the read-through fetch, its stores and page hooks, and the served gate (`gate.ts`) | TanStack Start, SQLite |
@@ -444,14 +446,14 @@ agent and on the page.
 
 ## Gate modules
 
-The gate process runs every gate (C7) through one interface, `GateModule` in
-`packages/core/src/gate-module.ts` (C12, `docs/design/scro.md` §4). The
+The gate process runs every gate through one interface, `GateModule` in
+`packages/core/src/gate-module.ts` (`docs/design/scro.md` §4). The
 generic core names no service; a gate module supplies the vocabulary:
 
 - its gate id and hosts;
 - its action table, with each action's default mode, grant cap, conditions,
   whether it is locked, and its loophole warning, which the policy page and
-  the vault page's policy ceremony show beside a rule that allows it (C36);
+  the vault page's policy ceremony show beside a rule that allows it;
 - its rule scope and conditions, which the evaluator ranks after the generic
   action pattern and `agent` condition (`PolicyRules`);
 - its classifier, deny shapes, credential routing, grant coverage, intent and
@@ -461,21 +463,36 @@ The generic authorize flow (`apps/web/src/server/authorize/flow.ts`) runs a
 `ServedGate`: a module plus its edge, the resolver over the read-through
 fetch, what it holds back before an `allow` (the GitHub gate's frozen
 branches; the AWS gate holds nothing back), the policy as one call sees it
-(`policyFor`: the AWS gate's account check, C85), and the stores that hold
+(`policyFor`: the AWS gate's account check), and the stores that hold
 its policy, approvals and grants.
-`apps/web/src/server/gates.ts` is the wiring: the gates by gate id, the
-GitHub gate (`github/gate.ts`), the AWS gate (`aws/gate.ts`), the
-Google Cloud gate (`gcp/gate.ts`, `docs/design/google-cloud.md` §4), the
-Google Workspace gate (`googleworkspace/gate.ts`), which reads the event or
-the file a call names through the read-through fetch, the Azure gate
-(`azure/gate.ts`), and the Cloudflare gate (`cloudflare/gate.ts`, `docs/design/cloudflare.md` §8). A call
-goes to the gate its `gate` names, and a call for a gate this process does
-not run is denied 403 `no-gate` (C13, C14). A gate's classifier denies a host
+`apps/web/src/server/gates.ts` is the wiring for all 17 shipped gates, keyed
+by gate id:
+
+- `github` (`github/gate.ts`)
+- `aws` (`aws/gate.ts`)
+- `gcp` (`gcp/gate.ts`, `docs/design/google-cloud.md` §4)
+- `googleworkspace` (`googleworkspace/gate.ts`), which reads the event or file a call names through the read-through fetch
+- `azure` (`azure/gate.ts`)
+- `cloudflare` (`cloudflare/gate.ts`, `docs/design/cloudflare.md` §8)
+- `railway` (`railway/gate.ts`)
+- `fly` (`fly/gate.ts`)
+- `hetzner` (`hetzner/gate.ts`)
+- `slack` (`slack/gate.ts`)
+- `ssbroker` (`ssbroker/gate.ts`)
+- `polar` (`polar/gate.ts`)
+- `llm` (`llm/gate.ts`, opt-in direct LLM gate)
+- `mcp` (`mcp/gate.ts`, remote HTTP/OAuth and `stdio` MCP gate)
+- `pg` (`pg/gate.ts`, opt-in named PostgreSQL operations gate, default off)
+- `ssh` (`ssh/gate.ts`, vaulted SSH logins)
+- `route` (`route/gate.ts`, generic ask-rule gate for presets without a dedicated service gate)
+
+A call goes to the gate its `gate` names, and a call for a gate this process does
+not run is denied 403 `no-gate`. A gate's classifier denies a host
 it does not serve. A lint rule
 in `.oxlintrc.json` keeps the generic files from importing a gate module.
 
 The policy, proposal, approval and grant stores keep every gate's records,
-keyed by gate id: each gate numbers its own policy versions (C74).
+keyed by gate id: each gate numbers its own policy versions.
 `apps/web/src/server/gate-registry.ts` `Gates` lists the served gates; the
 Now page, the approval, policy and proposals pages, the History page, the vault
 page's approval and policy ceremonies and the agent API read each gate's
@@ -485,7 +502,7 @@ records through its `ServedGate`'s stores and page hooks (`pages`,
 ## Contract with the proxy process
 
 The gate process needs four things from the proxy process. Tracked in
-`../proxy/docs/seam.md`.
+`../../proxy/docs/seam.md`.
 
 1. An authorize call per request on a credential with a gate, naming that
    gate: call the gate process with the request, wait for the answer, attach

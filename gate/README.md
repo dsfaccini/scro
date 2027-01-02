@@ -1,7 +1,7 @@
 # scro gate process
 
 scro lets AI coding agents work on GitHub, AWS, Azure, Google Cloud, Google
-Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message broker, Polar and API-key services
+Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message broker, Polar, MCP servers, named PostgreSQL operations (opt-in), vaulted SSH logins, direct LLM APIs (opt-in), and API-key services (with generic ask-rule approval on `route`)
 without holding those credentials on their machine. Each secret sits in the vault of the
 proxy process on a server where no agent holds root, and the gate process
 decides every request before the proxy process attaches the credential or
@@ -130,7 +130,7 @@ the default.
 [docs/actions.md](docs/actions.md) lists every action, its default and its grant
 cap.
 
-**AWS** (IAM, STS, Bedrock, Secrets Manager, SSM and S3, from botocore's
+**AWS** (IAM, STS, Bedrock, Secrets Manager, SSM, EC2, Service Quotas and S3, from botocore's
 service models; [docs/design/aws-gate.md](docs/design/aws-gate.md) §6): list
 and describe reads and Bedrock inference are allowed; data reads (S3 objects,
 secret and parameter values, a Bedrock call that reads an S3 object) and
@@ -178,17 +178,17 @@ says how to limit each.
 
 - **The agent acts as you.** GitHub sees its pushes, comments and reviews as
   yours, and an approving review it sends counts as your review. A bot account
-  or GitHub App for agents is on the roadmap (D179).
+  or GitHub App for agents is on the roadmap.
 - **Only the bots on your policy's list ask.** Mentioning a bot or AI agent
   asks only when the policy names its mention; a bot the list does not name
   gets a plain comment, which goes through. Add the bots your repos run on the
-  policy page: scro does not read them from your workflow files yet (D245).
+  policy page: scro does not read them from your workflow files yet.
 - **CI runs what a push brings.** A feature-branch push is allowed by default
   and can run code in CI with the repository's Actions secrets and its
   `GITHUB_TOKEN`. scro sees the push, not what CI does with it. Set the
   default `GITHUB_TOKEN` permissions to read, keep deploy secrets in
   environments that require a reviewer, and leave the token's Workflows
-  permission off (gate D34). Once a week the gate
+  permission off. Once a week the gate
   reads the workflow files of every repo your tokens can push to and lists,
   on the History page and the overview, each job a branch push or a pull
   request runs with secrets and no environment.
@@ -219,9 +219,12 @@ says how to limit each.
 
 ## Status
 
-**Built:** the classifier (REST routes generated from GitHub's OpenAPI
-description, GraphQL, git smart HTTP), the policy evaluator, approvals and
-grants, the web app (setup, onboarding, approvals, activity, policy editor,
+**Built:** the 17 gates wired in `apps/web/src/server/gates.ts` (`github`,
+`aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`, `fly`,
+`hetzner`, `slack`, `ssbroker`, `polar`, `llm`, `mcp`, `pg`, `ssh`, and
+`route`), including the GitHub classifier (REST routes generated from GitHub's
+OpenAPI description, GraphQL, git smart HTTP), the policy evaluator, approvals
+and grants, the web app (setup, onboarding, approvals, activity, policy editor,
 proposals, passkeys, Web Push and ntfy), the CLI and MCP server, and the compose
 deploy.
 
@@ -242,11 +245,12 @@ and the proxy process's own refusals. A software authenticator plays the
 phone.
 [agent_docs/e2e.md](agent_docs/e2e.md) lists the scenarios.
 
-**Deployment checks:** [docs/deploy/vm.md](docs/deploy/vm.md) ("How this
-guide was checked" and "First deployment, 2026-11-25") and the other deploy
-guides record how each deployment target was verified.
+**Deployment checks:** [docs/deploy/README.md](docs/deploy/README.md) and the
+deploy guides record each deployment target and verification notes, and
+[agent_docs/rehearse.md](agent_docs/rehearse.md) covers local end-to-end
+rehearsal.
 
-**Known limits** (gate D182 and D198): a request
+**Known limits:** a request
 that acts on several GitHub owners at once is denied, since one fine-grained
 token covers one owner. A release published onto a branch target takes the
 branch head when GitHub runs the publish, so a push in the moment after

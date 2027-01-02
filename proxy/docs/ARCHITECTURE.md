@@ -3,7 +3,7 @@
 The proxy process of scro is a `CONNECT` proxy on a VM. It holds credentials as ciphertext
 and attaches one to a request only when the request matches that credential's
 allowlist and the vault is unlocked. `PRODUCT.md` is the requirements. Terms are
-defined in `../GLOSSARY.md`. Wire and crypto formats are in `docs/formats.md`.
+defined in `../../GLOSSARY.md`. Wire and crypto formats are in `docs/formats.md`.
 
 ## Topology
 
@@ -82,7 +82,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s and `cloudflare-r2`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (`github` → `github`, `aws` → `aws`, `gcp` → `gcp`, `google-workspace` → `googleworkspace`, `azure` → `azure`, `cloudflare` and `cloudflare-r2` → `cloudflare`, both Railway presets → `railway`, `fly` → `fly`, `hetzner-cloud` → `hetzner`, both Slack presets → `slack`, `polar` → `polar`, `mcp` → `mcp`, `ss-broker` → `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -735,7 +735,7 @@ Each credential has one injection per credentialed host:
 | `header` | `{name}: {secret}` |
 | `fields` | A credential with fields only: each of its placements puts credential fields in a header, in `Authorization: Basic` or in a query parameter (`formats.md`, "Credential fields"). The request's own `Authorization`, `Proxy-Authorization` and `Cookie`, and every header and query parameter a placement fills, are dropped first; a parameter name counts in any case, and a query that hides one behind a bad escape or a `;` is refused (`could not be attached`). A carried socket takes no injection with a query placement. |
 | `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`), Google Workspace, Google Search Console (`searchconsole.googleapis.com`), and their shared token host. |
-| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table, or on an R2 S3 host, where the region is `auto` and the secret is an R2 API token's key pair (`docs/design/cloudflare.md` §7.8); the read-through fetch refuses it until the AWS fetch is built (C51). |
+| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key. Only on a host of the sigv4 host table, or on an R2 S3 host, where the region is `auto` and the secret is an R2 API token's key pair (`docs/design/cloudflare.md` §7.8). |
 
 The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 `basic` with name `x-access-token` on `github.com` for git smart HTTP.
@@ -777,6 +777,11 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `tinify` | `api.tinify.com` | `basic` `api` | `POST` `/shrink`; `GET` `POST` `/output/*` | none |
 | `pinecone` | `api.pinecone.io` | `header` `Api-Key` | `/**` | `/admin/**` |
 | `elevenlabs` | `api.elevenlabs.io` | `header` `xi-api-key` | `/**`; `WEBSOCKET` `/v1/` + `convai/realtime`, `convai/conversation`, `text-to-speech/*/stream-input`, `text-to-speech/*/multi-stream-input`, `speech-to-text/realtime` | `/v1/` + `service-accounts/**`, `workspaces/api-keys/**`, `convai/conversation/token`, `convai/agents/*/link`, `workspace/members/**`, `workspace/invites/**`, `workspace/groups/**`, `workspace/resources/*/share`, `reception/team/**`, `workspace/webhooks/**`, `workspace/auth-connections/**`, `convai/secrets/**`, `convai/environment-variables/**`, `user/subscription`, `reception/reseller/**` |
+
+## Service presets
+
+| Preset | Host | Injection | Allow | Deny |
+|---|---|---|---|---|
 | `google-workspace` | `gmail.googleapis.com` | `google_oauth` | `/gmail/v1/**`, `/upload/gmail/v1/**` | none |
 | | `www.googleapis.com` | `google_oauth` | `/drive/v3/**`, `/upload/drive/v3/**`, `/resumable/upload/drive/v3/**`, `/calendar/v3/**` | none |
 | | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
@@ -802,6 +807,11 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 | `fishaudio` | `api.fish.audio` | `bearer` | `GET` `POST` `PATCH` `DELETE` `/v1/agent/**`, `/model/**`; `POST` `/v1/tts/**`, `/v1/asr`, `/v1/audio/**`, `/v1/voice-design`; `GET` `/apikey/self` | `/v1/auth/tokens/**`, `/v1/api-keys/**`, `/wallet/**`, `/v1/audit-logs/**` |
 | `scaleway` | `api.scaleway.com` | `header` `X-Auth-Token` | `GET` `/**`; ask on `POST` `PUT` `PATCH` `DELETE` `/**` | `POST` `PUT` `PATCH` `DELETE` `/iam/*/` + `api-keys/**`, `jwts/**`, `policies/**`, `rules/**`, `groups/**`, `users/**`, `ssh-keys/**`; `/secret-manager/**`, `/k8s/*/regions/*/clusters/*/kubeconfig` |
+
+## Package registry presets
+
+| Preset | Host | Injection | Allow | Deny |
+|---|---|---|---|---|
 | `npm` | `registry.npmjs.org` | `bearer` | `GET` `/**`; `POST` `/-/npm/v1/security/advisories/bulk`, `/-/npm/v1/security/audits/quick`, `/-/stage/package/*`, `/-/stage/package/*/*`; ask, with a package as one segment or two, on `PUT` a package (publish, deprecate), `PUT` `DELETE` its `-rev/*` and `DELETE` its tarball's `-rev/*` (unpublish, maintainers), and under `/-/package/*/` on `PUT` `DELETE` `dist-tags/*`, `POST` `access`, `POST` `trust`, `DELETE` `trust/*` and writes to `collaborators/**` | `/-/npm/v1/tokens/**`, `/-/npm/v1/oidc/**`, `/-/org/**`, `/-/team/**`, `/-/user/**`; `POST` `PUT` `PATCH` `DELETE` `/-/npm/v1/user/**`; `POST` `PUT` `/-/v1/login` |
 | `pypi` | `upload.pypi.org` | `basic` `__token__` | ask on `POST` `/legacy` | none |
 | `testpypi` | `test.pypi.org` | `basic` `__token__` | `POST` `/legacy` | `/_/oidc/**` |
@@ -2624,7 +2634,7 @@ run for an hour (C-machine-block, C-hardware-machine-identity).
 ## Gate and read-through fetch
 
 The wire format is `docs/seam.md`. That file owns the format. Change it only
-together with the gate PM.
+together with the gate.
 
 - A credential carries the gate of its preset in its record, under the
   record MAC (C4; `docs/formats.md` "Actions and challenges"). One gate

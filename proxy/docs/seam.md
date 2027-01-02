@@ -1,8 +1,7 @@
 # Seam contract
 
 What the gate process needs from the proxy process: the seam. This file owns
-the wire format. The proxy PM owns this file, and the gate PM signs off each
-change. Change both sides in the same commit (C10).
+the wire format; change both processes in the same commit.
 
 ## 1. Authorize call
 
@@ -797,11 +796,11 @@ Authorization: Bearer {seam secret}
   GraphQL cannot read: a release by id, `/repos/*/*/releases/*`, since
   GraphQL has no release target; one Actions or agent variable, for its
   value now (gate D178); the compare of two commits, for a small PR's patch on
-  the approval page (spar-07 H8); a workflow by its id, for its file path,
-  since `gh workflow run` names a workflow by id (persona-02 §1); and the
+  the approval page; a workflow by its id, for its file path,
+  since `gh workflow run` names a workflow by id; and the
   `.github/workflows/` listing and files of a repo's default branch, for
-  chatops discovery (spar-07 H5).
-- The compare path returns code (spar-08 §5). Whoever holds the seam secret
+  chatops discovery.
+- The compare path returns code. Whoever holds the seam secret
   alone can read the code and history of every repo any vaulted token
   sees, by comparing any two commits of it, up to GitHub's 300 files per
   compare. Every other fetch but the workflow files returns names, ids,

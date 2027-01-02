@@ -1,14 +1,11 @@
 # Intake contract
 
-Status: the proxy process's half is built (C25): the intake in memory,
+Status: built on both sides — the proxy process's intake in memory,
 `intake.open` and `intake.cancel`, the agent host routes, the vault listener
-read, the seal, and the vault page's "Import from a machine". `scro key import`
-in `gate/apps/cli` is the other half. Phase 4 step 3
-(`docs/design/ui-merge.md`, C6, `gate/docs/design/scro.md` §11). It fixes
-what the vault page, the proxy
-process and `scro key import` exchange. The proxy PM owns this file; the gate PM,
-who builds `scro key import` in `gate/apps/cli`, signs off each change. Terms are
-in `../GLOSSARY.md`.
+read, the seal, and the vault page's "Import from a machine", together with
+`scro key import` in `gate/apps/cli`. This document fixes the wire contract
+exchanged between the vault page, the proxy process, and `scro key import`.
+Terms are in `../../GLOSSARY.md`.
 
 ## Lifecycle
 

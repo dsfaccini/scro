@@ -100,9 +100,14 @@ An action is a JSON object with a `kind` and the full content of the change.
   exponents and `-0` are rejected. Duplicate keys, invalid UTF-8 and nesting
   deeper than 32 levels are rejected. In JavaScript, `JSON.stringify` over
   recursively sorted keys produces it.
-- `gate` is the gate the credential carries, from its preset (C4): `""` for
+- `gate` is the gate the credential carries, from its preset: `""` for
   none, else a gate id, `[a-z][a-z0-9]{0,31}`, that some preset names. The
-  GitHub preset's is `github`; no other preset has one. A host of a preset is
+  gated presets are `github` (`github`), `aws` (`aws`), `gcp` (`gcp`),
+  `google-workspace` (`googleworkspace`), `azure` (`azure`), `cloudflare` and
+  `cloudflare-r2` (`cloudflare`), `railway` and `railway-project` (`railway`),
+  `fly` (`fly`), `hetzner-cloud` (`hetzner`), `slack` and `slack-user`
+  (`slack`), `polar` (`polar`), `mcp` (`mcp`), and `ss-broker` (`ssbroker`).
+  A host of a preset is
   any host it names in an allow rule, a deny rule or an injection, compared as
   canonical `host:port` (for the GitHub preset `api.github.com`,
   `uploads.github.com` and `github.com`). The proxy process refuses a
