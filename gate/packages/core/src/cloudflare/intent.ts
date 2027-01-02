@@ -37,7 +37,7 @@ import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, par
 import { Mode } from "../mode"
 import { boundText } from "../render-model"
 import { shownName } from "../sentence"
-import { type Unshown, truncatedAndUnshownFacts, unshownMembers, wholeBody } from "../unshown"
+import { type Unshown, truncatedAndUnshownFacts, unshownMembers, unshownNameLength, wholeBody } from "../unshown"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
 import {
   type CloudflareBinding,
@@ -306,7 +306,117 @@ const gatewayRuleTemplate = /^\/accounts\/\{account_id\}\/gateway\/rules(?:\/\{r
 const accessAppTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/access\/apps(?:\/\{app_id\})?$/
 const kvBulkTemplate = /^\/accounts\/\{account_id\}\/storage\/kv\/namespaces\/\{namespace_id\}\/bulk(\/get|\/delete)?$/
 
-const rulesetRulePreviewFields: ReadonlySet<string> = new Set(["action", "expression", "description", "enabled"])
+const rulesetRulePreviewFields: ReadonlySet<string> = new Set(["action", "expression", "description", "enabled", "ref", "ratelimit", "action_parameters"])
+
+/** What a previewed JSON value may hold: a scalar, a list, a map from any name, or the named fields. Anything else stays unshown. */
+type PreviewShape =
+  | "string"
+  | "number"
+  | "boolean"
+  | { readonly list: PreviewShape }
+  | { readonly map: PreviewShape }
+  | { readonly fields: Readonly<Record<string, PreviewShape>> }
+
+const strings: PreviewShape = { list: "string" }
+
+/** `rules[].ratelimit` of a rate limiting rule. */
+const ratelimitShape: PreviewShape = {
+  fields: {
+    characteristics: strings,
+    period: "number",
+    requests_per_period: "number",
+    score_per_period: "number",
+    score_response_header_name: "string",
+    mitigation_timeout: "number",
+    counting_expression: "string",
+    requests_to_origin: "boolean",
+  },
+}
+
+const overrideFields = { action: "string", enabled: "boolean", sensitivity_level: "string" } as const satisfies Readonly<Record<string, PreviewShape>>
+
+/** `rules[].action_parameters` of the WAF's and rate limiting's actions: `execute`, `skip`, `block` and `score`. */
+const actionParametersShape: PreviewShape = {
+  fields: {
+    id: "string",
+    version: "string",
+    ruleset: "string",
+    rulesets: strings,
+    rules: { map: strings },
+    phases: strings,
+    products: strings,
+    increment: "number",
+    response: { fields: { status_code: "number", content_type: "string", content: "string" } },
+    overrides: {
+      fields: {
+        ...overrideFields,
+        categories: { list: { fields: { category: "string", ...overrideFields } } },
+        rules: { list: { fields: { id: "string", ...overrideFields, score_threshold: "number" } } },
+      },
+    },
+    matched_data: { fields: { public_key: "string" } },
+  },
+}
+
+/** A supplied string inside structured text: bare when it holds only name characters, else quoted with invisible characters revealed, so it cannot read as structure. */
+const structuredString = (value: string): string => (/^[\w./:-]+$/.test(value) ? value : quoteSuppliedText(value))
+
+interface ShapedPreview {
+  /** The value in one line; absent when nothing of it fits its shape. */
+  readonly text?: string
+  /** The path of each part the text leaves out. */
+  readonly unshown: ReadonlyArray<string>
+}
+
+const shapedPreview = (value: JsonValue, shape: PreviewShape, path: string): ShapedPreview => {
+  if (typeof shape === "string") {
+    if (typeof value !== shape) return { unshown: [path] }
+    return { text: typeof value === "string" ? structuredString(value) : String(value), unshown: [] }
+  }
+  if ("list" in shape) {
+    if (!Array.isArray(value)) return { unshown: [path] }
+    const items = value.map((item, i) => shapedPreview(item, shape.list, `${path}[${i + 1}]`))
+    return { text: `[${items.map((item) => item.text ?? "(not shown)").join(", ")}]`, unshown: items.flatMap((item) => item.unshown) }
+  }
+  if (!isJsonObject(value)) return { unshown: [path] }
+  const members = Object.entries(value).map(([name, member]) => {
+    const memberShape = "map" in shape ? shape.map : Object.hasOwn(shape.fields, name) ? shape.fields[name] : undefined
+    const memberPath = `${path}.${name}`
+    return { name, ...(memberShape === undefined ? { unshown: [memberPath] } : shapedPreview(member, memberShape, memberPath)) }
+  })
+  const unshown = members.flatMap((m) => m.unshown)
+  const texts = members.flatMap((m) => (m.text === undefined ? [] : [`${structuredString(m.name)}: ${m.text}`]))
+  return texts.length === 0 && unshown.length > 0 ? { unshown } : { text: `{${texts.join(", ")}}`, unshown }
+}
+
+/**
+ * `shapedPreview` of one member of a rule. It names the one part left out,
+ * or the whole member when it leaves out several or one whose path is too
+ * long to name: the gate denies a request with more names than a page holds.
+ */
+const memberPreview = (value: JsonValue, shape: PreviewShape, path: string): ShapedPreview => {
+  const preview = shapedPreview(value, shape, path)
+  const [first, ...rest] = preview.unshown
+  return first === undefined || (rest.length === 0 && [...first].length <= unshownNameLength) ? preview : { ...preview, unshown: [path] }
+}
+
+const previewShaped = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  shape: PreviewShape,
+  out: { facts: Array<IntentFact>; shown: Array<string>; extraUnshown: Array<string>; truncated: Array<string> },
+): void => {
+  const raw = value[field]
+  if (raw === undefined) return
+  const { text, unshown } = memberPreview(raw, shape, field)
+  out.shown.push(field)
+  out.extraUnshown.push(...unshown)
+  if (text === undefined) return
+  if (text.length > maxCloudflarePreviewText) out.truncated.push(field)
+  out.facts.push({ key, label, value: boundText(text, maxCloudflarePreviewText), code: true })
+}
 
 const previewString = (
   value: Readonly<Record<string, JsonValue>>,
@@ -355,12 +465,21 @@ const previewStringList = (
 const formatRulesetRule = (item: JsonValue, index: number): { readonly line: string; readonly unshown: ReadonlyArray<string> } => {
   if (!isJsonObject(item)) return { line: `${index + 1}. (non-object rule)`, unshown: [`rules[${index + 1}]`] }
   const extra: Array<string> = []
+  const details: Array<string> = []
   for (const field of Object.keys(item).sort()) {
     if (!rulesetRulePreviewFields.has(field)) {
       extra.push(`rules[${index + 1}].${field}`)
       continue
     }
     const v = item[field]
+    if (v === undefined) continue
+    if (field === "ref" || field === "ratelimit" || field === "action_parameters") {
+      const shape = field === "ref" ? "string" : field === "ratelimit" ? ratelimitShape : actionParametersShape
+      const { text, unshown } = memberPreview(v, shape, `rules[${index + 1}].${field}`)
+      extra.push(...unshown)
+      if (text !== undefined) details.push(`\n   ${field}: ${text}`)
+      continue
+    }
     const valid = field === "enabled" ? typeof v === "boolean" : typeof v === "string"
     if (!valid) extra.push(`rules[${index + 1}].${field}`)
   }
@@ -368,7 +487,7 @@ const formatRulesetRule = (item: JsonValue, index: number): { readonly line: str
   const disabled = item["enabled"] === false ? " [disabled]" : ""
   const desc = typeof item["description"] === "string" && item["description"] !== "" ? ` — ${item["description"]}` : ""
   const expr = typeof item["expression"] === "string" && item["expression"] !== "" ? `: ${item["expression"]}` : ""
-  return { line: `${index + 1}. ${action}${disabled}${desc}${expr}`, unshown: extra }
+  return { line: `${index + 1}. ${action}${disabled}${desc}${expr}${details.join("")}`, unshown: extra }
 }
 
 const previewBody = (call: AuthorizeRequest): BodyPreview => {
@@ -412,6 +531,8 @@ const previewBody = (call: AuthorizeRequest): BodyPreview => {
 
   if (rulesetTemplate.test(template)) {
     previewString(value, "name", "cloudflare:preview:name", "Ruleset name", { code: false, nonEmpty: true }, out)
+    previewString(value, "kind", "cloudflare:preview:kind", "Ruleset kind", { code: true, nonEmpty: true }, out)
+    previewString(value, "phase", "cloudflare:preview:phase", "Ruleset phase", { code: true, nonEmpty: true }, out)
     previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
     const rules = value["rules"]
     if (Array.isArray(rules)) {
@@ -439,6 +560,9 @@ const previewBody = (call: AuthorizeRequest): BodyPreview => {
     previewBoolean(value, "enabled", "cloudflare:preview:enabled", "Enabled", out)
     previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
     previewString(value, "expression", "cloudflare:preview:expression", "Expression", { code: true }, out)
+    previewString(value, "ref", "cloudflare:preview:ref", "Rule reference", { code: true, nonEmpty: true }, out)
+    previewShaped(value, "ratelimit", "cloudflare:preview:ratelimit", "Rate limit", ratelimitShape, out)
+    previewShaped(value, "action_parameters", "cloudflare:preview:action-parameters", "Action parameters", actionParametersShape, out)
     return out
   }
 

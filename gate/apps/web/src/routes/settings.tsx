@@ -9,6 +9,7 @@ import { Loading } from "../components/Loader"
 import { SessionSignOutControls } from "../components/SessionSignOutCard"
 import { Card, ErrorBanner, Field } from "../components/ui"
 import { UpdateSettingsCard } from "../components/UpdateSettings"
+import { useIsVaultOwner } from "../lib/vault-owner"
 import type { AfterDecision } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -73,6 +74,7 @@ function TextSizeSetting() {
 function PersonSettingsCards() {
   const queries = useQueryClient()
   const settings = useQuery(reads.settings)
+  const isOwner = useIsVaultOwner()
   useReads(onReturn, () => settings.refetch())
   const data = settings.data
   const loading = data === undefined ? (settings.error === null ? <Loading /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>) : null
@@ -109,8 +111,11 @@ function PersonSettingsCards() {
       <Card title="Approval communication">
         {data === undefined ? (
           loading
+        ) : isOwner === undefined ? (
+          <Loading />
         ) : (
           <ApprovalCommsSettings
+            isOwner={isOwner}
             agentNoteMaxChars={data.agentNoteMaxChars ?? 500}
             defaultReplyTimeoutSeconds={data.defaultReplyTimeoutSeconds ?? 45}
             orgMaxReplyTimeoutSeconds={data.orgMaxReplyTimeoutSeconds ?? 300}
@@ -133,7 +138,7 @@ function SessionsSettingsCard() {
     passkeys.data.available &&
     (principalId === undefined || principalId === "owner") &&
     current?.kind === "unlocks" &&
-    (current.roles === undefined || current.roles.length === 0 || current.roles.includes("owner") || current.roles.includes("org_admin"))
+    (current.roles === undefined || current.roles.includes("owner") || current.roles.includes("org_admin"))
   return (
     <Card
       title="Sessions"

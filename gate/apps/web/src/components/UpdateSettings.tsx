@@ -5,6 +5,7 @@ import { errorMessage, postJson } from "../lib/client"
 import { reads } from "../lib/reads"
 import { timeAgo } from "../lib/time"
 import { UpdateStatusResponse } from "../lib/update-check-api"
+import { useIsVaultOwner } from "../lib/vault-owner"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { Loading } from "./Loader"
 import { Button, Card, ErrorBanner } from "./ui"
@@ -35,11 +36,12 @@ export function UpdateSettingsCard() {
 
 /**
  * Server-side update check controls for Settings (`Updates for this vault`),
- * synced across devices. Locked off when `SCRO_UPDATE_CHECK=off`.
+ * synced across devices. Only the vault owner changes them. Locked off when `SCRO_UPDATE_CHECK=off`.
  */
 export function UpdateSettings() {
   const queries = useQueryClient()
   const statusQuery = useQuery(reads.update)
+  const isOwner = useIsVaultOwner()
   useReads(onReturn, () => statusQuery.refetch())
   const switchId = useId()
   const [busy, setBusy] = useState(false)
@@ -89,14 +91,16 @@ export function UpdateSettings() {
             type="checkbox"
             role="switch"
             checked={data.autoCheck}
-            disabled={busy}
+            disabled={busy || isOwner !== true}
             aria-busy={busy || undefined}
             onChange={(event) => toggleAutoCheck(event.currentTarget.checked)}
           />
           <span>Check for updates automatically</span>
         </label>
         <p className="field-hint">
-          Checks scro.dev/releases/latest.json once a day with no vault ID, cookies, or usage data.
+          {isOwner === false
+            ? "Only the vault owner can change this."
+            : "Checks scro.dev/releases/latest.json once a day with no vault ID, cookies, or usage data."}
         </p>
       </div>
 
@@ -105,9 +109,11 @@ export function UpdateSettings() {
           Version <code translate="no">{data.runningVersion}</code> · {lastCheckedText}
         </span>
         <div className="row">
-          <Button size="sm" disabled={!data.autoCheck || busy} onClick={checkNow}>
-            Check now
-          </Button>
+          {isOwner !== false && (
+            <Button size="sm" disabled={!data.autoCheck || busy || isOwner !== true} onClick={checkNow}>
+              Check now
+            </Button>
+          )}
           <Link to="/update" className="btn btn-secondary btn-sm">
             {data.updateAvailable && data.latest !== null ? `View v${data.latest.version}` : "Details"}
           </Link>

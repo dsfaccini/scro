@@ -45,7 +45,8 @@ ${command} self upgrade [--check] [--dry-run] [--yes] [--version TAG] [--allow-d
 
 `${command} self upgrade` detects uv-tool, npm-global, and standalone installs,
 verifies checksums before extracting standalone archives, refreshes installed
-agent skills, and never runs `sudo`. It refuses active confined sessions, the
+agent skills and unmodified managed shims, warns when the release does not
+support rollback, and never runs `sudo`. It refuses active confined sessions, the
 root-owned token forwarder binary, non-compiled dev invocations, external
 package managers (printing the manual command instead), and unrequested
 downgrades.

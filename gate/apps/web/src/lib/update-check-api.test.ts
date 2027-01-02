@@ -138,11 +138,15 @@ describe("semver comparison", () => {
 })
 
 describe("upgrade commands", () => {
-  it("matches vm.md scro-host upgrade and rollback commands and rejects invalid versions", () => {
-    const cmd = upgradeCommandFor("0.14.1")
-    assert.include(cmd, "SCRO_VERSION=v0.14.1")
-    assert.include(cmd, "scro-host upgrade")
-    assert.include(cmd, "scro-host upgrade --apply")
+  it("matches vm.md scro-host self-upgrade and rollback commands and rejects invalid versions", () => {
+    assert.strictEqual(
+      upgradeCommandFor("0.14.1"),
+      [
+        'H="scroadmin@<your-vm-ip>"',
+        'ssh -t "$H" sudo scro-host self-upgrade',
+        'ssh -t "$H" sudo scro-host self-upgrade --apply',
+      ].join("\n"),
+    )
     assert.include(rollbackCommand, "scro-host upgrade --rollback")
     assert.strictEqual(rollbackCommandFor("other"), rollbackCommand)
 

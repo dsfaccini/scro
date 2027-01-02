@@ -639,32 +639,37 @@ r21_prepare_ingress() {
 
 r21_stop_ingress() {
   if systemctl is-active --quiet scro-ingress-fence.service; then
-    systemctl reload scro-ingress-fence.service
-    systemctl stop scro-ingress-fence.service
+    systemctl reload scro-ingress-fence.service || return 1
+    systemctl stop scro-ingress-fence.service || return 1
   fi
 }
 
 r21_remove_policy() {
-  rm -f "$INGRESS_DOCKER_ORDER" "$INGRESS_POLICY"
-  systemctl daemon-reload
+  rm -f "$INGRESS_DOCKER_ORDER" "$INGRESS_POLICY" || return 1
+  systemctl daemon-reload || return 1
   if nft list table inet scro_r21_ingress >/dev/null 2>&1; then
-    nft delete table inet scro_r21_ingress
+    nft delete table inet scro_r21_ingress || return 1
   fi
   rm -f "$FENCE_ETC/ingress.nft"
 }
 
+# r21_stop_for_rollback: closes R21's ingress, stops its backends and removes its host policy, so a
+# tree from before R21 can start. Safe to run again after an interruption. Each step returns its own
+# failure, because a caller that tests the result (`|| return 1`) turns set -e off in here.
 r21_stop_for_rollback() {
-  r21_stop_ingress
+  local running
+  r21_stop_ingress || return 1
   if [[ -f $CADDY_UNIT ]]; then
-    systemctl disable --now caddy.service
+    systemctl disable --now caddy.service || return 1
   fi
   if [[ -f /etc/systemd/system/scro-ingress-fence.service ]]; then
-    systemctl disable scro-ingress-fence.service
+    systemctl disable scro-ingress-fence.service || return 1
   fi
-  compose stop proxy gate
-  [[ -z $(compose ps -q proxy gate) ]] || die "stop the R21 backends before removing the host policy"
-  r21_reconcile_web_firewall legacy
-  r21_remove_policy
+  compose stop proxy gate || return 1
+  running=$(compose ps -q proxy gate) || return 1
+  [[ -z $running ]] || die "stop the R21 backends before removing the host policy"
+  r21_reconcile_web_firewall legacy || return 1
+  r21_remove_policy || return 1
 }
 
 # sync_gates_file [ROOT]: copies ROOT's proxy-gate.env.example atomically into GATES_FILE so the
@@ -2546,6 +2551,10 @@ advance_pending_rollback_swap() {
   if [[ ! -e $rolled && -d $SCRO && -d $pre_old ]]; then
     # Interrupted before the first mv: sync configs unconditionally to match --rollback.
     sync_deploy_configs "$DEPLOY" "$pre_old/gate/deploy" || return 1
+    # --rollback stops R21 just before the first mv, so a run cut short here may not have stopped it.
+    if r21_tree && ! r21_tree "$pre_old/gate/deploy"; then
+      r21_stop_for_rollback || return 1
+    fi
     [[ ! -e $rolled ]] || return 1
     mv "$SCRO" "$rolled" || return 1
     [[ ! -e $SCRO ]] || return 1

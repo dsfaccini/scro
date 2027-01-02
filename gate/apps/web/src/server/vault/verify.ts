@@ -54,7 +54,8 @@ export const verifiedSigner = (assertion: AuthenticationResponseJSON, challenge:
  * Central fail-closed authority check for vault signing ceremonies.
  *
  * Delegates to `@scro/core` `hasAuthority`: `signer.kind` is always a hard
- * ceiling, and explicit non-empty `roles` further narrow authority within it.
+ * ceiling, and explicit `roles` further narrow authority within it, and an
+ * empty list grants none.
  */
 export const requireAuthority = (
   signer: Signer,
@@ -64,7 +65,7 @@ export const requireAuthority = (
 ) =>
   Effect.gen(function* () {
     if (!hasAuthority({ principalId: signer.principalId, kind: signer.kind, roles: signer.roles }, capability, scope)) {
-      const hasExplicitRoles = signer.roles !== undefined && signer.roles.length > 0
+      const hasExplicitRoles = signer.roles !== undefined
       const detail =
         signer.kind !== "unlocks"
           ? `${what} requires a passkey that unlocks the vault.`
