@@ -45,6 +45,7 @@ import {
   TestWorld,
   worldLayer,
 } from "../../test/harness"
+import { held, world as sshWorld } from "../../test/ssh-login"
 import { appLayer } from "./app-layer"
 import { findApprovalOn } from "./approvals/approvals"
 import { waitOnCliSignal } from "./approvals/comms"
@@ -59,6 +60,8 @@ import { ProxyRequestRecords } from "./proxy-request-records"
 import { ProxyVaultState, type VaultState } from "./proxy-vault-state"
 import { pgGate } from "./pg/gate"
 import { pgStores } from "./pg/pages"
+import { sshGate } from "./ssh/gate"
+import { sshStores } from "./ssh/pages"
 import { awaitUntilWallClock, awaitUntilWallClockDeadline, sleepUntilWallClock } from "./wall-clock"
 
 /** Wraps the active Clock so wall time can jump independently of sleep timers (simulating OS suspend). */
@@ -1150,6 +1153,95 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
       }).pipe(Effect.provideService(Clock.Clock, hookedClock2), Effect.provide(layer2))
     }),
   )
+})
+
+describe("authorize-ssh.ts suspend/wake deadlines", () => {
+  /** Past the hold and the moment a last tap may take, far within an approval's own 15 minutes. */
+  const pastTheLogin = sshGate.module.holdMillis + 2_000
+
+  const dispatches = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+    return rows[0]?.n
+  })
+
+  const assertEnded = (approvalId: string) =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* dispatches, 0)
+      const record = yield* (yield* sshStores.approvals).find(approvalId)
+      assert.strictEqual(Option.isSome(record) ? record.value.state._tag : "missing", "Expired")
+    })
+
+  it.effect("ends the login one tick after a sleep that outlived the hold", () =>
+    Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        yield* setUpPhone
+        const { call, approvalId } = yield* held()
+        yield* settle
+        yield* suspend.jumpWallClock(pastTheLogin)
+        yield* suspend.adjustTimers(1_000)
+        const decision = yield* Fiber.join(call)
+        assert.strictEqual(decision.decision, "deny")
+        assert.strictEqual(decision.reason, "not_approved_in_time")
+        yield* assertEnded(approvalId)
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(sshWorld()))
+    }),
+  )
+
+  it.effect("signs no login whose approval wakes the hold after the sleep outlived it", () =>
+    Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        const { browser, phone } = yield* setUpPhone
+        const { call, approvalId } = yield* held()
+        yield* settle
+        yield* suspend.jumpWallClock(pastTheLogin)
+        assert.strictEqual((yield* approve(browser, phone, approvalId)).status, 200)
+        const decision = yield* Fiber.join(call)
+        assert.strictEqual(decision.decision, "deny")
+        assert.strictEqual(decision.reason, "not_approved_in_time")
+        yield* assertEnded(approvalId)
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(sshWorld()))
+    }),
+  )
+
+  for (const [name, jump] of [
+    ["the hold", pastTheLogin],
+    ["the approval itself", approvedTtlMs + 1_000],
+  ] as const) {
+    it.effect(`signs no login when the clock passes ${name} inside the transaction that uses the approval`, () =>
+      Effect.gen(function* () {
+        const suspend = yield* makeSuspendClock
+        yield* Effect.gen(function* () {
+          const { browser, phone } = yield* setUpPhone
+          const sql = yield* SqlClient.SqlClient
+          let armed = false
+          let jumped = false
+          // The policy version is the last of the unchanged-basis reads, inside the transaction and before the clock sample.
+          const hooked: SqlClient.SqlClient = new Proxy(sql, {
+            apply(target, thisArg, argArray) {
+              const first: unknown = argArray[0]
+              if (armed && !jumped && Array.isArray(first) && first.join(" ").includes("FROM policy_versions")) {
+                jumped = true
+                Effect.runSync(suspend.jumpWallClock(jump))
+              }
+              return Reflect.apply(target, thisArg, argArray)
+            },
+          })
+          const { call, approvalId } = yield* held().pipe(Effect.provideService(SqlClient.SqlClient, hooked))
+          // Only the held login reads through `hooked`, so the next policy read there is the transaction's.
+          armed = true
+          assert.strictEqual((yield* approve(browser, phone, approvalId)).status, 200)
+          const decision = yield* Fiber.join(call)
+          assert.isTrue(jumped)
+          assert.strictEqual(decision.decision, "deny")
+          assert.strictEqual(decision.reason, "not_approved_in_time")
+          yield* assertEnded(approvalId)
+        }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(sshWorld()))
+      }),
+    )
+  }
 })
 
 describe("restart-check.ts suspend/wake deadlines", () => {

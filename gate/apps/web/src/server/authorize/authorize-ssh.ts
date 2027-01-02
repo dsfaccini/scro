@@ -15,6 +15,7 @@ import {
   type ActionV1Decision,
   actionPermitHash,
   actionV1DecisionSchema,
+  approvalDeadline,
   bodyHmac,
   canonicalJson,
   groupOf,
@@ -32,7 +33,7 @@ import {
   unenrolledTargetId,
 } from "@scro/core/ssh"
 import type { DenyReasonCode } from "@scro/core/telemetry"
-import { Clock, Deferred, Duration, Effect, Option, Result, Schema } from "effect"
+import { Clock, Deferred, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { expireApprovalIn } from "../approvals/approvals"
 import { CallerNonces } from "../approvals/caller-nonces"
@@ -45,6 +46,7 @@ import { ProxySshTargets, type ProxySshTarget } from "../proxy-ssh-targets"
 import { sshPolicyDenyMessage } from "../ssh/answers"
 import { sshGate } from "../ssh/gate"
 import { sshStores } from "../ssh/pages"
+import { awaitUntilWallClockDeadline } from "../wall-clock"
 import { insertActionDispatchInTx, type NewActionDispatch } from "./action-executions"
 import { consumedState, denyDecision, dispatchWindowMs } from "./action-reply"
 import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
@@ -52,7 +54,7 @@ import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
 const runAgain = "Run the command again to ask again."
 
 /** How long a login waits on for a tap the vault page is storing when the hold ends. */
-const lastTapWindow = Duration.millis(1500)
+const lastTapWindowMs = 1_500
 
 /** Whether the login names what the proxy process's list says now: the target's revision and host key, or a server no target names. */
 const matchesTargets = (targets: ReadonlyArray<ProxySshTarget>, action: ActionV1, call: SshCallAction): boolean => {
@@ -330,7 +332,10 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
           )
 
           yield* sshGate.opened(opened)
-          yield* Effect.raceFirst(Deferred.await(decided), Deferred.await(gone)).pipe(Effect.timeoutOption(sshGate.module.holdMillis))
+          // Wall time, so a hold that spans a sleep of the host ends when the login does.
+          const holdDeadline = now + sshGate.module.holdMillis
+          const consumeDeadline = holdDeadline + lastTapWindowMs
+          yield* awaitUntilWallClockDeadline(holdDeadline, Effect.raceFirst(Deferred.await(decided), Deferred.await(gone)))
 
           const read = Effect.map(approvals.find(approvalId), Option.getOrUndefined)
           let record = yield* read
@@ -340,11 +345,17 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
             record = yield* read
             // A tap is being stored right now, which keeps the approval from expiring.
             if (record?.state._tag === "Pending") {
-              yield* Deferred.await(last).pipe(Effect.timeoutOption(lastTapWindow))
+              yield* awaitUntilWallClockDeadline(consumeDeadline, Deferred.await(last))
               record = yield* read
             }
           }
 
+          const notInTime = denied(
+            call,
+            request.signal.aborted ? "abandoned" : "waiting",
+            deny(403, "not_approved_in_time", `scro: nobody approved this login in time, and its approval ended. ${runAgain}`, link),
+            approvalId,
+          )
           switch (record?.state._tag) {
             case "Approved":
               break
@@ -366,17 +377,17 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
             case "Withdrawn":
               return yield* denied(call, "withdrawn", deny(403, "withdrawn", `scro: this approval was withdrawn. ${runAgain}`, link), approvalId)
             default:
-              return yield* denied(
-                call,
-                request.signal.aborted ? "abandoned" : "waiting",
-                deny(403, "not_approved_in_time", `scro: nobody approved this login in time, and its approval ended. ${runAgain}`, link),
-                approvalId,
-              )
+              return yield* notInTime
           }
 
-          const at = yield* Clock.currentTimeMillis
           const consumed = yield* Effect.gen(function* () {
             if (request.signal.aborted || !(yield* unchangedInTx)) return undefined
+            const approved = yield* read
+            if (approved?.state._tag !== "Approved") return undefined
+            // Sampled after every other check, right before the approval is used up.
+            const at = yield* Clock.currentTimeMillis
+            const approvalEnd = approvalDeadline(approved.state)
+            if (approvalEnd === undefined || approvalEnd <= at || consumeDeadline <= at) return "late" as const
             const rows = yield* sql`
               UPDATE approvals SET status = 'consumed', state = ${consumedState(sql, at)}
               WHERE id = ${approvalId} AND gate = ${sshGateId} AND status = 'approved' AND nonce = ${nonce}
@@ -400,15 +411,16 @@ export const authorizeSsh = (request: Request, action: ActionV1, seamSecret: str
             const grantRow = grantRows[0]
             const grantId =
               grantRow === undefined ? undefined : (yield* Schema.decodeUnknownEffect(GrantIdRow)(grantRow)).id
-            return { signed: yield* Schema.decodeUnknownEffect(SignedRow)(row), grantId }
+            return { signed: yield* Schema.decodeUnknownEffect(SignedRow)(row), grantId, deadline: at + dispatchWindowMs }
           }).pipe(sql.withTransaction, Effect.orDie)
           if (consumed === undefined) return yield* denied(call, "changed", basisChanged(), approvalId)
+          if (consumed === "late") return yield* notInTime
 
           return yield* allow({
             approvalId,
             ...(consumed.grantId === undefined ? {} : { grantId: consumed.grantId }),
             proof: { intent_text: consumed.signed.intent, grant_text: consumed.signed.grant_scope, assertion: consumed.signed.signature },
-            deadline: at + dispatchWindowMs,
+            deadline: consumed.deadline,
           })
         }),
       )
