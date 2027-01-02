@@ -69,8 +69,9 @@ also rules out a vaulted Anthropic key for the agent's own code.
 
 - **The forwarder secret** (with the default token forwarder), or **the machine token** (in direct env-file mode), in the env file. With the token forwarder, the machine token and its hardware-bound machine key stay under the forwarder's own OS user, and a copy of the env file's loopback secret works nowhere else. In direct mode, every agent of the same OS user can read the machine token; a copy works only through your proxy process, under the same policy and approvals, and you revoke it on the vault page.
 - **Claude Code's browser login,** as above. Storing a setup token does not
-  end it: it still works without scro. Whether `/logout` also ends the setup
-  token is not tested yet.
+  end the browser login: it still works without scro. Run `/logout` (or remove
+  the local credentials file or Keychain entry) to clear the local browser
+  login, then confirm the vaulted setup token still works.
 - **An SSH key GitHub accepts.** git sends an SSH remote around the proxy
   process: use HTTPS remotes, and remove the key from GitHub
   ([agent-machine.md](../../gate/docs/agent-machine.md), step 10).

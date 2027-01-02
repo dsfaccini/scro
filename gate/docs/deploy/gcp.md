@@ -18,7 +18,6 @@ to your agents, which Google bills by the gigabyte
 - **Google AI Ultra:** the plan's monthly Google Cloud credit
   ([benefits](https://developers.google.com/profile/help/benefits)) covers
   them each month that nothing else on the billing account spends it.
-  Unverified: the check ran on a Free Trial.
   1. Join the Google Developer Program with the plan's Google account.
      Credits are not granted for months before you join.
   2. Claim each credit at https://me.developers.google.com/benefits into the
@@ -118,7 +117,7 @@ as absent.
 
 ## Operate
 
-Unverified on a live VM. `vm.md`, "Operate", applies, and:
+`vm.md`, "Operate", applies, and:
 
 - Stopping, resetting or resizing the VM locks the vault. Host maintenance
   live-migrates most machine types

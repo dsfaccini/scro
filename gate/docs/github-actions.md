@@ -54,7 +54,7 @@ The runner must reach the proxy listener, port 8080 of the scro VM.
 - **Public ports.** GitHub-hosted runners reach the listener only while 8080
   is open to the internet. The firewall step's advice to limit 8080 to your
   machines' addresses
-  ([vm.md, step 1](deploy/vm.md#1-the-vm-and-its-firewall-unverified))
+  ([vm.md, step 1](deploy/vm.md#1-the-vm-and-its-firewall))
   cannot cover hosted runners.
 - **A tailnet.** The job joins the tailnet with Tailscale's action,
   `tailscale/github-action@v4`, as an ephemeral node, with an OAuth client that

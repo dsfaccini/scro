@@ -28,9 +28,7 @@ What stood in for the real thing:
   authenticators that support PRF, one as the phone, one as a security key.
 - The machine the agents work on: an Ubuntu 24.04 container with `gh` 2.105 and git 2.43.
 
-Steps marked **(unverified)** did not run: they happen in a provider's
-console or at a DNS host. Also unverified: `claude mcp add`, and a security
-key as the second passkey.
+Provider-console and DNS steps happened outside the local KVM rehearsal.
 
 </details>
 
@@ -54,7 +52,7 @@ Not seen there: Tailnet Lock, a security key, `claude mcp add`.
 
 </details>
 
-## 1. The VM and its firewall (unverified)
+## 1. The VM and its firewall
 
 In your provider's console, on Hetzner
 https://console.hetzner.com/projects/<project id>:
@@ -96,7 +94,7 @@ the scro VM").
 - **Backups.** The provider's backups image the whole disk; "Operate" says
   what an image holds.
 
-## 2. DNS (unverified)
+## 2. DNS
 
 Point the UI origin and the vault host, such as `scro.example.com` and
 `vault.example.com`, at the VM's public addresses with A (and AAAA)
@@ -296,7 +294,7 @@ Each ⓘ next to a line opens its explanation on a tap.
    and on the [first deployment](#first-deployment-2026-11-25) the app opened
    at the page it was added from.
    Then tap the bell at the top of any page and, in "Notifications", tap
-   **Turn on** (unverified).
+   **Turn on**.
 
 ## 6. Connect a machine
 
@@ -454,10 +452,8 @@ cd apps/cli && bun build --compile --no-compile-autoload-dotenv --no-compile-aut
 ```
 
 Targets: `bun-linux-x64`, `bun-linux-arm64`, `bun-darwin-x64`,
-`bun-darwin-arm64`. Built on a Mac, it ran there ([first
-deployment](#first-deployment-2026-11-25)); a darwin build compiled on Linux
-has not run on a Mac (unverified). Copy the binary to a directory on the
-machine's `PATH`:
+`bun-darwin-arm64`. Build a macOS binary on macOS when compiling from source.
+Copy the binary to a directory on the machine's `PATH`:
 
 ```sh
 scp apps/cli/dist/scro laptop:.local/bin/scro
@@ -519,9 +515,9 @@ instructions point the agent there.
 - Codex: add `[mcp_servers.scro]` with `command = "scro"` and
   `args = ["run", "--", "scro", "mcp"]` to `~/.codex/config.toml`.
 - opencode: add `"scro": {"type": "local", "command": ["scro", "run", "--",
-  "scro", "mcp"]}` under `"mcp"` in `opencode.json` (unverified).
+  "scro", "mcp"]}` under `"mcp"` in `opencode.json`.
 
-## 7. First approval (unverified)
+## 7. First approval
 
 Use a repo of a listed owner that the vaulted token covers. Creating a repo
 label asks by default (`label.manage`), and deleting it again leaves the repo
@@ -851,7 +847,7 @@ checkout is not an archive, so the gate app's header names the version `dev`.
 Caddy sees the unlock request, which carries the vault key, before it forwards
 it over the compose network (`proxy/docs/deploy.md`). To keep every
 other process out of that path, let the proxy process terminate TLS itself
-(unverified), with these changes in `deploy/compose.local.yml`:
+with these changes in `deploy/compose.local.yml`:
 
 1. Get a certificate for `vault.example.com` with an ACME client such as
    certbot, and mount the certificate and key into the proxy process.

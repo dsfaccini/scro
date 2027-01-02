@@ -419,12 +419,13 @@ signs the machine name onto each call. The gate's
 [getting started](../../gate/docs/getting-started.md) has its setup and what it
 cannot protect.
 
-## What changes next
+## Deploying scro
 
-The [scro plan](../../gate/docs/design/scro.md) merges the two halves you set
-up separately today. Its decisions are in the root
-[`DECISIONS.md`](../../DECISIONS.md) and [`decisions/`](../../decisions). Not
-built yet: more gates, such as one for LLM admin APIs.
+The [deploy guides](../../gate/docs/deploy/README.md) run the gate process and
+the proxy process together on a Linux VM (`scro-host` or Docker Compose), as a
+laptop deployment on your own macOS or Linux machine, over a Tailscale tailnet,
+on Fly.io, or on Railway. Product and architecture decisions live in
+[`DECISIONS.md`](../../DECISIONS.md) and [`decisions/`](../../decisions).
 
 ## Read next
 

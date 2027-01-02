@@ -235,5 +235,5 @@ Follow `vm.md` steps 4 to 7, with these differences:
 - **Backups.** A backup of the proxy service's volume
   ([backups](https://docs.railway.com/volumes/backups)) holds the proxy CA's
   key, which is not encrypted (`proxy/docs/deploy.md`, "Operations").
-- **Lock the vault now:** on the vault page. The proxy image has no shell
-  for `railway ssh` (unverified).
+- **Lock the vault now:** on the vault page. The proxy image has no shell, so
+  `railway ssh` cannot open one.

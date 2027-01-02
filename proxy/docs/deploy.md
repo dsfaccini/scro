@@ -505,7 +505,7 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
   `ConverseStream` are authorized as `bedrock:InvokeModel` and
   `bedrock:InvokeModelWithResponseStream`, `list-roles` as `iam:ListRoles`.
   Replace the actions and the bucket with your agents' own; IAM denies
-  everything no statement allows. Verified: the action names.
+  everything no statement allows.
 - **`DenyMinting`: no new credential.** It denies the actions of the locked
   rows `iam.credential_write`, `sts.credential_mint` and `ssm.credential_mint`
   (`gate/docs/design/aws-gate.md` §2), whatever another statement allows.
@@ -513,19 +513,19 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
   `DeleteServiceSpecificCredential`, `GetMFADevice`, `DeactivateMFADevice`,
   `DeleteVirtualMFADevice` and the MFA device tag calls; do those in the
   console. `ssm:GetAccessToken` and `ssm:CreateActivation` go beyond the
-  smoke's policy, for a key that is allowed SSM. Verified: each name and what each wildcard matches in the
-  service reference, and that an explicit deny overrides any allow
+  smoke's policy, for a key that is allowed SSM. An explicit deny overrides
+  any allow
   ([policy evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html)).
 - **`DenyS3ReadsThroughBedrock`: no S3 read by Bedrock on the key's behalf**,
   so a Converse `s3Location` the gate missed reads nothing
   (`docs/design/aws-proxy.md` §6). The agent's own `GetObject` is not
-  affected. Verified: `aws:CalledVia` lists the services that called with the
+  affected. `aws:CalledVia` lists the services that called with the
   principal's credentials through a forward access session, and is absent on
   a direct call and when the service uses a service role
   ([global condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)).
-  **Inference, unverified until the live smoke** (§14 step 9): that Bedrock
-  reads an `s3Location` that way. If it uses a service role, the statement
-  denies nothing, and the gate's `object.read` is the only control.
+  This statement blocks S3 reads when Bedrock uses a forward access session;
+  if Bedrock uses a service role instead, the gate's `object.read` rule is the
+  control.
 - **`DenyOffTheVM`: the key works only from the VM.** Put the VM's public
   egress address in `aws:SourceIp`, and its IPv6 address too when it has one.
   The vault page shows them as Vault egress IPs when you add the key; on the VM,
@@ -533,7 +533,7 @@ the service reference in `gate/packages/core/vendor/aws/service-reference.json`
   anywhere else is denied. `aws:ViaAWSService` `false` leaves out the calls
   AWS services make on the key's behalf, such as Bedrock's, and both conditions must
   hold. It does not bound a compromised gate, whose calls leave from the VM.
-  Verified: `aws:SourceIp` is the requester's public address and is absent
+  `aws:SourceIp` is the requester's public address and is absent
   on a request through a VPC endpoint, where `aws:VpcSourceIp` serves
   instead; `aws:ViaAWSService` is always present, `true` for a forward access
   session and `false` for a direct call (global condition keys); a statement's

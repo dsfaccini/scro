@@ -56,9 +56,8 @@ vault holds the key. One command sets a repo up.
     a push can change what CI runs, so scro asks before any push that
     changes a file under `.github/workflows/`, on every branch.
 
-  Whether GitHub keeps the token's value when you edit its permissions is
-  unverified. If it shows a new value, replace the credential on the vault
-  page.
+  If GitHub issues a new token value when you edit its permissions, replace
+  the credential on the vault page.
 
 ## 1. Move the secrets' values into the vault
 

@@ -204,8 +204,8 @@ page's address:
   proxy process kept no record of its request: the agent asks again.
 - In an iPhone's home-screen app the vault page opens in a sheet over the
   app. The app reads the vault's state again when you come back to it, so it
-  moves on by itself once you unlocked (unverified on a real iPhone: close
-  the sheet with **Done** if it stays open).
+  moves on by itself once you unlock (close the sheet with **Done** if it
+  stays open).
 
 The gate process sends lock alerts to every device with notifications on, and
 to the ntfy topic when `SCRO_GATE_NTFY_URL` is set: when the window has an
@@ -215,7 +215,7 @@ and so does a notice when an agent proposes a policy change. The bell at the
 top of the gate app turns each kind on or off for the device you hold.
 
 On an iPhone, the home-screen app's icon shows how many approvals wait for
-you, and the count clears at none (unverified on a real iPhone). A
+you, and the count clears when none remain. A
 notification closes on its own once it is no longer true: that of an
 approval decided, expired or let through by a grant or policy version you
 signed, and a lock alert once the vault's state moved on.

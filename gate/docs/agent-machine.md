@@ -270,7 +270,7 @@ then, an agent runs its own GitHub commands through `scro run --`.
 ## 9. The first approval
 
 Run one request that asks, approve it on the approver device, and undo it:
-[vm.md, step 7](deploy/vm.md#7-first-approval-unverified). It creates a repo
+[vm.md, step 7](deploy/vm.md#7-first-approval). It creates a repo
 label and deletes it again.
 
 ## 10. Retire the old tokens
