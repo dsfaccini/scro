@@ -41,6 +41,7 @@ import {
   runOutHold,
   settle,
   setUpPhone,
+  TestBrowser,
   TestVault,
   TestWorld,
   worldLayer,
@@ -59,6 +60,8 @@ import { ProxyRequestRecords } from "./proxy-request-records"
 import { ProxyVaultState, type VaultState } from "./proxy-vault-state"
 import { pgGate } from "./pg/gate"
 import { pgStores } from "./pg/pages"
+import { Sessions } from "./sessions"
+import { getWaitingEvents } from "./waiting-handlers"
 import { awaitUntilWallClock, awaitUntilWallClockDeadline, sleepUntilWallClock } from "./wall-clock"
 
 /** Wraps the active Clock so wall time can jump independently of sleep timers (simulating OS suspend). */
@@ -1320,6 +1323,37 @@ describe("restart-check.ts suspend/wake deadlines", () => {
         yield* suspend.jumpWallClock(65_000)
         yield* suspend.adjustTimers(1_000)
         yield* Fiber.join(waited)
+      })
+      yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("getWaitingEvents ends at its wall-clock deadline across sleep, and reports a wake that lands after it", () => {
+    const { layer } = githubWorldLayer()
+    return Effect.gen(function* () {
+      const suspend = yield* makeSuspendClock
+      const run = Effect.gen(function* () {
+        const signals = yield* ApprovalSignals
+        const browser = new TestBrowser()
+        browser.cookie = `scro-session=${yield* (yield* Sessions).start("pk_owner", "owner")}`
+        const poll = (since: number) =>
+          Effect.forkChild(browser.get(getWaitingEvents, `/api/waiting/events?since=${since}&wait=25`))
+
+        const since = yield* signals.waitingSeq
+        const quiet = yield* poll(since)
+        yield* suspend.adjustTimers(1_000)
+        assert.isUndefined(quiet.pollUnsafe())
+        yield* suspend.jumpWallClock(60_000)
+        yield* suspend.adjustTimers(1_000)
+        assert.deepStrictEqual((yield* Fiber.join(quiet)).body, { seq: since, changed: false })
+
+        const late = yield* poll(since)
+        yield* suspend.adjustTimers(1_000)
+        assert.isUndefined(late.pollUnsafe())
+        yield* suspend.jumpWallClock(60_000)
+        yield* signals.wake("apr_late")
+        const reply = yield* Fiber.join(late)
+        assert.deepStrictEqual(reply.body, { seq: yield* signals.waitingSeq, changed: true })
       })
       yield* run.pipe(Effect.provideService(Clock.Clock, suspend.clock))
     }).pipe(Effect.provide(layer))

@@ -78,8 +78,23 @@ describe("requireAuthority and hasAuthority", () => {
     }
   })
 
+  it("grants nothing for an explicit empty role list, whatever the passkey's kind", () => {
+    for (const kind of ["unlocks", "approves only"] as const) {
+      for (const cap of allCapabilities) {
+        assert.isFalse(hasAuthority({ kind, roles: [] }, cap), `${kind} with no roles should fail closed for ${cap}`)
+      }
+      assert.deepStrictEqual(effectiveRoles([], kind), [])
+    }
+  })
+
   it.effect("returns VaultError unlocks_required when denied and succeeds when authorized", () =>
     Effect.gen(function* () {
+      const deniedEmpty = yield* Effect.flip(
+        requireAuthority(baseSigner({ kind: "unlocks", roles: [] }), "policy.sign", { gate: "github" }, "Signing a policy"),
+      )
+      assert.strictEqual(deniedEmpty.code, "unlocks_required")
+      assert.include(deniedEmpty.message, "requires authority for policy.sign")
+
       const ok = yield* requireAuthority(baseSigner({ kind: "unlocks" }), "policy.sign", { gate: "github" }, "Signing a policy")
       assert.strictEqual(ok.credentialId, "cred_1")
 

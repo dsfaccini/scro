@@ -122,6 +122,9 @@ export const validateVaultOrigin = (raw: string): ValidOrigin | ValidationFailur
       error: "--vault-origin host must be a dedicated DNS name, not localhost, *.localhost, an IP address or a single label",
     }
   }
+  if (parsed.host.split(".").some((label) => label.startsWith("-"))) {
+    return { ok: false, error: "--vault-origin host must not have a label that starts with a hyphen" }
+  }
   return parsed
 }
 

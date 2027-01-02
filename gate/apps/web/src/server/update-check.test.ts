@@ -30,6 +30,7 @@ import {
   RunningVersion,
   UpdateCheck,
 } from "./update-check"
+import { Sessions } from "./sessions"
 import { getWaiting } from "./waiting-handlers"
 
 const manifest = (overrides: Record<string, unknown> = {}) =>
@@ -228,6 +229,33 @@ describe("UpdateCheck service and handlers", () => {
       yield* (yield* UpdateCheck).setAutoCheck(true)
       yield* (yield* UpdateCheck).tick
       assert.strictEqual(calls, 2)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("lets only the vault owner change update checks, and lets others read them", () => {
+    let calls = 0
+    const layer = makeUpdateTestLayer({
+      fetchImpl: async () => {
+        calls++
+        return new Response(manifest(), { status: 200 })
+      },
+    })
+    return Effect.gen(function* () {
+      const updates = yield* UpdateCheck
+      yield* updates.tick
+      const before = yield* updates.status
+      const alice = new TestBrowser()
+      alice.cookie = `scro-session=${yield* (yield* Sessions).start("pk_alice", "alice")}`
+      for (const [handler, path, body] of [
+        [postUpdateSettings, "/api/update/settings", { autoCheck: false }],
+        [postUpdateCheck, "/api/update/check", {}],
+        [postUpdateDismiss, "/api/update/dismiss", { version: "0.14.1" }],
+      ] as const) {
+        assert.strictEqual((yield* alice.post(handler, path, body)).status, 403, path)
+      }
+      assert.deepStrictEqual(yield* updates.status, before)
+      assert.strictEqual(calls, 1)
+      assert.strictEqual((yield* alice.get(getUpdateStatus, "/api/update")).status, 200)
     }).pipe(Effect.provide(layer))
   })
 
@@ -449,7 +477,7 @@ describe("UpdateCheck service and handlers", () => {
             assert.notInclude(cmd, "scro-host")
             assert.include(rb, "sudo scro setup laptop --upgrade")
           } else {
-            assert.include(cmd, "scro-host upgrade --apply")
+            assert.include(cmd, "sudo scro-host self-upgrade --apply")
             assert.include(rb, "scro-host upgrade --rollback")
           }
         }).pipe(Effect.provide(layer))

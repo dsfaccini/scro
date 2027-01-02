@@ -11,6 +11,7 @@ import { request as httpRequest } from "node:http"
 import { Schema } from "effect"
 import { isForwarderUrl } from "../keys/env-file"
 import { isSessionSecret } from "./sessions"
+import { withUpgradeHint } from "../request-options-compat"
 
 export interface ForwarderEndpoint {
   readonly host: string
@@ -80,7 +81,7 @@ export const registerForwarderRequestContext = async (
     ...(req.pinned === true ? { pinned: true } : {}),
   })
   if (res.status !== 201) {
-    throw new Error(readError(res.text, res.status))
+    throw new Error(withUpgradeHint("forwarder", res.status, readError(res.text, res.status)))
   }
   const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(RequestContextReplySchema))(res.text)
   if (!ctxIdPattern.test(decoded.ctxId)) {
@@ -107,7 +108,7 @@ export const setForwarderStandingDefaults = async (
     ...(req.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: req.reply_timeout_millis }),
   })
   if (res.status !== 200) {
-    throw new Error(readError(res.text, res.status))
+    throw new Error(withUpgradeHint("forwarder", res.status, readError(res.text, res.status)))
   }
   return Schema.decodeUnknownSync(Schema.fromJsonString(StandingContextReplySchema))(res.text)
 }

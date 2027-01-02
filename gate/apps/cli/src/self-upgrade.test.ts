@@ -20,6 +20,7 @@ import {
   parseLatestManifest,
   parseSha256Sums,
   parseVersionTag,
+  readLaptopDeployment,
   RELEASE_INITIAL_HOSTS,
   RELEASE_REDIRECT_HOSTS,
   runSelfUpgrade,
@@ -32,7 +33,13 @@ import {
   verifySha256Digest,
 } from "./self-upgrade"
 import { defaultForwarderPaths } from "./forwarder/store"
+import { renderLaptopGateLaunchDaemon, renderLaptopGateService } from "./laptop/units"
 import { detectActiveConfinedSession } from "./run"
+import { ghShimScript, ghShimScriptV1 } from "./shims/gh"
+import { awsShimScript } from "./shims/aws"
+import { gcloudShimScriptV1 } from "./shims/gcloud"
+import { flyShimScript } from "./shims/fly"
+import { hcloudShimScriptV1 } from "./shims/hcloud"
 import { compareSemver, isNewerVersion } from "./setup/skill-refresh"
 
 const tempDirs: Array<string> = []
@@ -159,6 +166,7 @@ const makeDeps = (root: string, overrides?: Partial<SelfUpgradeDeps>): SelfUpgra
     detectConfined: async () => false,
     checkGateway: async () => [],
     readForwarder: async () => undefined,
+    readLaptop: async () => undefined,
     renameFile: async (src, dst) => renameSync(src, dst),
     maxDecompressedBytes: MAX_DECOMPRESSED_BYTES,
     maxTarballBytes: 200 * 1024 * 1024,
@@ -977,6 +985,162 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
     assert.strictEqual(allowedDowngrade.action, "downgraded")
     assert.isFalse(allowedDowngrade.post?.skillRefresh.ok)
     assert.include(allowedDowngrade.post?.skillRefresh.warning, "symlink refused")
+  })
+
+  it("warns that a noRollback release cannot be rolled back in the check, dry run, prompt and upgrade", async () => {
+    const root = makeTemp()
+    const archiveName = "scro-0.15.0-linux-x64.tar.gz"
+    const archive = makeTarGz([{ name: "scro", content: "new", mode: 0o755 }])
+    const fetchImpl = makeBinaryFetch(validManifest({ noRollback: true }), archiveName, archive)
+    const warning = "scro v0.15.0 does not support rollback"
+    for (const options of [{ check: true }, { dryRun: true }, { dryRun: true, version: "v0.15.0" }]) {
+      const res = await runSelfUpgrade(defaultOptions({ yes: false, ...options }), makeDeps(root, { fetchImpl }))
+      assert.isTrue(res.ok)
+      assert.include(res.lines.join("\n"), warning)
+      assert.include(res.warnings.join("\n"), warning)
+      assert.strictEqual(res.manifest?.noRollback, true)
+    }
+    const prompts: Array<string> = []
+    const cancelled = await runSelfUpgrade(
+      defaultOptions({ yes: false }),
+      makeDeps(root, {
+        fetchImpl,
+        isTTY: true,
+        confirm: async (message) => {
+          prompts.push(message)
+          return false
+        },
+      }),
+    )
+    assert.strictEqual(cancelled.action, "cancelled")
+    assert.include(prompts[0] ?? "", warning)
+    const upgraded = await runSelfUpgrade(defaultOptions(), makeDeps(root, { fetchImpl }))
+    assert.strictEqual(upgraded.action, "upgraded")
+    assert.include(upgraded.lines.join("\n"), warning)
+  })
+
+  it("stays silent about rollback when the manifest allows it, names another release or cannot be read", async () => {
+    const root = makeTemp()
+    const sums = `${"a".repeat(64)}  scro-0.15.0-linux-x64.tar.gz\n`
+    const withManifest = (manifest: Response) =>
+      asFetch(async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+        return url === LATEST_MANIFEST_URL ? manifest : new Response(sums, { status: 200 })
+      })
+    for (const manifest of [
+      new Response(validManifest(), { status: 200 }),
+      new Response(validManifest({ version: "0.16.0", noRollback: true }), { status: 200 }),
+      new Response("down", { status: 503 }),
+    ]) {
+      const res = await runSelfUpgrade(
+        defaultOptions({ dryRun: true, version: "v0.15.0" }),
+        makeDeps(root, { fetchImpl: withManifest(manifest) }),
+      )
+      assert.isTrue(res.ok, res.lines.join("\n"))
+      assert.notInclude(res.lines.join("\n"), "rollback")
+    }
+  })
+
+  it("points at the laptop deployment's upgrade and lets the new binary refresh unmodified managed shims", async () => {
+    const root = makeTemp()
+    const shimDir = join(root, "home", ".local", "bin")
+    mkdirSync(shimDir, { recursive: true })
+    const shims: Readonly<Record<string, string>> = {
+      gh: ghShimScriptV1,
+      hcloud: hcloudShimScriptV1,
+      aws: awsShimScript,
+      gcloud: gcloudShimScriptV1,
+      fly: flyShimScript,
+      railway: `${ghShimScript}# edited\n`,
+      e2b: "#!/bin/sh\necho mine\n",
+    }
+    for (const [name, content] of Object.entries(shims)) writeFileSync(join(shimDir, name), content, { mode: 0o755 })
+    const archiveName = "scro-0.15.0-linux-x64.tar.gz"
+    const archive = makeTarGz([{ name: "scro", content: "new", mode: 0o755 }])
+    const calls: Array<{ readonly cmd: string; readonly args: string }> = []
+    const deps = makeDeps(root, {
+      fetchImpl: makeBinaryFetch(validManifest(), archiveName, archive),
+      readLaptop: async () => ({ version: "0.14.0" }),
+      runCommand: async (cmd, args) => {
+        calls.push({ cmd, args: args.join(" ") })
+        if (args[0] === "--version") return { code: 0, stdout: "scro v0.15.0\n", stderr: "" }
+        if (args[1] === "gh") return { code: 0, stdout: "Updated. Kept ~/.local/bin/.gh.scro-backup-x/gh\nmore\n", stderr: "" }
+        if (args[1] === "skill") return { code: 0, stdout: "", stderr: "" }
+        return { code: 1, stdout: "", stderr: "disk full" }
+      },
+    })
+    const res = await runSelfUpgrade(defaultOptions(), deps)
+    assert.strictEqual(res.action, "upgraded")
+    const setups = calls.filter((c) => c.args.endsWith("--shim"))
+    assert.deepStrictEqual(setups, [
+      { cmd: deps.execPath, args: "setup gh --shim" },
+      { cmd: deps.execPath, args: "setup hcloud --shim" },
+    ])
+    assert.deepStrictEqual(res.post?.shims.refreshed, ["gh"])
+    const out = res.lines.join("\n")
+    assert.include(out, "Managed shims up to date: gh")
+    assert.include(out, "could not refresh the managed hcloud shim (disk full). Run scro setup hcloud --shim")
+    assert.include(out, ".gh.scro-backup-x/gh")
+    for (const cli of ["aws", "gcloud"]) {
+      assert.include(out, `the managed ${cli} shim may be from an older scro. Run scro setup ${cli} --shim`)
+    }
+    assert.notMatch(out, /managed (railway|e2b|fly)/)
+    assert.include(out, "The laptop deployment runs scro v0.14.0 (CLI is now v0.15.0).")
+    assert.include(out, "sudo scro setup laptop --upgrade --bundle <bundle dir>")
+    assert.isFalse(calls.some((c) => c.cmd === "sudo"))
+    for (const [name, content] of Object.entries(shims)) assert.strictEqual(readFileSync(join(shimDir, name), "utf8"), content)
+
+    for (const version of ["0.15.0", "0.16.0"]) {
+      const current = await runSelfUpgrade(
+        defaultOptions(),
+        makeDeps(makeTemp(), {
+          fetchImpl: makeBinaryFetch(validManifest(), archiveName, archive),
+          readLaptop: async () => ({ version }),
+        }),
+      )
+      assert.strictEqual(current.action, "upgraded")
+      assert.isUndefined(current.post?.laptopWarning)
+    }
+  })
+
+  it("reads the laptop deployment's version from the systemd unit and the launchd plist", async () => {
+    const root = makeTemp()
+    const launchConfigPath = join(root, "laptop-launch.json")
+    const gateServicePath = join(root, "gate.service")
+    assert.isUndefined(await readLaptopDeployment({ launchConfigPath, gateServicePath }))
+    writeFileSync(
+      launchConfigPath,
+      JSON.stringify({
+        version: 1,
+        proxy_url_base: "https://127.0.0.1:8080",
+        agent_host: "scro.agent",
+        ca_path: "/ca",
+        ui_origin: "https://gate.example.com",
+        vault_origin: "https://vault.example.com",
+        proxy_port: 8080,
+      }),
+    )
+    assert.deepStrictEqual(await readLaptopDeployment({ launchConfigPath, gateServicePath }), {})
+    const input = {
+      user: "scro",
+      group: "scro",
+      gateBinaryPath: "/opt/scro/laptop/scro-gate",
+      gateDataDir: "/var/lib/scro/gate",
+      runDir: "/run/scro",
+      gateSeamSocketPath: "/run/scro/gate.sock",
+      proxyFetchSocketPath: "/run/scro/fetch.sock",
+      seamSecretPath: "/var/lib/scro/laptop-seam.secret",
+      uiTlsCertPath: "/var/lib/scro/tls/ui.crt",
+      uiTlsKeyPath: "/var/lib/scro/tls/ui.key",
+      vaultOrigin: "https://vault.example.com",
+      uiOrigin: "https://gate.example.com",
+      uiPort: 8444,
+      version: "v0.14.0",
+    }
+    for (const service of [renderLaptopGateService(input), renderLaptopGateLaunchDaemon({ ...input, logPath: "/Library/Logs/scro/gate.log" })]) {
+      writeFileSync(gateServicePath, service)
+      assert.deepStrictEqual(await readLaptopDeployment({ launchConfigPath, gateServicePath }), { version: "0.14.0" })
+    }
   })
 
   it("upgrades uv-tool with PEP 440 prerelease flag and checks npm-global writability", async () => {

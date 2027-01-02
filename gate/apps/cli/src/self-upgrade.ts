@@ -17,7 +17,7 @@
  *   byte cap and extracts strictly allowlisted flat regular ustar files inside
  *   a mode-`0700` staging directory on the target filesystem.
  * - Strips all `DYLD_*`, `LD_*`, `BUN_*`, and `NODE_*` variables before
- *   executing the staged binary, the upgraded binary's `setup skill`, or any
+ *   executing the staged binary, the upgraded binary's `setup` commands, or any
  *   package manager command, and verifies non-symlink regular files with
  *   `lstat` immediately before swap/backup.
  * - Never invokes `sudo` automatically.
@@ -25,15 +25,18 @@
 import { spawn } from "node:child_process"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs"
-import { access, chmod, copyFile, link, lstat, mkdtemp, open, realpath, rename, rm, stat } from "node:fs/promises"
+import { access, chmod, copyFile, link, lstat, mkdtemp, open, readFile, realpath, rename, rm, stat } from "node:fs/promises"
 import { isIP } from "node:net"
 import { delimiter, dirname, join, resolve, sep } from "node:path"
 import { createGunzip } from "node:zlib"
 import { Effect, Result, Schema } from "effect"
 import { type CommandResult, type ServiceCheck } from "./gateway/setup"
 import { defaultForwarderPaths, type ForwarderPaths, type ForwarderStatus, osUserShape, readForwarderStatus } from "./forwarder/store"
+import { readLaptopLaunchConfig } from "./laptop/store"
 import { detectActiveConfinedSession, selfArgv } from "./run"
 import { compareSemver } from "./setup/skill-refresh"
+import { refreshManagedShims, type ShimRefresh } from "./shims/refresh"
+import { defaultLaptopPaths, type LaptopPaths } from "./system-services"
 import { escapeTerminal } from "./terminal"
 
 export const LATEST_MANIFEST_URL = "https://scro.dev/releases/latest.json"
@@ -52,6 +55,8 @@ export const MAX_CHECKSUMS_BYTES = 1024 * 1024
 export const MAX_TARBALL_BYTES = 200 * 1024 * 1024
 export const MAX_DECOMPRESSED_BYTES = 250 * 1024 * 1024
 export const METADATA_TIMEOUT_MS = 15_000
+/** How long an upgrade to an explicit `--version` waits for the manifest it can do without. */
+export const OPTIONAL_MANIFEST_TIMEOUT_MS = 5_000
 export const DOWNLOAD_TIMEOUT_MS = 120_000
 
 const versionFlagRe = /^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?)$/
@@ -143,6 +148,8 @@ export interface SelfUpgradeOptions {
 export interface SelfUpgradePostResult {
   readonly skillRefresh: { readonly ok: boolean; readonly output: ReadonlyArray<string>; readonly warning?: string }
   readonly forwarderWarning?: string
+  readonly laptopWarning?: string
+  readonly shims: ShimRefresh
   readonly gatewayWarnings: ReadonlyArray<string>
 }
 
@@ -172,6 +179,11 @@ export interface SelfUpgradeResult {
   readonly post?: SelfUpgradePostResult
 }
 
+/** The laptop deployment on this machine, with its version when the gate's service file names it. */
+export interface LaptopDeployment {
+  readonly version?: string
+}
+
 export interface SelfUpgradeDeps {
   readonly platform: string
   readonly arch: string
@@ -192,6 +204,7 @@ export interface SelfUpgradeDeps {
   readonly detectConfined: (machine: { readonly home: string; readonly env: Readonly<Record<string, string>> }) => Promise<boolean>
   readonly checkGateway: () => Promise<ReadonlyArray<ServiceCheck>>
   readonly readForwarder: (statusPath: string) => Promise<ForwarderStatus | undefined>
+  readonly readLaptop: () => Promise<LaptopDeployment | undefined>
   readonly renameFile: (src: string, dst: string) => Promise<void>
   readonly maxDecompressedBytes: number
   readonly maxTarballBytes: number
@@ -1116,10 +1129,27 @@ const safeCommandUser = (env: Readonly<Record<string, string>>): string => {
   return osUserShape.test(candidate) ? candidate : "<USER>"
 }
 
+/** The `SCRO_VERSION` a systemd unit or a launchd plist sets. */
+const serviceVersionRe = /SCRO_VERSION(?:=|<\/key>\s*<string>)v?([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)/
+
+/** Finds a laptop deployment from the files `scro setup laptop` leaves readable to every user. */
+export const readLaptopDeployment = async (
+  paths: Pick<LaptopPaths, "launchConfigPath" | "gateServicePath">,
+): Promise<LaptopDeployment | undefined> => {
+  if ((await readLaptopLaunchConfig(paths.launchConfigPath)) === undefined) return undefined
+  const service = await readFile(paths.gateServicePath, "utf8").catch(() => "")
+  const found = serviceVersionRe.exec(service)?.[1]
+  return found === undefined ? {} : { version: found }
+}
+
+const noRollbackWarning = (tag: string): string =>
+  `Warning: scro ${tag} does not support rollback. If it fails, fix forward with a newer release.`
+
 const runPostUpgradeHooks = async (
   deps: SelfUpgradeDeps,
   upgradedScroPath: string,
   targetBareVersion: string,
+  isDowngrade: boolean,
 ): Promise<SelfUpgradePostResult> => {
   // 1. Refresh agent skills using the resolved upgraded binary path with sanitized env.
   const skillEnv = buildSkillExecEnv(deps.machine.env)
@@ -1162,6 +1192,30 @@ const runPostUpgradeHooks = async (
     .filter((check) => check.issue.includes("no longer exists"))
     .map((check) => `${check.path}: ${check.issue}. ${check.fix}`)
 
+  // 4. Point at the laptop deployment's own upgrade, which needs root and a staged bundle (never run sudo).
+  const laptop = await deps.readLaptop().catch(() => undefined)
+  const laptopWarning =
+    laptop === undefined || (laptop.version !== undefined && compareSemver(targetBareVersion, laptop.version) !== 1)
+      ? undefined
+      : [
+          laptop.version === undefined
+            ? "This leaves the laptop deployment (scro-proxy and scro-gate) as it was."
+            : `The laptop deployment runs scro v${laptop.version} (CLI is now v${targetBareVersion}).`,
+          "Upgrade it with: sudo scro setup laptop --upgrade --bundle <bundle dir>",
+        ].join("\n")
+
+  // 5. Let the upgraded binary rewrite the managed shims it has newer bytes for. An older binary knows no newer shim.
+  const shims: ShimRefresh = isDowngrade
+    ? { refreshed: [], notes: [], warnings: [] }
+    : await refreshManagedShims({
+        home: deps.machine.home,
+        run: (args) => deps.runCommand(upgradedScroPath, args, { env: skillEnv, timeoutMs: 30_000 }),
+      }).catch((error: unknown) => ({
+        refreshed: [],
+        notes: [],
+        warnings: [`could not check managed shims (${errorMessageOf(error)})`],
+      }))
+
   return {
     skillRefresh: {
       ok: skillRes.code === 0,
@@ -1169,6 +1223,8 @@ const runPostUpgradeHooks = async (
       ...(skillWarning === undefined ? {} : { warning: skillWarning }),
     },
     ...(forwarderWarning === undefined ? {} : { forwarderWarning }),
+    ...(laptopWarning === undefined ? {} : { laptopWarning }),
+    shims,
     gatewayWarnings,
   }
 }
@@ -1177,6 +1233,10 @@ const formatPostLines = (post: SelfUpgradePostResult): ReadonlyArray<string> => 
   ...post.skillRefresh.output.map(escapeTerminal),
   ...(post.skillRefresh.warning === undefined ? [] : [`Warning: ${post.skillRefresh.warning}`]),
   ...(post.forwarderWarning === undefined ? [] : post.forwarderWarning.split("\n")),
+  ...(post.laptopWarning === undefined ? [] : post.laptopWarning.split("\n")),
+  ...(post.shims.refreshed.length === 0 ? [] : [`Managed shims up to date: ${post.shims.refreshed.join(", ")}`]),
+  ...post.shims.notes.map(escapeTerminal),
+  ...post.shims.warnings.map((warning) => `Warning: ${escapeTerminal(warning)}`),
   ...post.gatewayWarnings.map(escapeTerminal),
 ]
 
@@ -1240,6 +1300,7 @@ export const makeDefaultSelfUpgradeDeps = (input: {
     detectConfined: detectActiveConfinedSession,
     checkGateway: input.checkGateway,
     readForwarder: (statusPath) => Effect.runPromise(readForwarderStatus(statusPath)),
+    readLaptop: () => readLaptopDeployment(defaultLaptopPaths(platform)),
     renameFile: rename,
     maxDecompressedBytes: MAX_DECOMPRESSED_BYTES,
     maxTarballBytes: MAX_TARBALL_BYTES,
@@ -1435,6 +1496,22 @@ const makeRefusal = (currentVersion: string, line: string, extra?: Partial<SelfU
   ...extra,
 })
 
+const fetchLatestManifest = async (
+  deps: Pick<SelfUpgradeDeps, "fetchImpl" | "machine">,
+  timeoutMs: number,
+): Promise<LatestManifest> => {
+  const bytes = await safeFetchBytes({
+    url: LATEST_MANIFEST_URL,
+    initialAllowedHosts: new Set([LATEST_MANIFEST_HOST]),
+    redirectAllowedHosts: new Set([LATEST_MANIFEST_HOST]),
+    maxBytes: MAX_MANIFEST_BYTES,
+    timeoutMs,
+    fetchImpl: deps.fetchImpl,
+    env: deps.machine.env,
+  })
+  return parseLatestManifest(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+}
+
 /** Executes `scro self upgrade` end-to-end and returns a structured result. */
 export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgradeDeps): Promise<SelfUpgradeResult> => {
   const flagError = validateSelfUpgradeFlags(options)
@@ -1492,18 +1569,11 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
     let target: ParsedVersion
     if (explicitTarget !== undefined) {
       target = explicitTarget
+      // The manifest describes only the latest release, and a pinned upgrade must work without it.
+      const latest = await fetchLatestManifest(deps, OPTIONAL_MANIFEST_TIMEOUT_MS).catch(() => undefined)
+      if (latest?.version === target.bare) manifest = latest
     } else {
-      const manifestBytes = await safeFetchBytes({
-        url: LATEST_MANIFEST_URL,
-        initialAllowedHosts: new Set([LATEST_MANIFEST_HOST]),
-        redirectAllowedHosts: new Set([LATEST_MANIFEST_HOST]),
-        maxBytes: MAX_MANIFEST_BYTES,
-        timeoutMs: METADATA_TIMEOUT_MS,
-        fetchImpl: deps.fetchImpl,
-        env: deps.machine.env,
-      })
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)
-      manifest = parseLatestManifest(text)
+      manifest = await fetchLatestManifest(deps, METADATA_TIMEOUT_MS)
       target = { bare: manifest.version, tag: `v${manifest.version}`, prerelease: false }
     }
 
@@ -1532,6 +1602,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       )
     }
     const isDowngrade = cmp === -1
+    if (cmp === 1 && manifest?.noRollback === true) warnings.push(noRollbackWarning(target.tag))
 
     if (cmp === 0) {
       const lines =
@@ -1697,7 +1768,8 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
           { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
         )
       }
-      const prompt = `${isDowngrade ? "Downgrade" : "Upgrade"} scro from v${deps.currentVersion} to ${target.tag} (${method.kind})?`
+      const question = `${isDowngrade ? "Downgrade" : "Upgrade"} scro from v${deps.currentVersion} to ${target.tag} (${method.kind})?`
+      const prompt = !isDowngrade && manifest?.noRollback === true ? `${noRollbackWarning(target.tag)}\n${question}` : question
       const accepted = await deps.confirm(prompt)
       if (!accepted) {
         return {
@@ -1742,7 +1814,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       upgradedScroPath = execReal
     }
 
-    const post = await runPostUpgradeHooks(deps, upgradedScroPath, target.bare)
+    const post = await runPostUpgradeHooks(deps, upgradedScroPath, target.bare, isDowngrade)
     const verb = isDowngrade ? "Downgraded" : "Upgraded"
     const lines = [
       ...warnings,
