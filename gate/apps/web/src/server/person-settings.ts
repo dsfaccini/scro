@@ -7,13 +7,14 @@ import {
   defaultReplyTimeoutSeconds,
   effectivePrincipalId,
   hardMaxReplyTimeoutSeconds,
+  PrincipalId,
 } from "@scro/core"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { AfterDecision, SettingsRequest, SettingsResponse } from "../lib/approval-api"
 import { ApiError, respond } from "./http"
 import { protectedRead, readAuthenticatedJson } from "./sessions"
-import { vaultCall } from "./vault/http"
+import { vaultCall, vaultError } from "./vault/http"
 
 /** Standard unsigned approval duration shortcuts returned when a principal has not customized them. */
 export const defaultPersonGrantDurations: ReadonlyArray<number> = [5, 15, 60, 240]
@@ -299,13 +300,24 @@ export const settingsRoute = (request: Request) =>
 /**
  * `POST /v1/vault/settings.skip_approval_done`: toggled from the vault page's
  * approval confirmation screen ("Skip this screen next time"). Proxy enforces
- * vault read auth (`allowPrivatePeer = false`) + R21 device proof in enforced mode.
+ * vault read auth (`allowPrivatePeer = false`) + R21 device proof in enforced
+ * mode and forwards the authenticated passkey's principal in
+ * `X-Scro-Vault-Principal` (absent defaults to `"owner"` for older proxies).
  */
 export const vaultSkipApprovalDone = vaultCall(
   Schema.Struct({ skip_approval_done: Schema.Boolean }),
-  (body) =>
+  (body, ctx) =>
     Effect.gen(function* () {
-      yield* (yield* PersonSettings).setSkipApprovalDone(body.skip_approval_done)
+      const rawPrincipal = ctx.headers.get("x-scro-vault-principal")
+      let principalId: string = defaultPrincipalId
+      if (rawPrincipal !== null) {
+        const decoded = Schema.decodeUnknownOption(PrincipalId)(rawPrincipal)
+        if (Option.isNone(decoded)) {
+          return yield* vaultError("bad_request", "X-Scro-Vault-Principal is invalid.")
+        }
+        principalId = decoded.value
+      }
+      yield* (yield* PersonSettings).forPrincipal(principalId).setSkipApprovalDone(body.skip_approval_done)
       return { ok: true as const, skip_approval_done: body.skip_approval_done }
     }),
 )

@@ -370,8 +370,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, name string) (
 		}
 		return 0, nil, nil, store.Passkey{}, "", badRequest("request body could not be read")
 	}
+	var readPrincipal string
 	if needsGateRead {
-		if err := h.checkGateRead(r, allowPrivatePeer, body); err != nil {
+		var err error
+		readPrincipal, err = h.checkGateReadPrincipal(r, allowPrivatePeer, body)
+		if err != nil {
 			return 0, nil, nil, store.Passkey{}, "", err
 		}
 	}
@@ -462,6 +465,13 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, name string) (
 			enforcedDevID = devID
 			enforcedAuthID = authID
 		}
+	}
+
+	if name == "settings.skip_approval_done" && readPrincipal != "" {
+		if extraHeaders == nil {
+			extraHeaders = map[string]string{}
+		}
+		extraHeaders["X-Scro-Vault-Principal"] = readPrincipal
 	}
 
 	// Past the listener's read deadline the server cancels the request's

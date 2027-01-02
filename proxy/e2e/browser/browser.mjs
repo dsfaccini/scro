@@ -955,6 +955,8 @@ expect("group: a request that changed since the page showed it refuses the one t
 await capture("approval-group-changed");
 r = await approve();
 expect("group: done", /^Approved 2 requests\./.test(r.done.join()) && !r.error, r);
+expect("high-impact group done with skip off: hides checkbox and note",
+  !(await page.locator("#skip-approval-done").count()) && !(await page.locator(".skip-done-note").count()), await text("#ceremony-done"));
 expect("group: the gate verified one assertion over the approval group challenge", lastFinish()?.name === "approvals.finish" && lastFinish()?.ok === true, lastFinish());
 checks.groupAnswers = await Promise.all(groupAnswers);
 expect("group: each held request got its answer", checks.groupAnswers.every((a) => /approved once with its group/.test(a)), checks.groupAnswers);
@@ -979,6 +981,8 @@ await capture("approval-group-comments");
 r = await approve();
 expect("comment group: each request was approved once", /^Approved 2 requests\./.test(r.done.join())
   && lastFinish()?.ok === true && (await Promise.all(commentAnswers)).every((a) => /approved once with its group/.test(a)), r);
+expect("low-impact group done: offers unchecked Skip this screen next time checkbox",
+  await visible("#skip-approval-done") && !(await page.isChecked("#skip-approval-done")), await text("#ceremony-done"));
 
 const standaloneCommentURL = "https://api.github.com/repos/octo/hello/issues/comments/233";
 const commentAnswer = agent("PATCH", standaloneCommentURL, '{"body":"A short edit"}');
@@ -1019,6 +1023,32 @@ await page.click("#ceremony-approve");
 await page.waitForURL("https://scro.example/approvals/apr_autoreturn000000/next", { timeout: 15000 });
 expect("auto_return: approval skips done screen and goes straight to /approvals/<id>/next",
   lastFinish()?.ok === true && /approved once in the browser check/.test(await autoReturnAnswer), lastFinish());
+
+// When skip_approval_done is already enabled and the done screen still renders
+// (e.g. without auto_return), hide the checkbox and note on eligible approvals.
+const commentAuthorizeCount = fakeLog().filter((x) => x.event === "authorize" && x.url === standaloneCommentURL).length;
+const skipOnDoneAnswer = agent("PATCH", standaloneCommentURL, '{"body":"Skip already on"}');
+await waitAuthorize(standaloneCommentURL, commentAuthorizeCount);
+await fetch("http://127.0.0.1:62787/fake/suppress-auto-return", { method: "POST" });
+await open("#approval=apr_commentc00000000");
+await approve();
+await skipOnDoneAnswer;
+expect("approval done with skip_approval_done: true hides checkbox and note",
+  !(await page.locator("#skip-approval-done").count()) && !(await page.locator(".skip-done-note").count()), await text("#ceremony-done"));
+
+// When skip_approval_done is enabled on a high-impact group (autoReturnAllowed === false),
+// hide the checkbox and show the single muted confirmation note.
+const groupAuthorizeCounts = groupURLs.map((url) => fakeLog().filter((x) => x.event === "authorize" && x.url === url).length);
+const skipOnGroupAnswers = groupURLs.map((url) => agent("PUT", url, '{"merge_method":"squash"}'));
+for (const [i, url] of groupURLs.entries()) await waitAuthorize(url, groupAuthorizeCounts[i]);
+await fetch("http://127.0.0.1:62787/fake/suppress-auto-return", { method: "POST" });
+await open("#approvals=apr_groupa0000000000,apr_groupb0000000000");
+await approve();
+await Promise.all(skipOnGroupAnswers);
+expect("high-impact group done with skip on: hides checkbox and shows muted note",
+  !(await page.locator("#skip-approval-done").count())
+  && await visible(".skip-done-note")
+  && (await text(".skip-done-note"))[0] === "Mixed or high-impact approvals always show confirmation.", await text("#ceremony-done"));
 
 // Turn skip back off so subsequent done-screen checks in this run see #ceremony-done.
 await open("#approval=apr_commentc00000000");
@@ -8512,8 +8542,14 @@ await page.click('#nav a[href="#vault"]');
 // ---- the relay drops the gate's headers ----
 const cookies = await context.cookies();
 expect("no gate cookie reached the browser, only the vault's read cookie", cookies.every((c) => c.name === "__Host-scro-read"), cookies);
-checks.relayHeaders = [...new Set(fakeLog().filter((e) => e.event === "relay").map((e) => e.headers.join(",")))];
-expect("the gate saw only the relay's headers", checks.relayHeaders.every((h) => !/cookie|origin,|referer|sec-/.test(h)), checks.relayHeaders);
+const relayEvents = fakeLog().filter((e) => e.event === "relay");
+checks.relayHeaders = [...new Set(relayEvents.map((e) => e.headers.join(",")))];
+const badRelayEvents = relayEvents.filter((e) => {
+  const allowed = new Set(["accept-encoding", "authorization", "content-length", "content-type", "host", "user-agent", "x-scro-vault-origin"]);
+  if (e.name === "settings.skip_approval_done") allowed.add("x-scro-vault-principal");
+  return e.headers.some((name) => !allowed.has(name));
+});
+expect("the gate saw only the relay's headers", badRelayEvents.length === 0, badRelayEvents);
 
 // The moves of each UI flow's table that no check drove, each with the
 // shortest event path to it: the test to write. Report only, for the first

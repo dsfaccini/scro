@@ -1148,8 +1148,11 @@ export function finishAnswer(kind, data) {
             : kind === "bundle-remove"
               ? exactly(data, ["ok", "name", "version", "ended"]) && data.ok === true && typeof data.name === "string" && BUNDLE_NAME.test(data.name) && Number.isSafeInteger(data.version) && data.version >= 1 && Number.isSafeInteger(data.ended) && data.ended >= 0
               : kind === "approval" || kind === "approvals"
-          ? (exactly(data, ["ok"]) && data.ok === true)
-            || (exactly(data, ["ok", "auto_return"]) && data.ok === true && data.auto_return === true)
+          ? isObject(data)
+            && data.ok === true
+            && Object.keys(data).every((k) => k === "ok" || k === "auto_return" || k === "skip_approval_done")
+            && (!has(data, "auto_return") || data.auto_return === true)
+            && (!has(data, "skip_approval_done") || typeof data.skip_approval_done === "boolean")
           : exactly(data, ["ok"]) && data.ok === true;
   if (!ok) throw new Invalid("shape", "the finish answer has the wrong members");
   return data;

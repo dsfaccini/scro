@@ -14616,9 +14616,12 @@ function renderHandoffDone(c) {
   ceremonyHeading(textOf(c).title);
   const back = backHref(c);
   const isApproval = c.handoff.kind === "approval" || c.handoff.kind === "approvals";
+  const skipOn = c.res?.skip_approval_done === true || c.res?.auto_return === true;
+  const showSkipToggle = isApproval && c.autoReturnAllowed !== false && !skipOn;
+  const showSkipNote = isApproval && c.autoReturnAllowed === false && skipOn;
   let savingSkip = null;
-  const skipStatus = isApproval ? h("span", { class: "skip-done-status", role: "status", "aria-live": "polite" }) : null;
-  const skipToggle = isApproval
+  const skipStatus = showSkipToggle ? h("span", { class: "skip-done-status", role: "status", "aria-live": "polite" }) : null;
+  const skipToggle = showSkipToggle
     ? h("div", { class: "skip-done-wrap" },
         h("label", { class: "check skip-done-check", for: "skip-approval-done" },
           h("input", {
@@ -14646,7 +14649,9 @@ function renderHandoffDone(c) {
           }),
           h("span", null, "Skip this screen next time")),
         skipStatus)
-    : null;
+    : showSkipNote
+      ? h("p", { class: "skip-done-note" }, "Mixed or high-impact approvals always show confirmation.")
+      : null;
   fill($("ceremony-main"), h("div", { class: "banner ok", role: "status", tabindex: "-1", id: "ceremony-done" },
     h("p", { class: "done-line" }, loader(c, "done"), h("span", null, DONE_TEXT[c.handoff.kind](c, c.res))),
     back ? h("a", { class: "button", href: back, rel: "noreferrer", onclick: async (ev) => {

@@ -493,3 +493,72 @@ func TestReadCookieKeyFile(t *testing.T) {
 		t.Fatalf("short key file: %v", err)
 	}
 }
+
+// TestRelaySkipApprovalDonePrincipal checks that settings.skip_approval_done
+// forwards the authenticated passkey's EffectivePrincipalID (default "owner" or
+// explicit principal_id) in X-Scro-Vault-Principal and ignores any spoofed
+// header sent by the browser.
+func TestRelaySkipApprovalDonePrincipal(t *testing.T) {
+	t.Parallel()
+	g := newFakeGate(t, jsonAnswer(200, `{"ok":true,"skip_approval_done":true}`))
+	e := newRelayEnv(t, g, 0, "settings.skip_approval_done")
+	first, vk := e.setUp()
+	e.unlock(first, 3600)
+
+	// Legacy passkey without principal_id forwards "owner" and overwrites any spoofed header.
+	rec := e.post("/v1/relay/settings.skip_approval_done", "application/json", []byte(`{"skip_approval_done":true}`), map[string]string{
+		"Cookie":                 admin.ReadCookieName + "=" + e.readCookie,
+		"X-Scro-Vault-Principal": "spoofed@example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner relay = %d %s", rec.Code, rec.Body.String())
+	}
+	calls := g.received()
+	if len(calls) != 1 || calls[0].header.Get("X-Scro-Vault-Principal") != store.DefaultPrincipalID {
+		t.Fatalf("owner X-Scro-Vault-Principal = %q, want %q", calls[0].header.Get("X-Scro-Vault-Principal"), store.DefaultPrincipalID)
+	}
+
+	// Non-default passkey principal_id forwards that principal.
+	alice := e.newPasskey(vk)
+	macKey, err := vault.NewMACKey(vk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer macKey.Clear()
+	if err := e.store.Update(func(st *store.State) error {
+		p := store.Passkey{
+			CredentialID:    alice.cred.ID,
+			Name:            "alice-phone",
+			PublicKey:       alice.reg.PublicKey,
+			Alg:             alice.reg.Alg,
+			PRFSalt:         alice.salt,
+			PrincipalID:     "alice@example.com",
+			WrappedVaultKey: alice.wrapped,
+		}
+		msg, err := p.MACMessage()
+		if err != nil {
+			return err
+		}
+		p.MAC, err = macKey.RecordMAC(msg)
+		if err != nil {
+			return err
+		}
+		st.Passkeys = append(st.Passkeys, p)
+		return st.Seal(macKey)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.open()
+	e.unlock(alice, 3600)
+	rec = e.post("/v1/relay/settings.skip_approval_done", "application/json", []byte(`{"skip_approval_done":true}`), map[string]string{
+		"Cookie":                 admin.ReadCookieName + "=" + e.readCookie,
+		"X-Scro-Vault-Principal": "bob@example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice relay = %d %s", rec.Code, rec.Body.String())
+	}
+	calls = g.received()
+	if len(calls) != 2 || calls[1].header.Get("X-Scro-Vault-Principal") != "alice@example.com" {
+		t.Fatalf("alice X-Scro-Vault-Principal = %q, want %q", calls[1].header.Get("X-Scro-Vault-Principal"), "alice@example.com")
+	}
+}

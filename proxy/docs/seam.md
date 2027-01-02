@@ -961,8 +961,11 @@ Content-Type: {the vault page's}
   Both are refused before anything is forwarded. Of the browser's headers the
   proxy process forwards only `Content-Type`: no cookie, `Origin` or
   `Authorization`. It adds the seam secret as the bearer and
-  `X-Scro-Vault-Origin`, the configured vault origin; its HTTP client adds
-  only `Content-Length`, `Accept-Encoding` and its own `User-Agent`.
+  `X-Scro-Vault-Origin`, the configured vault origin; on
+  `settings.skip_approval_done` it also adds `X-Scro-Vault-Principal` with the
+  authenticated passkey's `EffectivePrincipalID` (never a header from the
+  browser). Its HTTP client adds only `Content-Length`, `Accept-Encoding` and
+  its own `User-Agent`.
 - **Response:** the gate's status and body pass through unchanged when the
   body is `application/json` and at most 1 MiB, the gate's `{error, message}`
   refusals included. The proxy process sends them with `Content-Type:

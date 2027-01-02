@@ -317,13 +317,18 @@ test("relay answers", () => {
   for (const d of [null, {}, { ceremony_id: "x", model: {} }, { ceremony_id: "XWRrcnmAh46VnKOqsbi_xg", model: {}, extra: 1 }]) assert.throws(() => rm.beginAnswer(d));
   assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true }));
   assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, auto_return: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, skip_approval_done: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, skip_approval_done: false }));
+  assert.doesNotThrow(() => rm.finishAnswer("approval", { ok: true, auto_return: true, skip_approval_done: true }));
   assert.doesNotThrow(() => rm.finishAnswer("approvals", { ok: true, auto_return: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approvals", { ok: true, skip_approval_done: true }));
+  assert.doesNotThrow(() => rm.finishAnswer("approvals", { ok: true, auto_return: true, skip_approval_done: true }));
   assert.doesNotThrow(() => rm.finishAnswer("policy", { ok: true, version: 5 }));
   assert.doesNotThrow(() => rm.finishAnswer("bundle-template", { ok: true, name: "release-prep", version: 1, template_digest: "a".repeat(64) }));
   assert.doesNotThrow(() => rm.finishAnswer("bundle-activate", { ok: true, activation_id: `bda_${"A".repeat(22)}`, grant_ids: ["gr_1"], already_allowed_count: 1 }));
   assert.doesNotThrow(() => rm.finishAnswer("bundle-remove", { ok: true, name: "release-prep", version: 1, ended: 0 }));
   assert.doesNotThrow(() => rm.finishAnswer("signin", { code: "XWRrcnmAh46VnKOqsbi_xg" }));
-  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["bundle-template", { ok: true, name: "x", version: 1, template_digest: "short" }], ["bundle-activate", { ok: true, activation_id: "bad", grant_ids: [], already_allowed_count: 0 }], ["bundle-remove", { ok: true, name: "release-prep", version: 1 }], ["bundle-remove", { ok: true, name: "Bad Name", version: 1, ended: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
+  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, skip_approval_done: "yes" }], ["approvals", { ok: true, auto_return: false, skip_approval_done: true }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["policy", { ok: true, version: 5, skip_approval_done: true }], ["unfreeze", { ok: true, auto_return: true }], ["bundle-template", { ok: true, name: "x", version: 1, template_digest: "short" }], ["bundle-activate", { ok: true, activation_id: "bad", grant_ids: [], already_allowed_count: 0 }], ["bundle-remove", { ok: true, name: "release-prep", version: 1 }], ["bundle-remove", { ok: true, name: "Bad Name", version: 1, ended: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
     assert.throws(() => rm.finishAnswer(k, d), undefined, JSON.stringify(d));
   }
   assert.equal(rm.refusalMessage({ error: "not_pending", message: "decided" }), "decided");

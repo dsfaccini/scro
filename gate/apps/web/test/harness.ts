@@ -474,7 +474,11 @@ export const begin = (name: string, body: unknown) =>
  * Registers `authenticator` on the proxy process's list, as `vault.setup` or
  * `passkey.add` does on the vault page, and returns the listed passkey.
  */
-export const enroll = (authenticator: SoftwareAuthenticator, kind: ProxyPasskey["kind"] = "unlocks") =>
+export const enroll = (
+  authenticator: SoftwareAuthenticator,
+  kind: ProxyPasskey["kind"] = "unlocks",
+  principalId?: ProxyPasskey["principal_id"],
+) =>
   Effect.gen(function* () {
     const state = yield* TestVault
     const created = yield* Effect.promise(() =>
@@ -487,7 +491,15 @@ export const enroll = (authenticator: SoftwareAuthenticator, kind: ProxyPasskey[
     )
     const publicKey = created.response.publicKey
     if (publicKey === undefined) return yield* Effect.die("the authenticator gave no public key")
-    const listed: ProxyPasskey = { credential_id: created.id, name: kind === "unlocks" ? "phone" : "runner", public_key: publicKey, alg: -7, kind, created_at: "2026-11-01T09:30:00Z" }
+    const listed: ProxyPasskey = {
+      credential_id: created.id,
+      name: kind === "unlocks" ? "phone" : "runner",
+      public_key: publicKey,
+      alg: -7,
+      kind,
+      created_at: "2026-11-01T09:30:00Z",
+      ...(principalId === undefined ? {} : { principal_id: principalId }),
+    }
     state.passkeys.push(listed)
     return listed
   })

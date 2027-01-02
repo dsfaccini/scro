@@ -241,7 +241,7 @@ describe("the group tap (C487)", () => {
         const relayOn = yield* vaultCall("settings.skip_approval_done", { skip_approval_done: true })
         assert.strictEqual(relayOn.status, 200)
 
-        // Low-impact homogeneous approval.group keeps auto_return: true.
+        // Low-impact homogeneous approval.group keeps auto_return: true and skip_approval_done: true.
         const l1 = yield* Effect.forkChild(
           brokerCall({ method: "POST", url: "https://api.github.com/repos/octo/hello/issues/12/labels", body: JSON.stringify({ labels: ["bug"] }) }),
         )
@@ -254,11 +254,11 @@ describe("the group tap (C487)", () => {
         const lowAssertion = yield* tap(phone, yield* challengeOf(lowBegun))
         const lowFinished = yield* vaultCall("approvals.finish", { ceremony_id: lowBegun.ceremony_id, assertion: lowAssertion })
         assert.strictEqual(lowFinished.status, 200)
-        assert.deepStrictEqual(lowFinished.body, { ok: true, auto_return: true })
+        assert.deepStrictEqual(lowFinished.body, { ok: true, auto_return: true, skip_approval_done: true })
         yield* Fiber.join(l1)
         yield* Fiber.join(l2)
 
-        // High-impact homogeneous approval.group (pr.merge) omits auto_return.
+        // High-impact homogeneous approval.group (pr.merge) omits auto_return while still reporting skip_approval_done: true.
         const h1 = yield* Effect.forkChild(brokerCall({ ...merge(12), body: JSON.stringify({ sha: "1".repeat(40) }) }))
         const h2 = yield* Effect.forkChild(brokerCall({ ...merge(13), body: JSON.stringify({ sha: "3".repeat(40) }) }))
         yield* holding(2)
@@ -267,7 +267,7 @@ describe("the group tap (C487)", () => {
         const hiAssertion = yield* tap(phone, yield* challengeOf(hiBegun))
         const hiFinished = yield* vaultCall("approvals.finish", { ceremony_id: hiBegun.ceremony_id, assertion: hiAssertion })
         assert.strictEqual(hiFinished.status, 200)
-        assert.deepStrictEqual(hiFinished.body, { ok: true })
+        assert.deepStrictEqual(hiFinished.body, { ok: true, skip_approval_done: true })
         yield* Fiber.join(h1)
         yield* Fiber.join(h2)
       }).pipe(Effect.provide(worldLayer(world)))
@@ -397,7 +397,7 @@ describe("generalized burst batching (approval.batch)", () => {
           assertion: assertion2,
         })
         assert.strictEqual(finished.status, 200)
-        assert.deepStrictEqual(finished.body, { ok: true })
+        assert.deepStrictEqual(finished.body, { ok: true, skip_approval_done: true })
         const store = yield* ApprovalStore
         // Woken held calls may consume immediately after atomic post-commit wake.
         for (const id of ids) assert.include(["Approved", "Consumed"], Option.getOrThrow(yield* store.find(id)).state._tag)
