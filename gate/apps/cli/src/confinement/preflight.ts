@@ -313,6 +313,7 @@ export const runConfinementPreflight = async (
     "/dev",
     "--unshare-user",
     "--unshare-pid",
+    "--new-session",
     "--proc",
     "/proc",
     "--tmpfs",

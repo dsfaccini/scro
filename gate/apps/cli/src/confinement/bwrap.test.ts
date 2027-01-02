@@ -65,6 +65,7 @@ describe("bwrap mount builder", () => {
     const realHome = await realpath(home)
     const realScroDir = await realpath(scroDir)
     const args = await buildBwrapArgs({ home, cwd: home, command: ["/usr/bin/true"] })
+    expect(args.slice(0, args.indexOf("--"))).toContain("--new-session")
 
     // On Linux tmpdir() resolves under /tmp/, which --tmpfs /tmp masks, so realHome is re-bound read-only.
     // On macOS tmpdir() resolves under /private/var/folders/, which --ro-bind / / already covers.
@@ -264,6 +265,75 @@ describe("bwrap mount builder", () => {
     })
     const wtOut = await execFileAsync(bwrap, [...wtArgs], { cwd: realWt })
     expect(wtOut.stdout).toContain("WT_OK")
+  })
+
+  it.skipIf(process.platform !== "linux")("detaches controlling TTY with --new-session in command mode to block TIOCSTI", async () => {
+    const bwrap = await resolveBwrapBinary()
+    if (bwrap === undefined) return
+
+    const home = await makeTempDir("scro-bwrap-tty-")
+    const scroDir = join(home, ".config", "scro")
+    const repo = join(home, "repo")
+    await mkdir(scroDir, { recursive: true })
+    await mkdir(repo, { recursive: true })
+    await writeFile(join(scroDir, "ca.pem"), "ca\n")
+
+    const realRepo = await realpath(repo)
+    const innerScript = [
+      "import errno, fcntl, os, termios",
+      "try:",
+      "    fd = os.open('/dev/tty', os.O_RDWR)",
+      "    os.close(fd)",
+      "    raise AssertionError('unexpectedly opened /dev/tty')",
+      "except OSError as e:",
+      "    assert e.errno == errno.ENXIO, f'unexpected /dev/tty errno: {e.errno}'",
+      "try:",
+      "    fcntl.ioctl(0, termios.TIOCSTI, b'X')",
+      "    raise AssertionError('TIOCSTI unexpectedly succeeded')",
+      "except OSError as e:",
+      "    assert e.errno in (errno.EIO, errno.ENOTTY, errno.EPERM, errno.EACCES), f'unexpected TIOCSTI errno: {e.errno}'",
+      "print('TTY_ISOLATED')",
+    ].join("\n")
+
+    const bwrapArgs = await buildBwrapArgs({
+      home,
+      cwd: realRepo,
+      command: ["python3", "-c", innerScript],
+    })
+    expect(bwrapArgs.slice(0, bwrapArgs.indexOf("--"))).toContain("--new-session")
+
+    const harness = [
+      "import json, os, pty, select, subprocess, sys, fcntl, termios",
+      "cmd = json.loads(sys.argv[1])",
+      "master, slave = pty.openpty()",
+      "def preexec():",
+      "    os.setsid()",
+      "    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)",
+      "proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, preexec_fn=preexec, close_fds=True)",
+      "os.close(slave)",
+      "chunks = []",
+      "while True:",
+      "    r, _, _ = select.select([master], [], [], 5.0)",
+      "    if not r:",
+      "        break",
+      "    try:",
+      "        data = os.read(master, 4096)",
+      "    except OSError:",
+      "        break",
+      "    if not data:",
+      "        break",
+      "    chunks.append(data)",
+      "rc = proc.wait(timeout=10)",
+      "os.close(master)",
+      "out = b''.join(chunks).decode('utf-8', 'replace')",
+      "sys.stdout.write(out)",
+      "assert rc == 0, f'bwrap exited {rc}: {out}'",
+    ].join("\n")
+
+    const { stdout } = await execFileAsync("python3", ["-c", harness, JSON.stringify([bwrap, ...bwrapArgs])], {
+      cwd: realRepo,
+    })
+    expect(stdout).toContain("TTY_ISOLATED")
   })
 
   it("masks absent hooks directory with read-only tmpfs after writable binds", async () => {

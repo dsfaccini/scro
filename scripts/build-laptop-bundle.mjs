@@ -14,7 +14,7 @@
 //
 // Usage:
 //   node scripts/build-laptop-bundle.mjs \
-//     --version v0.14.0 \
+//     --version v0.15.0 \
 //     --platform darwin-arm64 \
 //     --proxy-bin /path/to/scro-proxy \
 //     [--gate-dir /path/to/prebuilt-gate-dir] \
