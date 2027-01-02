@@ -1492,8 +1492,8 @@ const makeRefusal = (currentVersion: string, line: string, extra?: Partial<SelfU
   currentVersion,
   shadowedPaths: [],
   warnings: [],
-  lines: [line],
   ...extra,
+  lines: [...(extra?.warnings ?? []), line],
 })
 
 const fetchLatestManifest = async (
@@ -1675,18 +1675,19 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
     }
 
     // Refuse methods that scro must never mutate automatically.
+    const manifestExtra = manifest === undefined ? {} : { manifest }
     if (method.kind === "external-pm") {
       return makeRefusal(
         deps.currentVersion,
         `scro: cannot auto-upgrade (${method.reason} at ${escapeTerminal(method.execReal)}). Run manually: ${method.manualCommand}`,
-        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
+        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, ...manifestExtra, shadowedPaths, warnings },
       )
     }
     if (method.kind === "npm-global" && !method.writable) {
       return makeRefusal(
         deps.currentVersion,
         `scro: global npm prefix ${escapeTerminal(method.npmRoot)} is not writable. Run manually: sudo npm install -g @scro/cli@${target.bare}`,
-        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
+        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, ...manifestExtra, shadowedPaths, warnings },
       )
     }
     if (method.kind === "unwritable" || method.kind === "unknown") {
@@ -1698,7 +1699,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       return makeRefusal(
         deps.currentVersion,
         [`scro: cannot auto-upgrade ${escapeTerminal(execReal)} (${method.reason}).`, ...manual].join("\n"),
-        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
+        { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, ...manifestExtra, shadowedPaths, warnings },
       )
     }
 
@@ -1765,7 +1766,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
           options.json
             ? "scro: --json self upgrade requires --yes."
             : "scro: non-interactive self upgrade requires --yes.",
-          { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, shadowedPaths, warnings },
+          { targetVersion: target.bare, targetTag: target.tag, installMethod: method.kind, execReal, ...manifestExtra, shadowedPaths, warnings },
         )
       }
       const question = `${isDowngrade ? "Downgrade" : "Upgrade"} scro from v${deps.currentVersion} to ${target.tag} (${method.kind})?`
@@ -1781,6 +1782,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
           targetTag: target.tag,
           installMethod: method.kind,
           execReal,
+          ...manifestExtra,
           shadowedPaths,
           warnings,
           lines: [...warnings, "Upgrade cancelled."],

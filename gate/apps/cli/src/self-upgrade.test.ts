@@ -1013,7 +1013,23 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       }),
     )
     assert.strictEqual(cancelled.action, "cancelled")
+    assert.strictEqual(cancelled.manifest?.noRollback, true)
     assert.include(prompts[0] ?? "", warning)
+    const brewRefused = await runSelfUpgrade(
+      defaultOptions({ yes: false }),
+      makeDeps(root, { fetchImpl, execPath: "/opt/homebrew/Cellar/scro/0.14.0/bin/scro" }),
+    )
+    assert.isFalse(brewRefused.ok)
+    assert.strictEqual(brewRefused.manifest?.noRollback, true)
+    assert.include(brewRefused.lines.join("\n"), warning)
+    assert.include(brewRefused.lines.join("\n"), "brew upgrade scro")
+    const nonTtyRefused = await runSelfUpgrade(
+      defaultOptions({ yes: false }),
+      makeDeps(root, { fetchImpl, isTTY: false }),
+    )
+    assert.isFalse(nonTtyRefused.ok)
+    assert.strictEqual(nonTtyRefused.manifest?.noRollback, true)
+    assert.include(nonTtyRefused.lines.join("\n"), warning)
     const upgraded = await runSelfUpgrade(defaultOptions(), makeDeps(root, { fetchImpl }))
     assert.strictEqual(upgraded.action, "upgraded")
     assert.include(upgraded.lines.join("\n"), warning)

@@ -516,6 +516,8 @@ describe("laptop deployment validation", () => {
       "https://-vault.example.com",
       "https://--force.example.com",
       "https://vault.-example.com",
+      "https://.example.com",
+      "https://vault..example.com",
     ]) {
       const res = validateVaultOrigin(bad)
       assert.isFalse(res.ok, `expected vault origin rejected: ${bad}`)
