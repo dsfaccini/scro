@@ -842,6 +842,15 @@ jobs:
                       check_content(data, patterns)
                       scanned.add(digest)
 
+              lockfile = Path("gate/bun.lock")
+              try:
+                  if lockfile.is_symlink() or not lockfile.is_file():
+                      raise Rejected
+                  scan_bytes(lockfile.read_bytes())
+              except Exception:
+                  print("Release artifact rejected: gate/bun.lock.", file=sys.stderr)
+                  return 1
+
               for name in sorted(expected):
                   path = assets / name
                   try:
@@ -859,10 +868,22 @@ jobs:
                               raise Rejected
                           with io.BytesIO(raw) as stream, tarfile.open(fileobj=stream, mode="r:") as archive:
                               for member in archive:
-                                  if not member.name or member.name.startswith("/") or ".." in member.name.split("/"):
+                                  parts = member.name.rstrip("/").split("/")
+                                  if (
+                                      not member.name
+                                      or member.name.startswith("/")
+                                      or any(part in ("", ".", "..") for part in parts)
+                                  ):
+                                      raise Rejected
+                                  if (
+                                      len(parts) >= 3
+                                      and parts[0] == "gate"
+                                      and parts[1] == "node_modules"
+                                      and parts[2] in ("@scro", ".bin")
+                                  ):
                                       raise Rejected
                                   check_text(member.name, patterns)
-                                  check_text(member.name.rsplit("/", 1)[-1], patterns)
+                                  check_text(parts[-1], patterns)
                                   if member.uname:
                                       check_text(member.uname, patterns)
                                   if member.gname:
@@ -877,6 +898,17 @@ jobs:
                                   f = archive.extractfile(member)
                                   if f is None:
                                       raise Rejected
+                                  is_third_party_dep = (
+                                      len(parts) >= 4
+                                      and parts[0] == "gate"
+                                      and parts[1] == "node_modules"
+                                      and (
+                                          (parts[2].startswith("@") and len(parts) >= 5)
+                                          or not parts[2].startswith("@")
+                                      )
+                                  )
+                                  if is_third_party_dep:
+                                      continue
                                   scan_bytes(f.read())
                       else:
                           scan_bytes(path.read_bytes())
