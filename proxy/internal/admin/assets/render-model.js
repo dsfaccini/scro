@@ -868,6 +868,9 @@ const HIGH_IMPACT_ACTIONS_BY_GATE = {
   ssbroker: new Set([
     "broker.directory.publish", "broker.machine.enroll", "broker.machine.revoke",
   ]),
+  ssh: new Set([
+    "ssh.connect_unknown_host", "ssh.forward_auth",
+  ]),
 };
 
 // isMemberHighImpact derives Proxy-verified high-impact status for a batch or

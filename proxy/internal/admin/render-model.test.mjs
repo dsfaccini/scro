@@ -1686,6 +1686,7 @@ test("isMemberHighImpact matches per-gate high-impact sets for shared and non-hi
     ["fly", "secret.write"],
     ["polar", "subscription.cancel"],
     ["route", "request"],
+    ["ssh", "ssh.connect"],
   ];
   for (const [gate, action] of nonHighImpact) {
     const m = member(gate, action);
@@ -1716,6 +1717,8 @@ test("isMemberHighImpact matches per-gate high-impact sets for shared and non-hi
     ["railway", "service.deploy"],
     ["slack", "message.post"],
     ["ssbroker", "broker.machine.enroll"],
+    ["ssh", "ssh.connect_unknown_host"],
+    ["ssh", "ssh.forward_auth"],
   ];
   for (const [gate, action] of highImpact) {
     const m = member(gate, action);
