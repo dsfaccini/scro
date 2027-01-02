@@ -54,7 +54,7 @@ const askLease = async (options: DialOptions): Promise<Lease> => {
   return { _tag: reply.code === "unreachable" ? "Unknown" : "Ended", reason: reply.message }
 }
 
-const validHostnamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/
+const validHostnamePattern = /^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?\.?$/
 
 const hasForbiddenHostChar = (host: string): boolean => {
   for (let i = 0; i < host.length; i++) {
@@ -68,7 +68,7 @@ const validateDialTarget = (host: string, port: number): string | undefined => {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return "scro: SSH dial port must be an integer from 1 to 65535"
   }
-  if (host.length === 0 || host.length > 255 || hasForbiddenHostChar(host)) {
+  if (host.length === 0 || host.length > 255 || hasForbiddenHostChar(host) || host.includes("..")) {
     return "scro: SSH dial host must be a valid host name or IP address"
   }
   if (isIP(host) === 0 && !validHostnamePattern.test(host)) {

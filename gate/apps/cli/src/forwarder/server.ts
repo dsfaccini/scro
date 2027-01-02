@@ -437,11 +437,15 @@ interface LeaseEntry {
   closePromise?: Promise<void>
 }
 
-const SSH_BANNER_LINE = /^SSH-2\.0-[!-~]{1,245}\r?\n$/
+const SSH_BANNER_LINE = /^SSH-2\.0-[!-~]+(?: [ -~]*)?\r?\n$/
+const SSH_BANNER_LINE_MAX_BYTES = 255
 const SSH_SERVER_BANNER_MAX_BYTES = 4096
 const SSH_SERVER_PRE_BANNER_MAX_LINES = 16
 const SSH_CLIENT_BANNER_MAX_BYTES = 255
 const SSH_BANNER_TIMEOUT_MS = 10_000
+
+const isValidSshBannerLine = (lineBuf: Buffer): boolean =>
+  lineBuf.length <= SSH_BANNER_LINE_MAX_BYTES && SSH_BANNER_LINE.test(lineBuf.toString("latin1"))
 
 const expandIpv6 = (raw: string): ReadonlyArray<number> | undefined => {
   const lower = raw.toLowerCase()
@@ -571,10 +575,11 @@ const readRemoteSshBanner = (remote: Socket): Promise<Buffer | undefined> =>
       while (offset < buf.length) {
         const nl = buf.indexOf(0x0a, offset)
         if (nl === -1) return
-        const line = buf.subarray(offset, nl + 1).toString("latin1")
+        const lineBuf = buf.subarray(offset, nl + 1)
+        const line = lineBuf.toString("latin1")
         offset = nl + 1
         if (line.startsWith("SSH-")) {
-          if (SSH_BANNER_LINE.test(line)) finish(buf)
+          if (isValidSshBannerLine(lineBuf)) finish(buf)
           else finish(undefined)
           return
         }
@@ -600,8 +605,7 @@ const readClientSshBanner = (client: Socket, initialCarry: Buffer): Promise<Buff
     if (nl === -1) return buf.length > SSH_CLIENT_BANNER_MAX_BYTES ? "bad" : "need_more"
     const lineLen = nl + 1
     if (lineLen > SSH_CLIENT_BANNER_MAX_BYTES) return "bad"
-    const line = buf.subarray(0, lineLen).toString("latin1")
-    return SSH_BANNER_LINE.test(line) ? "ok" : "bad"
+    return isValidSshBannerLine(buf.subarray(0, lineLen)) ? "ok" : "bad"
   }
   const initialVerdict = check(initialCarry)
   if (initialVerdict === "ok") return Promise.resolve(initialCarry)
@@ -2164,6 +2168,38 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         options.onLog?.({ agent: record.agent_id, target, status: 403, bytesIn: 0, bytesOut: 0 })
         return
       }
+      if (isIP(host) !== 0 && isForbiddenSshDialIp(host, port, allowLoopback, actualPort, leasePoolStart, leasePoolEnd)) {
+        sendResponse(client, "HTTP/1.1 403 Forbidden", [], `scro: SSH dial to ${host}:${port} is forbidden\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 403, bytesIn: 0, bytesOut: 0 })
+        return
+      }
+
+      const confined = lease !== undefined
+      const first = await runUpstreamSshDialCheck({ host, port, record, activeSession, label, signer, confined })
+      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+        client.destroy()
+        return
+      }
+      if (first._tag === "Refused") {
+        const bytes = Buffer.from(first.body, "utf8")
+        const ct = first.isJson ? "application/json" : "text/plain; charset=utf-8"
+        const head = [
+          `HTTP/1.1 ${first.status} Refused`,
+          `Content-Type: ${ct}`,
+          `Content-Length: ${bytes.length}`,
+          "Connection: close",
+          "",
+          "",
+        ].join("\r\n")
+        endAndDestroySoon(client, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
+        options.onLog?.({ agent: record.agent_id, target, status: first.status, bytesIn: 0, bytesOut: bytes.length })
+        return
+      }
+      if (first._tag === "Unreachable") {
+        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: ${first.reason}\n`, true)
+        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
+        return
+      }
 
       let resolvedIps: ReadonlyArray<string>
       if (isIP(host) !== 0) {
@@ -2191,33 +2227,6 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
       const pinnedIp = resolvedIps[0]
       if (pinnedIp === undefined) {
         sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: could not resolve ${host}\n`, true)
-        options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
-        return
-      }
-
-      const confined = lease !== undefined
-      const first = await runUpstreamSshDialCheck({ host, port, record, activeSession, label, signer, confined })
-      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
-        client.destroy()
-        return
-      }
-      if (first._tag === "Refused") {
-        const bytes = Buffer.from(first.body, "utf8")
-        const ct = first.isJson ? "application/json" : "text/plain; charset=utf-8"
-        const head = [
-          `HTTP/1.1 ${first.status} Refused`,
-          `Content-Type: ${ct}`,
-          `Content-Length: ${bytes.length}`,
-          "Connection: close",
-          "",
-          "",
-        ].join("\r\n")
-        endAndDestroySoon(client, Buffer.concat([Buffer.from(head, "latin1"), bytes]), closeLingerMillis)
-        options.onLog?.({ agent: record.agent_id, target, status: first.status, bytesIn: 0, bytesOut: bytes.length })
-        return
-      }
-      if (first._tag === "Unreachable") {
-        sendResponse(client, "HTTP/1.1 502 Bad Gateway", [], `scro: ${first.reason}\n`, true)
         options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
         return
       }
@@ -2253,8 +2262,9 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
         return
       }
-      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+      if (remote.destroyed || client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
         remote.destroy()
+        client.destroy()
         return
       }
       remote.setNoDelay(true)
@@ -2276,8 +2286,9 @@ export const startForwarderServer = async (options: ForwarderServerOptions): Pro
         options.onLog?.({ agent: record.agent_id, target, status: 502, bytesIn: 0, bytesOut: 0 })
         return
       }
-      if (client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
+      if (remote.destroyed || client.destroyed || !client.writable || (lease !== undefined && lease.state !== "active")) {
         remote.destroy()
+        client.destroy()
         return
       }
 

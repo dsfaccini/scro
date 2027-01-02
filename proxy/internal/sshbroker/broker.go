@@ -286,16 +286,6 @@ func (b *Broker) DialCheck(ctx context.Context, c Caller, r DialRequest) error {
 	if len(ids) == 0 {
 		return forbidden("no_ssh_credentials", "this machine or session holds no vaulted SSH key")
 	}
-	addrs := b.resolveHostAddrs(ctx, host)
-	if b.localAddrs(c, addrs) {
-		return errSelf
-	}
-	if r.Forwarder && !b.o.AllowLoopback && slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.IsLoopback() }) {
-		return errSelf
-	}
-	if slices.ContainsFunc(addrs, isBlockedDialAddr) {
-		return forbidden("address_forbidden", "scro refuses SSH connections to unspecified, link-local, metadata, or multicast addresses")
-	}
 	if r.Confined {
 		enrolled := slices.ContainsFunc(b.o.Store.SSHTargets(), func(t store.SSHTarget) bool {
 			if t.DialHost == "" || t.Port != r.Port {
@@ -310,6 +300,16 @@ func (b *Broker) DialCheck(ctx context.Context, c Caller, r DialRequest) error {
 		if !enrolled {
 			return forbidden("target_not_enrolled", "confined sessions may dial only enrolled SSH targets")
 		}
+	}
+	addrs := b.resolveHostAddrs(ctx, host)
+	if b.localAddrs(c, addrs) {
+		return errSelf
+	}
+	if r.Forwarder && !b.o.AllowLoopback && slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.IsLoopback() }) {
+		return errSelf
+	}
+	if slices.ContainsFunc(addrs, isBlockedDialAddr) {
+		return forbidden("address_forbidden", "scro refuses SSH connections to unspecified, link-local, metadata, or multicast addresses")
 	}
 	return nil
 }

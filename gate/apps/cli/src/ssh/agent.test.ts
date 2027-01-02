@@ -315,6 +315,7 @@ describe("scro ssh dial", () => {
     const badTargets: ReadonlyArray<readonly [string, number]> = [
       ["example.com\r\nX-Injected: 1", 22],
       ["bad host", 22],
+      ["bad..host.example", 22],
       ["[127.0.0.1]", 22],
       ["", 22],
       ["127.0.0.1", 0],
@@ -334,6 +335,21 @@ describe("scro ssh dial", () => {
       assert.strictEqual(code, 1, `expected failure for ${JSON.stringify(host)}:${badPort}`)
       assert.isNotEmpty(said)
     }
+    let endpointReachedForUnderscore = false
+    const underscoreCode = await dialSsh({
+      host: "web_box_1.internal.example",
+      port: 22,
+      endpoint: () => {
+        endpointReachedForUnderscore = true
+        return Promise.resolve("scro: stopped at endpoint")
+      },
+      agentSocket: undefined,
+      input: new PassThrough(),
+      output: new PassThrough(),
+      say: () => undefined,
+    })
+    assert.strictEqual(underscoreCode, 1)
+    assert.isTrue(endpointReachedForUnderscore)
     assert.isEmpty(broker.calls)
     assert.isEmpty(opened)
   })
@@ -592,27 +608,64 @@ describe("scro ssh dial via forwarder lifeline seam", () => {
       assert.strictEqual(ownPortExit, 1)
       assert.include(ownPortSaid.join("\n"), "is forbidden")
 
-      // 4. Non-SSH remote server is rejected with 502 before 200 Connection Established.
+      // 4. Non-SSH remote server and >255-byte SSH-2.0 banner are rejected with 502 before 200 Connection Established,
+      // while RFC 4253 §4.2 SP comments (e.g. Ubuntu/Debian sshd banners) relay cleanly.
       const httpServer = createServer((sock) => {
         sock.on("error", () => sock.destroy())
         sock.end("HTTP/1.1 200 OK\r\n\r\n")
       })
+      const longBannerServer = createServer((sock) => {
+        sock.on("error", () => sock.destroy())
+        sock.end(`SSH-2.0-${"a".repeat(250)}\r\n`)
+      })
+      let ubuntuReceivedClient = ""
+      const ubuntuServer = createServer((sock) => {
+        sock.on("error", () => sock.destroy())
+        sock.on("data", (chunk: Buffer) => {
+          ubuntuReceivedClient += chunk.toString("utf8")
+          if (ubuntuReceivedClient.includes("\n")) sock.end("PONG\n")
+        })
+        sock.write("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n")
+      })
       const httpPort = await listenOnLoopback(httpServer)
+      const longBannerPort = await listenOnLoopback(longBannerServer)
+      const ubuntuPort = await listenOnLoopback(ubuntuServer)
       try {
-        const badRemoteSaid: Array<string> = []
-        const badRemoteExit = await dialSsh({
+        for (const badPort of [httpPort, longBannerPort]) {
+          const badRemoteSaid: Array<string> = []
+          const badRemoteExit = await dialSsh({
+            host: "127.0.0.1",
+            port: badPort,
+            endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
+            agentSocket: undefined,
+            input: new PassThrough(),
+            output: new PassThrough(),
+            say: (line) => badRemoteSaid.push(line),
+          })
+          assert.strictEqual(badRemoteExit, 1)
+          assert.include(badRemoteSaid.join("\n"), "did not present an SSH-2.0 banner")
+        }
+
+        const ubuntuIn = new PassThrough()
+        const ubuntuOut = new PassThrough()
+        const ubuntuChunks: Array<string> = []
+        ubuntuOut.on("data", (c: Buffer) => ubuntuChunks.push(c.toString("utf8")))
+        const ubuntuExit = dialSsh({
           host: "127.0.0.1",
-          port: httpPort,
+          port: ubuntuPort,
           endpoint: () => Promise.resolve({ proxyUrl: rootProxyUrl, caPem: ca.pem }),
           agentSocket: undefined,
-          input: new PassThrough(),
-          output: new PassThrough(),
-          say: (line) => badRemoteSaid.push(line),
+          input: ubuntuIn,
+          output: ubuntuOut,
+          say: () => undefined,
         })
-        assert.strictEqual(badRemoteExit, 1)
-        assert.include(badRemoteSaid.join("\n"), "did not present an SSH-2.0 banner")
+        await expectSoon(() => ubuntuChunks.join("").includes("Ubuntu-3ubuntu13.5"))
+        ubuntuIn.write("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n")
+        await ubuntuExit
+        assert.include(ubuntuReceivedClient, "Debian-2+deb12u3")
+        assert.include(ubuntuChunks.join(""), "PONG")
       } finally {
-        await new Promise<void>((resolve) => httpServer.close(() => resolve()))
+        await Promise.all([httpServer, longBannerServer, ubuntuServer].map((s) => new Promise<void>((resolve) => s.close(() => resolve()))))
       }
 
       // 5. Non-SSH client payload to an SSH-2.0 server tears down with 0 bytes reaching the remote server.

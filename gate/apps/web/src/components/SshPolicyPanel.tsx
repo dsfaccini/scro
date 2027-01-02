@@ -39,7 +39,7 @@ const ssh: JsonPolicyGate<SshRule, SshPolicy> = {
 
 const approvers: ReadonlyArray<readonly [SshApproverRequirement, string]> = [
   ["any_passkey", "Any passkey"],
-  ["ios_if_paired", "A phone passkey, once an iPhone is paired"],
+  ["ios_if_paired", "Phone passkey, once paired"],
   ["ios_required", "Only a phone passkey"],
 ]
 

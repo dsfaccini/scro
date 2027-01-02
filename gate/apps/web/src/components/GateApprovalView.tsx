@@ -502,7 +502,7 @@ export function GateApprovalDeciding({
                 )),
               ]
             : [
-                ...(detail.gate === "ssh" ? (contextLines ?? []) : []).map((line, i) => (
+                ...(detail.gate === "ssh" ? (contextLines ?? []).filter((line) => !skippedContextLine(line.label)) : []).map((line, i) => (
                   <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
                     <strong>{revealInvisible(line.label)}:</strong> {revealInvisible(line.text)}
                   </AskNote>

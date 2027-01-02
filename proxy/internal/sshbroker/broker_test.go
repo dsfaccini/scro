@@ -57,9 +57,10 @@ type world struct {
 	// tamper edits the intent before the person signs it.
 	tamper func(map[string]any)
 
-	key      *sshkey.PrivateKey
-	hosts    map[string]*sshkey.PrivateKey
-	hostName map[string]netip.Addr
+	key        *sshkey.PrivateKey
+	hosts      map[string]*sshkey.PrivateKey
+	hostName   map[string]netip.Addr
+	dnsLookups []string
 }
 
 func (w *world) SSHTargets() []store.SSHTarget {
@@ -94,6 +95,9 @@ func (w *world) OpenSecret(c store.Credential) ([]byte, error) {
 }
 
 func (w *world) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	w.mu.Lock()
+	w.dnsLookups = append(w.dnsLookups, host)
+	w.mu.Unlock()
 	if a, ok := w.hostName[host]; ok {
 		return []netip.Addr{a}, nil
 	}
@@ -1178,6 +1182,20 @@ func TestDialCheck(t *testing.T) {
 		if got := ""; r != nil && r.Code != tc.code || r == nil && tc.code != got {
 			t.Errorf("%s:%d from %s (fw=%v confined=%v): %v, want %q", tc.host, tc.port, tc.from, tc.forwarder, tc.confined, err, tc.code)
 		}
+	}
+	w.mu.Lock()
+	w.dnsLookups = nil
+	w.mu.Unlock()
+	confinedCaller := w.caller()
+	confinedCaller.AgentAddr = "198.51.100.20"
+	if err := w.b.DialCheck(t.Context(), confinedCaller, DialRequest{Host: "exfil.unlisted.example.com", Port: 22, Forwarder: true, Confined: true}); code(t, err) != "target_not_enrolled" {
+		t.Errorf("confined unlisted host: %v, want target_not_enrolled", err)
+	}
+	w.mu.Lock()
+	lookups := slices.Clone(w.dnsLookups)
+	w.mu.Unlock()
+	if len(lookups) != 0 {
+		t.Errorf("confined unlisted target triggered DNS lookup: %v", lookups)
 	}
 	noKeys := w.caller()
 	noKeys.AllowedCreds = []string{"github"}

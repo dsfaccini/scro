@@ -1066,6 +1066,8 @@ describe("another gate's approval (C74)", () => {
       )
       assert.match(html, /<div class="ask-note ask-note-danger" role="alert">(?:(?!<\/div>)[^])*Verify the SHA256 fingerprint before you approve\./)
       assert.match(html, /<div class="ask-note ask-note-info is-calm">(?:(?!<\/div>)[^])*paired or set up your iPhone\./)
+      assert.include(html, "Only once: This approval covers one login.")
+      assert.notInclude(html, "<strong>No grant:</strong>")
       assert.notInclude(html, "Unverified client command hint")
       yield* Fiber.interrupt(call)
     }).pipe(Effect.provide(sshWorld())),

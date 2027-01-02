@@ -9492,7 +9492,7 @@ async function openPGTargetOffer(offerId) {
 // ---- SSH keys and targets (docs/design/ssh-keys.md) ----
 
 const SSH_APPROVERS = {
-  ios_if_paired: "A phone passkey, once an iPhone is paired",
+  ios_if_paired: "Phone passkey, once paired",
   ios_required: "Only a phone passkey",
   any_passkey: "Any passkey",
 };

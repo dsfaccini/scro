@@ -140,7 +140,7 @@ removing selected safeguards produces an invariant violation.
   weakened config in `run.sh` (`skipBind`, `trustGate`, `anyNonce`, `anyTarget`, `endlessGrant`,
   `allowBrowserWhenPhoneRequired`, `ignoreForward`, `skipRecheck`, `skipEpoch`,
   `keepOpen`, `timerOnly`, `grantTimerOnly`, `grantAfterBlock`,
-  `resurrectGrant`) exits 12. Eight witnesses, each
+  `grantAfterDeadline`, `resurrectGrant`) exits 12. Eight witnesses, each
   exiting 12 too, show what the guards still allow. Among them,
   `NoOtherMachineSignsAcrossBlock` finds machine `b` signing while machine `a` is
   blocked, and `NoLifelineEnds` finds an open connection that a lock or a block
