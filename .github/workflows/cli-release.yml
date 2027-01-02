@@ -788,6 +788,107 @@ jobs:
             sha256sum scro-laptop-* | LC_ALL=C sort -k2 > laptop-SHA256SUMS
             sha256sum --check --strict laptop-SHA256SUMS
           )
+      - name: Scan laptop release bundles before upload
+        env:
+          SCRO_RELEASE_GUARD_PATTERNS: ${{ secrets.SCRO_RELEASE_GUARD_PATTERNS }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          PYTHONPATH=gate/apps/cli/packaging python3 -B - <<'PY'
+          import hashlib
+          import io
+          import os
+          import re
+          import sys
+          import tarfile
+          import zlib
+          from pathlib import Path
+
+          from scan_release import POLICY_ENV, Rejected, check_content, check_text
+
+          def main() -> int:
+              version = os.environ.get("VERSION", "")
+              if not version:
+                  print("Release artifact guard input rejected.", file=sys.stderr)
+                  return 1
+              lines = os.environ.get(POLICY_ENV, "").splitlines()
+              try:
+                  patterns = [re.compile(line) for line in lines if line.strip() and not line.startswith("#")]
+                  if not patterns:
+                      raise Rejected
+              except (re.error, Rejected, OverflowError, RecursionError):
+                  print("Release artifact guard policy missing or invalid.", file=sys.stderr)
+                  return 1
+
+              assets = Path("dist/laptop-assets")
+              tag = f"v{version}"
+              platforms = ("linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64")
+              expected = {
+                  "laptop-SHA256SUMS",
+                  *(f"scro-laptop-{tag}-{p}.tar.gz" for p in platforms),
+                  *(f"scro-laptop-{tag}-{p}.manifest.json" for p in platforms),
+              }
+              try:
+                  if assets.is_symlink() or {entry.name for entry in assets.iterdir()} != expected:
+                      raise Rejected
+              except (OSError, Rejected):
+                  print("Release artifact inventory rejected: laptop-assets.", file=sys.stderr)
+                  return 1
+
+              scanned: set[bytes] = set()
+
+              def scan_bytes(data: bytes) -> None:
+                  digest = hashlib.sha256(data).digest()
+                  if digest not in scanned:
+                      check_content(data, patterns)
+                      scanned.add(digest)
+
+              for name in sorted(expected):
+                  path = assets / name
+                  try:
+                      check_text(name, patterns)
+                      if path.is_symlink() or not path.is_file():
+                          raise Rejected
+                      if name.endswith(".tar.gz"):
+                          compressed = path.read_bytes()
+                          if not compressed.startswith(b"\x1f\x8b\x08\x00"):
+                              raise Rejected
+                          scan_bytes(compressed[:10])
+                          decoder = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+                          raw = decoder.decompress(compressed)
+                          if not decoder.eof or decoder.unused_data:
+                              raise Rejected
+                          with io.BytesIO(raw) as stream, tarfile.open(fileobj=stream, mode="r:") as archive:
+                              for member in archive:
+                                  if not member.name or member.name.startswith("/") or ".." in member.name.split("/"):
+                                      raise Rejected
+                                  check_text(member.name, patterns)
+                                  check_text(member.name.rsplit("/", 1)[-1], patterns)
+                                  if member.uname:
+                                      check_text(member.uname, patterns)
+                                  if member.gname:
+                                      check_text(member.gname, patterns)
+                                  for pk, pv in member.pax_headers.items():
+                                      check_text(pk, patterns)
+                                      check_text(pv, patterns)
+                                  if member.isdir():
+                                      continue
+                                  if not member.isreg() or member.size < 0:
+                                      raise Rejected
+                                  f = archive.extractfile(member)
+                                  if f is None:
+                                      raise Rejected
+                                  scan_bytes(f.read())
+                      else:
+                          scan_bytes(path.read_bytes())
+                  except Exception:
+                      print(f"Release artifact rejected: {name}.", file=sys.stderr)
+                      return 1
+
+              print("Laptop release artifacts passed the guard.")
+              return 0
+
+          sys.exit(main())
+          PY
       - uses: actions/upload-artifact@v7
         if: github.ref_type == 'tag'
         with:

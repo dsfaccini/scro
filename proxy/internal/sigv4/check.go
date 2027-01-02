@@ -321,6 +321,9 @@ func classifyMediaType(v string, allowList bool) MediaTypeKind {
 // or is malformed under RFC 9110 §8.3.1 / §12.5.1 / §5.6.6 / §5.6.4 / §5.6.2.
 // Any invalid value takes precedence over CBOR regardless of header order.
 func classifyMediaTypes(values []string, allowList bool) MediaTypeKind {
+	if !allowList && len(values) > 1 {
+		return MediaTypeInvalid
+	}
 	sawCBOR := false
 	for _, v := range values {
 		switch classifyMediaType(v, allowList) {

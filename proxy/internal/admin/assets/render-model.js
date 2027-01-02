@@ -772,13 +772,103 @@ export async function approvalBatchChallenge(members) {
   return sha256(utf8.encode(change));
 }
 
-const HIGH_IMPACT_ACTIONS = new Set([
-  "pr.merge", "pr.auto_merge", "branch.delete", "repo.delete", "workflow.manage",
-  "secret.read", "secret.write", "iam.write", "role.assign", "policy.write",
-  "deploy.prod", "refund.create", "charge.create", "subscription.cancel",
-  "key.delete", "token.revoke", "bucket.delete", "worker.delete", "app.delete",
-  "server.delete", "firewall.write", "dns.delete", "org.delete", "admin.grant",
-]);
+// Per-gate high-impact action sets matching Gate's policyPages.agentGuide.highImpact
+// (gate/packages/core/src/*/actions.ts and policy-diff.ts). For gate "pg", every
+// action is high-impact; for gate "route", DELETE is handled in isMemberHighImpact.
+const HIGH_IMPACT_ACTIONS_BY_GATE = {
+  aws: new Set([
+    "bedrock.job_create", "bedrock.logging_write", "bedrock.spend_commit",
+    "bucket.acl_write", "bucket.export_write", "bucket.lifecycle_write",
+    "bucket.policy_write", "bucket.public_access_write",
+    "ec2.data_read", "ec2.instance_write", "ec2.key_pair_mint",
+    "ec2.key_pair_write", "ec2.network_write", "ec2.policy_write",
+    "ec2.storage_write", "ec2.tag_write",
+    "iam.account_write", "iam.credential_remove", "iam.credential_write",
+    "iam.federation_remove", "iam.federation_write", "iam.pass_role",
+    "iam.policy_create", "iam.policy_grant", "iam.policy_revoke",
+    "iam.principal_write",
+    "object.read", "parameter.read", "parameter.write", "s3.session",
+    "secret.policy_write", "secret.read", "secret.write",
+    "ssm.credential_mint", "ssm.data_read", "ssm.node_write",
+    "ssm.policy_write", "ssm.run", "ssm.session", "ssm.snapshot_url",
+    "sts.credential_mint", "write.other",
+  ]),
+  azure: new Set([
+    "access.grant", "access.grant_broad", "code.run", "credential.read",
+    "credential.rotate", "group.delete", "identity.use", "lock.delete",
+    "network.expose", "secret.export", "secret.purge", "shell.open",
+    "spend.commit", "subscription.cancel", "template.deploy", "vault.access_write",
+  ]),
+  cloudflare: new Set([
+    "access.app_delete", "access.app_write", "access.grant", "billing.write",
+    "credential.mint", "dns.record_delete", "dns.record_write",
+    "dns.settings_write", "email.routing_write", "logs.export_write",
+    "network.write", "pages.deploy", "r2.public_write", "secret.read",
+    "security.write", "spend.commit", "store.destroy", "traffic.write",
+    "tunnel.write", "user.write", "worker.deploy", "worker.route_write",
+    "worker.settings_write", "zerotrust.write", "zone.code_write", "zone.write",
+  ]),
+  fly: new Set([
+    "access.grant", "app.delete", "build.remote", "credential.mint",
+    "machine.exec", "machine.write", "network.write", "postgres.restore",
+    "secret.read", "spend.commit", "store.destroy", "user.write",
+    "volume.delete", "wireguard.connect",
+  ]),
+  gcp: new Set([
+    "bucket.policy_write", "iam.act_as", "iam.credential_read",
+    "iam.credential_write", "iam.federation_write", "iam.policy_grant",
+    "iam.principal_write", "object.write", "project.delete",
+    "project.org_policy_write", "resource.policy_write",
+    "storage.hmac_key_write", "vertex.job_create", "vertex.token_mint",
+  ]),
+  github: new Set([
+    "access.invite", "access.remove", "advisory.collaborators",
+    "advisory.publish", "bot.invoke", "codespace.access", "credential.remove",
+    "credential.write", "deployment.create", "environment.approve",
+    "git.push", "pr.auto_merge", "pr.merge", "release.delete",
+    "release.publish", "repo.delete", "repo.make_public", "repo.transfer",
+    "review.approve", "secret.write", "status.set", "tag.delete", "tag.push",
+    "variable.write", "webhook.write", "workflow.approve", "workflow.dispatch",
+    "workflow.manage", "workflow.rerun", "workflow.token_permissions",
+  ]),
+  googleworkspace: new Set([
+    "calendar.clear", "calendar.destroy", "calendar.share", "drive.destroy",
+    "event.invite", "file.convert", "file.delete", "file.share",
+    "file.share_public", "file.token_mint", "file.transfer", "file.write",
+    "mail.delegate_write", "mail.delete", "mail.forward_write", "mail.insert",
+    "mail.read", "mail.send", "mail.sender_write", "mail.settings_write", "watch",
+  ]),
+  hetzner: new Set(["server.create", "server.delete", "server.rename"]),
+  llm: new Set([
+    "llm.file_write", "llm.job_create", "llm.other", "llm.token_mint", "llm.tool_invoke",
+  ]),
+  mcp: new Set(["mcp.resource_read", "mcp.tool_call"]),
+  polar: new Set([
+    "catalog.publish", "customer.delete", "customer_session.create",
+    "dispute.accept", "order.charge", "organization.write", "payout.write",
+    "refund.create", "subscription.change", "subscription.revoke",
+    "token.mint", "webhook.write",
+  ]),
+  railway: new Set([
+    "access.grant", "backup.delete", "billing.write", "cloud_agent.dispatch",
+    "credential.mint", "dns.record_delete", "dns.record_write",
+    "dns.settings_write", "edge.security_write", "email.routing_write",
+    "environment.delete", "environment.write", "network.expose",
+    "notification.write", "project.delete", "project.make_public",
+    "project.transfer", "project.write", "sandbox.exec", "sandbox.write",
+    "secret.read", "service.create", "service.deploy", "service.source_write",
+    "shell.service", "store.destroy", "template.publish", "user.write",
+    "variable.write", "workspace.policy_write",
+  ]),
+  slack: new Set([
+    "app.write", "automation.write", "connect.write", "file.publish",
+    "member.write", "message.delete", "message.edit", "message.post",
+    "message.search", "share.write",
+  ]),
+  ssbroker: new Set([
+    "broker.directory.publish", "broker.machine.enroll", "broker.machine.revoke",
+  ]),
+};
 
 // isMemberHighImpact derives Proxy-verified high-impact status for a batch or
 // group member. Gate can mark stricter (declaredHighImpact === true), never
@@ -791,11 +881,13 @@ export function isMemberHighImpact(model, intent, record, declaredHighImpact = f
   const gate = (isObject(record) && typeof record.gate === "string" ? record.gate : null) || (isObject(model) && typeof model.gate === "string" ? model.gate : null);
   const method = (isObject(record) && typeof record.method === "string" ? record.method : null) || (req && typeof req.method === "string" ? req.method : null);
   if (gate === "route" && method !== null && method.toUpperCase() === "DELETE") return true;
+  if (gate === "pg") return true;
   if (isObject(model) && isArray(model.context) && model.context.some((entry) => isObject(entry) && entry.tone === "danger")) return true;
+  const gateHighImpact = gate !== null && has(HIGH_IMPACT_ACTIONS_BY_GATE, gate) ? HIGH_IMPACT_ACTIONS_BY_GATE[gate] : null;
   if (isObject(intent) && isArray(intent.actions)) {
     for (const a of intent.actions) {
       if (!isObject(a)) continue;
-      if (typeof a.action === "string" && HIGH_IMPACT_ACTIONS.has(a.action)) return true;
+      if (gateHighImpact && typeof a.action === "string" && gateHighImpact.has(a.action)) return true;
       if (isObject(a.targets) && (a.targets.forced === true || a.targets.sensitive === true)) return true;
     }
   }

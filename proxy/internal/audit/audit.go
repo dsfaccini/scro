@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -521,7 +522,24 @@ type Log struct {
 }
 
 // Open verifies the chain in path, creating the file if missing, and opens it for appending.
+// It fails closed with ErrBrokenChain on any audit.checkpoint record; use
+// OpenWithCheckpointKey to open a segmented log with authenticated checkpoints.
 func Open(path string) (*Log, error) {
+	return open(path, nil)
+}
+
+// OpenWithCheckpointKey verifies the chain in path—authenticating any leading
+// audit.checkpoint record and preceding archived segments with
+// VerifySegmentedChain under key—creates the file if missing, and opens it for
+// appending with key stored for subsequent Rotate calls.
+func OpenWithCheckpointKey(path string, key []byte) (*Log, error) {
+	if len(key) < MinCheckpointKeyLen {
+		return nil, fmt.Errorf("audit checkpoint key must be at least %d bytes", MinCheckpointKeyLen)
+	}
+	return open(path, key)
+}
+
+func open(path string, key []byte) (*Log, error) {
 	n, records, prev, err := verify(path)
 	missing := false
 	switch {
@@ -548,9 +566,22 @@ func Open(path string) (*Log, error) {
 	var segSeq uint64
 	total := n
 	if len(records) > 0 && records[0].Kind == RecordKindCheckpoint {
+		if len(key) == 0 {
+			return nil, fmt.Errorf("%w: record 1: audit.checkpoint requires OpenWithCheckpointKey", ErrBrokenChain)
+		}
 		cp, err := parseCheckpointRecord(records[0])
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBrokenChain, err)
+		}
+		archived, err := archivedSegments(path)
+		if err != nil {
+			return nil, err
+		}
+		segments := make([]string, 0, len(archived)+1)
+		segments = append(segments, archived...)
+		segments = append(segments, path)
+		if _, err := VerifySegmentedChain(segments, key); err != nil {
+			return nil, err
 		}
 		prior := cp.FirstRecordSeq - 1
 		if prior > uint64(math.MaxInt) || uint64(n) > uint64(math.MaxInt)-prior {
@@ -567,12 +598,26 @@ func Open(path string) (*Log, error) {
 		f.Close()
 		return nil, err
 	}
-	return &Log{path: path, f: f, prev: prev, segmentSeq: segSeq, n: total}, nil
+	var storedKey []byte
+	if len(key) > 0 {
+		storedKey = slices.Clone(key)
+	}
+	return &Log{path: path, f: f, prev: prev, checkpointKey: storedKey, segmentSeq: segSeq, n: total}, nil
 }
 
 // hasArchivedSegments reports whether any archived segment file matching
 // <stem>.seg-*.<ext> exists beside activePath.
 func hasArchivedSegments(activePath string) (bool, error) {
+	archived, err := archivedSegments(activePath)
+	if err != nil {
+		return false, err
+	}
+	return len(archived) > 0, nil
+}
+
+// archivedSegments returns all archived segment files matching
+// <stem>.seg-<seq><ext> beside activePath, sorted by segment sequence.
+func archivedSegments(activePath string) ([]string, error) {
 	dir := filepath.Dir(activePath)
 	base := filepath.Base(activePath)
 	ext := filepath.Ext(base)
@@ -581,17 +626,40 @@ func hasArchivedSegments(activePath string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return nil, nil
 		}
-		return false, err
+		return nil, err
 	}
+	type segFile struct {
+		seq  uint64
+		path string
+	}
+	var found []segFile
 	for _, ent := range entries {
 		name := ent.Name()
 		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ext) && len(name) > len(prefix)+len(ext) {
-			return true, nil
+			seqStr := name[len(prefix) : len(name)-len(ext)]
+			seq, err := strconv.ParseUint(seqStr, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid archived audit segment name %s", ErrBrokenChain, name)
+			}
+			found = append(found, segFile{seq: seq, path: filepath.Join(dir, name)})
 		}
 	}
-	return false, nil
+	slices.SortFunc(found, func(a, b segFile) int {
+		if a.seq < b.seq {
+			return -1
+		}
+		if a.seq > b.seq {
+			return 1
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	out := make([]string, len(found))
+	for i, s := range found {
+		out[i] = s.path
+	}
+	return out, nil
 }
 
 // SetCheckpointKey sets the explicit HMAC-SHA256 integrity key used by Rotate
