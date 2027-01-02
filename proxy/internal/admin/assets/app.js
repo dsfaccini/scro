@@ -5,7 +5,7 @@ import * as v from "./vault.js";
 import * as dk from "./device-key.js";
 import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
-import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
+import { addKeyFlow, admissionDisplayMessage, applyCredentialAction, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, gatewayRegion, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
@@ -2074,20 +2074,24 @@ async function signed(action, { extra = {}, contextRows = [], dangerRows = [], d
   const payload = { action, nonce: ch.nonce, assertion: assertionJSON(cred), ...extra };
   await attachActionDeviceProof(action, ch.nonce, payload);
   const done = await api("POST", "/v1/actions", payload);
-  dropRemoved(action);
+  applyConfirmedAction(action);
   return done;
 }
 
-// dropRemoved takes what a confirmed action removed out of its list at once.
-// The refresh after the action reads the rest.
-function dropRemoved(action) {
+// applyConfirmedAction applies a confirmed action to the in-memory lists and
+// visible views right away; the refresh after the action confirms the rest.
+function applyConfirmedAction(action) {
   if (action.kind === "token.revoke") {
     keepListFocus("token-list", () => renderTokens(tokens.filter((t) => t.id !== action.id)));
   } else if (action.kind === "jwt_trust.remove") {
     jwtTrusts = jwtTrusts.filter((t) => t.id !== action.id);
     keepListFocus("jwt-trust-list", renderJwtTrusts);
-  } else if (action.kind === "credential.delete") {
-    keepListFocus("credential-list", () => renderCredentials(credentials.filter((c) => c.id !== action.id)));
+  } else {
+    const next = applyCredentialAction(credentials, action, new Date().toISOString());
+    if (next !== credentials) {
+      keepListFocus("credential-list", () => renderCredentials(next));
+      if (action.kind === "credential.delete" || action.kind === "credential.set_folder") renderDrafts();
+    }
   }
 }
 
@@ -7885,6 +7889,25 @@ function editPicked() {
   return [...$("edit-token-credentials").querySelectorAll("input[name=credential]:checked")].map((i) => i.value);
 }
 
+function credentialPickerSnapshot(creds) {
+  return creds.map((c) => `${c.id}\0${c.folder || ""}\0${c.label || ""}`).join("\n");
+}
+
+function editTokenNotYet(t) {
+  return (c) => (t.credentials.includes(c.id) ? null : h("span", { class: "meta" }, " · not on this machine yet"));
+}
+
+function fillEditTokenCredentials(t, picked) {
+  const box = $("edit-token-credentials");
+  fill(box, ...(credentials.length ? credentialChecks("edit", credentials, picked, editTokenNotYet(t))
+    : [h("p", { class: "hint" }, "No credential is stored yet.")]));
+  syncFolders(box);
+  box.dataset.credsKey = credentialPickerSnapshot(credentials);
+  const gone = t.credentials.filter((id) => !credentials.some((c) => c.id === id));
+  $("edit-token-gone").hidden = !gone.length;
+  fill($("edit-token-gone"), `No longer stored, so saving drops it from the machine: ${gone.join(", ")}.`);
+}
+
 // fillEditTokenDialog lists the stored credentials, ticked as the token uses
 // them or as the draft left them.
 function fillEditTokenDialog(t) {
@@ -7896,13 +7919,7 @@ function fillEditTokenDialog(t) {
   const picked = new Set(fromDraft || t.credentials);
   $("edit-token-dialog-title").textContent = `Edit credentials of ${machineName(t)}`;
   fill($("edit-token-lede"), "Tick the credentials ", mono(t.agent_id), " may use from now on.");
-  const notYet = (c) => (t.credentials.includes(c.id) ? null : h("span", { class: "meta" }, " · not on this machine yet"));
-  fill($("edit-token-credentials"), ...(credentials.length ? credentialChecks("edit", credentials, picked, notYet)
-    : [h("p", { class: "hint" }, "No credential is stored yet.")]));
-  syncFolders($("edit-token-credentials"));
-  const gone = t.credentials.filter((id) => !credentials.some((c) => c.id === id));
-  $("edit-token-gone").hidden = !gone.length;
-  fill($("edit-token-gone"), `No longer stored, so saving drops it from the machine: ${gone.join(", ")}.`);
+  fillEditTokenCredentials(t, picked);
   showDraftNote("edit-token-draft-note", draft, null, () => {
     clearDraft(editDraftName(t.id));
     renderDrafts();
@@ -8856,13 +8873,80 @@ const HERE_NOW = "Where it is now";
 function renderFolderChoices(here) {
   const was = folderDestination();
   const now = here === null ? null : here ? `f:${here}` : "none";
+  const names = folderNames();
   const choice = (value, title, meta) => h("label", { class: "check choice" },
     h("input", { type: "radio", name: "destination", value, checked: value === was && value !== now, disabled: value === now }),
     h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, title), meta ? h("span", { class: "meta" }, meta) : null));
-  fill($("folder-choices"),
-    folderNames().map((name) => choice(`f:${name}`, name, `f:${name}` === now ? HERE_NOW : null)),
+  const box = $("folder-choices");
+  fill(box,
+    names.map((name) => choice(`f:${name}`, name, `f:${name}` === now ? HERE_NOW : null)),
     choice("none", "No folder", now === "none" ? HERE_NOW : null),
     choice("new", "New folder"));
+  box.dataset.choicesKey = JSON.stringify([now, names]);
+}
+
+function fillFolderCredentials(picked) {
+  const box = $("folder-credentials");
+  fill(box, ...credentialChecks("folder", credentials, picked, undefined, { every: true }));
+  syncFolders(box);
+  box.dataset.credsKey = credentialPickerSnapshot(credentials);
+}
+
+// syncOpenFolderPickers updates any open folder/credential picker in place
+// when credentials or folders change, preserving user selections and focus.
+function syncOpenFolderPickers() {
+  const credsKey = credentialPickerSnapshot(credentials);
+  if ($("folder-dialog").open) {
+    const form = $("folder-form");
+    if (folderRename === null) {
+      const here = folderOne ? (credentials.find((c) => c.id === folderOne) || { folder: "" }).folder || "" : null;
+      const now = here === null ? null : here ? `f:${here}` : "none";
+      const choicesBox = $("folder-choices");
+      const choicesKey = JSON.stringify([now, folderNames()]);
+      if (choicesBox.dataset.choicesKey !== choicesKey) {
+        const focusedVal = choicesBox.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement ? document.activeElement.value : null;
+        renderFolderChoices(here);
+        if (focusedVal !== null) {
+          const next = [...choicesBox.querySelectorAll("input[name=destination]")].find((r) => r.value === focusedVal && !r.disabled);
+          next?.focus({ preventScroll: true });
+        }
+      }
+      const credsBox = $("folder-credentials");
+      if (credsBox.dataset.credsKey !== credsKey) {
+        const picked = new Set([...form.querySelectorAll("input[name=credential]:checked")].map((i) => i.value));
+        const focusedVal = credsBox.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement ? document.activeElement.value : null;
+        fillFolderCredentials(picked);
+        if (focusedVal !== null) {
+          const next = [...credsBox.querySelectorAll("input[name=credential]")].find((b) => b.value === focusedVal && !b.disabled);
+          next?.focus({ preventScroll: true });
+        }
+      }
+    }
+    syncFolderDestination();
+  }
+  const keyFolder = ak && ak.state === "ready" ? $("key-folder") : null;
+  if (keyFolder) {
+    const cur = keyFolder.value;
+    const names = [...new Set([...folderNames(), ...(cur ? [cur] : [])])];
+    const want = ["", ...names];
+    const have = [...keyFolder.options].map((o) => o.value);
+    if (want.length !== have.length || want.some((val, i) => val !== have[i])) {
+      fill(keyFolder, h("option", { value: "" }, "None"), names.map((f) => h("option", { value: f, selected: f === cur }, f)));
+      keyFolder.value = cur;
+    }
+  }
+  if ($("edit-token-dialog").open && editToken) {
+    const box = $("edit-token-credentials");
+    if (box.dataset.credsKey !== credsKey) {
+      const picked = new Set(editPicked());
+      const focusedVal = box.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement ? document.activeElement.value : null;
+      fillEditTokenCredentials(editToken, picked);
+      if (focusedVal !== null) {
+        const next = [...box.querySelectorAll("input[name=credential]")].find((b) => b.value === focusedVal && !b.disabled);
+        next?.focus({ preventScroll: true });
+      }
+    }
+  }
 }
 
 // syncFolderDestination shows the name field for a new folder or a rename,
@@ -8899,14 +8983,14 @@ function fillFolderDialog(rename, one = null) {
   $("folder-more").hidden = rename !== null || one === null;
   $("folder-pick").hidden = rename !== null || one !== null;
   fill($("folder-choices"));
+  delete $("folder-choices").dataset.choicesKey;
   if (rename === null) {
     renderFolderChoices(one ? (credentials.find((c) => c.id === one) || { folder: "" }).folder || "" : null);
     const dest = draft ? str(draft.fields.destination) : "";
     const radio = [...form.querySelectorAll("input[name=destination]")].find((r) => r.value === dest && !r.disabled);
     if (radio) radio.checked = true;
   }
-  fill($("folder-credentials"), ...credentialChecks("folder", credentials, picked, undefined, { every: true }));
-  syncFolders($("folder-credentials"));
+  fillFolderCredentials(picked);
   form.folder.value = draft ? str(draft.fields.folder) : rename || "";
   markField(form.folder, "folder-field-error", "");
   $("folder-pick-error").textContent = "";
@@ -9878,8 +9962,9 @@ async function readKey(flow) {
     // The tokens propose the agents that get the key, and the credentials say
     // whether a picked token already holds a GitHub credential, so both are
     // read afresh.
-    const lists = await Promise.all([readList("/v1/tokens"), readList("/v1/credentials")]);
+    const lists = await readCurrent(() => Promise.all([readList("/v1/tokens"), readList("/v1/credentials")]));
     if (lists.includes(null)) return live() && sendKey("unread");
+    if (!live()) return;
     tokens = lists[0].tokens;
     credentials = lists[1].credentials;
     retiredIds = lists[1].retired_credential_ids || [];
@@ -10676,6 +10761,7 @@ async function storeKey(k) {
     k.error = err;
     return sendKey("refused");
   }
+  applyConfirmedAction(ch.action);
   sendKey("stored");
   refresh().catch(() => {});
 }
@@ -11297,7 +11383,8 @@ async function pollKeyRequest(flow) {
     if (r.answered) return sendKey("gone");
     const o = await answeringOffer(k.source.requestId);
     if (!o || !live()) return;
-    const credsList = await readList("/v1/credentials");
+    const credsList = await readCurrent(() => readList("/v1/credentials"));
+    if (!live()) return;
     if (credsList) {
       credentials = credsList.credentials;
       retiredIds = credsList.retired_credential_ids || [];
@@ -11410,7 +11497,7 @@ const keyRequestReject = (k) => h("button", { type: "button", class: "secondary"
 // openDeleteRequest shows the tap that deletes the credential an agent asked
 // to delete, with why it asks and each machine that loses it, or Reject.
 async function openDeleteRequest(r) {
-  const lists = await Promise.all([readList("/v1/tokens"), readList("/v1/credentials"), readList("/v1/jwt-trusts")]);
+  const lists = await readCurrent(() => Promise.all([readList("/v1/tokens"), readList("/v1/credentials"), readList("/v1/jwt-trusts")]));
   if (lists.includes(null)) return;
   tokens = lists[0].tokens;
   credentials = lists[1].credentials;
@@ -16444,6 +16531,7 @@ function renderCredentials(creds) {
   fill(box, ...(creds.length ? credentialChecks("mint", creds, checked)
     : [h("p", { class: "hint" }, "No credential is stored yet.")]));
   syncFolders(box);
+  syncOpenFolderPickers();
   updateMintLifetime();
   updateImport();
   updateIntake();

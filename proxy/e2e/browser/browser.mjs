@@ -4697,6 +4697,115 @@ expect("folder move: the OpenAI credential is in work, and the audit log says so
   await page.setViewportSize({ width: 1280, height: 900 });
 }
 
+// Creating a new folder updates #credential-list and #folder-choices
+// immediately before the confirming GET /v1/credentials refresh returns, and
+// a later GET /v1/credentials response refreshes an already-open folder
+// dialog in place without losing the user's choice or typed folder name.
+{
+  const newFolder = "instant-sync-folder";
+  const liveFolder = "external-refresh-folder";
+  let releaseCreds = null;
+  let heldGate = null;
+  let heldCount = 0;
+  let markHeld = null;
+  const credsRoute = async (route) => {
+    if (heldGate && route.request().method() === "GET") {
+      heldCount += 1;
+      const gate = heldGate;
+      if (markHeld) {
+        markHeld();
+        markHeld = null;
+      }
+      await gate;
+      const body = await vaultRead("/v1/credentials");
+      body.credentials = body.credentials.map((c) => (c.id === intakeOpenAI ? { ...c, folder: liveFolder } : c));
+      await route.fulfill({ status: 200, contentType: "application/json", json: body });
+      return;
+    }
+    await route.continue();
+  };
+  const credsURL = "https://broker.test/v1/credentials";
+  await setRoute(credsURL, credsRoute);
+  try {
+    const sawHeld = new Promise((resolve) => { markHeld = resolve; });
+    heldGate = new Promise((resolve) => { releaseCreds = resolve; });
+
+    await page.click('#credential-list li:not(.folder-row):has(.item-title:text-is("github-octo")) button[aria-label^="Move"]');
+    await page.waitForSelector("#folder-dialog[open]");
+    await page.click('#folder-choices .choice-title:text-is("New folder")');
+    await page.fill("#folder-field", newFolder);
+    await page.click("#folder-submit");
+    await tapApprove();
+    await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+    await sawHeld;
+
+    const listFoldersBeforeRefresh = await page.evaluate(() => [...document.querySelectorAll("#credential-list .folder-name")].map((e) => e.textContent));
+    await page.evaluate((id) => {
+      const li = [...document.querySelectorAll("#credential-list li:not(.folder-row)")].find((x) => x.querySelector(".item-title")?.textContent.includes(id));
+      if (li?.closest(".folder-items")?.hidden) li.closest(".folder-group").querySelector(".folder-toggle").click();
+    }, intakeOpenAI);
+    await page.click(`#credential-list li:not(.folder-row):has(.item-title:has-text("${intakeOpenAI}")) button[aria-label^="Move"]`);
+    await page.waitForSelector("#folder-dialog[open]");
+    const choicesBeforeRefresh = await folderChoices();
+
+    expect("folder state sync: new folder appears immediately in credential list and folder picker before GET /v1/credentials completes",
+      heldCount > 0
+      && listFoldersBeforeRefresh.includes(newFolder)
+      && choicesBeforeRefresh.some(([name, disabled]) => name === newFolder && !disabled),
+      { heldCount, listFoldersBeforeRefresh, choicesBeforeRefresh });
+
+    // Select New folder and type a name, then let the held GET /v1/credentials
+    // return an extra folder while the dialog stays open.
+    await page.click('#folder-choices .choice-title:text-is("New folder")');
+    await page.fill("#folder-field", "draft-typed");
+    heldGate = null;
+    releaseCreds();
+    releaseCreds = null;
+
+    const choicesAfterLiveRefresh = await settle(
+      () => page.evaluate(() => ({
+        choices: [...document.querySelectorAll("#folder-choices input[name=destination]")].map((i) => i.closest("label").querySelector(".choice-title").textContent),
+        dest: document.querySelector("#folder-choices input[name=destination]:checked")?.value || "",
+        typed: document.getElementById("folder-field").value,
+      })),
+      (s) => s.choices.includes(liveFolder),
+      { timeout: 15000 },
+    );
+    expect("folder state sync: open folder dialog refreshes choices in place while preserving New folder selection and typed name",
+      choicesAfterLiveRefresh.ok
+      && choicesAfterLiveRefresh.last.dest === "new"
+      && choicesAfterLiveRefresh.last.typed === "draft-typed",
+      choicesAfterLiveRefresh);
+
+    await clearRoute(credsURL);
+    await page.click("#folder-dialog .view-back");
+    await page.waitForSelector("#folder-dialog", { state: "hidden" });
+
+    // Restore github-octo to No folder; the confirming refresh restores intakeOpenAI to work.
+    await page.evaluate((id) => {
+      const li = [...document.querySelectorAll("#credential-list li:not(.folder-row)")].find((x) => x.querySelector(".item-title")?.textContent === id);
+      if (li?.closest(".folder-items")?.hidden) li.closest(".folder-group").querySelector(".folder-toggle").click();
+    }, "github-octo");
+    await page.click('#credential-list li:not(.folder-row):has(.item-title:text-is("github-octo")) button[aria-label^="Move"]');
+    await page.waitForSelector("#folder-dialog[open]");
+    await page.click('#folder-choices .choice-title:text-is("No folder")');
+    await page.click("#folder-submit");
+    await tapApprove();
+    await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+    const listAfterCleanup = await settle(
+      () => page.evaluate(() => [...document.querySelectorAll("#credential-list .folder-name")].map((e) => e.textContent)),
+      (names) => !names.includes(newFolder) && !names.includes(liveFolder),
+      { timeout: 15000 },
+    );
+    expect("folder state sync cleanup: emptied folder disappears immediately and confirming refresh restores server folders",
+      listAfterCleanup.ok, listAfterCleanup);
+  } finally {
+    heldGate = null;
+    if (releaseCreds) releaseCreds();
+    await clearRoute(credsURL).catch(() => {});
+  }
+}
+
 // ---- search bar on the credentials screen ----
 {
   const stored = (await vaultRead("/v1/credentials")).credentials;

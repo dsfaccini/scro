@@ -368,3 +368,133 @@ export function createStartupRetryController(delaysMs = STARTUP_ADMISSION_DELAYS
     },
   };
 }
+
+function credentialFromAction(item, existing, now, isPut) {
+  const base = existing || {
+    id: item.id,
+    allow: [],
+    ask: [],
+    deny: [],
+    inject: [],
+    gate: "",
+    group: "",
+    env: [],
+    placeholder: "",
+    folder: "",
+    label: "",
+    hint: {},
+    azure: null,
+    updated_at: now,
+  };
+  const next = {
+    ...base,
+    id: item.id,
+    allow: Array.isArray(item.allow) ? item.allow : base.allow,
+    ask: Array.isArray(item.ask) ? item.ask : [],
+    deny: Array.isArray(item.deny) ? item.deny : base.deny,
+    inject: Array.isArray(item.inject) ? item.inject : base.inject,
+    gate: typeof item.gate === "string" ? item.gate : base.gate,
+    group: typeof item.group === "string" ? item.group : base.group,
+    env: Array.isArray(item.env) ? item.env : base.env,
+    placeholder: typeof item.placeholder === "string" ? item.placeholder : (isPut ? "" : base.placeholder),
+    folder: typeof item.folder === "string" ? item.folder : "",
+    label: typeof item.label === "string" && item.label ? item.label : (existing ? base.label : ""),
+    updated_at: now || base.updated_at,
+  };
+  if (Array.isArray(item.fields)) next.fields = item.fields;
+  else delete next.fields;
+  if (item.ssh && typeof item.ssh === "object") next.ssh = item.ssh;
+  return next;
+}
+
+function upsertCredential(creds, item, now, isPut) {
+  if (!item || typeof item.id !== "string" || !item.id) return creds;
+  const idx = creds.findIndex((c) => c.id === item.id);
+  const next = credentialFromAction(item, idx >= 0 ? creds[idx] : null, now, isPut);
+  if (idx >= 0) {
+    const copy = creds.slice();
+    copy[idx] = next;
+    return copy;
+  }
+  return [...creds, next];
+}
+
+// applyCredentialAction applies a confirmed credential mutation to the in-memory
+// credential list so folder lists, pickers, and rows stay current before the
+// confirming refresh finishes. Unhandled action kinds return creds unchanged.
+export function applyCredentialAction(creds, action, now = "") {
+  if (!Array.isArray(creds) || !action || typeof action.kind !== "string") return creds;
+  switch (action.kind) {
+    case "credential.set_folder": {
+      const moved = new Set(Array.isArray(action.ids) ? action.ids : []);
+      if (!moved.size) return creds;
+      const folder = typeof action.folder === "string" ? action.folder : "";
+      let changed = false;
+      const next = creds.map((c) => {
+        if (!moved.has(c.id) || (c.folder || "") === folder) return c;
+        changed = true;
+        return { ...c, folder };
+      });
+      return changed ? next : creds;
+    }
+    case "credential.delete": {
+      const next = creds.filter((c) => c.id !== action.id);
+      return next.length === creds.length ? creds : next;
+    }
+    case "credential.add":
+      return upsertCredential(creds, action, now, false);
+    case "credential.add_many": {
+      if (!Array.isArray(action.credentials) || !action.credentials.length) return creds;
+      let next = creds;
+      for (const item of action.credentials) next = upsertCredential(next, item, now, false);
+      return next;
+    }
+    case "credential.put":
+      return upsertCredential(creds, action, now, true);
+    case "credential.put_many": {
+      if (!Array.isArray(action.credentials) || !action.credentials.length) return creds;
+      let next = creds;
+      for (const item of action.credentials) next = upsertCredential(next, item, now, true);
+      return next;
+    }
+    case "credential.set_label": {
+      const label = typeof action.label === "string" ? action.label : "";
+      let changed = false;
+      const next = creds.map((c) => {
+        if (c.id !== action.id || (c.label || "") === label) return c;
+        changed = true;
+        return { ...c, label };
+      });
+      return changed ? next : creds;
+    }
+    case "credential.set_rules": {
+      let changed = false;
+      const next = creds.map((c) => {
+        if (c.id !== action.id) return c;
+        changed = true;
+        return {
+          ...c,
+          allow: Array.isArray(action.allow) ? action.allow : c.allow,
+          ask: Array.isArray(action.ask) ? action.ask : [],
+          deny: Array.isArray(action.deny) ? action.deny : c.deny,
+          inject: Array.isArray(action.inject) ? action.inject : c.inject,
+          gate: typeof action.gate === "string" ? action.gate : c.gate,
+          group: typeof action.group === "string" ? action.group : c.group,
+        };
+      });
+      return changed ? next : creds;
+    }
+    case "credential.set_env": {
+      const env = Array.isArray(action.env) ? action.env : [];
+      let changed = false;
+      const next = creds.map((c) => {
+        if (c.id !== action.id) return c;
+        changed = true;
+        return { ...c, env };
+      });
+      return changed ? next : creds;
+    }
+    default:
+      return creds;
+  }
+}
