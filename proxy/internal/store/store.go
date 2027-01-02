@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
@@ -206,15 +208,57 @@ type State struct {
 	StateMAC []byte `json:"state_mac,omitempty"`
 }
 
+// stateSnapshot is an immutable snapshot published via atomic.Pointer so
+// concurrent readers never contend on Store.mu or clone unrelated sections of
+// State.
+type stateSnapshot struct {
+	state      State
+	credByID   map[string]int
+	tokenByID  map[string]int
+	retiredSet map[string]struct{}
+}
+
+func newStateSnapshot(st State) *stateSnapshot {
+	snap := &stateSnapshot{
+		state: st,
+	}
+	if len(st.Credentials) > 0 {
+		snap.credByID = make(map[string]int, len(st.Credentials))
+		for i, c := range st.Credentials {
+			snap.credByID[c.ID] = i
+		}
+	}
+	if len(st.Tokens) > 0 {
+		snap.tokenByID = make(map[string]int, len(st.Tokens))
+		for i, t := range st.Tokens {
+			snap.tokenByID[t.ID] = i
+		}
+	}
+	if len(st.RetiredCredentialIDs) > 0 {
+		snap.retiredSet = make(map[string]struct{}, len(st.RetiredCredentialIDs))
+		for _, id := range st.RetiredCredentialIDs {
+			snap.retiredSet[id] = struct{}{}
+		}
+	}
+	return snap
+}
+
+func clearBytesList(bufs [][]byte) {
+	for _, b := range bufs {
+		clear(b)
+	}
+}
+
 // Store is state.json loaded in memory. Every Update writes the file
 // atomically before it takes effect. It is safe for concurrent use.
 type Store struct {
 	mu    sync.Mutex
 	path  string
 	state State
+	snap  atomic.Pointer[stateSnapshot]
 	// An error syncing the directory after a rename leaves durability
 	// uncertain. Refuse further writes until the store is reopened.
-	uncertain bool
+	uncertain atomic.Bool
 	// beforePersist runs right before state.json is atomically written so the
 	// caller can persist write-ahead intent metadata first.
 	beforePersist func(State) error
@@ -234,6 +278,7 @@ func (s *Store) SetBeforePersist(fn func(State) error) {
 func Open(dir string) (*Store, error) {
 	path := filepath.Join(dir, FileName)
 	s := &Store{path: path, state: State{Version: baseStateVersion}}
+	s.snap.Store(newStateSnapshot(s.state))
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -257,21 +302,23 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
 	s.state = st
+	s.snap.Store(newStateSnapshot(st))
 	return s, nil
 }
 
 // Snapshot returns a deep copy of the current state.
 func (s *Store) Snapshot() State {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state.Clone()
+	snap := s.snap.Load()
+	out := snap.state.Clone()
+	runtime.KeepAlive(snap)
+	return out
 }
 
 // DurableSnapshot refuses to authorize from the in-memory state after an uncertain write.
 func (s *Store) DurableSnapshot() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.uncertain {
+	if s.uncertain.Load() {
 		return State{}, errors.New("vault state durability is uncertain")
 	}
 	return s.state.Clone(), nil
@@ -281,7 +328,7 @@ func (s *Store) DurableSnapshot() (State, error) {
 func (s *Store) HostedSetup() (setup bool, links []claim.Link, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.uncertain {
+	if s.uncertain.Load() {
 		return false, nil, errors.New("vault state durability is uncertain")
 	}
 	return s.state.VaultCheck != nil, slices.Clone(s.state.HostedClaims), nil
@@ -289,18 +336,20 @@ func (s *Store) HostedSetup() (setup bool, links []claim.Link, err error) {
 
 // StateSeq returns state_seq, which needs no vault key to read (D82).
 func (s *Store) StateSeq() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state.StateSeq
+	snap := s.snap.Load()
+	seq := snap.state.StateSeq
+	runtime.KeepAlive(snap)
+	return seq
 }
 
 // VaultID returns the lowercase hex SHA-256 of vault_check, or "" before setup.
 // Every vault.setup generates a fresh vault key and vault_check, so the id
 // changes on a start-over and stays through restarts, locks and unlocks.
 func (s *Store) VaultID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state.VaultID()
+	snap := s.snap.Load()
+	id := snap.state.VaultID()
+	runtime.KeepAlive(snap)
+	return id
 }
 
 // VaultID returns the lowercase hex SHA-256 of st.VaultCheck, or "" before setup.
@@ -433,73 +482,101 @@ func base64RawURL(b []byte) string {
 	return string(out)
 }
 
+// Credentials returns deep copies of every stored credential without taking
+// Store.mu or cloning the rest of State. Callers cannot mutate the store's
+// immutable snapshot through the returned slice or its nested slices/pointers.
+func (s *Store) Credentials() []Credential {
+	snap := s.snap.Load()
+	creds := snap.state.Credentials
+	out := make([]Credential, len(creds))
+	for i, c := range creds {
+		out[i] = c.clone()
+	}
+	runtime.KeepAlive(snap)
+	return out
+}
+
+// IsCredentialRetired reports whether id was retired by credential.delete.
+func (s *Store) IsCredentialRetired(id string) bool {
+	snap := s.snap.Load()
+	_, ok := snap.retiredSet[id]
+	runtime.KeepAlive(snap)
+	return ok
+}
+
 // Credential returns a copy of the credential with id.
 func (s *Store) Credential(id string) (Credential, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, c := range s.state.Credentials {
-		if c.ID == id {
-			return c.clone(), true
-		}
+	snap := s.snap.Load()
+	idx, ok := snap.credByID[id]
+	if !ok {
+		runtime.KeepAlive(snap)
+		return Credential{}, false
 	}
-	return Credential{}, false
+	c := snap.state.Credentials[idx].clone()
+	runtime.KeepAlive(snap)
+	return c, true
 }
 
 // Token returns a copy of the capability token record with id.
 func (s *Store) Token(id string) (Token, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, t := range s.state.Tokens {
-		if t.ID == id {
-			return t.clone(), true
-		}
+	snap := s.snap.Load()
+	idx, ok := snap.tokenByID[id]
+	if !ok {
+		runtime.KeepAlive(snap)
+		return Token{}, false
 	}
-	return Token{}, false
+	t := snap.state.Tokens[idx].clone()
+	runtime.KeepAlive(snap)
+	return t, true
 }
 
 // JWTTrust returns a copy of the JWT trust record with id.
 func (s *Store) JWTTrust(id string) (JWTTrust, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, t := range s.state.JWTTrusts {
+	snap := s.snap.Load()
+	for _, t := range snap.state.JWTTrusts {
 		if t.ID == id {
-			return t.clone(), true
+			out := t.clone()
+			runtime.KeepAlive(snap)
+			return out, true
 		}
 	}
+	runtime.KeepAlive(snap)
 	return JWTTrust{}, false
 }
 
 // JWTTrusts returns copies of every stored JWT trust record.
 func (s *Store) JWTTrusts() []JWTTrust {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]JWTTrust, len(s.state.JWTTrusts))
-	for i, t := range s.state.JWTTrusts {
+	snap := s.snap.Load()
+	out := make([]JWTTrust, len(snap.state.JWTTrusts))
+	for i, t := range snap.state.JWTTrusts {
 		out[i] = t.clone()
 	}
+	runtime.KeepAlive(snap)
 	return out
 }
 
 // PGTarget returns a copy of the PostgreSQL target record with targetID.
 func (s *Store) PGTarget(targetID string) (PGTarget, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, t := range s.state.PGTargets {
+	snap := s.snap.Load()
+	for _, t := range snap.state.PGTargets {
 		if t.TargetID == targetID {
-			return t.Clone(), true
+			out := t.Clone()
+			runtime.KeepAlive(snap)
+			return out, true
 		}
 	}
+	runtime.KeepAlive(snap)
 	return PGTarget{}, false
 }
 
 // PGTargets returns copies of every stored PostgreSQL target record.
 func (s *Store) PGTargets() []PGTarget {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]PGTarget, len(s.state.PGTargets))
-	for i, t := range s.state.PGTargets {
+	snap := s.snap.Load()
+	out := make([]PGTarget, len(snap.state.PGTargets))
+	for i, t := range snap.state.PGTargets {
 		out[i] = t.Clone()
 	}
+	runtime.KeepAlive(snap)
 	return out
 }
 
@@ -509,7 +586,7 @@ func (s *Store) PGTargets() []PGTarget {
 func (s *Store) Update(f func(*State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.uncertain {
+	if s.uncertain.Load() {
 		return errors.New("vault state durability is uncertain")
 	}
 	next := s.state.Clone()
@@ -530,10 +607,21 @@ func (s *Store) Update(f func(*State) error) error {
 		}
 	}
 	if renamed, err := writeAtomic(s.path, append(data, '\n')); err != nil {
-		s.uncertain = renamed
+		s.uncertain.Store(renamed)
 		return err
 	}
+	oldSnap := s.snap.Load()
 	s.state = next
+	s.snap.Store(newStateSnapshot(next))
+	if oldSnap != nil && len(oldSnap.state.Credentials) > 0 {
+		// Schedule deterministic zeroing of replaced/deleted snapshot ciphertext
+		// and MAC buffers once GC proves no concurrent reader still holds oldSnap.
+		bufs := make([][]byte, 0, len(oldSnap.state.Credentials)*2)
+		for _, c := range oldSnap.state.Credentials {
+			bufs = append(bufs, c.Ciphertext, c.MAC)
+		}
+		runtime.AddCleanup(oldSnap, clearBytesList, bufs)
+	}
 	return nil
 }
 
@@ -894,6 +982,7 @@ func (c Credential) clone() Credential {
 	c.Ciphertext = bytes.Clone(c.Ciphertext)
 	c.MAC = bytes.Clone(c.MAC)
 	c.Allow = cloneRules(c.Allow)
+	c.Ask = cloneRules(c.Ask)
 	c.Deny = cloneRules(c.Deny)
 	c.Inject = CloneInjections(c.Inject)
 	c.Fields = slices.Clone(c.Fields)

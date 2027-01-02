@@ -6,6 +6,7 @@
 package ca
 
 import (
+	"container/list"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -46,16 +47,33 @@ const (
 	maxCachedLeaves = 1024
 )
 
+type leafEntry struct {
+	key  string
+	cert *tls.Certificate
+	gen  uint64
+	elem *list.Element
+}
+
+type leafCall struct {
+	done  chan struct{}
+	cert  *tls.Certificate
+	err   error
+	stale bool
+}
+
 // CA is the proxy CA. It is safe for concurrent use.
 type CA struct {
 	dir string
 	now func() time.Time
 
-	mu      sync.Mutex
-	cert    *x509.Certificate
-	key     *ecdsa.PrivateKey
-	certPEM []byte
-	leaves  map[string]*tls.Certificate
+	mu       sync.Mutex
+	gen      uint64
+	cert     *x509.Certificate
+	key      *ecdsa.PrivateKey
+	certPEM  []byte
+	leaves   map[string]*leafEntry
+	order    list.List // front is most recently used
+	inflight map[string]*leafCall
 	// proxyHosts are the names the leaf for a client without SNI carries
 	// besides the local IP address (SetProxyHosts).
 	proxyHosts []string
@@ -116,8 +134,9 @@ func (c *CA) IssueServerCertificate(hosts []string) ([]byte, error) {
 		}
 	}
 	c.mu.Lock()
-	leaf, err := c.mintServer(hosts[0], ips, dns, c.now())
+	caCert, caKey, now := c.cert, c.key, c.now()
 	c.mu.Unlock()
+	leaf, err := mintServerWith(caCert, caKey, hosts[0], ips, dns, now)
 	if err != nil {
 		return nil, err
 	}
@@ -261,15 +280,24 @@ func (c *CA) Rotate() error {
 			return err
 		}
 	}
+	c.gen++
 	c.cert = cert
 	c.key = key
 	c.certPEM = certPEM
 	clear(c.leaves)
+	c.order.Init()
 	return nil
 }
 
 func newCA(cert *x509.Certificate, key *ecdsa.PrivateKey, certPEM []byte, now func() time.Time) *CA {
-	return &CA{cert: cert, key: key, certPEM: certPEM, now: now, leaves: map[string]*tls.Certificate{}}
+	return &CA{
+		cert:     cert,
+		key:      key,
+		certPEM:  certPEM,
+		now:      now,
+		leaves:   map[string]*leafEntry{},
+		inflight: map[string]*leafCall{},
+	}
 }
 
 // writeTempSync writes data to a temporary file in path's directory with mode,
@@ -487,26 +515,79 @@ func (c *CA) Leaf(host string) (*tls.Certificate, error) {
 }
 
 // cached returns the leaf cached under key, or mints one for name, as an IP
-// address when ip is set, plus the DNS names dns, and caches it.
+// address when ip is set, plus the DNS names dns, and caches it. Key
+// generation and X.509 signing run outside c.mu with per-key singleflight so
+// cache misses never stall cache hits or duplicate work for the same host.
+// Eviction at maxCachedLeaves is deterministic LRU.
 func (c *CA) cached(key, name string, ip net.IP, dns []string) (*tls.Certificate, error) {
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if l, ok := c.leaves[key]; ok && now.Before(l.Leaf.NotAfter.Add(-leafRenewBefore)) {
-		return l, nil
-	}
-	l, err := c.mint(name, ip, dns, now)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := c.leaves[key]; !ok && len(c.leaves) >= maxCachedLeaves {
-		for k := range c.leaves {
-			delete(c.leaves, k)
-			break
+	for {
+		now := c.now()
+		c.mu.Lock()
+		if e, ok := c.leaves[key]; ok && e.gen == c.gen && now.Before(e.cert.Leaf.NotAfter.Add(-leafRenewBefore)) {
+			c.order.MoveToFront(e.elem)
+			cert := e.cert
+			c.mu.Unlock()
+			return cert, nil
 		}
+		if call, ok := c.inflight[key]; ok {
+			c.mu.Unlock()
+			<-call.done
+			if call.stale {
+				continue
+			}
+			return call.cert, call.err
+		}
+		call := &leafCall{done: make(chan struct{})}
+		c.inflight[key] = call
+		gen := c.gen
+		caCert := c.cert
+		caKey := c.key
+		c.mu.Unlock()
+
+		var (
+			l   *tls.Certificate
+			err error
+		)
+		if ip != nil {
+			l, err = mintServerWith(caCert, caKey, name, []net.IP{ip}, dns, now)
+		} else {
+			l, err = mintServerWith(caCert, caKey, name, nil, []string{name}, now)
+		}
+
+		c.mu.Lock()
+		stale := c.gen != gen
+		if err == nil && !stale {
+			if e, ok := c.leaves[key]; ok {
+				e.cert = l
+				e.gen = gen
+				c.order.MoveToFront(e.elem)
+			} else {
+				if len(c.leaves) >= maxCachedLeaves {
+					if back := c.order.Back(); back != nil {
+						victim := back.Value.(*leafEntry)
+						delete(c.leaves, victim.key)
+						c.order.Remove(back)
+					}
+				}
+				e := &leafEntry{key: key, cert: l, gen: gen}
+				e.elem = c.order.PushFront(e)
+				c.leaves[key] = e
+			}
+		}
+		if c.inflight[key] == call {
+			delete(c.inflight, key)
+		}
+		call.cert = l
+		call.err = err
+		call.stale = stale
+		close(call.done)
+		c.mu.Unlock()
+
+		if stale {
+			continue
+		}
+		return l, err
 	}
-	c.leaves[key] = l
-	return l, nil
 }
 
 func leafName(host string) (string, net.IP, error) {
@@ -534,14 +615,7 @@ func leafName(host string) (string, net.IP, error) {
 	return name, nil, nil
 }
 
-func (c *CA) mint(name string, ip net.IP, dns []string, now time.Time) (*tls.Certificate, error) {
-	if ip != nil {
-		return c.mintServer(name, []net.IP{ip}, dns, now)
-	}
-	return c.mintServer(name, nil, []string{name}, now)
-}
-
-func (c *CA) mintServer(name string, ips []net.IP, dns []string, now time.Time) (*tls.Certificate, error) {
+func mintServerWith(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, name string, ips []net.IP, dns []string, now time.Time) (*tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -558,11 +632,11 @@ func (c *CA) mintServer(name string, ips []net.IP, dns []string, now time.Time) 
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		AuthorityKeyId:        c.cert.SubjectKeyId,
+		AuthorityKeyId:        caCert.SubjectKeyId,
 		IPAddresses:           ips,
 		DNSNames:              dns,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &key.PublicKey, c.key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
 	if err != nil {
 		return nil, err
 	}
@@ -570,5 +644,5 @@ func (c *CA) mintServer(name string, ips []net.IP, dns []string, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	return &tls.Certificate{Certificate: [][]byte{der, c.cert.Raw}, PrivateKey: key, Leaf: leaf}, nil
+	return &tls.Certificate{Certificate: [][]byte{der, caCert.Raw}, PrivateKey: key, Leaf: leaf}, nil
 }

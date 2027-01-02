@@ -295,6 +295,9 @@ type Proxy struct {
 	// upstream's transport with its transparent decompression off, so the
 	// proxy process relays the bytes S3 sends (C63).
 	s3Upstream *http.Client
+	// wsUpstream carries WebSocket upgrade requests over HTTP/1.1 because
+	// HTTP/2 ALPN cannot return 101 Switching Protocols.
+	wsUpstream *http.Client
 	// publicUpstream carries own-login requests on unlisted *.googleapis.com
 	// hosts through p.dialTunnel, enforcing the same network guard as blind
 	// tunnels and own-login upgrades.
@@ -319,6 +322,9 @@ type Proxy struct {
 	bodies *bodyBudget
 	// redactors bounds concurrent compiled Redactor memory.
 	redactors *redact.Budget
+	// redactorCache retains compiled immutable Redactor instances for static
+	// vault-backed credentials, accounted inside redactors.
+	redactorCache *redactorCache
 	// clock bounds body and redactor budget waits across machine sleep; nil
 	// means the system clock. Only tests set it.
 	clock vault.Clock
@@ -475,6 +481,13 @@ func New(cfg Config) (*Proxy, error) {
 		return nil, err
 	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
+	bodies := newBodyBudget(cfg.BodyBudgetBytes)
+	bodies.now = cfg.Now
+	redCache := newRedactorCache(maxCachedRedactors)
+	budget := cfg.RedactorBudget
+	budget.SetEvictor(func(need int64) int64 {
+		return redCache.evictIdle(budget, need)
+	})
 	p := &Proxy{
 		cfg:                 cfg,
 		log:                 cfg.Logger,
@@ -485,8 +498,9 @@ func New(cfg Config) (*Proxy, error) {
 		closeCancel:         closeCancel,
 		upstreamByCred:      map[string]upstreamRecord{},
 		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
-		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
-		redactors:           cfg.RedactorBudget,
+		bodies:              bodies,
+		redactors:           budget,
+		redactorCache:       redCache,
 		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
 		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
 		sessions:            newSessionTracker(),
@@ -521,8 +535,13 @@ func New(cfg Config) (*Proxy, error) {
 		ResponseHeaderTimeout: 10 * time.Minute, // the openai and anthropic SDK default (D142)
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   16,
+		ForceAttemptHTTP2:     true,
 	}
 	p.upstream = &http.Client{Transport: transport, CheckRedirect: noRedirect}
+	wsTransport := transport.Clone()
+	wsTransport.ForceAttemptHTTP2 = false
+	wsTransport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	p.wsUpstream = &http.Client{Transport: wsTransport, CheckRedirect: noRedirect}
 	p.google = gcp.NewExchanger(p.upstream, cfg.Now)
 	p.azure = azure.NewExchanger(p.upstream, cfg.Now)
 	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
@@ -649,6 +668,9 @@ func (p *Proxy) Close() error {
 	p.conns = map[net.Conn]struct{}{}
 	p.idle = map[net.Conn]struct{}{}
 	p.mu.Unlock()
+	if p.redactorCache != nil {
+		p.redactorCache.clear()
+	}
 	return err
 }
 
@@ -1855,6 +1877,15 @@ func (p *Proxy) DropAzureTokens() { p.azure.Clear() }
 // DropMCPSchemas clears all passively observed MCP tools/list inputSchema
 // hashes. The server calls it when the vault's window closes.
 func (p *Proxy) DropMCPSchemas() { p.mcpSchemas.Clear() }
+
+// EvictRedactor immediately removes and zeroes (once unreferenced) every
+// cached compiled Redactor for credID. Called after credential replace,
+// delete, or rule updates.
+func (p *Proxy) EvictRedactor(credID string) {
+	if p.redactorCache != nil {
+		p.redactorCache.evictCredential(credID)
+	}
+}
 
 // tokenReaches reports whether tok may use a credential whose allow or ask
 // rules name host.

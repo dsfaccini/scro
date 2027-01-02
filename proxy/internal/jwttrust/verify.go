@@ -329,6 +329,7 @@ func NewGuardedHTTPClient(o GuardedClientOptions) *http.Client {
 			DialContext:         guardedDial,
 			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
+			ForceAttemptHTTP2:   true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

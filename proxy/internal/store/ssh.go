@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -423,11 +424,11 @@ func CheckSSHTargetMAC(v RecordVault, t SSHTarget) error {
 
 // SSHTargets returns copies of every stored SSH target.
 func (s *Store) SSHTargets() []SSHTarget {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]SSHTarget, len(s.state.SSHTargets))
-	for i, t := range s.state.SSHTargets {
+	snap := s.snap.Load()
+	out := make([]SSHTarget, len(snap.state.SSHTargets))
+	for i, t := range snap.state.SSHTargets {
 		out[i] = t.Clone()
 	}
+	runtime.KeepAlive(snap)
 	return out
 }

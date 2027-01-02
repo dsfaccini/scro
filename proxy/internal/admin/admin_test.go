@@ -167,6 +167,7 @@ type env struct {
 	sshOff                 bool
 	onSSHTargetChanged     func(string)
 	onSSHCredentialChanged func(string)
+	onCredentialEvict      func(string)
 	// uiOrigin is SCRO_PROXY_UI_ORIGIN.
 	uiOrigin string
 	// proxyPort is the port of SCRO_PROXY_PROXY_ADDR.
@@ -319,6 +320,7 @@ func (e *env) open() {
 		DisableSSHOffers:       e.sshOff,
 		OnSSHTargetChanged:     e.onSSHTargetChanged,
 		OnSSHCredentialChanged: e.onSSHCredentialChanged,
+		OnCredentialEvict:      e.onCredentialEvict,
 		Intakes:                intakes,
 		Keys:                   keys,
 		KeyChecker:             e.keyChecker,

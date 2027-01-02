@@ -238,6 +238,10 @@ type Options struct {
 	// OnMCPOAuthEvict is called after credential.delete or credential.replace
 	// commits so any cached OAuth session for credID is purged from memory and disk.
 	OnMCPOAuthEvict func(credID string)
+	// OnCredentialEvict is called after credential.delete, credential.replace,
+	// or credential.set_rules commits so any cached compiled Redactor for credID
+	// is immediately evicted and zeroed.
+	OnCredentialEvict func(credID string)
 	// Blocks keeps the blocks (docs/ARCHITECTURE.md, "Blocks"); nil answers
 	// the block routes 404.
 	Blocks Blocks

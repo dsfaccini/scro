@@ -29,12 +29,21 @@ const (
 // teardown and the redact.Spec to compile for response scrubbing. On an error
 // r carries no credential and must not be sent.
 func attach(r *http.Request, c store.Credential, inj store.Injection, secret []byte, now time.Time) ([][]byte, redact.Spec, error) {
+	return attachWithOptions(r, c, inj, secret, now, false)
+}
+
+// attachWithOptions is attach with skipSpec to avoid constructing WireSpec
+// and derived encoding forms when a cached static redactor already exists.
+func attachWithOptions(r *http.Request, c store.Credential, inj store.Injection, secret []byte, now time.Time, skipSpec bool) ([][]byte, redact.Spec, error) {
 	if inj.Scheme == store.SchemeFields {
-		return injectFields(r, c, inj, secret)
+		return injectFieldsWithOptions(r, c, inj, secret, skipSpec)
 	}
 	signature, err := Inject(r, inj, secret, now)
 	if err != nil {
 		return nil, redact.Spec{}, err
+	}
+	if skipSpec {
+		return nil, redact.Spec{}, nil
 	}
 	forms, spec := WireSpec(inj, secret, signature)
 	return forms, spec, nil
@@ -44,6 +53,10 @@ func attach(r *http.Request, c store.Credential, inj store.Injection, secret []b
 // first removes every client credential: Authorization, Proxy-Authorization,
 // Cookie, and each header and query parameter a placement fills.
 func injectFields(r *http.Request, c store.Credential, inj store.Injection, secret []byte) ([][]byte, redact.Spec, error) {
+	return injectFieldsWithOptions(r, c, inj, secret, false)
+}
+
+func injectFieldsWithOptions(r *http.Request, c store.Credential, inj store.Injection, secret []byte, skipSpec bool) ([][]byte, redact.Spec, error) {
 	for _, name := range append([]string{"Authorization", "Proxy-Authorization", "Cookie"}, inj.Headers()...) {
 		r.Header.Del(name)
 	}
@@ -101,7 +114,7 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		case store.PlaceBasic:
 			basicB64 := base64.StdEncoding.EncodeToString([]byte(value))
 			header["Authorization"] = "Basic " + basicB64
-			if secretPlaced {
+			if !skipSpec && secretPlaced {
 				literals = append(literals, []byte(basicB64))
 				if len(value) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
 					addDerived(base64Forms(value))
@@ -113,7 +126,7 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 			if query, err = setQuery(query, p.Name, value); err != nil {
 				return nil, redact.Spec{}, err
 			}
-			if secretPlaced {
+			if !skipSpec && secretPlaced {
 				qv := queryValue(value)
 				if qv != value {
 					literals = append(literals, []byte(qv))
@@ -122,19 +135,21 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		default:
 			return nil, redact.Spec{}, errors.New("unknown placement")
 		}
-		if secretPlaced {
+		if !skipSpec && secretPlaced {
 			seeds = append(seeds, []byte(value))
 			if len(value) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
 				addDerived(textForms(value))
 			}
 		}
 	}
-	for _, f := range c.Fields {
-		if f.Kind == store.FieldSecret {
-			v := values[f.Name]
-			seeds = append(seeds, []byte(v))
-			if len(v) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
-				addDerived(textForms(v))
+	if !skipSpec {
+		for _, f := range c.Fields {
+			if f.Kind == store.FieldSecret {
+				v := values[f.Name]
+				seeds = append(seeds, []byte(v))
+				if len(v) <= maxInjectDerivedValueBytes && derivedBytes < maxInjectDerivedBytes {
+					addDerived(textForms(v))
+				}
 			}
 		}
 	}
@@ -142,6 +157,10 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		r.Header.Set(name, value)
 	}
 	r.URL.RawQuery = query
+	if skipSpec {
+		ok = true
+		return nil, redact.Spec{}, nil
+	}
 	all := make([][]byte, 0, len(seeds)+len(literals)+len(derivedLiterals))
 	all = append(all, seeds...)
 	all = append(all, literals...)

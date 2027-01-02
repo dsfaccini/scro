@@ -571,6 +571,12 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			}
 			px.DeleteMCPOAuth(credID)
 		},
+		OnCredentialEvict: func(credID string) {
+			if px == nil {
+				return
+			}
+			px.EvictRedactor(credID)
+		},
 		Blocks:   blockList,
 		Canaries: adminCanaries,
 		Runs:     ephemeral.Runs,
@@ -1219,13 +1225,12 @@ func (a *adapter) Agents() []string {
 
 // Credentials implements proxy.Credentials and fetch.Credentials.
 func (a *adapter) Credentials() []store.Credential {
-	return a.store.Snapshot().Credentials
+	return a.store.Credentials()
 }
 
 // IsCredentialRetired implements fetch.RetiredCredentials.
 func (a *adapter) IsCredentialRetired(id string) bool {
-	_, retired := slices.BinarySearch(a.store.Snapshot().RetiredCredentialIDs, id)
-	return retired
+	return a.store.IsCredentialRetired(id)
 }
 
 // Unlocked implements proxy.Vault.
@@ -1430,6 +1435,7 @@ func hintClientWith(upstreamRoots *x509.CertPool, dial func(context.Context, str
 			DialContext:         dial,
 			TLSClientConfig:     &tls.Config{RootCAs: upstreamRoots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
+			ForceAttemptHTTP2:   true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

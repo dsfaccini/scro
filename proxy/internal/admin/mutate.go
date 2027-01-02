@@ -978,11 +978,15 @@ func (h *Handler) credentialPut(a parsedAction, body *credentialPutAction, req *
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	err = h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
 		st.Credentials = putCredentials(st.Credentials, cred)
 		return nil
 	})
+	if err == nil && body.Replaces && h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(cred.ID)
+	}
+	return err
 }
 
 // newCredential checks that ciphertext is what f names and opens with the
@@ -1166,6 +1170,13 @@ func (h *Handler) credentialPutMany(a parsedAction, body *credentialPutManyActio
 	if err == nil && body.Intake != nil {
 		h.sealIntake(body)
 	}
+	if err == nil && h.o.OnCredentialEvict != nil {
+		for _, item := range body.Credentials {
+			if item.Replaces {
+				h.o.OnCredentialEvict(item.ID)
+			}
+		}
+	}
 	return err
 }
 
@@ -1301,6 +1312,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	}
 	if err == nil && deleted.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(body.ID)
+	}
+	if err == nil && h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(body.ID)
 	}
 	if err == nil && deleted.SSH != nil && h.o.OnSSHCredentialChanged != nil {
 		h.o.OnSSHCredentialChanged(body.ID)
@@ -1450,6 +1464,9 @@ func (h *Handler) credentialSetRules(a parsedAction, body *credentialSetRulesAct
 		return nil
 	}); err != nil {
 		return err
+	}
+	if h.o.OnCredentialEvict != nil {
+		h.o.OnCredentialEvict(cred.ID)
 	}
 	if h.o.Keys != nil {
 		h.o.Keys.DecideRulesRequests(cred.ID, cred.Allow, cred.Ask, cred.Deny, cred.Inject)

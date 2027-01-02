@@ -53,7 +53,19 @@ type Budget struct {
 	waitChanged chan struct{}
 	now         func() time.Time
 	freeOS      func()
+	evictor     func(need int64) int64
 	afterNew    func() // test hook invoked right after New returns
+}
+
+// SetEvictor installs a callback invoked without holding b.mu when a take
+// request sees insufficient free capacity. The callback should evict idle
+// retained entries (returning their bytes via their release functions) and
+// return the number of bytes evicted so take can re-check capacity before
+// parking.
+func (b *Budget) SetEvictor(fn func(need int64) int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.evictor = fn
 }
 
 // NewBudget returns a Budget holding maxBytes. If maxBytes <= 0,
@@ -226,6 +238,19 @@ func (b *Budget) take(ctx context.Context, n int64, commitNow bool) error {
 	for b.free < n {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%w: %w", ErrBudgetExceeded, err)
+		}
+		if b.evictor != nil {
+			need := n - b.free
+			evictor := b.evictor
+			b.mu.Unlock()
+			freed := evictor(need)
+			b.mu.Lock()
+			if freed > 0 {
+				continue
+			}
+			if b.free >= n {
+				break
+			}
 		}
 		freed := b.freed
 		b.waiters++

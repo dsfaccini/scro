@@ -131,6 +131,7 @@ func New(o Options) *Checker {
 				TLSHandshakeTimeout: timeout,
 				IdleConnTimeout:     30 * time.Second,
 				MaxIdleConnsPerHost: 2,
+				ForceAttemptHTTP2:   true,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
