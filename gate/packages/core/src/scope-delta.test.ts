@@ -350,4 +350,57 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
     assert.include(reasons, "base model family")
     assert.isTrue(llmBase.requiresEscalationConfirm)
   })
+
+  it("classifies session/group/machine audience transitions accurately", () => {
+    const sessionId = "fw:abc12345678:g_run1/m_sess1"
+    const groupId = "fw:abc12345678:g_run1"
+    const otherSessionId = "fw:abc12345678:g_run1/m_sess2"
+    const baseMember = {
+      memberKey: "m0",
+      gate: "github",
+      action: "label.add",
+      scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+      defaultLimit: { minutes: 15, uses: 1 },
+      maxLimit: { minutes: 15, uses: 1 },
+    }
+    const sessionOrig = { ...ghApproval("apr_sess", "label.add", { repo: "octo/hello", label: "bug" }), instanceId: sessionId }
+    const machineOrig = { ...ghApproval("apr_mach", "label.add", { repo: "octo/hello", label: "bug" }), instanceId: null }
+
+    // 1. session -> machine: WIDENED_SCOPE
+    const sessToMachine = computeScopeDelta([sessionOrig], [{ ...baseMember, audience: "machine", groupId: null }])
+    assert.lengthOf(sessToMachine.coveredExact, 0)
+    assert.lengthOf(sessToMachine.widenedScope, 1)
+    assert.include(sessToMachine.widenedScope[0]?.reasons.join(" ") ?? "", "machine-wide")
+    assert.isTrue(sessToMachine.requiresEscalationConfirm)
+    assert.isFalse(sessToMachine.showReplacesFraming)
+
+    // 2. session -> group: WIDENED_SCOPE
+    const sessToGroup = computeScopeDelta([sessionOrig], [{ ...baseMember, audience: "group", groupId }])
+    assert.lengthOf(sessToGroup.coveredExact, 0)
+    assert.lengthOf(sessToGroup.widenedScope, 1)
+    assert.include(sessToGroup.widenedScope[0]?.reasons.join(" ") ?? "", "session group")
+    assert.isTrue(sessToGroup.requiresEscalationConfirm)
+    assert.isFalse(sessToGroup.showReplacesFraming)
+
+    // 3. session -> same session: COVERED_EXACT
+    const sessToSame = computeScopeDelta([sessionOrig], [{ ...baseMember, audience: "session", groupId: sessionId }])
+    assert.lengthOf(sessToSame.coveredExact, 1)
+    assert.lengthOf(sessToSame.widenedScope, 0)
+    assert.isFalse(sessToSame.requiresEscalationConfirm)
+    assert.isTrue(sessToSame.showReplacesFraming)
+
+    // 3b. session -> different session: WIDENED_SCOPE
+    const sessToOther = computeScopeDelta([sessionOrig], [{ ...baseMember, audience: "session", groupId: otherSessionId }])
+    assert.lengthOf(sessToOther.coveredExact, 0)
+    assert.lengthOf(sessToOther.widenedScope, 1)
+    assert.include(sessToOther.widenedScope[0]?.reasons.join(" ") ?? "", "different session")
+    assert.isTrue(sessToOther.requiresEscalationConfirm)
+
+    // 4. machine -> session: narrowing (non-widening COVERED_EXACT)
+    const machToSession = computeScopeDelta([machineOrig], [{ ...baseMember, audience: "session", groupId: sessionId }])
+    assert.lengthOf(machToSession.coveredExact, 1)
+    assert.lengthOf(machToSession.widenedScope, 0)
+    assert.isFalse(machToSession.requiresEscalationConfirm)
+    assert.isTrue(machToSession.showReplacesFraming)
+  })
 })

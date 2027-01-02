@@ -510,14 +510,22 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
         </Field>
       )}
 
-      {editing && dirty && (
+      {editing && (dirty || inForce.version === null || failure !== null) && (
         <div className="draft-bar stack stack-sm">
           {failure && (
             <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />
           )}
           <div className="row row-between">
             <span className="muted small">
-              <strong>Unsaved draft</strong> · {name}
+              {dirty ? (
+                <>
+                  <strong>Unsaved draft</strong> · {name}
+                </>
+              ) : (
+                <>
+                  <strong>Draft, not signed</strong> · {name}
+                </>
+              )}
             </span>
             <div className="actions">
               <Button

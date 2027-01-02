@@ -346,6 +346,9 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate,
         </Banner>
       )}
       {error && !editing && <ErrorBanner>{error}</ErrorBanner>}
+      {failure && viewing && (
+        <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />
+      )}
 
       {(viewing || editing) && viewMode === "builder" && (
         <>
@@ -468,12 +471,20 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null, gates, onSelectGate,
         </Field>
       )}
 
-      {editing && dirty && (
+      {editing && (dirty || inForce.version === null || failure !== null) && (
         <div className="draft-bar stack stack-sm">
           {failure && <DraftBarFailure failure={failure} busy={busy} onReload={() => run(() => read.refetch({ throwOnError: true }))} />}
           <div className="row row-between">
             <span className="muted small">
-              <strong>Unsaved draft</strong> · AWS
+              {dirty ? (
+                <>
+                  <strong>Unsaved draft</strong> · AWS
+                </>
+              ) : (
+                <>
+                  <strong>Draft, not signed</strong> · AWS
+                </>
+              )}
             </span>
             <div className="actions">
               <Button

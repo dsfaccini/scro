@@ -56,6 +56,8 @@ export interface ReplacedApprovalInput {
   readonly gate: string
   readonly intent: unknown
   readonly summary?: string
+  /** Session/instance bound to the original approval (`null` = machine-wide). */
+  readonly instanceId?: string | null
 }
 
 export interface BundleScopeInput {
@@ -67,9 +69,9 @@ export interface BundleScopeInput {
   readonly defaultLimit?: { readonly minutes: number; readonly uses: number }
   readonly maxLimit?: { readonly minutes: number; readonly uses: number }
   readonly limit?: { readonly minutes: number; readonly uses: number }
-  /** Optional audience/group metadata; sharing across agents/group widens scope. */
+  /** Optional audience/group metadata; widening beyond the original approval's binding triggers escalation. */
   readonly allowedAgents?: ReadonlyArray<string>
-  readonly audience?: "group" | "machine"
+  readonly audience?: "session" | "group" | "machine"
   readonly groupId?: string | null
 }
 
@@ -77,6 +79,7 @@ interface ExtractedAction {
   readonly approvalId: string
   readonly gate: string
   readonly agentId?: string
+  readonly instanceId?: string | null
   readonly action: string
   readonly targets: Readonly<Record<string, unknown>>
   readonly summary: string
@@ -277,6 +280,7 @@ const extractAskedActions = (input: ReplacedApprovalInput): ReadonlyArray<Extrac
       approvalId: input.id,
       gate: input.gate,
       ...(agentId === undefined ? {} : { agentId }),
+      ...(input.instanceId === undefined ? {} : { instanceId: input.instanceId }),
       action,
       targets,
       summary: input.summary ?? `${input.gate} ${action}${formatTargetsSummary(targets)}`,
@@ -304,7 +308,17 @@ const memberTargetsOf = (scope: Readonly<Record<string, unknown>>): Record<strin
   return out
 }
 
-const collectMemberWideningReasons = (member: BundleScopeInput): ReadonlyArray<string> => {
+const memberGroupIdOf = (member: BundleScopeInput): string | null => {
+  if (typeof member.groupId === "string" && member.groupId !== "") return member.groupId
+  const scopeGroup = member.scope["groupId"]
+  if (typeof scopeGroup === "string" && scopeGroup !== "") return scopeGroup
+  return null
+}
+
+const collectMemberWideningReasons = (
+  member: BundleScopeInput,
+  origInstanceId?: string | null,
+): ReadonlyArray<string> => {
   const reasons: Array<string> = []
 
   // Fail closed for gates without a verified comparator.
@@ -323,12 +337,20 @@ const collectMemberWideningReasons = (member: BundleScopeInput): ReadonlyArray<s
   if (Math.max(maxUses, embeddedUses) > 1) {
     reasons.push(`Allows multiple uses (${Math.max(maxUses, embeddedUses)}) instead of a single approval`)
   }
+  const memberGroupId = memberGroupIdOf(member)
   const hasGroupAudience =
-    member.audience === "group" ||
-    (typeof member.groupId === "string" && member.groupId !== "") ||
-    (typeof member.scope["groupId"] === "string" && member.scope["groupId"] !== "")
+    member.audience === "group" || (member.audience !== "session" && memberGroupId !== null)
   if (hasGroupAudience) {
     reasons.push("Shared across a session group instead of this single request")
+  } else if (member.audience === "session") {
+    if (memberGroupId === null) {
+      reasons.push("Cannot verify session binding matches the original request")
+    } else if (origInstanceId !== undefined && origInstanceId !== null && memberGroupId !== origInstanceId) {
+      reasons.push(`Bound to a different session ("${memberGroupId}" instead of "${origInstanceId}")`)
+    }
+  } else if (origInstanceId !== undefined && origInstanceId !== null) {
+    // Machine-wide (or unbound) grant replacing a session-bound approval widens scope across sessions.
+    reasons.push("Widens a session-bound approval to a machine-wide grant")
   }
   if (member.allowedAgents !== undefined && member.allowedAgents.length > 1) {
     reasons.push(`Shared across ${member.allowedAgents.length} machines instead of one agent`)
@@ -396,7 +418,7 @@ const compareMemberToOriginal = (member: BundleScopeInput, orig: ExtractedAction
   const actionMatch = scopeActionPatternMatches(member.action, orig.action)
   if (!actionMatch.matched) return { matched: false, reasons: [] }
 
-  const reasons: Array<string> = [...collectMemberWideningReasons(member)]
+  const reasons: Array<string> = [...collectMemberWideningReasons(member, orig.instanceId)]
   // Cross-agent transfer check: single-machine allowedAgents or scope.agentId must match the original approval's agentId.
   if (member.allowedAgents !== undefined && member.allowedAgents.length === 1) {
     const targetAgent = member.allowedAgents[0]?.trim().toLowerCase()

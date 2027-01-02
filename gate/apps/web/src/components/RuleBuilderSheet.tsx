@@ -165,13 +165,23 @@ export function RuleBuilderSheet({
 
   const handleSave = () => {
     setSaveError(null)
+    const clearedToDefault = mode === "ask" && !capExplicit && initial.capConfigured && action === initial.action
     const err = onSave({
       index: initial.index,
       action,
       mode,
       values,
-      capUpdate: mode === "ask" && capExplicit ? (cap === null ? "none" : cap) : undefined,
-      capExplicit: mode === "ask" && capExplicit,
+      capUpdate:
+        mode === "ask"
+          ? capExplicit
+            ? cap === null
+              ? "none"
+              : cap
+            : clearedToDefault
+              ? null
+              : undefined
+          : undefined,
+      capExplicit: mode === "ask" && (capExplicit || clearedToDefault),
     })
     if (err !== null) setSaveError(err)
   }

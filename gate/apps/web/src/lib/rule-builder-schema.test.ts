@@ -89,6 +89,9 @@ describe("rule-builder-schema", () => {
     // Setting back to the exact ceiling removes the redundant override.
     const cleared = upsertGrantCapOverride(added, "worker.deploy", ceiling, ceiling)
     assert.deepStrictEqual(cleared, [])
+    // Passing null explicitly clears an existing override back to Default.
+    const clearedNull = upsertGrantCapOverride(added, "worker.deploy", ceiling, null)
+    assert.deepStrictEqual(clearedNull, [])
 
     assert.isDefined(ceilingForAction(cfSchema, "worker.deploy"))
   })

@@ -311,4 +311,30 @@ describe("approval comms backend", () => {
       assert.strictEqual(overdueNote.code, "not_pending")
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect("rejects agentAck once turn_deadline has elapsed and marks the turn timed_out", () => {
+    const { layer } = makeLayer()
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO approvals (
+        id, gate, agent_id, instance_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at,
+        turn_state, turn_count, turn_deadline
+      ) VALUES (
+        'apr_ack_exp', 'github', 'laptop', NULL, 'fp_ack', 's', '{}', 'req_ack', 'pending', '{"_tag":"Pending"}',
+        ${now + 60_000}, ${now}, 'waiting_for_agent', 1, ${now - 1}
+      )`
+      const err = yield* agentAck({
+        targetKind: "approval",
+        targetId: "apr_ack_exp",
+        agentId: "laptop",
+        instanceId: null,
+        timeoutSeconds: 30,
+      }).pipe(Effect.flip)
+      assert.strictEqual(err.status, 409)
+      assert.strictEqual(err.code, "not_waiting_for_agent")
+      const [row] = yield* sql`SELECT turn_state FROM approvals WHERE id = 'apr_ack_exp'`
+      assert.strictEqual(Reflect.get(Object(row), "turn_state"), "timed_out")
+    }).pipe(Effect.provide(layer))
+  })
 })

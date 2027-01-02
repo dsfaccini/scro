@@ -8,7 +8,7 @@ import { PayloadVisibilityOverviewCard } from "../components/PayloadVisibilityCa
 import { Loading } from "../components/Loader"
 import { SessionSignOutControls } from "../components/SessionSignOutCard"
 import { Card, ErrorBanner, Field } from "../components/ui"
-import { UpdateSettings } from "../components/UpdateSettings"
+import { UpdateSettingsCard } from "../components/UpdateSettings"
 import type { AfterDecision } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -35,9 +35,7 @@ function Settings() {
         <PersonSettingsCards />
         <PayloadVisibilityOverviewCard />
         <SessionsSettingsCard />
-        <Card title="Updates for this vault">
-          <UpdateSettings />
-        </Card>
+        <UpdateSettingsCard />
       </div>
     </Page>
   )
