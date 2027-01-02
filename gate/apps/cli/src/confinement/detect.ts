@@ -48,9 +48,8 @@ const isAccessDeniedEpermOrEacces = (target: string): Promise<boolean> =>
  * Kernel-backed detection for macOS whole-agent deny-default Seatbelt.
  * Checks fixed system paths first because Bun's `os.userInfo().homedir`
  * reflects `$HOME`, whereas `/private/var/run/syslog`, `/private/etc/sudoers`,
- * `/private/etc/master.passwd`, and `/Library/Application Support/scro/tokens`
- * cannot be spoofed via env vars (`OK` / `EACCES` outside or in command mode,
- * `EPERM` inside whole-agent).
+ * and `/private/etc/master.passwd` cannot be spoofed via env vars
+ * (`OK` / `EACCES` outside or in command mode, `EPERM` inside whole-agent).
  */
 export const isDarwinWholeAgentSeatbeltActive = async (options?: {
   readonly platform?: string
@@ -59,13 +58,12 @@ export const isDarwinWholeAgentSeatbeltActive = async (options?: {
   const platform = options?.platform ?? process.platform
   if (platform !== "darwin") return false
   const accessFn = options?.accessFn ?? access
-  const [syslogDenied, sudoersDenied, masterPasswdDenied, tokensDenied] = await Promise.all([
+  const [syslogDenied, sudoersDenied, masterPasswdDenied] = await Promise.all([
     isAccessDeniedEperm("/private/var/run/syslog", accessFn),
     isAccessDeniedEperm("/private/etc/sudoers", accessFn),
     isAccessDeniedEperm("/private/etc/master.passwd", accessFn),
-    isAccessDeniedEperm(DARWIN_TOKENS_DIR, accessFn),
   ])
-  if (syslogDenied || sudoersDenied || masterPasswdDenied || tokensDenied) return true
+  if (syslogDenied || sudoersDenied || masterPasswdDenied) return true
   const pwHome = darwinPwHome()
   if (pwHome === undefined) return false
   const [sshDenied, keychainsDenied] = await Promise.all([
@@ -151,6 +149,7 @@ export const detectActiveConfinedSession = async (
   const platform = options?.platform ?? process.platform
   if (platform === "darwin") {
     if (await isDarwinWholeAgentSeatbeltActive(options)) return true
+    if (await isAccessDeniedEperm(DARWIN_TOKENS_DIR, options?.accessFn)) return true
     const pwHome = darwinPwHome()
     if (pwHome !== undefined) {
       const [scroEnvDenied, scroDirDenied] = await Promise.all([

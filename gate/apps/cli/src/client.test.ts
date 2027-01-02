@@ -5,6 +5,7 @@ import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ClientError, defaultUrl, ScroClient } from "./client"
+import { isDarwinWholeAgentSeatbeltActive } from "./confinement/detect"
 import { DARWIN_TOKENS_DIR } from "./confinement/policy"
 import { detectActiveConfinedSession } from "./run"
 
@@ -159,6 +160,9 @@ describe("ScroClient confinement SCRO_GATE_URL guard", () => {
         "/tmp/scro-nonexistent-bridge.sock",
         { platform: "darwin", accessFn: epermForTokens },
       ),
+    )
+    assert.isFalse(
+      await isDarwinWholeAgentSeatbeltActive({ platform: "darwin", accessFn: epermForTokens }),
     )
     assert.isFalse(
       await detectActiveConfinedSession(
