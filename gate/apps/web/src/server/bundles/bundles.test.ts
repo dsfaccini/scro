@@ -1472,6 +1472,18 @@ describe("Cloudflare members that name a target before it exists", () => {
       assert.strictEqual((yield* finish({ confirm_escalation: true }, again.ceremony_id, again.model.signed.change)).status, 200)
 
       const act = yield* decode(ActivationResp)(yield* agentCall(agent, "POST", "/v1/agent/bundles/cf-zone/requests", {}))
+      const actBegun = yield* decode(
+        Schema.Struct({
+          model: Schema.Struct({ context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })) }),
+        }),
+      )(yield* vaultCall("bundle_activate.begin", { activation_id: act.id }))
+      assert.deepStrictEqual(
+        actBegun.model.context.filter((line) => line.label === "Wide reach").map((line) => [line.text, line.tone]),
+        [
+          [`A grant covers dns.settings_write (any operation) on any DNS setting in every zone named example.com in account ${cfAccount}.`, "warning"],
+          [`A grant covers security.write (any operation) on every security setting and ruleset in every zone named example.com in account ${cfAccount}.`, "warning"],
+        ],
+      )
       assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
       const before = (yield* queue(browser)).agents.flatMap((x) => x.approvals).length
       const answers = [
@@ -1482,6 +1494,20 @@ describe("Cloudflare members that name a target before it exists", () => {
       assert.deepStrictEqual(answers, ["allow", "allow", "allow"])
       const live = yield* (yield* testCloudflareGate.grants).live(yield* Clock.currentTimeMillis)
       assert.deepStrictEqual(Object.fromEntries(live.map((g) => [g.grant.scope.action, g.grant.used])), { "security.write": 2, "dns.settings_write": 1 })
+
+      // Invisible characters in a proposed zone name stay visible in the Wide reach warning line.
+      const bidi = yield* decode(ProposalResp)(
+        yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+          name: "cf-bidi",
+          members: [member("security.write", { zone: "example.com\u202e" })],
+        }),
+      )
+      const bidiBegun = yield* decode(
+        Schema.Struct({
+          model: Schema.Struct({ context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })) }),
+        }),
+      )(yield* vaultCall("bundle_template.begin", { proposal_id: bidi.proposal.id }))
+      assert.include(bidiBegun.model.context.find((line) => line.label === "Wide reach")?.text ?? "", "example.com⟨U+202E⟩")
 
       // Another kind of protection, and another action, still ask.
       for (const sent of [
@@ -1522,6 +1548,8 @@ describe("Cloudflare members that name a target before it exists", () => {
       assert.strictEqual(modeOf(scope), "ask")
       assert.strictEqual(modeOf(scope, denySsl), "deny")
       assert.strictEqual(modeOf(scope, { action: "security.write", resource: "ruleset/waf", mode: "deny" }), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "s*", mode: "deny" }), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "r*", mode: "deny" }), "deny")
       assert.strictEqual(modeOf(scope, { action: "security.write", resource: "firewall-rule/x", mode: "deny" }), "ask")
       const allow = { action: "security.write", zone: "example.com", mode: "allow" } as const
       assert.strictEqual(modeOf(scope, allow), "allow")

@@ -846,9 +846,49 @@ describe("the intent and the approval view", () => {
       const cached = yield* put({ rules: Array.from({ length: 10 }, () => cache) })
       assert.deepStrictEqual(cached(unshownKey)?.split(", ").length, 10)
       assert.include(cached(unshownKey) ?? "", "rules[1].action_parameters")
-      // Structure inside a supplied string stays quoted.
-      const forged = yield* put({ rules: [{ action: "block", ref: "a\n2. allow: true" }] })
-      assert.strictEqual(forged("rules"), '1. block\n   ref: "a\\n2. allow: true"')
+      // Structure and invisible characters inside a supplied string stay quoted and revealed.
+      const forged = yield* put({
+        rules: [
+          {
+            action: "block",
+            ref: "a\n2. allow: true\u202e",
+            action_parameters: { rules: { "rs\u200b:1": ["r\u20281"] } },
+          },
+        ],
+      })
+      assert.strictEqual(
+        forged("rules"),
+        '1. block\n   action_parameters: {rules: {"rs⟨U+200B⟩:1": ["r⟨U+2028⟩1"]}}\n   ref: "a\\n2. allow: true⟨U+202E⟩"',
+      )
+      // Malformed nested fields and prototype-named keys stay unshown.
+      const malformed = yield* put({
+        rules: [
+          { action: "block", action_parameters: { response: { status_code: 429, extra: 1 } } },
+          { action: "execute", action_parameters: { matched_data: { public_key: "pk", extra: true } } },
+          { action: "execute", action_parameters: { overrides: { rules: [{ id: "r1", score_threshold: "60" }] } } },
+          { action: "skip", action_parameters: { rules: { rs_1: ["r1", 99] } } },
+          { action: "block", ratelimit: { requests_to_origin: "yes" } },
+          { action: "block", action_parameters: { constructor: "x" } },
+        ],
+      })
+      assert.deepStrictEqual(malformed(unshownKey)?.split(", "), [
+        "rules[1].action_parameters.response.extra",
+        "rules[2].action_parameters.matched_data.extra",
+        "rules[3].action_parameters.overrides.rules[1].score_threshold",
+        "rules[4].action_parameters.rules.rs_1[2]",
+        "rules[5].ratelimit.requests_to_origin",
+        "rules[6].action_parameters.constructor",
+      ])
+      // A single rule whose rendered parameters pass the character bound marks rules truncated, and preview facts use untrusted agent styling.
+      const longRuleIntent = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${Z}/rulesets/rs_1`,
+        body: { kind: "zone", phase: "http_ratelimit", rules: [{ action: "block", action_parameters: { response: { content: "x".repeat(maxCloudflarePreviewText) } } }] },
+      }))
+      assert.strictEqual(longRuleIntent.facts.find((f) => f.key === "cloudflare:preview:rules")?.value.length, maxCloudflarePreviewText)
+      assert.strictEqual(longRuleIntent.facts.find((f) => f.key === truncatedKey)?.value, "rules")
+      const details = cloudflarePresenter.approval(longRuleIntent).find((s) => s.title === "Request details")
+      assert.isTrue((details?.items.length ?? 0) >= 3 && (details?.items.every((item) => item.style === "agent") ?? false))
       // A rule past the tenth is counted, and what it hides is still named.
       const many = yield* put({ rules: Array.from({ length: 11 }, (_, i) => ({ action: "block", ref: `r${i + 1}`, ...(i === 10 ? { ratelimit: { odd: 1 } } : {}) })) })
       assert.isTrue(many("rules")?.endsWith("(+1 more)"))

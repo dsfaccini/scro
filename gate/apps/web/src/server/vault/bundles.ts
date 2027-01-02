@@ -117,7 +117,7 @@ const reachLines = (
         g.use((served) => {
           const scope = decodeFullScopeFor(served, m.scope, agentId, undefined, m.limit)
           const reach = Result.isSuccess(scope) ? served.pages.bundleReach?.(scope.success) : undefined
-          return reach === undefined ? [] : [contextLine("Wide reach", `A grant covers ${reach}.`, "warning")]
+          return reach === undefined ? [] : [contextLine("Wide reach", revealInvisible(`A grant covers ${reach}.`), "warning")]
         }),
       ),
   )

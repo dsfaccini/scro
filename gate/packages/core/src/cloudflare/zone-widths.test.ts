@@ -326,12 +326,31 @@ describe("a bundle member that leaves the resource out (#410)", () => {
   it.effect("takes the cap of anyInZone, and contains what that width does", () =>
     Effect.gen(function* () {
       const brotli = yield* setting("brotli")
+      const ssl = yield* setting("ssl")
+      const dnssec = yield* actionOf({ method: "PATCH", url: `${Z}/dnssec`, body: { status: "disabled" } })
       assert.isTrue(covers(member("zone.settings_write", named, 20), brotli))
       assert.isFalse(covers(member("zone.settings_write", named, 21), brotli))
-      assert.isFalse(covers(member("security.write", named, 6), yield* setting("ssl")))
+      assert.isFalse(covers(member("security.write", named, 6), ssl))
+      assert.isFalse(covers(member("dns.settings_write", named, 6), dnssec))
+      // Even a policy override that raises the action's cap cannot raise an omitted-resource member past its anyInZone ceiling.
+      const raised = {
+        grantCaps: (["security.write", "zone.settings_write", "dns.settings_write"] as const).map((action) => ({
+          action,
+          cap: { minutes: 120, uses: 100 },
+        })),
+      }
+      const overMin = (action: string, minutes: number, uses: number): CloudflareGrant => ({
+        id: "g",
+        scope: Schema.decodeUnknownSync(CloudflareGrantScope)({ agentId: "laptop", action, width: "anyOperation", targets: named, limit: { minutes, uses } }),
+        createdAt: now,
+        used: 0,
+      })
+      assert.isFalse(cloudflareGrantCovers(raised, overMin("zone.settings_write", 16, 20), { agentId: "laptop", action: brotli, now }))
+      assert.isFalse(cloudflareGrantCovers(raised, overMin("security.write", 15, 6), { agentId: "laptop", action: ssl, now }))
+      assert.isFalse(cloudflareGrantCovers(raised, overMin("dns.settings_write", 15, 6), { agentId: "laptop", action: dnssec, now }))
       const [byName, byId] = [member("security.write", named).scope, member("security.write", { ...named, zoneId: zone }).scope]
-      const all = grantOf(yield* setting("ssl"), "anyInZone").scope
-      const one = grantOf(yield* setting("ssl"), "anyOperation").scope
+      const all = grantOf(ssl, "anyInZone").scope
+      const one = grantOf(ssl, "anyOperation").scope
       // A member that covers nothing contains nothing, so its activation replaces no live grant.
       const dead = member("security.write", { ...named, object: "x" }).scope
       assert.deepStrictEqual([one, all, byName].map((inner) => cloudflareGrantContains(dead, inner)), [false, false, false])

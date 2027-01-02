@@ -358,8 +358,8 @@ const actionParametersShape: PreviewShape = {
   },
 }
 
-/** A supplied string inside structured text: bare when it holds only name characters, else quoted, so it cannot read as structure. */
-const structuredString = (value: string): string => (/^[\w./:-]+$/.test(value) ? value : JSON.stringify(value))
+/** A supplied string inside structured text: bare when it holds only name characters, else quoted with invisible characters revealed, so it cannot read as structure. */
+const structuredString = (value: string): string => (/^[\w./:-]+$/.test(value) ? value : quoteSuppliedText(value))
 
 interface ShapedPreview {
   /** The value in one line; absent when nothing of it fits its shape. */
