@@ -865,7 +865,9 @@ func TestDeadlineWhileKeyOpens(t *testing.T) {
 			w := newWorld(t)
 			opened := 0
 			w.onOpen = func() { opened++; w.advance(tc.opening) }
-			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) { return w.tap(a, w.phone, scope(a, 15, 5, nil)), nil }
+			w.decide = func(a gate.ActionV1) (gate.ActionV1Decision, error) {
+				return w.tap(a, w.phone, scope(a, 15, 5, nil)), nil
+			}
 			signature, err := w.sign(w.login("web", nil))
 			if opened != 1 {
 				t.Fatalf("the key opened %d times", opened)

@@ -547,18 +547,18 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 				sshBroker.ClearCredential(credentialID)
 			}
 		},
-		ProxyHost:              primaryProxyHost,
-		ProxyPort:              cfg.ProxyPort(),
-		NoProxy:                proxy.NoProxy(),
-		EgressIPs:              cfg.VaultEgressIPs,
-		UpstreamCA:             upstreamCAInfo,
-		UpstreamProxyURL:       cfg.UpstreamProxyURL,
-		JWKSAllowCIDRs:         cfg.JWKSAllowCIDRs,
-		Intakes:                adminIntakes,
-		Keys:                   adminKeys,
-		KeyChecker:             keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
-		JWTTrustChecker:        jwtVerifier,
-		OnJWTTrustChanged:      func(trustID string) { ephemeral.RevokeTrust(trustID) },
+		ProxyHost:         primaryProxyHost,
+		ProxyPort:         cfg.ProxyPort(),
+		NoProxy:           proxy.NoProxy(),
+		EgressIPs:         cfg.VaultEgressIPs,
+		UpstreamCA:        upstreamCAInfo,
+		UpstreamProxyURL:  cfg.UpstreamProxyURL,
+		JWKSAllowCIDRs:    cfg.JWKSAllowCIDRs,
+		Intakes:           adminIntakes,
+		Keys:              adminKeys,
+		KeyChecker:        keycheck.New(keycheck.Options{UpstreamRoots: upstreamRoots, Dial: keycheckDial, Now: o.Clock.Now}),
+		JWTTrustChecker:   jwtVerifier,
+		OnJWTTrustChanged: func(trustID string) { ephemeral.RevokeTrust(trustID) },
 		OnMCPOAuthStored: func(offerID []byte, credID, credStamp string) (string, error) {
 			if px == nil {
 				return "", errors.New("proxy not ready")
