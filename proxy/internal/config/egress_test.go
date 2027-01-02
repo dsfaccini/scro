@@ -41,7 +41,8 @@ func TestParseEgressIPsRefuses(t *testing.T) {
 		// Malformed.
 		"x", ",", "8.8.4.4,", ",8.8.4.4", "8.8.4", "8.8.4.4/33", "8.8.4.4/", "8.8.4.4:443", "https://8.8.4.4", "vault.example.com",
 		// Spaces, control and HTML characters.
-		" 8.8.4.4", "8.8.4.4 ", "8.8.4.4, 8.8.8.8", "8.8.4.4\n", "8.8.4.4\x00", "<b>8.8.4.4</b>", "8.8.4.4&", "2001:4860::1%eth0", "2001:4860::1%<script>",
+		" 8.8.4.4", "8.8.4.4 ", "8.8.4.4, 8.8.8.8", "8.8.4.4\n", "8.8.4.4\x00", "<b>8.8.4.4</b>", "8.8.4.4&",
+		"2001:4860::1%eth0", "2001:4860::1%<script>", "2001:db8::1%eth0", "2606:4700::1%eth0", "2606:4700::1%eth0/64",
 		// Not canonical.
 		"08.8.4.4", "8.8.4.4/24", "8.8.4.0/024", "2001:4860:4860:0:0:0:0:8844", "2001:4860:4860::ABCD", "2001:4860:4860::1/64",
 		// Repeated, and too many.
@@ -83,9 +84,15 @@ func TestParseReadsEgressIPs(t *testing.T) {
 func TestVaultEgressIPs(t *testing.T) {
 	t.Parallel()
 	addr := func(ip string) net.Addr { return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(24, 32)} }
+	addr6 := func(ip string, bits int) net.Addr {
+		return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(bits, 128)}
+	}
 	local := func() []net.Addr {
 		return []net.Addr{
-			addr("2001:4860:4860::8844"), addr("fe80::1"), addr("fd00::1"), addr("10.0.0.2"), addr("172.17.0.1"), addr("100.101.102.103"),
+			addr6("2001:4860:4860::8844", 64), addr6("fe80::1", 64), addr6("fd00::1", 64), addr6("::1", 128), addr6("::", 128),
+			addr6("::ffff:8.8.4.4", 96), addr6("2001:db8::1", 64), addr6("2002:808:404::1", 64), addr6("3fff::1", 64), addr6("ff02::1", 128),
+			addr("127.0.0.1"), addr("0.0.0.0"), addr("169.254.169.254"), addr("10.0.0.2"), addr("172.17.0.1"), addr("100.101.102.103"),
+			addr("192.0.2.1"), addr("198.51.100.1"), addr("203.0.113.1"), addr("224.0.0.1"), addr("240.0.0.1"),
 			addr("8.8.8.8"), addr("8.8.4.4"), addr("8.8.8.8"), &net.UnixAddr{Name: "x"}, &net.IPNet{},
 		}
 	}

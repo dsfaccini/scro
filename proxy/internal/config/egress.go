@@ -157,8 +157,11 @@ func publicInterfaceIPs(addrs []net.Addr) []string {
 		if !ok {
 			continue
 		}
-		// net holds an IPv4 address in 16 bytes.
-		ip = ip.Unmap()
+		// net holds an IPv4 address in 16 bytes, paired with a 4-byte mask.
+		// Leave an IPv6-masked IPv4-mapped address mapped so publicEgress refuses it.
+		if len(n.Mask) != net.IPv6len {
+			ip = ip.Unmap()
+		}
 		if publicEgress(netip.PrefixFrom(ip, ip.BitLen())) {
 			public = append(public, ip)
 		}

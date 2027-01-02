@@ -4114,7 +4114,7 @@ const SECRET_PAGE_COPY = {
 // custom key. The CLI sends the person here, so the box also shows when scro
 // knows no address, with what to set (C-vault-egress-ips).
 function egressBox(p) {
-  const ips = status.egress_ips || [];
+  const ips = status?.egress_ips || [];
   const ip = p && Object.hasOwn(SECRET_PAGE_COPY, p.name) ? SECRET_PAGE_COPY[p.name].ip : undefined;
   const row = (addr) => {
     const [copy, copied] = copyButton(`Copy ${addr}`, () => addr, { tip: "Copy address", failed: "Not copied: select the address." });
@@ -4145,9 +4145,10 @@ function setSecretPage(p) {
       fill(el);
       continue;
     }
-    const copy = SECRET_PAGE_COPY[p.name] || { label: `Create the secret at ${presetTitle(p)}`, how: "" };
-    const how = copy.how || copy.steps;
-    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, copy.label), how ? ` ${how}` : "");
+    const copy = Object.hasOwn(SECRET_PAGE_COPY, p.name) ? SECRET_PAGE_COPY[p.name] : {};
+    const label = copy.label || `Create the secret at ${presetTitle(p)}`;
+    const how = copy.how || copy.steps || "";
+    fill(el, copy.warning ? [h("span", { class: "warn-text" }, copy.warning), ` ${copy.instead.form} `] : null, externalLink(href, label), how ? ` ${how}` : "");
   }
   fill($("cred-egress"), egressBox(p));
 }
@@ -15556,6 +15557,7 @@ function renderStatus() {
     clearSyncToast();
     lastSyncSnapshot = null;
     for (const id of ["state-warning", "security-changes", "pending-devices"]) fill($(id)).hidden = true;
+    if ($("cred-egress")) fill($("cred-egress"));
     showView();
     return;
   }

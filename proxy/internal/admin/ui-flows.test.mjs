@@ -612,6 +612,10 @@ test("Vault matrix security, concurrency, and a11y guards hold in app.js and sty
 
   const renderStatusFn = /function renderStatus\(\) \{[\s\S]*?if \(!showReadState\) \{[\s\S]*?\n  \}/.exec(app)?.[0] || "";
   assert.ok(renderStatusFn.includes("clearSyncToast();") && renderStatusFn.includes("lastSyncSnapshot = null;"), "renderStatus must clear sync toast and snapshot when signed out");
+  assert.ok(renderStatusFn.includes('fill($("cred-egress"))'), "renderStatus must clear cred-egress when signed out");
+
+  const viewLabelFn = /function viewLabel\(\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
+  assert.ok(viewLabelFn.includes('querySelectorAll(".tab-badge, .subtab-count")'), "viewLabel must strip nav and subtab counts");
 
   const badgesFn = /function renderTabBadges\(\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
   assert.ok(!badgesFn.includes("` ${label}`"), "renderTabBadges must not duplicate count inside sr-only label");

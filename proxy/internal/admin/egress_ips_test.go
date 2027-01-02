@@ -39,9 +39,14 @@ func TestStatusEgressIPs(t *testing.T) {
 		t.Errorf("without a read cookie the status holds the egress IPs: %s", body)
 	}
 
-	// Behind NAT with SCRO_EGRESS_IPS unset.
-	ips = nil
-	if got := signedIn(); got != nil {
-		t.Errorf("unknown: egress_ips = %v, want it absent", got)
+	// Behind NAT with SCRO_EGRESS_IPS unset: both nil and empty slices omit egress_ips completely.
+	for _, empty := range [][]string{nil, {}} {
+		ips = empty
+		if got := signedIn(); got != nil {
+			t.Errorf("unknown (%#v): egress_ips = %v, want it absent", empty, got)
+		}
+		if raw := e.responses[len(e.responses)-1]; strings.Contains(raw, "egress_ips") {
+			t.Errorf("unknown (%#v): status includes egress_ips: %s", empty, raw)
+		}
 	}
 }
