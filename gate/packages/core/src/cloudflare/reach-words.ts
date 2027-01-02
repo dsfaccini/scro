@@ -582,7 +582,7 @@ export const cloudflareZoneReachPhrase = (action: CloudflareActionName, wildcard
     : action === "dns.record_delete"
       ? "delete"
       : action === "dns.settings_write"
-        ? "change or delete"
+        ? "create, change or delete"
         : action === "zone.settings_write" || wildcard === "setting/*"
           ? "change"
           : "create, change or delete"
@@ -594,7 +594,7 @@ export const cloudflareZoneReachChip = (action: CloudflareActionName, wildcard: 
     : action === "dns.record_delete"
       ? { chip: "delete", joins: "" }
       : action === "dns.settings_write"
-        ? { chip: "change", joins: "", scopeDetail: "Covers changing or deleting DNSSEC, DNS settings, secondary DNS and the zone's nameservers." }
+        ? { chip: "change", joins: "", scopeDetail: "Covers creating, changing or deleting DNSSEC, DNS settings, secondary DNS and the zone's nameservers." }
         : action === "zone.settings_write"
           ? { chip: "change", joins: "", scopeDetail: "Covers caching, performance and the zone's other settings that are not security settings." }
           : wildcard === "*"

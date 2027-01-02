@@ -332,6 +332,9 @@ describe("a bundle member that leaves the resource out (#410)", () => {
       const [byName, byId] = [member("security.write", named).scope, member("security.write", { ...named, zoneId: zone }).scope]
       const all = grantOf(yield* setting("ssl"), "anyInZone").scope
       const one = grantOf(yield* setting("ssl"), "anyOperation").scope
+      // A member that covers nothing contains nothing, so its activation replaces no live grant.
+      const dead = member("security.write", { ...named, object: "x" }).scope
+      assert.deepStrictEqual([one, all, byName].map((inner) => cloudflareGrantContains(dead, inner)), [false, false, false])
       assert.deepStrictEqual([cloudflareGrantContains(byName, byId), cloudflareGrantContains(byId, all), cloudflareGrantContains(all, byId), cloudflareGrantContains(byName, one)], [true, true, true, true])
       assert.deepStrictEqual([cloudflareGrantContains(byId, byName), cloudflareGrantContains(one, byName), cloudflareGrantContains(one, all)], [false, false, false])
     }),

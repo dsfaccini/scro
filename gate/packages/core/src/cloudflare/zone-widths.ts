@@ -100,7 +100,7 @@ const pinned = (value: string | undefined): boolean => value !== undefined && va
 
 /**
  * The scope `scope` stands for: on an action of `zoneWideActions`, one at
- * `anyOperation` that pins an account and a zone and names no resource reaches
+ * `anyOperation` that pins an account and a zone and nothing else reaches
  * what the widest `anyInZone` scope of its action does, and takes that width's
  * cap. Any other scope is itself.
  */
@@ -111,7 +111,7 @@ export const zoneScopeOf = <S extends ZoneScope & { readonly resources?: Readonl
   const widest = zoneWideActions[action]?.[0]
   return widest === undefined ||
     width !== "anyOperation" ||
-    targets.resource !== undefined ||
+    Object.keys(targets).some((key) => !zoneKeys.has(key)) ||
     resources !== undefined ||
     !pinned(targets.account) ||
     !pinned(targets.zone) ||
@@ -119,6 +119,9 @@ export const zoneScopeOf = <S extends ZoneScope & { readonly resources?: Readonl
     ? scope
     : { ...scope, width: "anyInZone", targets: { ...targets, resource: widest } }
 }
+
+/** The targets a scope without a resource may name; with any other it covers no request. */
+const zoneKeys: ReadonlySet<string> = new Set(["account", "zoneId", "zone"])
 
 const pinnedKeys: ReadonlySet<string> = new Set(["account", "zoneId", "zone", "resource", "recordType"])
 
@@ -166,11 +169,12 @@ export const cloudflareZoneWidthSamples = (policy: Pick<CloudflarePolicy, "rules
 
 /** What a zone-width scope covers, as the target of a sentence: `any DNS setting in zone example.com`. */
 export const zoneWidthTarget = (scope: Pick<ZoneScope, "action" | "targets">): string => {
-  const { resource = "", zone = unknownText, recordType } = scope.targets
+  const { resource = "", zone = unknownText, zoneId, account = unknownText, recordType } = scope.targets
+  const place = zoneId === undefined ? `every zone named ${zone} in account ${account}` : `zone ${zone}`
   const ofType = recordType === undefined ? "" : ` of type ${recordType}`
-  if (scope.action === "zone.settings_write") return `any zone setting in zone ${zone}`
-  if (scope.action === "dns.settings_write") return `any DNS setting in zone ${zone}`
-  if (resource === "*") return `every security setting and ruleset in zone ${zone}`
+  if (scope.action === "zone.settings_write") return `any zone setting in ${place}`
+  if (scope.action === "dns.settings_write") return `any DNS setting in ${place}`
+  if (resource === "*") return `every security setting and ruleset in ${place}`
   if (resource === "setting/*") return `any security setting in zone ${zone}`
   if (resource === "ruleset*") return `any ruleset in zone ${zone}`
   if (resource === "record/*") return `any DNS record in zone ${zone}${ofType}`

@@ -1455,8 +1455,8 @@ describe("Cloudflare members that name a target before it exists", () => {
       assert.deepStrictEqual(
         model.context.filter((line) => line.label === "Wide reach").map((line) => [line.text, line.tone]),
         [
-          ["A grant covers dns.settings_write (any operation) on any DNS setting in zone example.com.", "warning"],
-          ["A grant covers security.write (any operation) on every security setting and ruleset in zone example.com.", "warning"],
+          [`A grant covers dns.settings_write (any operation) on any DNS setting in every zone named example.com in account ${cfAccount}.`, "warning"],
+          [`A grant covers security.write (any operation) on every security setting and ruleset in every zone named example.com in account ${cfAccount}.`, "warning"],
         ],
       )
       assert.isTrue(model.context.some((line) => line.label === "Widened scope"))

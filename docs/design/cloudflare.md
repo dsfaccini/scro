@@ -876,7 +876,10 @@ ruleset, phase, rule and version (`*`, or one kind as `setting/*` or
 15 min and 5 uses on `security.write` and `dns.settings_write`, and at 15 min
 and 20 uses on `zone.settings_write`. A bundle member of those three at
 `anyOperation` that names an account and a zone and leaves the resource out
-covers the same, at the same cap (C-cloudflare-zone-settings-width). `anyResource` is offered on the four v1 data-plane
+covers the same, at the same cap, and without the zone id it covers every zone
+of that name in the account. On `security.write` neither covers firewall
+rules, rate limits, bot management or the create of a new ruleset
+(C-cloudflare-zone-settings-width). `anyResource` is offered on the four v1 data-plane
 actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
 pinned account and a kind- and jurisdiction-pinned wildcard resource
 (`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
