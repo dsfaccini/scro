@@ -5,7 +5,7 @@
 import { SshApproverRequirement } from "@scro/core/ssh"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 
 export const ProxySshTarget = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -46,16 +46,16 @@ export class ProxySshTargets extends Context.Service<
     ProxySshTargets,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxySshTargets.of({
-          list: Effect.fail(new SshTargetsUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed" })),
+          list: Effect.fail(new SshTargetsUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL or SCRO_GATE_PROXY_FETCH_SOCKET, and SCRO_GATE_SEAM_SECRET, are needed" })),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/ssh-targets").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/ssh-targets").pipe(Effect.orDie)
       const secret = config.seamSecret
       const list = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,
