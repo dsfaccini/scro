@@ -91,6 +91,7 @@ let skipApprovalDone = false;
 let passkeysUnavailableNext = false;
 // The next finish answers as a gate whose approval moved to another request since begin.
 let changedNext = false;
+let suppressAutoReturnNext = false;
 // Active Cloudflare policy state answered by GET /v1/internal/cloudflare/store-choice.
 let cloudflarePolicyState = { allows: false, policy_version: null };
 const newID = () => b64u(crypto.randomBytes(16));
@@ -590,11 +591,15 @@ async function finish(name, body) {
   if (name === "approval.finish") {
     const live = calls.find((e) => e.call.request_id === c.model.request_id);
     if (live) live.release(grant === null ? "approved once in the browser check" : "approved with a grant in the browser check");
-    return [200, skipApprovalDone ? { ok: true, auto_return: true } : { ok: true }];
+    const suppress = suppressAutoReturnNext;
+    suppressAutoReturnNext = false;
+    return [200, skipApprovalDone ? (suppress ? { ok: true, skip_approval_done: true } : { ok: true, auto_return: true, skip_approval_done: true }) : { ok: true }];
   }
   if (name === "approvals.finish") {
     for (const m of c.members) calls.find((e) => e.call.request_id === m.model.request_id)?.release("approved once with its group in the browser check");
-    return [200, skipApprovalDone ? { ok: true, auto_return: true } : { ok: true }];
+    const suppress = suppressAutoReturnNext;
+    suppressAutoReturnNext = false;
+    return [200, skipApprovalDone ? (suppress ? { ok: true, skip_approval_done: true } : { ok: true, auto_return: true, skip_approval_done: true }) : { ok: true }];
   }
   if (name === "policy.finish") {
     const s = c.model.summary;
@@ -632,6 +637,10 @@ http.createServer((req, res) => {
     }
     if (req.url === "/fake/changed") {
       changedNext = true;
+      return json(res, 200, {});
+    }
+    if (req.url === "/fake/suppress-auto-return") {
+      suppressAutoReturnNext = true;
       return json(res, 200, {});
     }
     if (req.url === "/fake/cloudflare-policy") {

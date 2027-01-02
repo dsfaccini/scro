@@ -9,6 +9,7 @@ import {
   approve,
   begin,
   brokerCall,
+  enroll,
   holding,
   newAuthenticator,
   nowRead,
@@ -165,7 +166,7 @@ describe("approval pages API", () => {
         defaultReplyTimeoutSeconds: 45,
         orgMaxReplyTimeoutSeconds: 300,
       })
-      // approval.finish omits auto_return when false (byte-identical default) and includes auto_return: true when enabled.
+      // approval.finish omits auto_return and skip_approval_done when false (byte-identical default) and includes both when enabled.
       const finOff = yield* approve(browser, phone, id)
       assert.strictEqual(finOff.status, 200)
       assert.deepStrictEqual(finOff.body, { ok: true })
@@ -178,8 +179,43 @@ describe("approval pages API", () => {
       const [id2 = ""] = yield* pendingApprovals(browser)
       const finOn = yield* approve(browser, phone, id2)
       assert.strictEqual(finOn.status, 200)
-      assert.deepStrictEqual(finOn.body, { ok: true, auto_return: true })
+      assert.deepStrictEqual(finOn.body, { ok: true, auto_return: true, skip_approval_done: true })
       yield* Fiber.join(held2)
+
+      // Non-default principal settings are isolated from owner and round-trip through approval.finish.
+      const invalidPrincipal = yield* vaultCall(
+        "settings.skip_approval_done",
+        { skip_approval_done: true },
+        { "x-scro-vault-principal": "bad principal" },
+      )
+      assert.strictEqual(invalidPrincipal.status, 400)
+      assert.strictEqual(
+        Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(invalidPrincipal.body).error,
+        "bad_request",
+      )
+      const alicePhone = newAuthenticator()
+      yield* enroll(alicePhone, "unlocks", "alice@example.com")
+      const held3 = yield* Effect.forkChild(brokerCall(merge(12)))
+      yield* holding(1)
+      const [id3 = ""] = yield* pendingApprovals(browser)
+      const finAliceOff = yield* approve(browser, alicePhone, id3)
+      assert.strictEqual(finAliceOff.status, 200)
+      assert.deepStrictEqual(finAliceOff.body, { ok: true })
+      yield* Fiber.join(held3)
+
+      const aliceOn = yield* vaultCall(
+        "settings.skip_approval_done",
+        { skip_approval_done: true },
+        { "x-scro-vault-principal": "alice@example.com" },
+      )
+      assert.strictEqual(aliceOn.status, 200)
+      const held4 = yield* Effect.forkChild(brokerCall(merge(13)))
+      yield* holding(1)
+      const [id4 = ""] = yield* pendingApprovals(browser)
+      const finAliceOn = yield* approve(browser, alicePhone, id4)
+      assert.strictEqual(finAliceOn.status, 200)
+      assert.deepStrictEqual(finAliceOn.body, { ok: true, auto_return: true, skip_approval_done: true })
+      yield* Fiber.join(held4)
     }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
   )
 

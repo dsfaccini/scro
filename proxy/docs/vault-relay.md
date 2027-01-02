@@ -39,7 +39,7 @@ name list:
 | `bundle_activate.begin`, `bundle_activate.finish` | activate a signed grant bundle template | `#bundle-activate=<activation id>[&return=<return path>]` |
 | `bundle_remove.begin`, `bundle_remove.finish` | remove a grant bundle template an agent asked to remove | `#bundle-remove=<removal id>[&return=<return path>]` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
-| `settings.skip_approval_done` | save whether approval signings skip the confirmation screen | — |
+| `settings.skip_approval_done` | save whether approval signings skip the confirmation screen for the authenticated passkey's principal (proxy sets `X-Scro-Vault-Principal`; absent defaults to `"owner"`; invalid returns `400 bad_request`) | — |
 
 `&return=` names the UI origin page that sent the person, where the page's
 Back to scro goes after the tap: `/` or segments of letters, digits, `_` and
@@ -235,8 +235,8 @@ The page, before the tap:
    (`gate/packages/core/src/intent.ts` `challengeMessage`).
 
 **`approval.finish`** `{"ceremony_id": "…", "grant": "<text>" | null,
-"assertion": {…}}` → `200 {"ok": true}` (or `200 {"ok": true, "auto_return": true}`
-when the person enabled `skip_approval_done`, in which case the vault page skips its
+"assertion": {…}}` → `200 {"ok": true}` (or `200 {"ok": true, "auto_return": true, "skip_approval_done": true}`
+when the signer's principal enabled `skip_approval_done`, in which case the vault page skips its
 done screen and returns immediately to `/approvals/<id>/next`).
 
 The gate takes the ceremony (`410`) and checks the approval is still pending
@@ -291,7 +291,8 @@ The page, before the tap:
 4. Lists every member with its own lines before the one button.
 
 **`approvals.finish`** `{"ceremony_id": "…", "confirm_high_impact"?: <bool>, "assertion": {…}}` →
-`200 {"ok": true}`.
+`200 {"ok": true}` (or `200 {"ok": true, "auto_return": true, "skip_approval_done": true}`
+or `200 {"ok": true, "skip_approval_done": true}` as below).
 
 The gate takes the ceremony (`410`) and checks, before it approves any
 member, that each is still pending (`409 not_pending`), still on its
@@ -299,9 +300,12 @@ credential, keeps begin's fingerprint, and differs from begin's text in
 `/request/bodyHmac` at most (`409 intent_changed`). It rebuilds each D50 digest from what begin stored,
 verifies the one assertion over the approval group challenge (`403`), then
 approves each member once as `approval.finish` does, keeping the approval
-group change in each approval's audit record. When `skip_approval_done` is
-enabled, `approvals.finish` likewise returns `{"ok": true, "auto_return": true}`
-and the vault page returns immediately to `/approvals/<first id>/next`. A member decided or changed
+group change in each approval's audit record. When the signer's principal
+enabled `skip_approval_done`, `approvals.finish` returns
+`{"ok": true, "auto_return": true, "skip_approval_done": true}` for low-impact
+homogeneous approvals (so the vault page returns immediately to
+`/approvals/<first id>/next`), and `{"ok": true, "skip_approval_done": true}`
+for heterogeneous or high-impact groups or batches (where `auto_return` stays omitted). A member decided or changed
 between those checks and its own approval stops the rest (`409 not_pending`), and the
 message says how many members were approved before it.
 

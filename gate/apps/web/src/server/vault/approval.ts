@@ -631,7 +631,7 @@ const finish = <T extends GateTypes>(
     })
     if (waiting) yield* awaitUntilWallClock(outcomeWaitMillis, signals.released(record.id))
     const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
-    return skipDone ? { ...res, auto_return: true as const } : res
+    return skipDone ? { ...res, auto_return: true as const, skip_approval_done: true as const } : res
   })
 
 export const approvalFinish = vaultCall(

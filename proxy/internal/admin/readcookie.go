@@ -274,40 +274,53 @@ func (h *Handler) setReadCookie(w http.ResponseWriter, passkey store.Passkey) {
 	})
 }
 
-// canRead reports whether r carries a read cookie whose MAC verifies, whose
-// end has not passed and whose passkey is still on the list.
-// When R21 enforcement is active (mode == "enforced"), legacy v2 cookies are
-// immediately rejected (401) and a verified v3 cookie is required (§1.5).
-func (h *Handler) canRead(r *http.Request) bool {
+// readCookiePasskey returns the listed passkey authenticated by r's read cookie,
+// if its MAC verifies and its end has not passed. When R21 enforcement is
+// active (mode == "enforced"), legacy v2 cookies are immediately rejected and a
+// verified v3 cookie is required (§1.5).
+func (h *Handler) readCookiePasskey(r *http.Request) (store.Passkey, bool) {
 	if h.dev != nil && h.dev.isEnforced() {
-		_, ok := h.parseReadCookieV3(r)
-		return ok
+		c, ok := h.parseReadCookieV3(r)
+		if !ok {
+			return store.Passkey{}, false
+		}
+		return c.Passkey, true
 	}
-	if _, ok := h.parseReadCookieV3(r); ok {
-		return true
+	if c, ok := h.parseReadCookieV3(r); ok {
+		return c.Passkey, true
 	}
 	c, err := r.Cookie(ReadCookieName)
 	if err != nil {
-		return false
+		return store.Passkey{}, false
 	}
 	parts := strings.Split(c.Value, ".")
 	if len(parts) != 3 {
-		return false
+		return store.Passkey{}, false
 	}
 	id, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
 	if err != nil {
-		return false
+		return store.Passkey{}, false
 	}
 	end, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
-		return false
+		return store.Passkey{}, false
 	}
 	mac, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
 	if err != nil || h.o.Now().Unix() >= end {
-		return false
+		return store.Passkey{}, false
 	}
 	p, ok := h.listed(id)
-	return ok && hmac.Equal(mac, h.readCookieMAC(p, end))
+	if !ok || !hmac.Equal(mac, h.readCookieMAC(p, end)) {
+		return store.Passkey{}, false
+	}
+	return p, true
+}
+
+// canRead reports whether r carries a read cookie whose MAC verifies, whose
+// end has not passed and whose passkey is still on the list.
+func (h *Handler) canRead(r *http.Request) bool {
+	_, ok := h.readCookiePasskey(r)
+	return ok
 }
 
 // readers serves next only to a browser that canRead; any other gets 401
@@ -381,20 +394,34 @@ func (h *Handler) approvalReaders(next http.HandlerFunc) http.HandlerFunc {
 // exact request bytes, already read capped by the caller for body-bearing
 // routes; nil only for bodyless GET routes).
 func (h *Handler) checkGateRead(r *http.Request, allowPrivatePeer bool, rawBody []byte) error {
+	_, err := h.checkGateReadPrincipal(r, allowPrivatePeer, rawBody)
+	return err
+}
+
+// checkGateReadPrincipal enforces the same gate-read checks as checkGateRead
+// and returns the authenticated passkey's EffectivePrincipalID when the call
+// was authenticated by a read cookie (empty for an unauthenticated private
+// peer when allowPrivatePeer is true).
+func (h *Handler) checkGateReadPrincipal(r *http.Request, allowPrivatePeer bool, rawBody []byte) (string, error) {
 	if h.dev != nil && h.dev.isEnforcedOrFenced() {
-		if err := h.verifyEnforcedVaultRead(r, rawBody); err != nil {
-			return err
+		cookie, _, err := h.verifyEnforcedVaultReadDetails(r, rawBody)
+		if err != nil {
+			return "", err
 		}
 		if _, ok := h.VerifiedPasskeys(); !ok {
-			return &apiError{http.StatusServiceUnavailable, "passkeys_unavailable", "Unlock the vault to verify its passkeys."}
+			return "", &apiError{http.StatusServiceUnavailable, "passkeys_unavailable", "Unlock the vault to verify its passkeys."}
 		}
-		return nil
+		return cookie.Passkey.EffectivePrincipalID(), nil
 	}
-	if !(allowPrivatePeer && h.privateApprovalPeer(r)) && !h.canRead(r) {
-		return readTapNeeded()
+	p, hasCookie := h.readCookiePasskey(r)
+	if !(allowPrivatePeer && h.privateApprovalPeer(r)) && !hasCookie {
+		return "", readTapNeeded()
 	}
 	if _, ok := h.VerifiedPasskeys(); !ok {
-		return &apiError{http.StatusServiceUnavailable, "passkeys_unavailable", "Unlock the vault to verify its passkeys."}
+		return "", &apiError{http.StatusServiceUnavailable, "passkeys_unavailable", "Unlock the vault to verify its passkeys."}
 	}
-	return nil
+	if !hasCookie {
+		return "", nil
+	}
+	return p.EffectivePrincipalID(), nil
 }

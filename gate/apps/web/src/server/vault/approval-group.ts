@@ -500,6 +500,9 @@ export const approvalsFinish = vaultCall(
       }
       yield* Effect.forEach(held, (id) => awaitUntilWallClock(outcomeWaitMillis, signals.released(id)), { concurrency: "unbounded" })
       const skipDone = yield* (yield* PersonSettings).forPrincipal(effectivePrincipalId(signer.principalId)).skipApprovalDone
-      return skipDone && !heterogeneous && !hasHighImpact ? { ...res, auto_return: true as const } : res
+      if (!skipDone) return res
+      return !heterogeneous && !hasHighImpact
+        ? { ...res, auto_return: true as const, skip_approval_done: true as const }
+        : { ...res, skip_approval_done: true as const }
     }),
 )
