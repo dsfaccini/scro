@@ -608,7 +608,7 @@ test("Vault matrix security, concurrency, and a11y guards hold in app.js and sty
   assert.ok(toggleFn.includes("if (busy || matrixPendingKey"), "toggleMatrixCell must guard global busy lock");
   assert.ok(toggleFn.includes("busy = true;") && toggleFn.includes("busy = false;"), "toggleMatrixCell must hold busy lock across ceremony");
   assert.ok(toggleFn.includes('err?.name === "AbortError"') && toggleFn.includes('err?.name === "NotAllowedError"'), "toggleMatrixCell must handle AbortError and NotAllowedError quietly");
-  assert.ok(toggleFn.includes('err.code === "vault_locked"'), "toggleMatrixCell must refresh status on vault_locked");
+  assert.match(toggleFn, /\n    needStatusRefresh = true;\n    showMatrixError\(err\);/, "toggleMatrixCell must read the vault again after any refusal");
 
   const renderStatusFn = /function renderStatus\(\) \{[\s\S]*?if \(!showReadState\) \{[\s\S]*?\n  \}/.exec(app)?.[0] || "";
   assert.ok(renderStatusFn.includes("clearSyncToast();") && renderStatusFn.includes("lastSyncSnapshot = null;"), "renderStatus must clear sync toast and snapshot when signed out");

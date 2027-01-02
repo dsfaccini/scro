@@ -573,6 +573,7 @@ Help, under "For agents": `request-key   Ask the person for a key; wait until th
 ```
 $ scro request-key deepseek
 Asked the person for a DeepSeek key. Waiting up to 100 s.
+If the provider can limit the key by IP address, tell the person to allow every vault egress IP the vault page shows on this request.
 Stored as deepseek-k3n9x2ab. The env file now sets DEEPSEEK_API_KEY.
 Run commands that need it as scro run -- <command>.
 ```

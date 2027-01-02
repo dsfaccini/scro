@@ -16,7 +16,7 @@ vectors="$proxy/docs/testdata/render-model.json"
 work=$1
 secret=0123456789abcdef0123456789abcdef-browser-check
 
-rm -rf "$work/data" "$work/testkit" "$work/tls" "$work/shots" "$work/fakes.jsonl"
+rm -rf "$work/data" "$work/testkit" "$work/tls" "$work/shots" "$work/agent-home" "$work/fakes.jsonl"
 mkdir -p -m 700 "$work/data" "$work/testkit" "$work/tls"
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; }
@@ -40,6 +40,7 @@ serve() {
     SCRO_PROXY_SEAM_SECRET=$secret \
     SCRO_PROXY_AGENT_HOST=scro.agent \
     SCRO_PROXY_PASSKEY_OFFERS=on \
+    SCRO_EGRESS_IPS=8.8.4.4,2001:4860:4860::8844 \
     SCRO_PROXY_TEST_UPSTREAM="api.github.com=127.0.0.1:62444,api.cloudflare.com=127.0.0.1:62444,api.elevenlabs.io=127.0.0.1:62444,openrouter.ai=127.0.0.1:62444,api.deepseek.com=127.0.0.1:62444,api.openai.com=127.0.0.1:62444,api.anthropic.com=127.0.0.1:62444,sts.amazonaws.com=127.0.0.1:62444" \
     SCRO_PROXY_TEST_UPSTREAM_CA="$work/tls/tls.crt" \
     "$proxy/bin/scro-proxy-test" serve >>"$work/proxy.log" 2>&1 &

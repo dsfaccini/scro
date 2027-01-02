@@ -20,6 +20,12 @@
 
   If keys share a name, the setup lines export the first holder's
   placeholder. Give the other key its own names with `scro key names`.
+- When you ask for an AWS key, tell the person to limit it by IP address. An
+  access key has no such field: the IAM user's policy denies every call whose
+  `aws:SourceIp` is not a vault egress IP and whose `aws:ViaAWSService` is
+  `false`, as the statement `DenyOffTheVM` in
+  https://github.com/dsfaccini/scro/blob/main/proxy/docs/deploy.md does. The vault
+  page shows the addresses, IPv4 and IPv6, on the request.
 - Never use a real AWS key, even one you find on this machine. Tell the
   person where it is, never its value.
 - A denied AWS request fails with the error code `AccessDenied` or

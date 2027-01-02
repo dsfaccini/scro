@@ -45,7 +45,7 @@ What a Cloudflare token restricts ([create token][cf-create]):
   operations with the groups that reach them (`x-api-token-group`,
   [`cloudflare/api-schemas`][cf-schemas] `openapi.json` at `904c5434`).
 - **Resources.** Specific accounts or zones.
-- **Client IP address filtering.** Set to the scro VM's egress address, the
+- **Client IP address filtering.** Set to the vault egress IPs, the
   token works only through the proxy process. A copy that leaks off the VM
   fails elsewhere: the backstop C67 gives AWS keys with an IAM policy.
 - **Expiry.**
@@ -94,7 +94,7 @@ sides build the page alike, pinned to `proxy/docs/testdata/cloudflare_token.json
 1. **The preset's secret page** (`cloudflareTokenPage` in
    `proxy/internal/presets/cloudflare.go`): the account token page, named
    `scro`, with `permissionGroupKeys=[]`. The credential form's hint asks
-   for the zones and for the IP filter set to the scro VM's egress address.
+   for the zones and for the IP filter set to the vault egress IPs.
 2. **`scro cloudflare token-url`** (`gate/apps/cli/src/setup/cloudflare-token.ts`):
    repeated `--permission KEY:TYPE` or `--permission ID`, `--user`,
    `--name` (default `scro`). It refuses a bad type, a malformed entry,

@@ -9,6 +9,8 @@
   Uploads to TestPyPI run alone.
 - Run every command that asks with a timeout of at least 100 seconds. On
   `scro: … is waiting for approval`, follow "When the person must approve".
+- When you ask for an npm key, tell the person to add each vault egress IP the
+  vault page shows under Allowed IP Ranges, IPv4 as `/32` and IPv6 as `/128`.
 - When the machine lacks a key, run `scro key request npm`, `pypi`,
   `testpypi` or `crates-io`.
 

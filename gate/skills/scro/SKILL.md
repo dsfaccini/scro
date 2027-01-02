@@ -239,7 +239,7 @@ shapes, which rule wins, and which edits need a proposal of their own.
   person and run it again.
 - Never ask for a key in chat, a file or a shell. If pasted, do not use it: run
   `scro key request PRESET` and tell the person to rotate it.
-- Read `references/keys.md` for `google-workspace`, custom services or key changes.
+- Read `references/keys.md` for `google-workspace`, custom services, key changes, and the IP filter to ask the person for.
 
 ## When scro itself fails
 

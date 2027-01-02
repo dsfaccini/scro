@@ -1073,6 +1073,16 @@ label.choice { padding: var(--space-1-5) 0; }
 .choice-title { font-weight: 500; }
 .choice-about { position: relative; display: flex; align-items: center; }
 .choice-about > label { flex: 1 1 auto; min-width: 0; }
+.egress-box { padding: var(--space-1) var(--space-3) var(--space-2); border: 1px solid var(--card-edge); border-radius: var(--radius-lg); }
+#cred-egress:empty { display: none; }
+.egress-title { font-size: var(--text-sm); font-weight: 500; }
+.egress-list { margin: 0; padding: 0; list-style: none; }
+.egress-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); }
+.egress-list .copy-button { color: var(--muted-foreground); background: transparent; border-color: transparent; }
+.egress-list .copy-button:hover:not(:disabled) { color: var(--foreground); background: var(--muted); }
+.egress-list .copy-button svg { width: 16px; height: 16px; }
+.egress-list > li > .hint[role="status"] { flex: 0 0 100%; margin: 0; }
+.egress-list .mono { min-width: 0; overflow-wrap: anywhere; }
 .choice-state { margin: var(--space-1) 0 var(--space-1-5); font-size: var(--text-sm); }
 .choice-scope { margin: var(--space-1) 0 0 calc(1.25rem + var(--space-2)); overflow-wrap: anywhere; }
 .choice-scope-full { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }

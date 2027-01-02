@@ -139,3 +139,10 @@ scro key request cloudflare --permission dns:edit --permission zone:read
   key, name that group by its id instead.
 - Tell the person which zones the task needs. The token page cannot
   preselect zones.
+- Tell the person to allow each vault egress IP, IPv4 and IPv6, under Client
+  IP Address Filtering. The vault page shows them on the request
+  (`keys.md`, "Have the person limit the key by IP address"). For
+  `cloudflare-r2` the R2 token page has the same filter.
+- Check a new token with the call your task needs, and an R2 key with an S3
+  upload. A user token passes `/user/tokens/verify` even when its filter lacks
+  the address scro calls from: that endpoint ignores the filter.

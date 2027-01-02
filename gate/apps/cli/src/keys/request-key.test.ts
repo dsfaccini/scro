@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { driven } from "../driven-clock"
 import { type Run, runCli } from "../run-cli"
 import { type Answer, expiresAt, type FakeKeyHostOptions, locked, serveFakeKeyHost } from "./fake-key-host"
+import { ipFilterStep } from "./request-key"
 import { githubLines, keyMachine } from "./test-machine"
 import { clockTime } from "./wire"
 
@@ -35,6 +36,7 @@ describe("scro request-key", () => {
       assert.strictEqual(r.code, 0, printed(r))
       assert.deepStrictEqual(r.out, [
         "Asked the person for a typesafe key. Waiting up to 100 s.",
+        ipFilterStep,
         "Stored as typesafe-k3n9x2ab. The env file now sets TYPESAFE_API_KEY.",
         "Run commands that need it as scro run -- <command>.",
       ])
@@ -63,6 +65,7 @@ describe("scro request-key", () => {
       assert.strictEqual(r.code, 2)
       assert.deepStrictEqual(r.out, [
         "Asked the person for a typesafe key. Waiting up to 10 s.",
+        ipFilterStep,
         `Not stored yet. The request stays open until ${clockTime(expiresAt)}. Run scro key request typesafe again to keep waiting.`,
       ])
       assert.strictEqual(world.calls.filter((c) => c === "POST /v1/credential-requests/result").length, 5)
@@ -203,6 +206,7 @@ describe("scro request-key", () => {
       assert.deepStrictEqual(world.request, { preset: "cloudflare", env: ["CLOUDFLARE_WORKERS_AI_API_TOKEN"] })
       assert.deepStrictEqual(r.out, [
         "Asked the person for a cloudflare key under CLOUDFLARE_WORKERS_AI_API_TOKEN. Waiting up to 100 s.",
+        ipFilterStep,
         "Stored as cloudflare-w8h3n6ka. The env file now sets CLOUDFLARE_WORKERS_AI_API_TOKEN.",
         "Run commands that need it as scro run -- <command>.",
       ])

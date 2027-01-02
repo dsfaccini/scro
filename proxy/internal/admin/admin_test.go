@@ -171,6 +171,8 @@ type env struct {
 	caHash string
 	// noProxy are the setup lines' NO_PROXY entries.
 	noProxy []string
+	// egressIPs returns the vault egress IPs; nil for none.
+	egressIPs func() []string
 	// relay and relayNames are the relay's gate process and name list.
 	relay      admin.Relay
 	relayNames []string
@@ -300,6 +302,7 @@ func (e *env) open() {
 		ProxyPort:              e.proxyPort,
 		CAHash:                 e.caHash,
 		NoProxy:                e.noProxy,
+		EgressIPs:              e.egressIPs,
 		Relay:                  e.relay,
 		RelayNames:             e.relayNames,
 		Requests:               e.requests,
