@@ -989,7 +989,7 @@ export class LaptopSystem extends Context.Service<
               const certFile = join(tempDir, "vault.crt")
               const keyFile = join(tempDir, "vault.key")
               const res = await Effect.runPromise(
-                runCommand([tailscaleBin, "cert", "--cert-file", certFile, "--key-file", keyFile, host]),
+                runCommand(tailscaleCertArgv({ bin: tailscaleBin, certFile, keyFile, host })),
               )
               if (res.code !== 0) {
                 throw new Error(`tailscale cert failed (${res.code}): ${outputOf(res)}`)
@@ -1056,6 +1056,14 @@ interface ResolvedBundle {
   readonly maxStateVersion: number
   readonly version?: string | undefined
 }
+
+/** The `tailscale cert` command line. `--` ends the flags, so no host is ever read as one. */
+export const tailscaleCertArgv = (input: {
+  readonly bin: string
+  readonly certFile: string
+  readonly keyFile: string
+  readonly host: string
+}): Array<string> => [input.bin, "cert", "--cert-file", input.certFile, "--key-file", input.keyFile, "--", input.host]
 
 const bundleVersionPattern = /^v\d+\.\d+\.\d+(-rc\.[1-9]\d*)?$/
 

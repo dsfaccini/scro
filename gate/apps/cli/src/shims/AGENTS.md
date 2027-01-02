@@ -15,6 +15,9 @@ setup entry points as thin callers of this folder.
   `railway.ts`, `fly.ts` for paired `fly` and `flyctl`; subsequent preset CLIs
   follow the same pattern) declaring command name, invocation body, runtime
   checks, shipped shim bytes, and manual command copy.
+- `refresh.ts` — runs the upgraded binary's `scro setup <cli> --shim` after
+  `scro self upgrade` for every unmodified shim in `~/.local/bin`; add each new
+  CLI's shim to its `shimSetups` table.
 - `<cli>.test.ts` — focused tests using synthetic executables, deterministic
   concurrent-replacement hooks, and local synthetic TLS proxies.
 

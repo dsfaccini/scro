@@ -90,7 +90,10 @@ type Options struct {
 	Now               func() time.Time
 	AllowLoopbackTest bool
 	BlockedPrefixes   []netip.Prefix
-	Resolver          interface {
+	// IsBlocked reports a local service endpoint no connection may reach; nil
+	// blocks none.
+	IsBlocked func(netip.AddrPort) bool
+	Resolver  interface {
 		LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 	}
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -162,6 +165,7 @@ func (b *Broker) connect(ctx context.Context, target store.PGTarget, cred store.
 	cfg, cfgErr := BuildPGConnConfig(target, dbUser, secret, DialOptions{
 		AllowLoopbackTest: b.opts.AllowLoopbackTest,
 		BlockedPrefixes:   b.opts.BlockedPrefixes,
+		IsBlocked:         b.opts.IsBlocked,
 		Resolver:          b.opts.Resolver,
 		Dial:              b.opts.Dial,
 	})

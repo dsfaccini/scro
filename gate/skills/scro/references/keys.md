@@ -51,6 +51,27 @@
   multiplexer or another agent included, can read what they type. Each belongs
   on a computer where they watch the agents.
 
+## Have the person limit the key by IP address
+
+- Each time you ask for a key, tell the person to limit it to the vault egress
+  IPs when the provider can. The vault page shows them, IPv4 and IPv6, each
+  with a Copy button, on the screen that takes the key. The key needs every one
+  it shows.
+- scro does not give you these addresses. Never look them up or ask for them:
+  point the person to the vault page. When it shows none, or the scro VM is
+  behind NAT, the person sets `SCRO_EGRESS_IPS` for the proxy process.
+- These providers have a filter:
+  - Cloudflare, R2 included: Client IP Address Filtering on the token
+    (`cloudflare.md`).
+  - AWS: a policy condition on the IAM user (`aws.md`).
+  - npm: Allowed IP Ranges on the granular token, as `/32` and `/128`.
+  - Vultr: the access control list of the API user. The person adds the IPv4
+    and IPv6 addresses, then disables the defaults `0.0.0.0/0` and `::/0`.
+- GitHub fine-grained tokens, Polar tokens and Google OAuth clients have no IP
+  filter of their own: say so. A GitHub Enterprise Cloud organization can add
+  the addresses to its IP allow list.
+- For another provider, tell the person to use its IP filter if it has one.
+
 ## Change this machine's credentials
 
 - Run `scro key list` (or `scro whoami`) to see which credential ids this

@@ -238,6 +238,30 @@ func TestCheckNamesTheHeader(t *testing.T) {
 	}
 }
 
+func TestClassifyMediaTypesRepeatedLines(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		values    []string
+		allowList bool
+		want      MediaTypeKind
+	}{
+		{"no line", nil, false, MediaTypeOK},
+		{"one line", []string{"application/json"}, false, MediaTypeOK},
+		{"one CBOR line", []string{"application/cbor"}, false, MediaTypeCBOR},
+		{"two different lines", []string{"application/json", "text/plain"}, false, MediaTypeInvalid},
+		{"two equal lines", []string{"application/json", "application/json"}, false, MediaTypeInvalid},
+		{"CBOR after JSON", []string{"application/json", "application/cbor"}, false, MediaTypeInvalid},
+		{"Accept may repeat", []string{"application/json", "text/plain"}, true, MediaTypeOK},
+		{"Accept with CBOR", []string{"application/json", "application/cbor"}, true, MediaTypeCBOR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyMediaTypes(tc.values, tc.allowList); got != tc.want {
+				t.Fatalf("classifyMediaTypes(%q, %t) = %d, want %d", tc.values, tc.allowList, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckHeaderValues(t *testing.T) {
 	if !CheckHeaderValues(map[string]string{"x-amz-target": "AmazonSSM.GetParameter", "user-agent": "agent\tü"}) {
 		t.Fatal("refused a printable value, or the user-agent Sign leaves unsigned")

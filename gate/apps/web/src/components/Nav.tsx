@@ -46,6 +46,9 @@ export function ScroLogoMark({ open = false, size = 30 }: { readonly open?: bool
 /** How often the header reads the waiting list while the page is in view; a push makes it read at once too. */
 export const waitingReadEveryMillis = 30_000
 
+/** Whether the router shows the Now page, whose address may end in a slash. */
+export const isNowPath = (pathname: string): boolean => pathname === "/approvals" || pathname === "/approvals/"
+
 /**
  * One primary view as its icon and its name. `count`, when above 0, shows
  * after the name, `9+` above 9, and joins the link's name, which keeps the
@@ -94,7 +97,7 @@ export function Nav() {
   }, [count])
   useWaitingEvents(() => {
     void waiting.refetch()
-  }, pathname === "/approvals")
+  }, isNowPath(pathname))
   return (
     <nav className="nav" aria-label="Main">
       <ViewLink to="/approvals" icon="inbox" name="Now" count={count ?? 0} />
@@ -116,7 +119,7 @@ export function Menu() {
   const [host, setHost] = useState("")
   const navigated = useRef(false)
   const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const onNow = pathname === "/approvals" || pathname === "/approvals/"
+  const onNow = isNowPath(pathname)
   const waiting = useQuery({ ...reads.waiting, refetchInterval: waitingReadEveryMillis })
   const waitingCount = waiting.data?.count ?? 0
   useReads(onReturn, () => waiting.refetch())

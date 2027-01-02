@@ -972,6 +972,88 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
     })
   })
 
+  it("names the upgrade when an older proxy or forwarder refuses the request options, and only then", async () => {
+    await withTempDir(async (home) => {
+      const scroDir = join(home, ".config", "scro")
+      mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+      const ca = testProxyCA(["IP:127.0.0.1,DNS:scro.agent"])
+      const leaf = ca.leaves[0]
+      if (leaf === undefined) throw new Error("missing test CA leaf")
+      writeFileSync(join(scroDir, "ca.pem"), ca.pem, { mode: 0o600 })
+
+      // A v0.14 proxy reads the whole username as the machine's name, and its gate has no note route.
+      let takesToken = true
+      const oldProxy = createTlsServer({ key: leaf.key, cert: leaf.cert }, (outer) => {
+        outer.on("error", () => undefined)
+        outer.once("data", (chunk: Buffer) => {
+          const basic = /proxy-authorization: basic (\S+)/i.exec(chunk.toString("latin1"))?.[1] ?? ""
+          const user = Buffer.from(basic, "base64").toString("utf8").split(":")[0]
+          if (!takesToken || user !== "box1") {
+            const refusal = "scro: capability token missing or unknown\n"
+            outer.end(`HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: ${refusal.length}\r\n\r\n${refusal}`)
+            return
+          }
+          outer.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          const inner = new TLSSocket(outer, { isServer: true, key: leaf.key, cert: leaf.cert })
+          inner.on("error", () => undefined)
+          inner.once("data", () => inner.end("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"))
+        })
+      })
+      // A v0.14 forwarder takes CONNECT alone outside its session routes.
+      const oldForwarder = createHttpServer((_req, res) => {
+        res.writeHead(405, { Allow: "CONNECT" })
+        res.end("scro: token forwarder accepts CONNECT only\n")
+      })
+      const listen = async (server: typeof oldProxy | typeof oldForwarder) => {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+        const address = server.address()
+        if (address === null || typeof address === "string") throw new Error("listener failed")
+        return address.port
+      }
+      try {
+        const proxyPort = await listen(oldProxy)
+        writeFileSync(join(scroDir, "env"), `export HTTPS_PROXY=https://box1:scro_dummy@127.0.0.1:${proxyPort}\n`, { mode: 0o600 })
+        const selfStub = join(home, "scro-stub")
+        writeFileSync(selfStub, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        const { runWithEnvFile } = await import("./run")
+        const run = (options: { readonly holdTimeout?: string; readonly note?: string }) =>
+          Effect.runPromise(
+            runWithEnvFile(["true"], undefined, undefined, options).pipe(
+              Effect.provide(makeMachine(home)),
+              Effect.provide(Layer.succeed(SelfCommand, SelfCommand.of({ argv: [selfStub] }))),
+            ),
+          )
+
+        const hold = await run({ holdTimeout: "20s" })
+        assert.strictEqual(hold._tag, "Refused")
+        assert.include(hold._tag === "Refused" ? hold.reason : "", "need a scro proxy v0.15 or later. Upgrade the scro proxy")
+
+        const note = await run({ note: "deploy the fix" })
+        assert.strictEqual(note._tag, "Refused")
+        assert.include(note._tag === "Refused" ? note.reason : "", "need a scro proxy v0.15 or later: upgrade the scro proxy")
+
+        // A proxy that refuses the token itself is not an old one: the command runs and reports that refusal.
+        takesToken = false
+        assert.deepStrictEqual(await run({ holdTimeout: "20s" }), { _tag: "Exited", code: 0 })
+
+        const endpoint = { host: "127.0.0.1", port: await listen(oldForwarder), agentId: "box1", secret: newForwarderSecret(), isSession: false }
+        for (const call of [
+          () => registerForwarderRequestContext(endpoint, { hold_millis: 20_000 }),
+          () => setForwarderStandingDefaults(endpoint, { hold_millis: 20_000 }),
+        ]) {
+          const message = await call().then(
+            () => "",
+            (error: unknown) => (error instanceof Error ? error.message : ""),
+          )
+          assert.include(message, "need a token forwarder v0.15 or later: upgrade it with sudo scro setup forwarder")
+        }
+      } finally {
+        await new Promise<void>((resolve) => oldProxy.close(() => resolve()))
+        await new Promise<void>((resolve) => oldForwarder.close(() => resolve()))
+      }
+    })
+  })
+
   it.effect("waitForApprovalComms uses shared outage reporting text", () =>
     Effect.gen(function* () {
       let calls = 0

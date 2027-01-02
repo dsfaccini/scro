@@ -376,6 +376,9 @@ const renderLaunchDaemonPlist = (input: {
     "  <true/>",
     "  <key>ThrottleInterval</key>",
     "  <integer>1</integer>",
+    // launchd reads Umask in decimal: 63 is 0077, so files the daemons create are private to their user.
+    "  <key>Umask</key>",
+    "  <integer>63</integer>",
     "  <key>SoftResourceLimits</key>",
     "  <dict>",
     "    <key>Core</key>",

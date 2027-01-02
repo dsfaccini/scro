@@ -204,6 +204,25 @@ describe("4-bucket ScopeDelta (computeScopeDelta)", () => {
     assert.isTrue(nonExactWidth.requiresEscalationConfirm)
   })
 
+  it("flags a Cloudflare member wider than the replaced request as WIDENED_SCOPE, whatever it leaves out", () => {
+    const action = { action: "security.write", mode: "ask", account: "acc1", zoneId: "z1", zone: "example.com" }
+    for (const resource of ["ruleset/rs_1", "setting/security_header", "setting/*", "ruleset*"]) {
+      for (const scope of [
+        { width: "anyOperation", targets: { account: "acc1", zone: "example.com" } },
+        { width: "anyInZone", targets: { account: "acc1", zoneId: "z1", zone: "example.com", resource: "*" } },
+      ]) {
+        const delta = computeScopeDelta(
+          [{ id: "apr_cf", gate: "cloudflare", intent: { agentId: "laptop", actions: [{ ...action, resource }] } }],
+          [{ memberKey: "m0", gate: "cloudflare", action: "security.write", scope: { action: "security.write", ...scope }, maxLimit: { minutes: 15, uses: 1 } }],
+        )
+        assert.deepStrictEqual([delta.coveredExact.length, delta.widenedScope.length, delta.uncoveredOriginal.length], [0, 1, 0])
+        assert.isTrue(delta.requiresEscalationConfirm)
+        assert.isFalse(delta.showReplacesFraming)
+        assert.match(delta.widenedScope[0]?.reasons.join("\n") ?? "", /resource=/)
+      }
+    }
+  })
+
   it("treats multi-use grants (uses > 1) and group/multi-agent audience as WIDENED_SCOPE", () => {
     const multiUse = computeScopeDelta(
       [ghApproval("apr_1", "label.add", { repo: "octo/hello", label: "bug" })],

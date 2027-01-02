@@ -103,7 +103,7 @@ export const effectiveRoles = (
   roles?: ReadonlyArray<PrincipalRole> | null,
   kind?: PasskeyKind,
 ): ReadonlyArray<PrincipalRole> => {
-  if (roles !== undefined && roles !== null && roles.length > 0) return roles
+  if (roles !== undefined && roles !== null) return roles
   return kind === "unlocks" ? [defaultPrincipalRole] : ["approver"]
 }
 
@@ -143,8 +143,9 @@ const roleCapabilities: Readonly<Record<PrincipalRole, ReadonlySet<Capability>>>
  *   `bundle.template`, `audit.export`, and `vault.admin`; `"approves only"` is
  *   strictly capped to `approval.decide`, `bundle.activate`, `grant.revoke`,
  *   and `agent.block`; missing/unknown `kind` fails closed (`false`).
- * - When explicit non-empty `roles` are present, they further narrow access
- *   within the `kind` ceiling (least privilege).
+ * - When explicit `roles` are present, they further narrow access within the
+ *   `kind` ceiling (least privilege). An empty list grants nothing; only
+ *   omitted roles fall back to what `kind` allows.
  */
 export const hasAuthority = (
   principal: AuthorityPrincipal,
@@ -157,7 +158,7 @@ export const hasAuthority = (
     return false
   }
   const roles = principal.roles
-  if (roles !== undefined && roles !== null && roles.length > 0) {
+  if (roles !== undefined && roles !== null) {
     return roles.some((role) => roleCapabilities[role]?.has(capability) === true)
   }
   return true

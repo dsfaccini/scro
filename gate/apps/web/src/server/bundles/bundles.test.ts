@@ -18,6 +18,8 @@
  * - agent API `(agent_id, instance_id)` isolation + self-revoke (`EndReason: "agent"`)
  * - Cloudflare members by Worker name prefix, new Access app and custom domain,
  *   spent through the authorize flow (C-cloudflare-worker-prefix-grants)
+ * - Cloudflare members that reach a whole zone with no resource named, their
+ *   disclosure and the confirmed widening (#410, C-cloudflare-zone-settings-width)
  * - an AWS member's grant bound to the one mapped key pair the machine holds
  * - `Now` grouping without duplicate `NowYes`, preserving two members sharing `(gate, action)`
  */
@@ -1406,6 +1408,116 @@ describe("Cloudflare members that name a target before it exists", () => {
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, withCloudflareGate))),
   )
 
+  it.effect("#410: a member that names a zone and no resource covers its rulesets and settings, and replacing one request with it needs the widening confirmed", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const decide = (sent: Parameters<typeof cloudflareCall>[0]) =>
+        Effect.gen(function* () {
+          const call = cloudflareCall(sent, { agentId: "laptop" })
+          const { outcome } = yield* cloudflareFlow.decide(call, new AbortController().signal)
+          return (yield* cloudflareFlow.answer(call, outcome)).decision
+        })
+      const Z = `https://api.cloudflare.com/client/v4/zones/${cfZone}`
+      const ruleset = { method: "PUT", url: `${Z}/rulesets/rs_1`, body: { rules: [] } }
+      const asking = (count: number) =>
+        untilListened(
+          Effect.map(queue(browser), (q) => {
+            const approvals = q.agents.flatMap((x) => x.approvals)
+            return approvals.length >= count ? Option.some(approvals) : Option.none()
+          }),
+        )
+      yield* Effect.forkChild(decide(ruleset))
+      const [waiting] = yield* asking(1)
+
+      const over = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-zone",
+        members: [{ ...member("zone.settings_write", { zone: "example.com" }), defaultLimit: { minutes: 60, uses: 20 }, maxLimit: { minutes: 60, uses: 20 } }],
+      })
+      assert.strictEqual(over.status, 409)
+      assert.include(JSON.stringify(over.body), "15 min, 20 uses")
+      const proposed = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-zone",
+        replacesApprovalIds: [waiting?.id],
+        members: [member("security.write", { zone: "example.com" }), member("dns.settings_write", { zone: "example.com" })],
+      })
+      assert.strictEqual(proposed.status, 201, JSON.stringify(proposed.body))
+      const { proposal } = yield* decode(ProposalResp)(proposed)
+
+      // The vault page says how far each member reaches, and repeats the action's loophole.
+      const begun = yield* vaultCall("bundle_template.begin", { proposal_id: proposal.id })
+      assert.strictEqual(begun.status, 200)
+      const { ceremony_id, model } = yield* decode(
+        Schema.Struct({
+          ceremony_id: Schema.String,
+          model: Schema.Struct({ signed: Schema.Struct({ change: Schema.String }), context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })) }),
+        }),
+      )(begun)
+      assert.deepStrictEqual(
+        model.context.filter((line) => line.label === "Wide reach").map((line) => [line.text, line.tone]),
+        [
+          [`A grant covers dns.settings_write (any operation) on any DNS setting in every zone named example.com in account ${cfAccount}.`, "warning"],
+          [`A grant covers security.write (any operation) on every security setting and ruleset in every zone named example.com in account ${cfAccount}.`, "warning"],
+        ],
+      )
+      assert.isTrue(model.context.some((line) => line.label === "Widened scope"))
+      assert.include(model.signed.change, "A change can turn a protection off for every visitor.")
+      const finish = (confirmed: object, ceremonyId: string, change: string) =>
+        Effect.flatMap(tap(phone, sha256Base64Url(change)), (assertion) =>
+          vaultCall("bundle_template.finish", { ceremony_id: ceremonyId, confirm_loosening: true, confirm_high_impact: true, ...confirmed, assertion }),
+        )
+      const unconfirmed = yield* finish({}, ceremony_id, model.signed.change)
+      assert.strictEqual(unconfirmed.status, 409)
+      assert.include(JSON.stringify(unconfirmed.body), "escalation_unconfirmed")
+      const again = yield* decode(BundleBegun)(yield* vaultCall("bundle_template.begin", { proposal_id: proposal.id }))
+      assert.strictEqual((yield* finish({ confirm_escalation: true }, again.ceremony_id, again.model.signed.change)).status, 200)
+
+      const act = yield* decode(ActivationResp)(yield* agentCall(agent, "POST", "/v1/agent/bundles/cf-zone/requests", {}))
+      const actBegun = yield* decode(
+        Schema.Struct({
+          model: Schema.Struct({ context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })) }),
+        }),
+      )(yield* vaultCall("bundle_activate.begin", { activation_id: act.id }))
+      assert.deepStrictEqual(
+        actBegun.model.context.filter((line) => line.label === "Wide reach").map((line) => [line.text, line.tone]),
+        [
+          [`A grant covers dns.settings_write (any operation) on any DNS setting in every zone named example.com in account ${cfAccount}.`, "warning"],
+          [`A grant covers security.write (any operation) on every security setting and ruleset in every zone named example.com in account ${cfAccount}.`, "warning"],
+        ],
+      )
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+      const before = (yield* queue(browser)).agents.flatMap((x) => x.approvals).length
+      const answers = [
+        yield* decide(ruleset),
+        yield* decide({ method: "PATCH", url: `${Z}/settings/security_header`, body: { value: { strict_transport_security: { enabled: true } } } }),
+        yield* decide({ method: "PATCH", url: `${Z}/dnssec`, body: { status: "active" } }),
+      ]
+      assert.deepStrictEqual(answers, ["allow", "allow", "allow"])
+      const live = yield* (yield* testCloudflareGate.grants).live(yield* Clock.currentTimeMillis)
+      assert.deepStrictEqual(Object.fromEntries(live.map((g) => [g.grant.scope.action, g.grant.used])), { "security.write": 2, "dns.settings_write": 1 })
+
+      // Invisible characters in a proposed zone name stay visible in the Wide reach warning line.
+      const bidi = yield* decode(ProposalResp)(
+        yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+          name: "cf-bidi",
+          members: [member("security.write", { zone: "example.com\u202e" })],
+        }),
+      )
+      const bidiBegun = yield* decode(
+        Schema.Struct({
+          model: Schema.Struct({ context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })) }),
+        }),
+      )(yield* vaultCall("bundle_template.begin", { proposal_id: bidi.proposal.id }))
+      assert.include(bidiBegun.model.context.find((line) => line.label === "Wide reach")?.text ?? "", "example.com⟨U+202E⟩")
+
+      // Another kind of protection, and another action, still ask.
+      for (const sent of [
+        { method: "DELETE", url: `${Z}/firewall/access_rules/rules/r_1` },
+        { method: "PATCH", url: `${Z}/settings/brotli`, body: { value: "on" } },
+      ]) yield* Effect.forkChild(decide(sent))
+      assert.lengthOf(yield* asking(before + 2), before + 2)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, withCloudflareGate))),
+  )
+
   it("evaluates a zone width as the strictest of the targets it covers", () => {
     const zoned = { zoneId: cfZone, zone: "example.com" }
     const wide = (action: string, width: string, targets: Record<string, string>) => ({ ...member(action, { ...zoned, ...targets }).scope, width })
@@ -1430,6 +1542,23 @@ describe("Cloudflare members that name a target before it exists", () => {
     const denySsl = { action: "security.write", resource: "setting/ssl", mode: "deny" } as const
     assert.deepStrictEqual([modeOf(settings), modeOf(settings, denySsl), modeOf(rulesets, denySsl)], ["ask", "deny", "ask"])
     assert.strictEqual(modeOf(rulesets, { action: "security.write", resource: "ruleset-phase/*", mode: "deny" }), "deny")
+    // Both kinds at once, and a member that leaves the resource out, take the strictest rule on either kind.
+    const bare = (action: string) => ({ ...wide(action, "anyOperation", {}), targets: { account: cfAccount, zone: "example.com" } })
+    for (const scope of [wide("security.write", "anyInZone", { resource: "*" }), bare("security.write")]) {
+      assert.strictEqual(modeOf(scope), "ask")
+      assert.strictEqual(modeOf(scope, denySsl), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "ruleset/waf", mode: "deny" }), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "s*", mode: "deny" }), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "r*", mode: "deny" }), "deny")
+      assert.strictEqual(modeOf(scope, { action: "security.write", resource: "firewall-rule/x", mode: "deny" }), "ask")
+      const allow = { action: "security.write", zone: "example.com", mode: "allow" } as const
+      assert.strictEqual(modeOf(scope, allow), "allow")
+      assert.strictEqual(modeOf(scope, allow, { action: "security.write", zone: "example.com", resource: "ruleset/waf", mode: "ask" }), "ask")
+    }
+    for (const scope of [wide("dns.settings_write", "anyInZone", { resource: "*" }), bare("dns.settings_write")]) {
+      assert.deepStrictEqual([modeOf(scope), modeOf(scope, { action: "dns.settings_write", zone: "example.com", mode: "deny" })], ["ask", "deny"])
+    }
+    assert.strictEqual(modeOf(bare("zone.settings_write"), { action: "zone.settings_write", resource: "setting/brotli", mode: "deny" }), "deny")
   })
 
   it("evaluates a prefix as the strictest of the Workers it covers", () => {

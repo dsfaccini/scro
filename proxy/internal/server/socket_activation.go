@@ -145,6 +145,12 @@ func validateActivatedListeners(a *ActivatedListeners, fetchUnixSocket string) (
 		if ua.Name != fetchUnixSocket {
 			return nil, nil, nil, fmt.Errorf("socket activation: fetch Unix socket %q does not match configured %q", ua.Name, fetchUnixSocket)
 		}
+		if err := uds.CheckParentDir(fetchUnixSocket); err != nil {
+			return nil, nil, nil, fmt.Errorf("socket activation: fetch listener: %w", err)
+		}
+		if err := uds.CheckSocket(fetchUnixSocket); err != nil {
+			return nil, nil, nil, fmt.Errorf("socket activation: fetch listener: %w", err)
+		}
 		if ul, ok := a.Fetch.(*net.UnixListener); ok {
 			ul.SetUnlinkOnClose(false)
 		}
