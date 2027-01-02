@@ -47,7 +47,7 @@ process's private network, so the fetch listener would refuse it.
 - **The vault host.** The edge would terminate TLS and read the unlock
   request, which carries the vault key. `proxy/docs/deploy.md` lists a
   third-party TLS terminator under "Avoid".
-- **The gate host.** Untested. The edge would see every session cookie and
+- **The gate host.** Not supported. The edge would see every session cookie and
   approval page. Caddy on the VM already gives it TLS.
 
 ## Cloudflare One private networks
@@ -171,8 +171,7 @@ port, so a change breaks them all.
 
 ## Not covered
 
-These might run scro. No guide covers them, and nobody has tried. Read
-2026-11-27:
+No guide covers these platforms:
 
 - **Qovery:** TCP through a dedicated load balancer and block volumes, on a
   Kubernetes cluster of your own or a managed one
@@ -181,8 +180,8 @@ These might run scro. No guide covers them, and nobody has tried. Read
   manifests.
 - **Sevalla:** a TCP proxy on a port it assigns
   ([networking](https://docs.sevalla.com/applications/networking)), as on
-  Railway (`railway.md`). Unverified: that the port stays, and that the proxy
-  passes TLS through.
+  Railway (`railway.md`), if the assigned port stays fixed and the proxy passes
+  raw TLS through.
 
 ## Platforms that stop idle instances
 

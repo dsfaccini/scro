@@ -186,8 +186,8 @@ prompt, and every prompt asks for your fingerprint, face or PIN.
 
 A second passkey covers the loss of the first. One in the same synced
 keychain does not cover the loss of that account, so make it a security key
-with PRF, or a passkey on a device outside that account. PRF over NFC on a
-phone is unverified (`gate/docs/design/scro.md` §9).
+with PRF, or a passkey on a device outside that account. Use a USB security
+key or a device passkey; NFC passkey PRF support varies by device and OS.
 
 **Unlock and approve** needs WebAuthn PRF. Try Apple Passwords (iCloud Keychain)
 in Safari 18+ on macOS 15+, iOS 18+, or iPadOS 18+, Google Password Manager

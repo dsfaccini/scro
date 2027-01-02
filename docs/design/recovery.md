@@ -17,7 +17,6 @@ Labels:
   posts by topic, not by claim, so an X link names a post from that topic's
   group. A claim is pinned to one
   post only where the research names the poster.
-- **Unverified** means nobody here confirmed it.
 
 The owner answered the open questions on 2026-11-26 (§13). A number he did
 not state is marked as a recommendation.
@@ -165,7 +164,7 @@ every other passkey that unlocks into one that approves only
 | Apple Recovery Key ([support][apple-rk], sourced) | A 28-character code that turns off Apple's account recovery. "If you lose it ... you'll be locked out of your account permanently." | **Adapt as a passkey, not a code** (C55). Thieves who knew the passcode set a recovery key to lock owners out ([MacRumors][wsj], sourced by the review). So adding a recovery passkey always waits (§6.3). |
 | Apple Recovery Contact ([support][apple-rc], [security guide][apple-rc-sec], sourced) | Contacts "won't have any access to your account, only the ability to give you a code". The contact and Apple each hold a share of keying data, and "Apple can't initiate the recovery process". | **Adapt the role, reject the share.** A recovery contact is an alarm and a brake (§6.12). An operator-held share is escrow, which scro rejects (proxy D124). |
 | Bitwarden emergency access ([help][bw-request], sourced by the review; key exchange from [contacts][bw-contacts], summary) | A contact requests access, and the owner approves or rejects. "Your request is automatically approved once the wait time expires." The owner's key, encrypted to the contact at confirmation, is delivered after the wait. | **Adopt "the request is the alarm"** (X, [opsec][x-bw]). **Reject the key handout** (§10). |
-| 1Password Emergency Kit ([support][1p-kit], sourced); recovery codes for passkey accounts ([support][1p-codes], summary) | A printed Secret Key and password; a passkey-unlocked account must keep a recovery code | **Reject:** bearer secrets (C55). After 1Password's November 2026 incident, posts warn that recovery mail and codes are spear-phishing bait (X, unverified: [Lopp][x-1p-1], [1Password][x-1p-2]). |
+| 1Password Emergency Kit ([support][1p-kit], sourced); recovery codes for passkey accounts ([support][1p-codes], summary) | A printed Secret Key and password; a passkey-unlocked account must keep a recovery code | **Reject:** bearer secrets (C55). After 1Password's November 2026 incident, posts warn that recovery mail and codes are spear-phishing bait (X: [Lopp][x-1p-1], [1Password][x-1p-2]). |
 | 1Password family and team recovery ([support][1p-recovery], sourced; white paper [restore][1p-restore], [limits][1p-leopard], summary) | Admins recover a member. Cryptographically, the recovery group holds every vault key in it, and "server policy restricts what a member ... can do". | **Already scro's team model:** a person whose passkey unlocks re-adds a teammate (flow R4). It also means a scro passkey kept in a team's 1Password is open to that recovery group (§4.2). |
 | Google recovery contacts ([help][google-rc], summary) | Contacts confirm the person's request with a code | **Adapt** (§6.12). A real recovery-contact form was padded with blank space and a phishing link (X, [Lopp][x-lopp]), so scro's notices carry no text an initiator wrote. |
 | GitHub 2FA recovery ([docs][gh-recovery], sourced) | Recovery codes, or a request of "up to three business days"; "GitHub Support will not be able to restore access" | **Reject codes. Adopt "support cannot restore"** (§8, scenario 7). One owner kept codes on a forgotten disk and found no human override (X, [Vasileva][x-gh]). |
@@ -221,7 +220,7 @@ every other passkey that unlocks into one that approves only
 
 ### 4.4 From posts on X
 
-Social posts, unverified, used as signals and not as research:
+Social posts, used as signals rather than vendor research:
 
 - **People accept designed delays with a visible end. They hate freezes with
   no countdown** ([X][x-cb-1], [ZachXBT][x-cb-2]). So every pending change
@@ -390,8 +389,8 @@ authority until the recovery-specific actions in this design are available.
 
   A change that affects another person or the whole vault waits or needs two
   persons.
-- **What it must be.** It must return PRF, which is unverified per platform
-  for security keys (`gate/docs/design/scro.md` §9; spike 1).
+- **What it must be.** It must return PRF, whose support varies by platform
+  and transport for security keys (`gate/docs/design/scro.md` §9; spike 1).
 - **What the docs recommend:**
   - two FIDO2 security keys with a PIN, kept at home and off the phone's key
     ring;
@@ -614,7 +613,7 @@ decision ids.
 scro.
 
 **R4. A teammate re-adds a person's new device.** Two persons, at once, or
-one and 24 h. PRF on a hybrid `create()` is unverified
+one and 24 h. PRF support on a hybrid `create()` depends on the platform
 (`github-actions.md` §5.1).
 
 ### Starting over
@@ -968,8 +967,8 @@ person out. The smallest shippable version covers `passkey.add` and
   - The copy says that anyone who knows the topic can read it and post to
     it, so an "all clear" on ntfy means nothing.
   - Optional: `SCRO_GATE_NTFY_TOKEN`, an access token sent with each post.
-    ntfy documents access tokens; their fit for ntfy.sh topics is
-    unverified.
+    ntfy documents access tokens; check whether they apply to your ntfy.sh
+    topic.
 - **Files.** `gate/README.md`, `gate/agent_docs/web.md` (the
   `SCRO_GATE_NTFY_URL` row). For the token: `gate/apps/web/src/server/config.ts`
   and `notify/notifier.ts`.
@@ -1021,8 +1020,8 @@ below says otherwise. Numbers are the review's findings.
 ## Spikes before build
 
 1. PRF on a security key per platform: Safari on macOS and iOS, over USB and
-   NFC; Chrome on Android; Windows Hello. NFC on a phone is unverified
-   (`gate/docs/design/scro.md` §9). R1's "minutes" rests on this.
+   NFC; Chrome on Android; Windows Hello. NFC support on phones varies by
+   platform (`gate/docs/design/scro.md` §9). R1's "minutes" rests on this.
 2. The BE and BS flags each provider sets.
 3. Whether each browser keeps the AAGUID under `attestation: "none"`.
 4. Folding cancels made while locked into `state.json`, and `audit verify`

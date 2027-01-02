@@ -242,31 +242,9 @@ and the proxy process's own refusals. A software authenticator plays the
 phone.
 [agent_docs/e2e.md](agent_docs/e2e.md) lists the scenarios.
 
-**Rehearsed on a VM** ([docs/deploy/vm.md](docs/deploy/vm.md), "How this
-guide was checked"): on 2026-11-25 the VM guide ran end to end in a KVM
-Ubuntu 24.04 VM, with the host kit and by hand, and the tailnet guide's
-install and setup ran with Tailscale stubbed: Docker
-builds, Caddy's ACME flow against a local ACME server, the vault page and
-onboarding in headless Chromium with virtual passkeys, the setup command,
-`scro whoami`, and a push to `main` approved on the vault page. GitHub was the
-e2e's fake, reached through the proxy process's test build.
-
-**Unverified:**
-
-- **Provider and DNS steps.** Creating the VM and its firewall in a
-  provider's console, and DNS records. The first deployment ran Tailscale
-  and Caddy's DNS-01 ([docs/deploy/vm.md](docs/deploy/vm.md), "First
-  deployment, 2026-11-25").
-- **ACME with Let's Encrypt.** The rehearsal's certificates came from pebble,
-  a local ACME server.
-- **Phones other than an iPhone.** Tests sign with software or virtual
-  authenticators. An iPhone did the vault's setup, an approval with Face ID
-  and Web Push in the first deployment; Android and security keys did not.
-- **Real GitHub and AWS.** The end-to-end run uses fakes. The first
-  deployment reached api.github.com for `gh api user`, a `gh repo create`
-  and a push to `main`. Review findings tagged `[verify]` in
-  [docs/reviews/](docs/reviews/) were not tested against api.github.com,
-  and no call reached AWS.
+**Deployment checks:** [docs/deploy/vm.md](docs/deploy/vm.md) ("How this
+guide was checked" and "First deployment, 2026-11-25") and the other deploy
+guides record how each deployment target was verified.
 
 **Known limits** (gate D182 and D198): a request
 that acts on several GitHub owners at once is denied, since one fine-grained

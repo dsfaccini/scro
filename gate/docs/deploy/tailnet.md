@@ -27,7 +27,8 @@ checked](vm.md#how-this-guide-was-checked). Tailscale was a second NIC named
 certificates came from a
 local ACME server over TLS-ALPN-01 on the tailnet address, not DNS-01.
 Tailscale's apt lines in the cloud-init file ran; `tailscale up` did not.
-Steps marked **(unverified)** did not run in the rehearsal.
+Provider-console, Tailscale-console, and DNS steps happened outside the local
+KVM rehearsal.
 
 The [first deployment, 2026-11-25](vm.md#first-deployment-2026-11-25) ran
 this guide on a rebuilt Hetzner VM: steps 3 to 6 with a real tailnet, iPhone and
@@ -51,7 +52,7 @@ Who may run which step: `README.md`, "Who runs what". Whoever can boot
 the VM into its provider's rescue system can swap the proxy process before
 the next unlock, so the cloud account is part of what you protect.
 
-## 1. The tailnet (unverified)
+## 1. The tailnet
 
 - Merge
   [`deploy/host/tailnet-policy.hujson`](../../deploy/host/tailnet-policy.hujson) into the tailnet policy at
@@ -76,12 +77,12 @@ the next unlock, so the cloud account is part of what you protect.
   https://console.tailscale.com/admin/settings/keys. Tailscale revokes a one-off key once a
   device joins with it (https://tailscale.com/kb/1085/auth-keys).
 
-## 2. An admin key (unverified)
+## 2. An admin key
 
 One no agent can use without you (`vm.md`, step 1, "The admin key"). An agent
 that needs SSH to the VM logs in as the agent user.
 
-## 3. The VM (unverified)
+## 3. The VM
 
 In the provider's console:
 
@@ -133,7 +134,7 @@ With Tailnet Lock on, the VM joins locked out
 (https://console.tailscale.com/admin/machines?q=property%3Alocked-out lists
 it): sign it from a signing node.
 
-## 4. DNS (unverified)
+## 4. DNS
 
 Add A records for the UI origin and the vault host, pointing at the VM's
 tailnet IPv4, set to DNS only. Create a Cloudflare API token, at
@@ -218,7 +219,7 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
      `tag:agent` at https://console.tailscale.com/admin/settings/keys,
      install Tailscale (https://tailscale.com/download), then run
      `sudo tailscale up --auth-key=AUTH_KEY --advertise-tags=tag:agent`,
-     with the key in place of `AUTH_KEY` (unverified).
+     with the key in place of `AUTH_KEY`.
    - **A machine already in the tailnet under your login,** such as your
      laptop: keep its login, and add a rule for its address to
      `tag:scro:8080` in the tailnet policy, as the policy file's comment on

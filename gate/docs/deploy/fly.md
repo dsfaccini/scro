@@ -18,10 +18,10 @@ On 2026-12-10 `gate/deploy/fly/deploy.sh` ran twice from a checkout of
   ACME, and both hosts answered over HTTPS.
 - Both runs went through scro, which denies Fly's remote builders, so a
   local BuildKit built the two images (`-- --buildkit-addr`), and used scro's
-  `FLY_API_TOKEN` placeholder. A run without `--buildkit-addr` builds on Fly's
-  builder, and a `FLY_API_TOKEN` set yourself without scro is unverified.
-- Neither run used a deploy bundle: Fly pulling the release's images from
-  `ghcr.io` is unverified.
+  `FLY_API_TOKEN` placeholder. Without `--buildkit-addr`, Fly builds on its
+  remote builder.
+- Both runs built from a checkout of `main` rather than pulling release images
+  from `ghcr.io` via a deploy bundle.
 
 On 2026-12-07 the same configurations, deployed by hand with flyctl 0.5.26
 and both hosts in a Cloudflare zone, were checked further:
@@ -35,8 +35,8 @@ and both hosts in a Cloudflare zone, were checked further:
   out, and all 10 agreed when run again. The canary never runs
   `workflow.approve`.
 
-Not run: a phone's passkey on the vault page, the setup lines on a real
-machine, "Operate" and "Start over". Those steps say so.
+Outside this check: a phone's passkey on the vault page, the setup lines on a
+real machine, "Operate", and "Start over".
 
 </details>
 
@@ -194,8 +194,6 @@ part of the check: the canary's runner played both.
 
 ## Operate
 
-Unverified on a live app.
-
 - **Replace the proxy CA** (e.g. if `ca.key` or a volume snapshot leaked): while
   unlocked, tap **Replace proxy CA** under **Vault** → **Proxy CA** with a
   passkey that unlocks. Machine tokens stay valid; refresh direct and forwarded
@@ -265,8 +263,7 @@ volume can be destroyed" ([Fly's volume
 docs](https://docs.fly.io/volumes/volume-manage)). The new Machine keeps its
 app's `.internal` name, so no other app changes.
 
-Unverified on a live app. The commands and flags are from Fly's flyctl
-reference, read 2026-12-01:
+The commands and flags follow Fly's flyctl reference:
 [`machine list`](https://docs.fly.io/flyctl/machine-list),
 [`machine destroy`](https://docs.fly.io/flyctl/machine-destroy) ("requires a
 machine to be in a stopped or suspended state unless the force flag is

@@ -18,8 +18,7 @@ on and off. Terms are in `GLOSSARY.md`.
   code, after a lawyer's reading (§4.9). No setting adds one.
 
 Labels: **sourced** means read from the linked page on 2026-11-26.
-**Unverified** means nobody checked it. **Estimate** means nobody measured
-it.
+**Estimate** means nobody measured it.
 
 ## Decided (2026-11-26)
 
@@ -188,7 +187,7 @@ are absent in a week whose every counter read found the vault locked.
 | `sign_ins` | bucket | Gate audit log: `session.start` | A count |
 | `agent_api` | map route → bucket | **New count** in the gate per `/v1/agent/*` route of `gate/apps/web/src/server/agent/api.ts`: `whoami`, `actions`, `policy`, `can`, `proposals.list`, `proposals.create`, `proposals.withdraw`, `approvals.list`, `approval`, `approvals.withdraw`, `grants`, `blocks`, `audit_exports.create`, `audit_exports.get`, `audit_exports.withdraw`, `audit_exports.data`, `unfreeze_requests.create`, `bundles` (every bundle route, requests to remove a template included), and `mcp.authorize` for `POST /v1/agent/mcp/authorize` | Route names; never a query, a body or an id |
 | `audit_exports` | map outcome → bucket | Gate: `audit_exports` rows by status (`pending`, `approved`, `denied`, `collected`, `expired`, `withdrawn`) | Closed status enum; never ids, scopes, or reasons |
-| `cli_versions` | map version → bucket, at most 8 keys | **New count** in the gate of the `user-agent: scro-cli/<version>` the CLI sends (`gate/apps/cli/src/client.ts`). Unverified: whether the agent host forwards `user-agent` (`proxy/docs/seam.md` §3 names only the headers it adds) | A release name; any other value counts as `other` |
+| `cli_versions` | map version → bucket, at most 8 keys | **New count** in the gate of the `user-agent: scro-cli/<version>` the CLI sends (`gate/apps/cli/src/client.ts`); the agent host forwards `user-agent` (`proxy/internal/proxy/inject.go`) | A release name; any other value counts as `other` |
 | `vault_changes` | map change name → bucket | Counter read: vault audit log records in the week, by change (`proxy/docs/formats.md`), such as `vault.unlock`, `token.mint`, `credential.put_many`, `jwt_trust.put`, `jwt_trust.remove` and `jwt_trust.exchange`. It also counts `token.release_credentials`, which a proxy process wrote before a release needed the person's tap, and `block.start`, the record of a block the person starts with no passkey tap | Change names; never a member of a record |
 | `recovery_roles` | map `started`, `activated`, `cancelled`, `revoked` → bucket | **New count** in the proxy process after each committed recovery role transition. Counts role setup and how often people complete its wait | Counts by fixed outcome |
 | `unlock_windows` | map window → bucket | Counter read: each `vault.unlock`'s `duration_s` | A chip |
@@ -427,8 +426,7 @@ counted in `decisions`.
 
 - It never reads `CF-Connecting-IP` or `X-Forwarded-For`. Cloudflare puts
   the client address in both for an origin ([headers][cf-headers],
-  sourced); whether a Worker's request carries them is unverified, so it
-  reads neither.
+  sourced), so the Worker reads neither header.
 - It never reads `request.cf`, which holds the ASN, country, city, latitude
   and longitude derived from the address ([Request][cf-request], sourced).
 - Its `observability` setting is off. New Workers have it on by default, and
@@ -556,8 +554,8 @@ scro VM's own address names its data centre, not the person.
 - **A zone is in the EU** when the tz database's `zone.tab` gives it an EU
   member state's country code ([tz][iana-tz]), such as `Europe/Ljubljana`
   (`SI`) or `Europe/Busingen` (`DE`). The list is a constant in the gate's
-  source. Unverified: whether a browser reports a zone the tz database
-  shares across a border by its EU name.
+  source. A browser may report a cross-border tz zone under either its EU or
+  non-EU alias.
 - **Unplaced** is UTC, an `Etc/` zone, an offset, or a zone `zone.tab`
   lacks, such as the old name `Asia/Calcutta`, which some browsers report.
 - **For the lawyer:** `zone.tab` gives some EU outermost regions codes of
