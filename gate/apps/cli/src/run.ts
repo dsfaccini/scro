@@ -16,9 +16,9 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { constants as fsConstants } from "node:fs"
-import { access, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
+import { access, chmod, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
-import { constants, tmpdir, userInfo } from "node:os"
+import { constants, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
 import packageJson from "../package.json" with { type: "json" }
@@ -50,6 +50,8 @@ import {
   validatePwdMatchesCwd,
   WHOLE_AGENT_BRIDGE_MOUNT_DIR,
 } from "./confinement"
+import { detectActiveConfinedSession, detectActiveWholeAgentSession } from "./confinement/detect"
+export { detectActiveConfinedSession, detectActiveWholeAgentSession }
 import {
   type CliConfigData,
   maxStoredAgentNoteChars,
@@ -266,6 +268,7 @@ const runLoaded = (
     readonly quiet?: boolean
     readonly killAfterMillis?: number
     readonly applyLabel?: boolean
+    readonly clearScroNote?: boolean
   },
 ) =>
   Effect.uninterruptible(
@@ -278,7 +281,11 @@ const runLoaded = (
       }
       const source = opened.success
       return yield* Effect.callback<{ readonly code: number; readonly stderr: string }>((resume) => {
-        const script = options.applyLabel === true ? loadAndExecWithLabel : loadAndExec
+        const baseScript = options.applyLabel === true ? loadAndExecWithLabel : loadAndExec
+        const script =
+          options.clearScroNote === true
+            ? baseScript.replace(/\nexec "\$@"$/, '\nunset SCRO_NOTE\nexec "$@"')
+            : baseScript
         const child = spawn("/bin/sh", ["-c", script, options.name, path, ...command], {
           stdio: options.quiet === true ? ["ignore", "ignore", "pipe", source.fd] : ["inherit", "inherit", "inherit", source.fd],
           env: options.env,
@@ -900,150 +907,6 @@ const filterHostHomePathSegments = async (
   return kept.length === 0 ? undefined : kept.join(":")
 }
 
-const darwinPwHome = (): string | undefined => {
-  if (process.platform !== "darwin") return undefined
-  try {
-    const home = userInfo().homedir
-    return home !== "" && isAbsolute(home) ? home : undefined
-  } catch {
-    return undefined
-  }
-}
-
-const isAccessDeniedEperm = (target: string): Promise<boolean> =>
-  access(target, fsConstants.R_OK).then(
-    () => false,
-    (error: unknown) => errorCodeOf(error) === "EPERM",
-  )
-
-/**
- * Kernel-backed detection for macOS whole-agent deny-default Seatbelt.
- * Checks fixed system paths first because Bun's `os.userInfo().homedir`
- * reflects `$HOME`, whereas `/private/var/run/syslog`, `/private/etc/sudoers`,
- * and `/private/etc/master.passwd` cannot be spoofed via env vars
- * (`OK` / `EACCES` outside or in command mode, `EPERM` inside whole-agent).
- */
-const isDarwinWholeAgentSeatbeltActive = async (): Promise<boolean> => {
-  if (process.platform !== "darwin") return false
-  const [syslogDenied, sudoersDenied, masterPasswdDenied] = await Promise.all([
-    isAccessDeniedEperm("/private/var/run/syslog"),
-    isAccessDeniedEperm("/private/etc/sudoers"),
-    isAccessDeniedEperm("/private/etc/master.passwd"),
-  ])
-  if (syslogDenied || sudoersDenied || masterPasswdDenied) return true
-  const pwHome = darwinPwHome()
-  if (pwHome === undefined) return false
-  const [sshDenied, keychainsDenied] = await Promise.all([
-    isAccessDeniedEperm(join(pwHome, ".ssh")),
-    isAccessDeniedEperm(join(pwHome, "Library", "Keychains")),
-  ])
-  return sshDenied || keychainsDenied
-}
-
-/**
- * Detects whether this process is executing inside an active whole-agent
- * sandbox by checking:
- * - `SCRO_CONFINEMENT_PROFILE=whole-agent`,
- * - presence of the Linux read-only bridge Unix socket (`/run/scro-bridge/proxy.sock`),
- * - macOS kernel-backed deny-default Seatbelt probes, or
- * - macOS ephemeral `$HOME` relocation where `NODE_EXTRA_CA_CERTS` /
- *   `SSL_CERT_FILE` points to a readable `<hostHome>/.config/scro/ca*.pem`
- *   outside `machine.home` while `~/.config/scro/env` is hidden inside `machine.home`.
- */
-export const detectActiveWholeAgentSession = async (
-  machine: { readonly home?: string; readonly env: Readonly<Record<string, string>> },
-  bridgeSocketPath = `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
-): Promise<boolean> => {
-  if (machine.env[CONFINEMENT_PROFILE_ENV] === "whole-agent") return true
-  const hasBridge = await lstat(bridgeSocketPath).then(
-    (st) => st.isSocket(),
-    () => false,
-  )
-  if (hasBridge) return true
-  if (await isDarwinWholeAgentSeatbeltActive()) return true
-  const home = machine.home ?? machine.env["HOME"]
-  const scroCaSuffixes = [`/${join(".config", "scro", "ca.pem")}`, `/${join(".config", "scro", "ca-bundle.pem")}`]
-  const caCandidates = [machine.env["NODE_EXTRA_CA_CERTS"], machine.env["SSL_CERT_FILE"]].filter(
-    (v): v is string => v !== undefined && v !== "" && isAbsolute(v) && scroCaSuffixes.some((s) => v.endsWith(s)),
-  )
-  if (home !== undefined && home !== "" && caCandidates.length > 0) {
-    const envHidden = await access(envFilePath(home), fsConstants.R_OK).then(
-      () => false,
-      (error: unknown) => {
-        const code = errorCodeOf(error)
-        return code === "ENOENT" || code === "EACCES" || code === "EPERM"
-      },
-    )
-    if (envHidden) {
-      const realHome = await realpath(home).catch(() => home)
-      for (const candidate of caCandidates) {
-        const realCa = await realpath(candidate).catch(() => undefined)
-        if (realCa !== undefined && !isWithin(realCa, realHome)) {
-          const caReadable = await access(realCa, fsConstants.R_OK).then(
-            () => true,
-            () => false,
-          )
-          if (caReadable) return true
-        }
-      }
-    }
-  }
-  return false
-}
-
-const errorCodeOf = (error: unknown): string | undefined =>
-  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined
-
-/**
- * Detects whether this process is executing inside an active confined run:
- * the inherited proxy must be a forwarder session URL, and either
- * `SCRO_CONFINEMENT_ACTIVE=1` is set, Darwin's kernel Seatbelt blocks
- * whole-agent system paths or `<pwHome>/.config/scro` with `EPERM`, or
- * `~/.config/scro/env` is hidden (`ENOENT` / `EACCES` / `EPERM`) while
- * `~/.config/scro/ca.pem` (or `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` /
- * `REQUESTS_CA_BUNDLE`) stays readable.
- */
-export const detectActiveConfinedSession = async (machine: {
-  readonly home: string
-  readonly env: Readonly<Record<string, string>>
-}): Promise<boolean> => {
-  const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
-  if (inheritedProxy === undefined || !isForwarderSessionUrl(inheritedProxy)) return false
-  if (machine.env[CONFINEMENT_ACTIVE_ENV] === "1") return true
-  if (await isDarwinWholeAgentSeatbeltActive()) return true
-  const pwHome = darwinPwHome()
-  if (pwHome !== undefined) {
-    const [scroEnvDenied, scroDirDenied] = await Promise.all([
-      isAccessDeniedEperm(join(pwHome, ".config", "scro", "env")),
-      isAccessDeniedEperm(join(pwHome, ".config", "scro")),
-    ])
-    if (scroEnvDenied || scroDirDenied) return true
-  }
-  const envHidden = await access(envFilePath(machine.home), fsConstants.R_OK).then(
-    () => false,
-    (error: unknown) => {
-      const code = errorCodeOf(error)
-      return code === "ENOENT" || code === "EACCES" || code === "EPERM"
-    },
-  )
-  if (!envHidden) return false
-  const caCandidates = [
-    join(machine.home, ".config", "scro", "ca.pem"),
-    machine.env["NODE_EXTRA_CA_CERTS"],
-    machine.env["SSL_CERT_FILE"],
-    machine.env["REQUESTS_CA_BUNDLE"],
-  ]
-  for (const candidate of caCandidates) {
-    if (candidate === undefined || candidate === "" || !isAbsolute(candidate)) continue
-    const readable = await access(candidate, fsConstants.R_OK).then(
-      () => true,
-      () => false,
-    )
-    if (readable) return true
-  }
-  return false
-}
-
 export class AcquireError {
   readonly _tag = "AcquireError"
   constructor(readonly message: string) {}
@@ -1378,9 +1241,24 @@ export const runWithEnvFile = (
       rawHoldFlag !== undefined && rawHoldFlag !== "" ? rawHoldFlag : rawHoldEnv !== undefined && rawHoldEnv !== "" ? rawHoldEnv : undefined
     const effectiveReplyEnv =
       rawReplyFlag !== undefined && rawReplyFlag !== "" ? rawReplyFlag : rawReplyEnv !== undefined && rawReplyEnv !== "" ? rawReplyEnv : undefined
+    const mergedStandingHold = explicitHoldResetDefault
+      ? null
+      : explicitHoldMs !== undefined
+        ? explicitHoldMs
+        : standingFromFile?.hold_millis
+    const mergedStandingReply =
+      explicitReplyMs !== undefined ? explicitReplyMs : standingFromFile?.reply_timeout_millis
+    const mergedStandingDefaults =
+      mergedStandingHold !== undefined || mergedStandingReply !== undefined
+        ? {
+            ...(mergedStandingHold === undefined ? {} : { hold_millis: mergedStandingHold }),
+            ...(mergedStandingReply === undefined ? {} : { reply_timeout_millis: mergedStandingReply }),
+          }
+        : undefined
+    const hasExplicitTimeouts = explicitHoldMs !== undefined || explicitReplyMs !== undefined || explicitHoldResetDefault
     const withRequestEnv = (env: Record<string, string>): Record<string, string> => {
       const next: Record<string, string> = { ...env }
-      if (effectiveNote !== undefined) next["SCRO_NOTE"] = effectiveNote
+      delete next["SCRO_NOTE"]
       if (effectiveHoldEnv !== undefined) next["SCRO_HOLD_TIMEOUT"] = effectiveHoldEnv
       if (effectiveReplyEnv !== undefined) next["SCRO_REPLY_TIMEOUT"] = effectiveReplyEnv
       return next
@@ -1611,7 +1489,7 @@ export const runWithEnvFile = (
       }
       const caBundlePath = caBundleRes.success
 
-      const wantLease = preflight.backend === "darwin-seatbelt"
+      const wantLease = preflight.backend === "darwin-seatbelt" || preflight.backend === "linux-bwrap"
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const self = yield* SelfCommand
@@ -1629,22 +1507,42 @@ export const runWithEnvFile = (
             undefined,
             "could not start whole-agent confinement session",
           )
-          let effectiveSessionProxyUrl = minted.proxy_url
-          const mintedEndpoint = { ...mintEndpoint, secret: minted.secret }
-          if (standingFromFile !== undefined) {
-            yield* Effect.tryPromise(() => setForwarderStandingDefaults(mintedEndpoint, standingFromFile)).pipe(
-              Effect.ignore,
-            )
+          if (wantLease && minted.lease === undefined) {
+            return {
+              _tag: "Refused",
+              reason:
+                preflight.backend === "darwin-seatbelt"
+                  ? "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry"
+                  : "scro: forwarder did not allocate a Linux confinement lease port; upgrade the forwarder and retry",
+            } satisfies RunOutcome
           }
-          if (hasExplicitRequestOptions) {
+          if (minted.lease !== undefined && minted.lease.port === minted.lease.management_port) {
+            return {
+              _tag: "Refused",
+              reason: "scro: forwarder returned a confinement lease port matching its management port; refusing to start whole-agent bridge",
+            } satisfies RunOutcome
+          }
+          let effectiveSessionProxyUrl = minted.proxy_url
+          // Management port stays strictly inside the unconfined parent process for setup/teardown.
+          const mintedEndpoint = { ...mintEndpoint, secret: minted.secret }
+          if (mergedStandingDefaults !== undefined) {
+            const standingRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => setForwarderStandingDefaults(mintedEndpoint, mergedStandingDefaults),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (hasExplicitTimeouts && Result.isFailure(standingRes)) {
+              return { _tag: "Refused", reason: `could not set session timeout defaults: ${standingRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
+          }
+          if (effectiveNote !== undefined) {
             const ctxRes = yield* Effect.result(
               Effect.tryPromise({
                 try: () =>
                   registerForwarderRequestContext(mintedEndpoint, {
-                    hold_millis: explicitHoldMs,
-                    reply_timeout_millis: explicitReplyMs,
                     agent_note: effectiveNote,
-                    ttl_seconds: sessionOptions?.ttlSeconds,
+                    pinned: true,
                   }),
                 catch: (err) => (err instanceof Error ? err.message : String(err)),
               }),
@@ -1813,8 +1711,16 @@ export const runWithEnvFile = (
               reason: `scro: whole-agent bridge requires a loopback forwarder host, got ${bridgeEndpoint.host}`,
             } satisfies RunOutcome
           }
+          const linuxLease = minted.lease
+          if (linuxLease === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: forwarder did not allocate a Linux confinement lease port; upgrade the forwarder and retry",
+            } satisfies RunOutcome
+          }
           const targetHost: BridgeTargetHost = bridgeEndpoint.host
-          const bridge = yield* acquireHostUdsBridge(targetHost, bridgeEndpoint.port)
+          // Bridge strictly to the data-only lease port, never the management port.
+          const bridge = yield* acquireHostUdsBridge(targetHost, linuxLease.port)
           const sandboxSkillDir = yield* acquireSandboxSkillDir()
 
           const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
@@ -1839,7 +1745,8 @@ export const runWithEnvFile = (
                   cwd: realCwd,
                   backend: "linux-bwrap",
                   profile: "whole-agent",
-                  bridgePort: bridgeEndpoint.port,
+                  lease: linuxLease,
+                  bridgePort: linuxLease.port,
                   bridgeSocketPath,
                   refuseUnsafeCwd: true,
                 }),
@@ -1902,7 +1809,8 @@ export const runWithEnvFile = (
                         cwd: realCwd,
                         backend: "linux-bwrap",
                         profile: "whole-agent",
-                        bridgePort: bridgeEndpoint.port,
+                        lease: linuxLease,
+                        bridgePort: linuxLease.port,
                         bridgeSocketPath,
                         extraRoBinds,
                         refuseUnsafeCwd: true,
@@ -2060,20 +1968,24 @@ export const runWithEnvFile = (
           )
           let effectiveSessionProxyUrl = minted.proxy_url
           const mintedEndpoint = { ...mintEndpoint, secret: minted.secret }
-          if (standingFromFile !== undefined) {
-            yield* Effect.tryPromise(() => setForwarderStandingDefaults(mintedEndpoint, standingFromFile)).pipe(
-              Effect.ignore,
+          if (mergedStandingDefaults !== undefined) {
+            const standingRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => setForwarderStandingDefaults(mintedEndpoint, mergedStandingDefaults),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
             )
+            if (hasExplicitTimeouts && Result.isFailure(standingRes)) {
+              return { _tag: "Refused", reason: `could not set session timeout defaults: ${standingRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
           }
-          if (hasExplicitRequestOptions) {
+          if (effectiveNote !== undefined) {
             const ctxRes = yield* Effect.result(
               Effect.tryPromise({
                 try: () =>
                   registerForwarderRequestContext(mintedEndpoint, {
-                    hold_millis: explicitHoldMs,
-                    reply_timeout_millis: explicitReplyMs,
                     agent_note: effectiveNote,
-                    ttl_seconds: sessionOptions?.ttlSeconds,
+                    pinned: true,
                   }),
                 catch: (err) => (err instanceof Error ? err.message : String(err)),
               }),
@@ -2257,30 +2169,60 @@ export const runWithEnvFile = (
     if (activeProxyForOptions !== undefined && activeProxyForOptions !== "") {
       const fwEndpoint = parseForwarderProxyUrl(activeProxyForOptions)
       if (fwEndpoint !== undefined) {
-        if (standingFromFile !== undefined) {
-          yield* Effect.tryPromise(() => setForwarderStandingDefaults(fwEndpoint, standingFromFile)).pipe(
-            Effect.ignore,
-          )
-        }
-        if (hasExplicitRequestOptions) {
-          const ctxRes = yield* Effect.result(
-            Effect.tryPromise({
-              try: () =>
-                registerForwarderRequestContext(fwEndpoint, {
-                  hold_millis: explicitHoldMs,
-                  reply_timeout_millis: explicitReplyMs,
-                  agent_note: effectiveNote,
-                  ttl_seconds: sessionOptions?.ttlSeconds,
-                }),
-              catch: (err) => (err instanceof Error ? err.message : String(err)),
-            }),
-          )
-          if (Result.isFailure(ctxRes)) {
-            return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+        if (wantsNewSession) {
+          if (mergedStandingDefaults !== undefined) {
+            const standingRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => setForwarderStandingDefaults(fwEndpoint, mergedStandingDefaults),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (hasExplicitTimeouts && Result.isFailure(standingRes)) {
+              return { _tag: "Refused", reason: `could not set session timeout defaults: ${standingRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
           }
-          sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, ctxRes.success.ctxId)
-        } else if (shouldClearInheritedCtx && sessionProxyOverride !== undefined) {
-          sessionProxyOverride = stripUsernameSuffixFromProxyUrl(sessionProxyOverride)
+          if (effectiveNote !== undefined) {
+            const ctxRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  registerForwarderRequestContext(fwEndpoint, {
+                    agent_note: effectiveNote,
+                    pinned: true,
+                  }),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (Result.isFailure(ctxRes)) {
+              return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
+            sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, ctxRes.success.ctxId)
+          }
+        } else {
+          if (standingFromFile !== undefined) {
+            yield* Effect.tryPromise(() => setForwarderStandingDefaults(fwEndpoint, standingFromFile)).pipe(
+              Effect.ignore,
+            )
+          }
+          if (hasExplicitRequestOptions) {
+            const ctxRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  registerForwarderRequestContext(fwEndpoint, {
+                    hold_millis: explicitHoldMs,
+                    reply_timeout_millis: explicitReplyMs,
+                    agent_note: effectiveNote,
+                    ttl_seconds: sessionOptions?.ttlSeconds,
+                  }),
+                catch: (err) => (err instanceof Error ? err.message : String(err)),
+              }),
+            )
+            if (Result.isFailure(ctxRes)) {
+              return { _tag: "Refused", reason: `could not register request context: ${ctxRes.failure}`, exitCode: 2 } satisfies RunOutcome
+            }
+            sessionProxyOverride = applyUsernameSuffixToProxyUrl(activeProxyForOptions, ctxRes.success.ctxId)
+          } else if (shouldClearInheritedCtx && sessionProxyOverride !== undefined) {
+            sessionProxyOverride = stripUsernameSuffixFromProxyUrl(sessionProxyOverride)
+          }
         }
       } else if (hasExplicitRequestOptions) {
         const parsedDirect = URL.parse(activeProxyForOptions)
@@ -2344,6 +2286,7 @@ export const runWithEnvFile = (
       name: "scro run",
       env: childEnv,
       applyLabel: effectiveLabel !== undefined && !wantsNewSession,
+      clearScroNote: true,
     })
     return { _tag: "Exited", code } satisfies RunOutcome
   })

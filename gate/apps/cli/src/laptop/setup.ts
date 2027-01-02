@@ -10,6 +10,7 @@ import { chmod, chown, copyFile, cp, lstat, mkdir, mkdtemp, open, readdir, readF
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
+import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { rootCertificates } from "node:tls"
 import { Context, Effect, Layer } from "effect"
@@ -37,6 +38,7 @@ import {
 } from "../forwarder/store"
 import type { CommandResult } from "../gateway/setup"
 import { UsageError } from "../operations"
+import { detectActiveConfinedSession } from "../run"
 import { outputOf, runOrFail, startSystemdUnit, stopSystemdUnits, unloadLaunchdJob } from "../service-manager"
 import { canBindIPv6Loopback } from "../socket-activation"
 import {
@@ -815,6 +817,7 @@ export class LaptopSystem extends Context.Service<
     readonly forwarderPaths: ForwarderPaths
     readonly euid: () => number
     readonly env: () => Readonly<Record<string, string | undefined>>
+    readonly detectConfined?: (machine: { readonly home: string; readonly env: Readonly<Record<string, string>> }) => Promise<boolean>
     readonly execPath: () => string
     readonly run: (argv: ReadonlyArray<string>) => Effect.Effect<CommandResult>
     readonly lookupUser: (name: string) => Effect.Effect<OsUserInfo | undefined>
@@ -1460,9 +1463,18 @@ const autoDetectGateRuntime = (
 export const setupLaptop = (input: LaptopSetupInput) =>
   Effect.gen(function* () {
     const sys = yield* LaptopSystem
-    if (sys.env()["SCRO_CONFINEMENT_ACTIVE"] === "1") {
+    const rawEnv = sys.env()
+    const envRecord: Record<string, string> = {}
+    for (const [k, v] of Object.entries(rawEnv)) {
+      if (v !== undefined) envRecord[k] = v
+    }
+    const detectConfined = sys.detectConfined ?? detectActiveConfinedSession
+    const confined = yield* Effect.promise(() =>
+      detectConfined({ home: envRecord["HOME"] ?? homedir(), env: envRecord }).catch(() => true),
+    )
+    if (confined) {
       return yield* new UsageError({
-        message: "refused: scro setup laptop cannot run inside a confined agent session (SCRO_CONFINEMENT_ACTIVE=1)",
+        message: "refused: scro setup laptop cannot run inside a confined agent session",
       })
     }
     if (sys.platform !== "darwin" && sys.platform !== "linux") {

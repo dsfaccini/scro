@@ -753,6 +753,20 @@ describe("setupLaptop lifecycle", () => {
       )
       assert.isTrue(Result.isFailure(confinedRes))
 
+      const envStrippedConfined = makeTestLaptopSystem({ platform: "linux", env: {}, users: baseUsers })
+      const envStrippedLayer = Layer.effect(
+        LaptopSystem,
+        Effect.map(LaptopSystem, (sys) => ({ ...sys, detectConfined: async () => true })),
+      ).pipe(Layer.provide(envStrippedConfined.layer))
+      const envStrippedRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(envStrippedLayer)),
+      )
+      assert.isTrue(Result.isFailure(envStrippedRes))
+
       // macOS rejects port 443 and --tailnet-ip until launchd multi-socket activation is wired.
       const macSys = makeTestLaptopSystem({ platform: "darwin", users: baseUsers })
       const mac443 = yield* Effect.result(

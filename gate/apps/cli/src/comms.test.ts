@@ -759,10 +759,23 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
         const endpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret, isSession: false }
         const otherEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box2", secret: otherSecret, isSession: false }
 
+        // Non-key-bound forwarder records reject agent_note honestly instead of silently dropping it.
+        let noteErr: unknown
+        try {
+          await registerForwarderRequestContext(endpoint, {
+            hold_millis: 0,
+            reply_timeout_millis: 45_000,
+            agent_note: "Deleting old fork",
+          })
+        } catch (err) {
+          noteErr = err
+        }
+        assert.instanceOf(noteErr, Error)
+        assert.match(noteErr instanceof Error ? noteErr.message : "", /key-bound machine forwarder record/)
+
         const created = await registerForwarderRequestContext(endpoint, {
           hold_millis: 0,
           reply_timeout_millis: 45_000,
-          agent_note: "Deleting old fork",
         })
         assert.match(created.ctxId, /^ctx_/)
 
@@ -941,7 +954,7 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
         assert.deepStrictEqual(res, { _tag: "Exited", code: 0 })
         assert.deepStrictEqual(stagedBody, { note: "outer note" })
         const captured = JSON.parse(readFileSync(outFile, "utf8"))
-        assert.strictEqual(Reflect.get(captured, "note"), "outer note")
+        assert.isUndefined(Reflect.get(captured, "note"))
         assert.strictEqual(Reflect.get(captured, "hold"), "0s")
         assert.strictEqual(Reflect.get(captured, "reply"), "15s")
         assert.strictEqual(Reflect.get(captured, "wait"), "10m")
@@ -1519,6 +1532,7 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
         SCRO_NOTE: "leak-me",
         SCRO_HOLD_TIMEOUT: "20s",
         SCRO_REPLY_TIMEOUT: "45s",
+        SCRO_WAIT_TIMEOUT: "7m",
         PWD: "/tmp",
       },
       extracted: { caVars: {}, placeholders: {} },
@@ -1535,6 +1549,7 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
     assert.isUndefined(child["SCRO_NOTE"])
     assert.isUndefined(child["SCRO_HOLD_TIMEOUT"])
     assert.isUndefined(child["SCRO_REPLY_TIMEOUT"])
+    assert.strictEqual(child["SCRO_WAIT_TIMEOUT"], "7m")
   })
 
   it.skipIf(process.platform !== "linux")(
@@ -1552,8 +1567,14 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
         const leaf = upstreamCa.leaves[0]
         if (leaf === undefined) throw new Error("missing test CA leaf")
         const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
-          sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
-          sock.end()
+          let buf = ""
+          sock.on("data", (chunk: Buffer) => {
+            buf += chunk.toString("latin1")
+            if (!buf.includes("\r\n\r\n")) return
+            sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+            sock.end()
+          })
+          sock.on("error", () => sock.destroy())
         })
         await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
         const upstreamAddr = upstream.address()
@@ -1583,10 +1604,34 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
           ),
         )
 
+        const findFreeRange = async (count: number): Promise<{ readonly start: number; readonly end: number }> => {
+          for (let attempt = 0; attempt < 30; attempt += 1) {
+            const start = 40_000 + (randomBytes(2).readUInt16BE(0) % 15_000)
+            const probes: Array<ReturnType<typeof createNetServer>> = []
+            let ok = true
+            for (let i = 0; i < count; i += 1) {
+              const s = createNetServer()
+              const bound = await new Promise<boolean>((resolve) => {
+                s.once("error", () => resolve(false))
+                s.listen({ host: "127.0.0.1", port: start + i }, () => resolve(true))
+              })
+              if (!bound) {
+                ok = false
+                break
+              }
+              probes.push(s)
+            }
+            for (const s of probes) await new Promise<void>((resolve) => s.close(() => resolve()))
+            if (ok) return { start, end: start + count - 1 }
+          }
+          throw new Error("could not find free lease port range")
+        }
+        const leasePool = await findFreeRange(4)
         const fw = await startForwarderServer({
           port: 0,
           storeDir,
           ipv4Only: true,
+          leasePool,
           lookupPeerUid: async () => undefined,
         })
         const captured: Array<{ readonly path: string; readonly body: string }> = []
@@ -1636,16 +1681,14 @@ describe("forwarder request-context plumbing & run.ts env preservation", () => {
 
           // Stub `scro` binary inside the bound repo dir so bwrap's isolated /tmp can exec it:
           // handles `setup env` (no-op) and `__scro-sandbox-bridge` (execs command past `--`).
+          const bunBin = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim() || "bun"
+          const binPath = join(import.meta.dirname, "bin.ts")
           const selfStub = join(repo, "scro-stub")
           writeFileSync(
             selfStub,
             `#!/bin/sh
 if [ "$1" = "__scro-sandbox-bridge" ]; then
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--" ]; then shift; break; fi
-    shift
-  done
-  exec "$@"
+  exec ${JSON.stringify(bunBin)} --config=/dev/null --no-env-file ${JSON.stringify(binPath)} "$@"
 fi
 exit 0
 `,
@@ -1653,17 +1696,76 @@ exit 0
           )
           const selfLayer = Layer.succeed(SelfCommand, SelfCommand.of({ argv: [selfStub] }))
           const outFile = join(repo, "wa-out.json")
+          const probeJs = `
+const http = require("node:http");
+const net = require("node:net");
+const fs = require("node:fs");
+const u = new URL(process.env.HTTPS_PROXY);
+const user = decodeURIComponent(u.username);
+const pass = decodeURIComponent(u.password);
+const auth = "Basic " + Buffer.from(user + ":" + pass).toString("base64");
+const port = Number(u.port);
+const req = (method, path, body, extraHeaders) => new Promise((resolve, reject) => {
+  const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+  const r = http.request({
+    host: "127.0.0.1", port, method, path,
+    headers: {
+      Host: "localhost:" + port,
+      Connection: "close",
+      "Proxy-Authorization": auth,
+      ...(extraHeaders || {}),
+      ...(payload ? { "Content-Type": "application/json", "Content-Length": String(payload.length) } : {}),
+    },
+  }, (res) => {
+    const chunks = [];
+    res.on("data", (c) => chunks.push(c));
+    res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+  });
+  r.on("error", reject);
+  if (payload) r.write(payload);
+  r.end();
+});
+const rawConnect = (target) => new Promise((resolve, reject) => {
+  const s = net.connect(port, "127.0.0.1", () => {
+    s.write("CONNECT " + target + " HTTP/1.1\\r\\nHost: " + target + "\\r\\nProxy-Authorization: " + auth + "\\r\\n\\r\\n");
+  });
+  let buf = "";
+  s.on("data", (c) => {
+    buf += c.toString("latin1");
+    const idx = buf.indexOf("\\r\\n");
+    if (idx !== -1) {
+      const m = /^HTTP\\/1\\.[01] (\\d{3})/.exec(buf.slice(0, idx));
+      s.destroy();
+      resolve(m ? Number(m[1]) : 0);
+    }
+  });
+  s.on("error", reject);
+});
+(async () => {
+  const sessions = await req("GET", "/_scro/v1/sessions", undefined, { "X-Scro-Forwarder-Control": "1" });
+  const leases = await req("GET", "/_scro/v1/leases", undefined, { "X-Scro-Forwarder-Control": "1" });
+  const standing = await req("POST", "/_scro/v1/request-context", { standing: true, hold_millis: 1000 }, { "X-Scro-Forwarder-Control": "1" });
+  const ephemeral = await req("POST", "/_scro/v1/request-context", { hold_millis: 5000 }, { "X-Scro-Forwarder-Control": "1" });
+  const connectStatus = await rawConnect("api.github.com:443");
+  fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({
+    proxy: process.env.HTTPS_PROXY,
+    note: process.env.SCRO_NOTE || "",
+    hold: process.env.SCRO_HOLD_TIMEOUT || "",
+    reply: process.env.SCRO_REPLY_TIMEOUT || "",
+    wait: process.env.SCRO_WAIT_TIMEOUT || "",
+    sessionsStatus: sessions.status,
+    leasesStatus: leases.status,
+    standingStatus: standing.status,
+    ephemeralStatus: ephemeral.status,
+    connectStatus,
+  }));
+})().catch((e) => { console.error(e); process.exit(1); });
+`
           const res = await Effect.runPromise(
             Effect.gen(function* () {
               const { runWithEnvFile } = yield* Effect.promise(() => import("./run"))
               return yield* runWithEnvFile(
-                [
-                  "/bin/sh",
-                  "-c",
-                  `printf '{"proxy":"%s","note":"%s","hold":"%s","reply":"%s"}' "$HTTPS_PROXY" "\${SCRO_NOTE-}" "\${SCRO_HOLD_TIMEOUT-}" "\${SCRO_REPLY_TIMEOUT-}" > "$1"`,
-                  "sh",
-                  outFile,
-                ],
+                [process.execPath, "-e", probeJs],
                 undefined,
                 undefined,
                 { confinement: "whole-agent", note: "whole-agent note", holdTimeout: "20s", replyTimeout: "45s" },
@@ -1676,7 +1778,7 @@ exit 0
                     home,
                     cwd: repo,
                     etc: "/etc",
-                    env: { HOME: home, PWD: repo, PATH: "/usr/bin:/bin" },
+                    env: { HOME: home, PWD: repo, PATH: "/usr/bin:/bin", SCRO_WAIT_TIMEOUT: "4m" },
                   }),
                 ),
               ),
@@ -1690,21 +1792,33 @@ exit 0
               note: Schema.String,
               hold: Schema.String,
               reply: Schema.String,
+              wait: Schema.String,
+              sessionsStatus: Schema.Number,
+              leasesStatus: Schema.Number,
+              standingStatus: Schema.Number,
+              ephemeralStatus: Schema.Number,
+              connectStatus: Schema.Number,
             }),
           )(JSON.parse(readFileSync(outFile, "utf8")))
           assert.include(observed.proxy, "~ctx_")
           assert.strictEqual(observed.note, "")
           assert.strictEqual(observed.hold, "")
           assert.strictEqual(observed.reply, "")
+          assert.strictEqual(observed.wait, "4m")
+          // Linux whole-agent bridges strictly to the data-only lease port.
+          assert.strictEqual(observed.sessionsStatus, 403)
+          assert.strictEqual(observed.leasesStatus, 403)
+          assert.strictEqual(observed.standingStatus, 403)
+          assert.strictEqual(observed.ephemeralStatus, 201)
+          assert.strictEqual(observed.connectStatus, 200)
           const defaultsReq = captured.find((c) => c.path === "/_scro/v1/request-context" && c.body.includes('"standing":true'))
           assert.isDefined(defaultsReq)
-          assert.include(defaultsReq?.body ?? "", "12000")
-          assert.include(defaultsReq?.body ?? "", "30000")
+          assert.include(defaultsReq?.body ?? "", "20000")
+          assert.include(defaultsReq?.body ?? "", "45000")
           const ctxReq = captured.find((c) => c.path === "/_scro/v1/request-context" && !c.body.includes('"standing":true'))
           assert.isDefined(ctxReq)
           assert.include(ctxReq?.body ?? "", "whole-agent note")
-          assert.include(ctxReq?.body ?? "", "20000")
-          assert.include(ctxReq?.body ?? "", "45000")
+          assert.include(ctxReq?.body ?? "", '"pinned":true')
         } finally {
           await new Promise<void>((resolve) => spy.close(() => resolve()))
           await fw.close()
@@ -1712,5 +1826,183 @@ exit 0
         }
       })
     },
+    30_000,
   )
+
+  it("pins session request context across >15m and >64 ephemeral contexts, and merges note-only ~ctx_ onto standing timeouts", async () => {
+    await withTempDir(async (dir) => {
+      const storeDir = join(dir, "store")
+      mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+
+      const seenConnectHeaders: Array<Record<string, string>> = []
+      const upstreamCa = testProxyCA(["IP:127.0.0.1"])
+      const leaf = upstreamCa.leaves[0]
+      if (leaf === undefined) throw new Error("missing test CA leaf")
+      const upstream = createTlsServer({ key: leaf.key, cert: leaf.cert }, (sock) => {
+        let buf = ""
+        sock.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("latin1")
+          const end = buf.indexOf("\r\n\r\n")
+          if (end < 0) return
+          const headers: Record<string, string> = {}
+          for (const line of buf.slice(0, end).split("\r\n").slice(1)) {
+            const idx = line.indexOf(":")
+            if (idx > 0) headers[line.slice(0, idx).toLowerCase().trim()] = line.slice(idx + 1).trim()
+          }
+          seenConnectHeaders.push(headers)
+          sock.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          sock.end()
+        })
+      })
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+      const upstreamAddr = upstream.address()
+      if (upstreamAddr === null || typeof upstreamAddr === "string") throw new Error("upstream failed")
+
+      const created = await createMachineKey({ forceSoftware: true })
+      await Effect.runPromise(writeMachineKeyFile(storeDir, "box1", created.file))
+      const rootSecret = newForwarderSecret()
+      const tokenId = createHash("sha256").update("tok_pin").digest("base64url").slice(0, 11)
+      await Effect.runPromise(
+        writeJsonAtomically(
+          join(storeDir, "box1.json"),
+          {
+            agent_id: "box1",
+            proxy_host: "127.0.0.1",
+            proxy_port: upstreamAddr.port,
+            token: `scro_${tokenId}_${randomBytes(32).toString("base64url")}`,
+            ca_pem: upstreamCa.pem,
+            secret_sha256: hashForwarderSecret(rootSecret),
+            user: "agent",
+            key_tier: "forwarder",
+            key_file: "box1.key",
+            public_key: created.signer.publicKeyB64Url,
+            token_id: tokenId,
+          },
+          0o600,
+        ),
+      )
+
+      let fakeNowMs = Date.now()
+      const findFreePort = async (): Promise<number> => {
+        const srv = createNetServer()
+        await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve))
+        const addr = srv.address()
+        const port = addr !== null && typeof addr !== "string" ? addr.port : 0
+        await new Promise<void>((resolve) => srv.close(() => resolve()))
+        return port
+      }
+      const leasePort = await findFreePort()
+      const fw = await startForwarderServer({
+        port: 0,
+        storeDir,
+        ipv4Only: true,
+        leasePool: { start: leasePort, end: leasePort },
+        lookupPeerUid: async () => undefined,
+        now: () => fakeNowMs,
+      })
+
+      const sendConnect = (port: number, user: string, pass: string): Promise<string> =>
+        new Promise((resolve, reject) => {
+          const req = httpRequest({
+            host: "127.0.0.1",
+            port,
+            method: "CONNECT",
+            path: "api.github.com:443",
+            headers: {
+              Host: "api.github.com:443",
+              "Proxy-Authorization": `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`,
+            },
+          })
+          req.on("connect", (res) => resolve(`${res.statusCode}`))
+          req.on("response", (res) => resolve(`${res.statusCode}`))
+          req.on("error", reject)
+          req.end()
+        })
+
+      const rawControl = (
+        port: number,
+        body: unknown,
+        secret: string,
+      ): Promise<{ readonly status: number; readonly text: string }> =>
+        new Promise((resolve, reject) => {
+          const payload = Buffer.from(JSON.stringify(body), "utf8")
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port,
+              method: "POST",
+              path: "/_scro/v1/request-context",
+              headers: {
+                Host: `localhost:${port}`,
+                "X-Scro-Forwarder-Control": "1",
+                "Proxy-Authorization": `Basic ${Buffer.from(`box1:${secret}`).toString("base64")}`,
+                "Content-Type": "application/json",
+                "Content-Length": String(payload.length),
+              },
+            },
+            (res) => {
+              const chunks: Array<Buffer> = []
+              res.on("data", (c: Buffer) => chunks.push(c))
+              res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+            },
+          )
+          req.on("error", reject)
+          req.write(payload)
+          req.end()
+        })
+
+      try {
+        const rootEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: rootSecret, isSession: false }
+        // Root principal cannot register pinned session context.
+        const rootPinned = await rawControl(fw.port, { agent_note: "root note", pinned: true }, rootSecret)
+        assert.strictEqual(rootPinned.status, 400)
+
+        // Mint 1-hour session with lease port.
+        const minted = await mintForwarderSession(rootEndpoint, { mode: "init", ttlSeconds: 3600, lease: true })
+        const activeLease = minted.lease
+        if (activeLease === undefined) throw new Error("expected lease allocation")
+        const sessEndpoint = { host: "127.0.0.1", port: fw.port, agentId: "box1", secret: minted.secret, isSession: true }
+
+        // Lease port rejects pinned: true with 403.
+        const leasePinned = await rawControl(activeLease.port, { agent_note: "bad", pinned: true }, minted.secret)
+        assert.strictEqual(leasePinned.status, 403)
+
+        // Standing timeouts on session + pinned note-only context.
+        await setForwarderStandingDefaults(sessEndpoint, { hold_millis: 15_000, reply_timeout_millis: 60_000 })
+        const pinnedCtx = await registerForwarderRequestContext(sessEndpoint, { agent_note: "session note", pinned: true })
+        assert.strictEqual(pinnedCtx.expires_at, minted.session.expires_at)
+
+        // Register 70 short-lived contexts on the same session — pinned context must survive.
+        for (let i = 0; i < 70; i += 1) {
+          await registerForwarderRequestContext(sessEndpoint, { hold_millis: 100 + i })
+        }
+
+        // Advance clock by 20 minutes (past the 15-minute default ctx TTL).
+        fakeNowMs += 20 * 60_000
+
+        const status = await sendConnect(activeLease.port, `box1~${pinnedCtx.ctxId}`, minted.secret)
+        assert.strictEqual(status, "200")
+        const decoded = JSON.parse(seenConnectHeaders.at(-1)?.["scro-request-options"] ?? "{}")
+        // Note-only pinned context merges onto standing timeouts.
+        assert.deepStrictEqual(decoded, {
+          hold_millis: 15_000,
+          reply_timeout_millis: 60_000,
+          agent_note: "session note",
+        })
+
+        // Explicit hold_millis on a short-lived context overrides hold while keeping standing reply_timeout_millis.
+        const partialCtx = await registerForwarderRequestContext(sessEndpoint, { hold_millis: 5_000, agent_note: "sub note" })
+        const partialStatus = await sendConnect(activeLease.port, `box1~${partialCtx.ctxId}`, minted.secret)
+        assert.strictEqual(partialStatus, "200")
+        assert.deepStrictEqual(JSON.parse(seenConnectHeaders.at(-1)?.["scro-request-options"] ?? "{}"), {
+          hold_millis: 5_000,
+          reply_timeout_millis: 60_000,
+          agent_note: "sub note",
+        })
+      } finally {
+        await fw.close()
+        await new Promise<void>((resolve) => upstream.close(() => resolve()))
+      }
+    })
+  })
 })

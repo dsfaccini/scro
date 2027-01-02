@@ -30,7 +30,6 @@ import { isIP } from "node:net"
 import { delimiter, dirname, join, resolve, sep } from "node:path"
 import { createGunzip } from "node:zlib"
 import { Effect, Result, Schema } from "effect"
-import { CONFINEMENT_ACTIVE_ENV } from "./confinement"
 import { type CommandResult, type ServiceCheck } from "./gateway/setup"
 import { defaultForwarderPaths, type ForwarderPaths, type ForwarderStatus, osUserShape, readForwarderStatus } from "./forwarder/store"
 import { detectActiveConfinedSession, selfArgv } from "./run"
@@ -72,6 +71,17 @@ const tarOctalRe = /^[0-7]*$/
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 const blockedEnvPrefixes = ["DYLD_", "LD_", "BUN_", "NODE_"] as const
 const allowedPmNodeEnvKeys: ReadonlySet<string> = new Set(["NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"])
+const blockedPmEnvPrefixes = ["NPM_CONFIG_", "UV_INDEX"] as const
+const blockedPmEnvExact: ReadonlySet<string> = new Set([
+  "UV_DEFAULT_INDEX",
+  "UV_FIND_LINKS",
+  "UV_CONFIG_FILE",
+  "UV_INSECURE_HOST",
+  "UV_ALLOW_INSECURE_HOST",
+  "PIP_FIND_LINKS",
+  "PIP_CONFIG_FILE",
+  "PIP_TRUSTED_HOST",
+])
 
 const baseArchiveFiles: ReadonlyArray<string> = ["scro", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
 const darwinSeLibName = "libscro_se.dylib"
@@ -392,6 +402,14 @@ const isBlockedEnvKey = (key: string): boolean => {
   return blockedEnvPrefixes.some((prefix) => upper.startsWith(prefix))
 }
 
+const isBlockedPmEnvKey = (key: string): boolean => {
+  const upper = key.toUpperCase()
+  if (blockedPmEnvExact.has(upper)) return true
+  if (blockedPmEnvPrefixes.some((prefix) => upper.startsWith(prefix))) return true
+  if ((upper.startsWith("PIP_") || upper.startsWith("UV_")) && upper.endsWith("_URL")) return true
+  return false
+}
+
 /** Minimal sanitized environment for verifying the staged binary. */
 export const buildStagedVerifyEnv = (env: Readonly<Record<string, string>>): Record<string, string> => {
   const out: Record<string, string> = {}
@@ -423,7 +441,7 @@ export const buildPmEnv = (env: Readonly<Record<string, string>>): Record<string
       out[key] = value
       continue
     }
-    if (isBlockedEnvKey(key)) continue
+    if (isBlockedEnvKey(key) || isBlockedPmEnvKey(key)) continue
     out[key] = value
   }
   return out
@@ -1436,12 +1454,6 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
   }
 
   // Mandatory early refusal 1: active confined sandbox.
-  if (deps.machine.env[CONFINEMENT_ACTIVE_ENV] === "1") {
-    return makeRefusal(
-      deps.currentVersion,
-      "scro: cannot run self upgrade inside a confined session. Run scro self upgrade outside the sandbox.",
-    )
-  }
   const confined = await deps.detectConfined(deps.machine).catch(() => true)
   if (confined) {
     return makeRefusal(
@@ -1631,7 +1643,7 @@ export const runSelfUpgrade = async (options: SelfUpgradeOptions, deps: SelfUpgr
       uvArgs = ["tool", "install", "--force", ...(target.prerelease ? ["--prerelease=allow"] : []), `scro==${pep440}`]
       plannedAction = `uv ${uvArgs.join(" ")}`
     } else if (method.kind === "npm-global") {
-      npmArgs = ["install", "-g", `@scro/cli@${target.bare}`]
+      npmArgs = ["install", "-g", "--ignore-scripts", `@scro/cli@${target.bare}`]
       plannedAction = `npm ${npmArgs.join(" ")}`
     } else {
       platformLabel = await resolveReleasePlatform(deps.platform, deps.arch, deps.isMuslLinux)

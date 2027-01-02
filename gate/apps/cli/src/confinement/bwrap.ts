@@ -16,6 +16,7 @@
  * 5. Trailing `--tmpfs <realScroDir>` mask plus `--ro-bind` for public CA
  *    files (`ca.pem`, `ca-bundle.pem`, `certs/`).
  */
+import { realpathSync } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { writeAtomically } from "../intake/rewrite"
@@ -58,6 +59,90 @@ const ensureEmptyReadOnlyFile = async (realScroDir: string): Promise<string> => 
   }
   await writeAtomically(emptyPath, new Uint8Array(0), 0o444, "empty")
   return emptyPath
+}
+
+/**
+ * Adds kernel VFS mount-point locks on `.git` (and linked worktree `gitDir` /
+ * `commonGitDir`) immediately after writable workspace binds and before
+ * protective `--ro-bind` overlays on `.git/config*` and `.git/hooks`, so
+ * `mv .git .git.bak` and `rm -rf .git` fail with `EBUSY`/`EROFS`.
+ */
+const appendGitSelfBindArgs = async (
+  args: Array<string>,
+  policy: ConfinementPolicy,
+  boundWritableDirs: ReadonlySet<string>,
+  options: {
+    readonly isWholeAgent: boolean
+    readonly hasCustomRealpath: boolean
+    readonly realpathFn: (path: string) => Promise<string>
+  },
+): Promise<void> => {
+  const { checkoutRoot, gitDir, commonGitDir } = policy.gitLayout
+  if (checkoutRoot === "/" || checkoutRoot === policy.realHome) return
+  const dotGitPath = join(checkoutRoot, ".git")
+  const dotGitStat = await lstat(dotGitPath).catch(() => undefined)
+  if (dotGitStat === undefined) return
+
+  const localBound = new Set<string>(boundWritableDirs)
+  const isSafeBindDir = (dir: string): boolean => {
+    if (dir === "/" || dir === policy.realHome) return false
+    if (options.isWholeAgent && (isWithin(policy.realScroDir, dir) || isWithin(dir, policy.realScroDir))) {
+      return false
+    }
+    return true
+  }
+  const resolveCanonical = async (target: string): Promise<string> =>
+    options.hasCustomRealpath ? options.realpathFn(target) : realpathSync(target)
+  const pushSelfBind = (dir: string) => {
+    if (localBound.has(dir)) return
+    if (!isSafeBindDir(dir)) {
+      throw new Error(`scro: refusing to self-bind unsafe git directory (${dir})`)
+    }
+    args.push("--bind", dir, dir)
+    localBound.add(dir)
+  }
+
+  if (dotGitStat.isSymbolicLink()) {
+    throw new Error(`scro: refusing symlinked .git entry (${dotGitPath})`)
+  }
+
+  if (dotGitStat.isDirectory()) {
+    const realGitDir = await resolveCanonical(dotGitPath)
+    if (!isWithin(realGitDir, checkoutRoot)) {
+      throw new Error(`scro: refusing .git resolving outside checkout root (${dotGitPath} -> ${realGitDir})`)
+    }
+    pushSelfBind(realGitDir)
+    return
+  }
+
+  if (dotGitStat.isFile()) {
+    // Lock the `.git` worktree pointer file read-only so mv/rm fail EBUSY and overwrites fail EROFS.
+    args.push("--ro-bind", dotGitPath, dotGitPath)
+    // Self-bind commonGitDir first, then every intermediate ancestor down to gitDir (parent-to-child)
+    // before leaf ro overlays so renaming `<commonGitDir>/worktrees` or `gitDir` fails with EBUSY.
+    const realCommon =
+      commonGitDir === undefined ? undefined : await resolveCanonical(commonGitDir).catch(() => commonGitDir)
+    const realGit =
+      gitDir === undefined ? undefined : await resolveCanonical(gitDir).catch(() => gitDir)
+    if (realCommon !== undefined) pushSelfBind(realCommon)
+    if (realGit !== undefined && realGit !== realCommon) {
+      if (realCommon !== undefined && isWithin(realGit, realCommon)) {
+        const ancestors: Array<string> = []
+        let cursor = dirname(realGit)
+        while (cursor !== realCommon && isWithin(cursor, realCommon)) {
+          ancestors.push(cursor)
+          const parent = dirname(cursor)
+          if (parent === cursor) break
+          cursor = parent
+        }
+        for (let i = ancestors.length - 1; i >= 0; i--) {
+          const ancestor = ancestors[i]
+          if (ancestor !== undefined) pushSelfBind(ancestor)
+        }
+      }
+      pushSelfBind(realGit)
+    }
+  }
 }
 
 /**
@@ -185,6 +270,7 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
     }
 
     // Writable checkout root and external linked-worktree git dirs (never /, realHome, or overlapping realScroDir).
+    const boundWritableDirs = new Set<string>()
     for (const rule of policy.filesystem) {
       if (rule.category === "workspace") {
         if (
@@ -196,8 +282,15 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
           throw new Error(`scro: refusing to bind unsafe workspace path (${rule.path}) writable`)
         }
         args.push("--bind", rule.path, rule.path)
+        boundWritableDirs.add(rule.path)
       }
     }
+
+    await appendGitSelfBindArgs(args, policy, boundWritableDirs, {
+      isWholeAgent: true,
+      hasCustomRealpath: input.realpathFn !== undefined,
+      realpathFn,
+    })
 
     // Trailing protective overlays on git config/hooks and existing workspace persistence entries.
     // Never re-bind host persistence dotfiles/dirs inside the isolated sandbox HOME, and never
@@ -294,11 +387,19 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
   }
 
   // Writable checkout root and external linked-worktree git dirs.
+  const boundWritableDirs = new Set<string>()
   for (const rule of policy.filesystem) {
     if (rule.category === "workspace") {
       args.push("--bind", rule.path, rule.path)
+      boundWritableDirs.add(rule.path)
     }
   }
+
+  await appendGitSelfBindArgs(args, policy, boundWritableDirs, {
+    isWholeAgent: false,
+    hasCustomRealpath: input.realpathFn !== undefined,
+    realpathFn: input.realpathFn ?? realpath,
+  })
 
   // Protective read-only overlays AFTER all writable binds.
   const roOverlays = new Set<string>()
