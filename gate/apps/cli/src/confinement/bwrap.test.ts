@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -8,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { AgentMachine } from "../intake/source"
 import { runWithEnvFile, SelfCommand, withEnvFileLoaded } from "../run"
 import { buildBwrapArgs } from "./bwrap"
+import { resolveBwrapBinary } from "./preflight"
 import {
   applyLabelToProxyUrl,
   buildConfinedChildEnv,
@@ -110,6 +112,8 @@ describe("bwrap mount builder", () => {
     await execFileAsync("git", ["-C", mainRepo, "worktree", "add", "-q", "-b", "wt", wtRepo])
 
     const realWt = await realpath(wtRepo)
+    const realDotGitFile = join(realWt, ".git")
+    const realGitDir = await realpath(join(mainRepo, ".git", "worktrees", "linked-wt"))
     const realCommonGit = await realpath(join(mainRepo, ".git"))
     const realGitConfig = await realpath(join(mainRepo, ".git", "config"))
     const realHooks = await realpath(join(mainRepo, ".git", "hooks"))
@@ -120,6 +124,8 @@ describe("bwrap mount builder", () => {
     const args = await buildBwrapArgs({ home, cwd: wtRepo, command: ["/usr/bin/true"] })
     const bindWtIdx = idxOfPair(args, "--bind", realWt)
     const bindCommonIdx = idxOfPair(args, "--bind", realCommonGit)
+    const roDotGitFileIdx = idxOfPair(args, "--ro-bind", realDotGitFile)
+    const bindGitDirIdx = idxOfPair(args, "--bind", realGitDir)
     const roConfigIdx = idxOfPair(args, "--ro-bind", realGitConfig)
     const roAbsentCfgIdx = idxOfPair(args, "--ro-bind", emptyPlaceholder, absentWorktreeCfg)
     const roHooksIdx = idxOfPair(args, "--ro-bind", realHooks)
@@ -127,14 +133,125 @@ describe("bwrap mount builder", () => {
 
     expect(bindWtIdx).toBeGreaterThan(-1)
     expect(bindCommonIdx).toBeGreaterThan(-1)
+    expect(roDotGitFileIdx).toBeGreaterThan(bindWtIdx)
+    expect(bindGitDirIdx).toBeGreaterThan(bindCommonIdx)
+    expect(roConfigIdx).toBeGreaterThan(bindGitDirIdx)
     expect(roConfigIdx).toBeGreaterThan(bindWtIdx)
     expect(roConfigIdx).toBeGreaterThan(bindCommonIdx)
     expect(roAbsentCfgIdx).toBeGreaterThan(bindCommonIdx)
+    expect(roHooksIdx).toBeGreaterThan(bindGitDirIdx)
     expect(roHooksIdx).toBeGreaterThan(bindWtIdx)
     expect(roHooksIdx).toBeGreaterThan(bindCommonIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roHooksIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roConfigIdx)
     expect(tmpfsScroIdx).toBeGreaterThan(roAbsentCfgIdx)
+  })
+
+  it("rejects symlinked .git escaping checkoutRoot", async () => {
+    const home = await makeTempDir("scro-bwrap-symgit-")
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true })
+    const outsideGit = join(home, "outside-git")
+    const repo = join(home, "repo")
+    await mkdir(outsideGit, { recursive: true })
+    await mkdir(repo, { recursive: true })
+    await writeFile(join(outsideGit, "config"), "[core]\n")
+    await symlink(outsideGit, join(repo, ".git"))
+    await expect(buildBwrapArgs({ home, cwd: repo, command: ["/usr/bin/true"] })).rejects.toThrow(/escaping checkout root/)
+  })
+
+  it.skipIf(process.platform !== "linux")("blocks .git rename/rm/overwrite inside real Linux bwrap while allowing git status and commit", async () => {
+    const bwrap = await resolveBwrapBinary()
+    if (bwrap === undefined) return
+
+    const home = await makeTempDir("scro-bwrap-realgit-")
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true })
+    await writeFile(join(scroDir, "ca.pem"), "ca\n")
+
+    // 1. Standard repo: mv .git and rm -rf .git fail, .git/config and .git/hooks are EROFS, git status/commit succeed.
+    const repo = join(home, "std-repo")
+    await mkdir(repo, { recursive: true })
+    await execFileAsync("git", ["init", "-q", repo])
+    await execFileAsync("git", ["-C", repo, "config", "user.name", "Test"])
+    await execFileAsync("git", ["-C", repo, "config", "user.email", "test@example.invalid"])
+    await writeFile(join(repo, "file.txt"), "one\n")
+    await execFileAsync("git", ["-C", repo, "add", "file.txt"])
+    await execFileAsync("git", ["-C", repo, "commit", "-qm", "initial"])
+
+    const stdCheckScript = [
+      "import errno, os, subprocess, sys",
+      "def expect_fail(label, fn, codes):",
+      "    try:",
+      "        fn()",
+      "        raise AssertionError(f'{label} unexpectedly succeeded')",
+      "    except OSError as e:",
+      "        assert e.errno in codes, f'{label} got errno {e.errno} ({os.strerror(e.errno)})'",
+      "expect_fail('mv .git', lambda: os.rename('.git', '.git.bak'), {errno.EBUSY})",
+      "expect_fail('rm .git', lambda: os.rmdir('.git'), {errno.EBUSY})",
+      "expect_fail('write .git/config', lambda: open('.git/config', 'a').write('# bad\\n'), {errno.EROFS, errno.EACCES})",
+      "expect_fail('write .git/hooks/pre-commit', lambda: open('.git/hooks/pre-commit', 'w').write('#!/bin/sh\\n'), {errno.EROFS, errno.EACCES})",
+      "subprocess.check_call(['git', 'status', '--short'])",
+      "open('file.txt', 'a').write('two\\n')",
+      "subprocess.check_call(['git', 'add', 'file.txt'])",
+      "subprocess.check_call(['git', 'commit', '-qm', 'inside-bwrap'])",
+      "rm_res = subprocess.run(['rm', '-rf', '.git'], capture_output=True, text=True)",
+      "assert rm_res.returncode != 0, 'rm -rf .git unexpectedly succeeded'",
+      "assert os.path.isdir('.git')",
+      "assert os.path.isfile('.git/config')",
+      "assert os.path.isdir('.git/hooks')",
+      "print('STD_OK')",
+    ].join("\n")
+    const realRepo = await realpath(repo)
+    const stdArgs = await buildBwrapArgs({
+      home,
+      cwd: realRepo,
+      command: ["python3", "-c", stdCheckScript],
+    })
+    const stdOut = await execFileAsync(bwrap, [...stdArgs], { cwd: realRepo })
+    expect(stdOut.stdout).toContain("STD_OK")
+
+    // 2. Linked worktree: mv/rm/overwrite .git and mv external commonGitDir/gitDir fail, git status/commit succeed.
+    const mainRepo = join(home, "wt-main")
+    const wtRepo = join(home, "wt-linked")
+    await mkdir(mainRepo, { recursive: true })
+    await execFileAsync("git", ["init", "-q", mainRepo])
+    await execFileAsync("git", ["-C", mainRepo, "config", "user.name", "Test"])
+    await execFileAsync("git", ["-C", mainRepo, "config", "user.email", "test@example.invalid"])
+    await writeFile(join(mainRepo, "a.txt"), "hello\n")
+    await execFileAsync("git", ["-C", mainRepo, "add", "a.txt"])
+    await execFileAsync("git", ["-C", mainRepo, "commit", "-qm", "init"])
+    await execFileAsync("git", ["-C", mainRepo, "worktree", "add", "-q", "-b", "wt", wtRepo])
+
+    const realWt = await realpath(wtRepo)
+    const realCommonGit = await realpath(join(mainRepo, ".git"))
+    const realGitDir = await realpath(join(mainRepo, ".git", "worktrees", "wt-linked"))
+    const wtCheckScript = [
+      "import errno, os, subprocess",
+      "def expect_fail(label, fn, codes):",
+      "    try:",
+      "        fn()",
+      "        raise AssertionError(f'{label} unexpectedly succeeded')",
+      "    except OSError as e:",
+      "        assert e.errno in codes, f'{label} got errno {e.errno} ({os.strerror(e.errno)})'",
+      "expect_fail('mv .git', lambda: os.rename('.git', '.git.bak'), {errno.EBUSY})",
+      "expect_fail('rm .git', lambda: os.unlink('.git'), {errno.EBUSY, errno.EROFS})",
+      "expect_fail('overwrite .git', lambda: open('.git', 'w').write('gitdir: /tmp/evil\\n'), {errno.EROFS, errno.EACCES})",
+      `expect_fail('mv commonGitDir', lambda: os.rename(${JSON.stringify(realCommonGit)}, ${JSON.stringify(realCommonGit + ".bak")}), {errno.EBUSY, errno.EROFS})`,
+      `expect_fail('mv gitDir', lambda: os.rename(${JSON.stringify(realGitDir)}, ${JSON.stringify(realGitDir + ".bak")}), {errno.EBUSY})`,
+      "subprocess.check_call(['git', 'status', '--short'])",
+      "open('a.txt', 'a').write('world\\n')",
+      "subprocess.check_call(['git', 'add', 'a.txt'])",
+      "subprocess.check_call(['git', 'commit', '-qm', 'wt-inside-bwrap'])",
+      "print('WT_OK')",
+    ].join("\n")
+    const wtArgs = await buildBwrapArgs({
+      home,
+      cwd: realWt,
+      command: ["python3", "-c", wtCheckScript],
+    })
+    const wtOut = await execFileAsync(bwrap, [...wtArgs], { cwd: realWt })
+    expect(wtOut.stdout).toContain("WT_OK")
   })
 
   it("masks absent hooks directory with read-only tmpfs after writable binds", async () => {
@@ -311,12 +428,34 @@ describe("nested confined session enforcement in run.ts", () => {
     )
     expect(wrapped).toBe(42)
 
-    // Stray SCRO_CONFINEMENT_ACTIVE=1 without a forwarder session proxy URL must not trigger nested passthrough.
+    // SCRO_CONFINEMENT_ACTIVE=1 still detects confinement even when HTTPS_PROXY is unset.
     expect(
       await detectActiveConfinedSession({
         home,
         env: { HOME: home, PATH: "/usr/bin:/bin", SCRO_CONFINEMENT_ACTIVE: "1" },
       }),
+    ).toBe(true)
+
+    // Linux bridge socket detects confinement even when HTTPS_PROXY, https_proxy, and SCRO_CONFINEMENT_ACTIVE are all unset.
+    const sockDir = await makeTempDir("scro-bridge-detect-")
+    const sockPath = join(sockDir, "proxy.sock")
+    const sockServer = createNetServer()
+    await new Promise<void>((resolve) => sockServer.listen(sockPath, resolve))
+    try {
+      expect(
+        await detectActiveConfinedSession(
+          { home, env: { HOME: home, PATH: "/usr/bin:/bin" } },
+          sockPath,
+        ),
+      ).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => sockServer.close(() => resolve()))
+    }
+    expect(
+      await detectActiveConfinedSession(
+        { home, env: { HOME: home, PATH: "/usr/bin:/bin" } },
+        join(sockDir, "missing.sock"),
+      ),
     ).toBe(false)
   })
 })

@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { mkdtempSync, rmSync } from "node:fs"
+import { createServer as createNetServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { ClientError, defaultUrl, ScroClient } from "./client"
+import { detectActiveConfinedSession } from "./run"
 
 describe("ScroClient confinement SCRO_GATE_URL guard", () => {
   it.effect("refuses non-default SCRO_GATE_URL when SCRO_CONFINEMENT_ACTIVE=1", () =>
@@ -121,4 +126,18 @@ describe("ScroClient confinement SCRO_GATE_URL guard", () => {
       assert.strictEqual(url, "http://127.0.0.1:4321")
     }),
   )
+
+  it("detectActiveConfinedSession detects Linux bridge socket with proxy and marker env vars unset", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scro-client-bridge-"))
+    const sockPath = join(dir, "proxy.sock")
+    const server = createNetServer()
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve))
+    try {
+      assert.isTrue(await detectActiveConfinedSession({ home: dir, env: {} }, sockPath))
+      assert.isFalse(await detectActiveConfinedSession({ home: dir, env: {} }, join(dir, "absent.sock")))
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

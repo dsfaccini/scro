@@ -81,6 +81,7 @@ const WHOLE_AGENT_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
   "COLORTERM",
   "LANG",
   "TZ",
+  "SCRO_WAIT_TIMEOUT",
 ])
 
 const safeLocaleKeyPattern =
@@ -654,6 +655,7 @@ const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
   "XCRUN_CACHE_PATH",
   "GIT_CONFIG_PARAMETERS",
   "SCRO_SESSION_LABEL",
+  "SCRO_WAIT_TIMEOUT",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "REQUESTS_CA_BUNDLE",

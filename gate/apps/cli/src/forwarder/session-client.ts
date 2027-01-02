@@ -61,6 +61,7 @@ export interface RegisterRequestContextInput {
   readonly reply_timeout_millis?: number | undefined
   readonly agent_note?: string | undefined
   readonly ttl_seconds?: number | undefined
+  readonly pinned?: boolean | undefined
 }
 
 /**
@@ -76,6 +77,7 @@ export const registerForwarderRequestContext = async (
     ...(req.reply_timeout_millis === undefined ? {} : { reply_timeout_millis: req.reply_timeout_millis }),
     ...(req.agent_note === undefined ? {} : { agent_note: req.agent_note }),
     ...(req.ttl_seconds === undefined ? {} : { ttl_seconds: req.ttl_seconds }),
+    ...(req.pinned === true ? { pinned: true } : {}),
   })
   if (res.status !== 201) {
     throw new Error(readError(res.text, res.status))
