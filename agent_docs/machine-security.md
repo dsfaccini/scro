@@ -105,6 +105,13 @@ setup path in code, CLI guidance, and docs:
     or hook persistence. It is not mutual hostile-tenant isolation across
     processes sharing one OS login, and Linux v1 shares host loopback.
 
+- Keep SSH in a whole-agent sandbox behind scro (C-ssh-keys):
+  - The session's SSH agent runs outside the sandbox. Only its socket, the
+    session's SSH config and the SSH targets' host keys are inside.
+  - The session's SSH config goes out through `scro ssh dial` and the session's
+    forwarder URL. Never open a direct route to port 22 or mount the person's
+    `~/.ssh`.
+
 - Keep scro's SSH agent a carrier, never a holder (C-ssh-keys):
   - It runs as the agents' own OS user. It holds no private key and no approval;
     it passes each login to the proxy process, which alone decides and signs.

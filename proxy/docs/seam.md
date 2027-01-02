@@ -1622,7 +1622,7 @@ from a named PostgreSQL operation:
   ends first. A block of a session group (`fw:<token_id>:g_<group>/*`) ends that
   group's logins and grants alone; a block of one session ends its logins. This
   ends logins that wait for a signature. A connection that is already open stays,
-  unless `scro ssh dial` carries it (`scro setup ssh --lifeline`), which
+  unless `scro ssh dial` carries it (`scro setup ssh --lifeline`, or a whole-agent sandbox), which
   `/v1/dial-check` tells to end it.
 - `docs/testdata/action_v1_ssh.json` is a shared vector of this call.
 

@@ -49,6 +49,24 @@ rm FILE.import
 The person types the passphrase of a key that has one. Delete the copy also
 when the import fails.
 
+## In a whole-agent sandbox
+
+Under `scro run --confinement=whole-agent`, `scro ssh status` says whether SSH
+works. When it does not, ask the person to run `scro setup ssh` outside the
+sandbox and start a new session: you cannot set it up from inside.
+
+- `ssh` connects through `scro ssh dial`, so a lock, a block or the end of the
+  session closes an open connection. A direct connection to port 22 fails. Do not
+  pass `ssh -F`, which drops scro's config.
+- `scro ssh key create`, `scro ssh key import` and `scro ssh target add` are
+  refused inside (`scoped forwarder sessions cannot modify`). Give the person the
+  command to run outside the sandbox. A target added later works at once, but
+  `ssh` learns its host key only in a new session.
+- The person's `~/.ssh/config` is hidden, so its host aliases do not work. Name
+  the address, user and port: `ssh -p PORT USER@HOST`.
+- On macOS run `ssh`, `scp` and `sftp` by name. `/usr/bin/ssh` skips scro's
+  config and cannot connect.
+
 ## Each login
 
 - Give `ssh` a timeout of at least 100 seconds. scro holds a login for up to 90
@@ -79,7 +97,7 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `it may be another server in its place` | Stop. The server shows another host key than its SSH target has. Ask the person whether they replaced the server, or whether this is a second SSH service on that host. Only when they confirm, propose its host key with `scro ssh target add`, under an id and a `--port` of its own for a second service. |
 | `does not allow the remote user` | Log in as a user the SSH target allows, or propose the change with `scro ssh target add`. |
 | `it came through a forwarded SSH agent` | Use `ssh -J`. |
-| `the server does not support host-bound logins` | The login used the ordinary publickey method instead of host-bound authentication: either the server is older than OpenSSH 8.9 (or is not OpenSSH), or client SSH config sets `PubkeyAuthentication unbound`. Check both client and server settings first; if the server itself lacks host-bound support, ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
+| `this login used plain publickey` | The login used the ordinary publickey method instead of host-bound authentication: either the server is older than OpenSSH 8.9 (or is not OpenSSH), or client SSH config sets `PubkeyAuthentication unbound`. Check both client and server settings first; if the server itself lacks host-bound support, ask the person to upgrade it, or to import a key for that one server with `scro ssh key import ID --legacy-target TARGET`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
 | `the person just allowed logins like this one` | Run the command again. |
 | `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |
@@ -88,7 +106,8 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `SSH does not go through scro's tunnel` | A program sent SSH through `HTTPS_PROXY`. Run plain `ssh` after `scro setup ssh`. |
 
 A lock or a block ends each login that waits. An open connection outlives both,
-unless the person ran `scro setup ssh --lifeline`. A host with a `ProxyJump` or
+unless the person ran `scro setup ssh --lifeline` or you are in a whole-agent
+sandbox. A host with a `ProxyJump` or
 `ProxyCommand` of its own in `~/.ssh/config`, and `ssh -J`, keep that route:
 the lifeline then carries the connection to the first jump host, and none
 behind a `ProxyCommand`.

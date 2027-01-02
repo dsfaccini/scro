@@ -625,10 +625,15 @@ When a host in `~/.ssh/config` sets `IdentitiesOnly yes`, write
 `scro ssh key pubkey ID` to a `.pub` file and name it as that host's
 `IdentityFile`.
 
+Under `scro run --confinement=whole-agent`, SSH works once you ran
+`scro setup ssh` outside the sandbox. Make keys and enroll servers outside it
+too. The sandbox hides your `~/.ssh`, so the agent names the address, user and
+port in place of a host alias.
+
 <details><summary>End open connections on a lock or a block</summary>
 
 An approved connection stays open after the vault locks. With
-`scro setup ssh --lifeline`, scro closes it within seconds of a lock, a block or
+`scro setup ssh --lifeline`, and always in a whole-agent sandbox, scro closes it within seconds of a lock, a block or
 the end of its session. A host with a `ProxyCommand` of its own in
 `~/.ssh/config` keeps that route, which scro does not close. With a `ProxyJump`,
 scro closes the connection to the first jump host, and every hop behind it ends

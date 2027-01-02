@@ -2035,7 +2035,7 @@ const setupSshCommand = Command.make(
     [
       "Send this machine's SSH logins to the vault's keys: write ~/.config/scro/ssh_config and include it first in ~/.ssh/config.",
       "It names scro's SSH agent for every host, in place of another agent, and turns off agent forwarding and shared connections, which would carry a login nobody approved. Key files that ~/.ssh/config names still work.",
-      "Under scro run --session or --confinement sandbox, SSH uses an agent of that session.",
+      "Under scro run --session or --confinement, SSH uses an agent of that session. A whole-agent sandbox has SSH only after this setup, and its ssh connects through scro ssh dial.",
     ].join(" "),
   ),
 )
@@ -4365,7 +4365,7 @@ const sshKeyImportCommand = Command.make(
     label: sshLabelFlag("The name the person sees for the key"),
     for: Flag.String("for").pipe(Flag.withDescription("An agent id that may use the key. Repeat for several. Left out: this machine's"), Flag.atLeast(0)),
     legacyTarget: Flag.String("legacy-target").pipe(
-      Flag.withDescription("Also sign logins that name no host key, and only to this SSH target. For a server that does not support host-bound logins, such as one older than OpenSSH 8.9"),
+      Flag.withDescription("Also sign logins that name no host key, and only to this SSH target. For a server that does not support host-bound logins, such as OpenSSH before 8.9"),
       Flag.optional,
     ),
   },
@@ -4547,17 +4547,24 @@ const sshStatusCommand = Command.make("status", {}, () =>
     Effect.gen(function* () {
       const machine = yield* AgentMachine
       const socket = agentSocketOf(machine)
-      const setup = yield* Effect.promise(() => sshSetupState(machine.home))
+      // A whole-agent sandbox hides the machine's own setup, and gets one from scro run when there is one.
+      const sandboxed = machine.env[CONFINEMENT_PROFILE_ENV] === "whole-agent"
+      const staged = (machine.env[sessionSocketVariable] ?? "") !== ""
+      const setup = sandboxed
+        ? { installed: staged, lifeline: staged, gaps: [] }
+        : yield* Effect.promise(() => sshSetupState(machine.home))
       const setUp = setup.installed && setup.gaps.length === 0
       const agent = yield* Effect.promise(() => readSshAgentStatus(socket))
       yield* output({ installed: setup.installed, set_up: setUp, lifeline: setup.lifeline, gaps: setup.gaps.map((g) => `${g.source}: ${g.what}`), agent: agent ?? null }, () => [
         ...(setUp
-          ? ["SSH on this machine goes through scro."]
-          : setup.installed
+          ? [sandboxed ? "SSH in this sandbox goes through scro." : "SSH on this machine goes through scro."]
+          : setup.gaps.length > 0
             ? ["SSH on this machine is set up for scro, but something changed since:", ...setup.gaps.map((g) => `${g.source}: ${g.what}.`), sshSetupFix(setup)]
-            : ["SSH on this machine does not go through scro. Run scro setup ssh."]),
+            : sandboxed
+              ? ["SSH does not work in this sandbox: scro's SSH setup was missing when it started. Ask the person to run scro setup ssh outside it, then start a new session."]
+              : ["SSH on this machine does not go through scro. Run scro setup ssh."]),
         ...(agent === undefined
-          ? [setUp ? "scro's SSH agent is not running; the next ssh starts it." : "scro's SSH agent is not running."]
+          ? [setUp && !sandboxed ? "scro's SSH agent is not running; the next ssh starts it." : "scro's SSH agent is not running."]
           : agent.refusals.length === 0
             ? ["No refused login since its SSH agent started."]
             : ["Refused logins, newest last:", ...agent.refusals.map((r) => escapeTerminal(`${clockTime(r.at)}  ${r.message}`))]),
@@ -4593,7 +4600,7 @@ const sshDialCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Carry one SSH connection, as ssh's ProxyCommand: it ends the connection when the vault locks, the machine is blocked or its session ends. scro setup ssh --lifeline uses it.",
+    "Carry one SSH connection, as ssh's ProxyCommand: it ends the connection when the vault locks, the machine is blocked or its session ends. scro setup ssh --lifeline and whole-agent sandboxes use it.",
   ),
 )
 

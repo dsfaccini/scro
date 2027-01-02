@@ -9,7 +9,8 @@ under a grant they made for logins like it. The decision is C-ssh-keys.
 
 ## One login
 
-1. `ssh` connects to the server itself. The traffic does not pass through scro.
+1. `ssh` connects to the server itself. The traffic does not pass through scro,
+   except through `scro ssh dial` (the lifeline, or a whole-agent sandbox).
 2. `ssh` asks scro's SSH agent for a signature. OpenSSH 8.9 or later first
    tells the agent which host key signed this session
    (`session-bind@openssh.com`).
@@ -30,7 +31,9 @@ under a grant they made for logins like it. The decision is C-ssh-keys.
    the key and the target did not change. Then it opens the key, signs and
    wipes the key from memory.
 
-A login waits up to 90 seconds.
+A login waits up to 90 seconds of wall-clock time, so a sleep of the host counts.
+The gate process checks that time and the approval's own end again in the
+transaction that uses the approval up.
 
 ## What is signed for, and what is not
 
@@ -128,7 +131,8 @@ another SSH agent, and reads no `IdentityFile`.
   unverified, and scro uses it only to refuse or to display.
 - After `scro setup ssh`, `scro run` with `--session`, `--confinement sandbox`,
   `--only` or `--agent` starts an SSH agent of that session, with the session's credentials. Confinement hides the
-  machine's own.
+  machine's own. Whole-agent confinement works differently: see "In a whole-agent
+  sandbox".
 - `scro setup ssh --lifeline` carries connections through `scro ssh dial`, except to a host with a route of its own.
   Behind the local token forwarder, `scro ssh dial` opens the TCP connection
   through the forwarder (`X-Scro-SSH-Dial: 1`), which runs `/v1/dial-check`
@@ -151,6 +155,41 @@ another SSH agent, and reads no `IdentityFile`.
   `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it for every machine. Neither stops a
   machine that can reach the server directly with a key of its own.
 
+### In a whole-agent sandbox
+
+After `scro setup ssh`, `scro run --confinement=whole-agent` sets up SSH for the
+sandbox it starts. Without that setup, `ssh` in the sandbox has neither scro's
+keys nor a route.
+
+- **The SSH agent runs outside the sandbox**, with the session's credentials.
+  Only its socket is inside: in the sandbox's temp folder on macOS, and in
+  `/run/scro-bridge/` on Linux. `scro run` stops the agent and removes the socket
+  when the command ends or is interrupted.
+- **`ssh` goes out through `scro ssh dial`.** The sandbox blocks a direct
+  connection to port 22. The session's own SSH config sends every connection
+  through the token forwarder, with or without `--lifeline`, so a lock, a block
+  or the end of the session closes it.
+- **A `ProxyCommand` of the agent's own can still try a blind tunnel** through
+  `HTTPS_PROXY`. The proxy listener refuses SSH there when the session may use an
+  SSH key. For a session without one, such as `--no-credentials`, only
+  `SCRO_PROXY_BLOCK_BLIND_SSH=on` refuses it. Such a login needs a key the agent
+  already holds.
+- **The person's `~/.ssh` stays hidden**: no key file, `known_hosts` or host
+  alias from it works inside. Name the address, user and port in the command.
+- **The config names a file with the SSH targets' host keys** as they were when
+  the session started, so `ssh` knows an enrolled server at its first login. When
+  the proxy process does not answer within 3 seconds, the file is empty and `ssh`
+  asks about each server. Any host key the agent accepts is forgotten with the
+  sandbox.
+- **Keys and targets are made outside.** The session's token cannot offer an SSH
+  key or an SSH target, so `scro ssh key create`, `scro ssh key import` and
+  `scro ssh target add` fail inside.
+- **OpenSSH finds its config through the user database, not `HOME`.** On Linux
+  the sandbox's home has the same path, and the config is mounted read-only at
+  `~/.ssh/config`. On macOS the sandbox's home is elsewhere, so `ssh`, `scp` and
+  `sftp` on `PATH` are wrappers that pass `-F`. `/usr/bin/ssh` by its full path
+  skips them, and cannot connect.
+
 ## Verification
 
 - `verification/tla/SshHostboundSign.tla` models the gate process as the
@@ -166,4 +205,6 @@ another SSH agent, and reads no `IdentityFile`.
 - `gate/e2e/src/ssh.test.ts` runs the CLI, the gate process and the proxy
   process together over the SSH agent protocol, and logs in with the system's
   `ssh` to a real `sshd` under the lifeline, behind the token forwarder, until
-  a block ends the connection.
+  a block ends the connection. It also logs in from a whole-agent sandbox, where
+  a direct connection fails and a login through `scro ssh dial` waits for the
+  person. CI runs the file on Linux (`bwrap`); on macOS (Seatbelt), run it by hand.

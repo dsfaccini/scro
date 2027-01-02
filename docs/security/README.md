@@ -67,7 +67,8 @@ Do not treat planned design items as active defenses:
   stay ungated by default), breach canaries (`SCRO_PROXY_BREACH_CANARIES=on`,
   default `off`), named PostgreSQL (`SCRO_PROXY_PG_BROKER=on`, default `off`),
   the SSH refusal in every blind tunnel (`SCRO_PROXY_BLOCK_BLIND_SSH=on`, default
-  `off`), the SSH lifeline (`scro setup ssh --lifeline`),
+  `off`), the SSH lifeline outside a whole-agent sandbox
+  (`scro setup ssh --lifeline`),
   per-command confinement (`--confinement=sandbox`, default
   `none`), and `SCRO_PROXY_PASSKEY_OFFERS=on` (for non-release/test workflows).
 - **Planned, not built:** `scro-proxy lockdown`, `scro-proxy suspend`, recovery

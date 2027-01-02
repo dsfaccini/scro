@@ -73,7 +73,7 @@
 | `scro ssh target add ID --host HOST --user USER... --hostkey-file FILE [--port PORT] [--env production\|staging\|development] [--key ID]... [--approver ios_if_paired\|ios_required\|any_passkey] [--label LABEL]` | Asks the person to store an SSH target. It replaces all of a stored target with that id. |
 | `scro ssh target put --file FILE` | The same, from an `ssh.target.v1` JSON file. |
 | `scro ssh target list` | Lists the SSH targets with their host key fingerprints. |
-| `scro ssh dial --host HOST [--port PORT]` | Carries one SSH connection, as a `ProxyCommand`. `scro setup ssh --lifeline` configures it. |
+| `scro ssh dial --host HOST [--port PORT]` | Carries one SSH connection, as a `ProxyCommand`. `scro setup ssh --lifeline` configures it, and so does a whole-agent sandbox. |
 | `scro ssh agent [--ensure]` | Runs scro's SSH agent. `ssh` starts it on demand. |
 | `scro setup ssh [--lifeline] [--remove]` | Sends this machine's SSH logins to the vault's keys: see `references/ssh.md`. `--lifeline` also ends an open connection when the vault locks, the machine is blocked or its session ends. |
 | `scro self upgrade [--check] [--version TAG] [--dry-run] [--yes] [--allow-downgrade]` | Checks for or installs an upgrade of the `scro` CLI for uv-tool, npm-global, or standalone installs (refusing active confined sandboxes, the root-owned token forwarder binary, non-compiled dev invocations, external package managers, and unrequested downgrades). Refreshes installed agent skills and reports a lagging token forwarder or moved loopback gateway without running `sudo`. |

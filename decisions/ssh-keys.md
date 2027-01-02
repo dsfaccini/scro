@@ -8,7 +8,8 @@ Design: `docs/design/ssh-keys.md`. Amends the "Out of scope" list of `proxy/PROD
 - **Git over SSH to GitHub stays discouraged**: the `github` gate never sees it.
 - **A forwarded agent is denied by default**, and never gets a grant.
 - **The SSH agent runs as the agents' own OS user**, not in the token forwarder: it holds no key and no approval, and only that user's `ssh` can reach its socket.
-- **Ending an open connection is opt-in** (`scro setup ssh --lifeline`): it puts scro in the data path of every SSH connection.
+- **Ending an open connection is opt-in outside a whole-agent sandbox** (`scro setup ssh --lifeline`): it puts scro in the data path of every SSH connection.
+- **A whole-agent sandbox gets SSH from scro.** The session's SSH agent runs outside the sandbox, `ssh` goes out through `scro ssh dial`, and the person's `~/.ssh` stays hidden, so a lock, a block or the session's end closes those connections. SSH through a blind tunnel stays under the same rule as elsewhere (`SCRO_PROXY_BLOCK_BLIND_SSH`).
 - **No new Go dependency.** `proxy/internal/sshkey` uses the standard library, which has ML-DSA-44 and Ed25519 for the composite key type.
 - **On by default** (`SCRO_PROXY_SSH_BROKER=off` turns it off): it does nothing until the person stores an SSH key.
 - **Verification:** `verification/tla/SshHostboundSign.tla`, `proxy/internal/sshbroker/sign_replay_test.go` and `gate/e2e/src/ssh.test.ts`.
