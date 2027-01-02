@@ -83,7 +83,7 @@ G3 since v0.10.0 (§14, Status).
 | G5 | Removing a passkey ends its devices' push subscriptions at once, so whoever removes a passkey also silences its devices. | `Sessions.keepPasskeys` in `sessions.ts` | §6.5; fixed (C272) |
 | G6 | A push subscription ends 30 days after the device's last signed-in visit, with no notice. A laptop kept for alerts goes quiet. | `pushSubscriptionIdleMillis` in `gate/apps/web/src/server/notify/push-subscriptions.ts` | §6.5; fixed (C272) |
 | G7 | The proxy process reads no backup flag, and does not check that BS is clear when BE is clear (WebAuthn L3 §7.1 step 17) | `checkAuthData` in `proxy/internal/webauthn/verify.go` | §6.1 |
-| G8 | A rollback of `state.json` is caught only by the approver device's `localStorage` (proxy D82), which a new phone lacks. `audit.jsonl` is a hash chain with no key (proxy D52), so a cut-off tail still verifies. | `STATE_SEQ_KEY` in `proxy/internal/admin/assets/app.js` (proxy D82); `proxy/internal/audit/audit.go` (proxy D52) | §6.10 |
+| G8 | A rollback of `state.json` was originally caught only by the approver device's `localStorage`, which a new phone lacks. `audit.jsonl` is a hash chain with no key, so a cut-off tail alone still verifies. | `STATE_SEQ_KEY` in `proxy/internal/admin/assets/app.js`; `proxy/internal/audit/audit.go`; rollback witness built in `proxy/internal/fetch/vaultstate.go` and `gate/apps/web/src/server/notify/lock-alerts.ts`; gate audit log hash chain built in `gate/apps/web/src/server/audit.ts` | §6.10, built (§14, fix 6) |
 | G9 | Anyone who knows the ntfy topic reads it and posts to it: "the topic is essentially a password" ([ntfy][ntfy], sourced) | `SCRO_GATE_NTFY_URL` (C117) | §6.5 |
 | G10 | scro cannot tell a device passcode from biometrics. User verification may be "a touch plus pin code, password entry, or biometric recognition", and the UV flag is one bit ([WebAuthn L3][webauthn], sourced). | `userVerification: "required"` in `proxy/internal/admin/assets/app.js` | §4.3, platform advice |
 
@@ -136,10 +136,10 @@ every other passkey that unlocks into one that approves only
 
 ### 3.3 The gate's former recovery flow
 
-- **What it was.** A gate decision built one (gate D279). `canupls-admin recover`, later
-  `scro-gate-admin recover`, printed a one-time code on the server's console
-  that was valid for 15 minutes. `/recover` then registered one passkey with
-  no signature.
+- **What it was.** An earlier gate recovery flow printed a one-time code on
+  the server's console (`scro-gate-admin recover`, originally under the gate
+  process's former binary name) that was valid for 15 minutes. `/recover` then
+  registered one passkey with no signature.
 - **Its removal.** A later decision removed it (C20), along with the gate's own passkeys, since
   "a gate recovery code could only add to the list without an assertion".
   Migration `0022_vault_ceremonies.ts` drops its table.
@@ -463,8 +463,12 @@ not on the phone, or a recovery contact.
 
 ### 6.10 Restores and rollback
 
-- **Self-hosted:** root restores, as `proxy/docs/deploy.md` says. The vault
-  page's rollback warning stands (proxy D82).
+- **Self-hosted:** root restores, as `proxy/docs/deploy.md` says. Built: the
+  vault page's rollback warning (`state_seq` in `localStorage`), the gate's
+  rollback witness polling `state_seq` and vault audit log record count from
+  `GET /v1/vault-state` (§14, fix 6), and the gate's own SQLite SHA-256 audit
+  hash chain (`seq`, `prev_hash`, `entry_hash` in
+  `gate/apps/web/src/server/audit.ts`).
 
 ### 6.11 Suspend (self-hosted)
 
@@ -756,11 +760,9 @@ included, in the order to fix them.
 **Order.** Fixes 1, 3, 4, 6 and 7 are independent. Fix 5 waits for fix 2.
 Fix 8 ships with the canary's change to how it signs policy versions.
 
-**Status.** Fixes 1 to 7 are on main: fix 1
-in f8117ee (C271), fix 2 in 36c4d81 (C272), fix 3 in 9aba203 (C275), fix 4
-in cff169a (C280), fix 5 in b98b550c (C289), fix 6 in 94a4797 (C281), fix 7
-in b92f69f (C276). Fix 8 is built in `gate/apps/web/src/server/vault/policy.ts`
-(`docs/design/jwt-trust.md` §5).
+**Status.** Fixes 1 to 8 are built on `main`: fixes 1 to 7 in shipped
+releases (C271, C272, C275, C280, C289, C281, C276) and fix 8 in
+`gate/apps/web/src/server/vault/policy.ts` (`docs/design/jwt-trust.md` §5).
 
 **Fix 1. G10: tell people how to protect the phone (docs).**
 
@@ -1009,13 +1011,12 @@ below says otherwise. Numbers are the review's findings.
   not needed: adding the role always waits, and a lockdown cancels a pending
   role, so a role in force always predates the lockdown ([Kraken][kraken-gsl]).
 - **4.** Applied. Mail also carries no lockdown link, because the mailbox is
-  often the thief's.
-  notices for the delay, since `Sessions.keepPasskeys` ends them at once
-  today (G5).
+  often the thief's. A removed passkey's devices keep getting security notices
+  for the delay, instead of ending immediately with `Sessions.keepPasskeys` (G5).
 - **20.** Applied as copy, plus an optional access token. ntfy's docs say
   "the topic is essentially a password" ([ntfy][ntfy]).
-- **Owner questions A to H.** A, D, E, F, G and H are settled in §12. B
-  became Q4 and C part of Q2, both decided in §13.
+- **Settled design items.** Items A, D, E, F, G and H are settled in §12;
+  items B and C were decided as Q4 and part of Q2 in §13.
 
 ## Spikes before build
 

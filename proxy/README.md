@@ -23,6 +23,7 @@ process and the gate process, one request end to end, and the setup step by step
 ## Run it
 
 ```sh
+# Replace vault.example.com and 203.0.113.7 with your own vault hostname and VM public IP.
 docker build -t scro-proxy .
 docker run -d --name scro-proxy \
   -v proxy-data:/data \
@@ -33,6 +34,12 @@ docker run -d --name scro-proxy \
   scro-proxy
 docker logs scro-proxy 2>&1 | grep setup_code
 ```
+
+> **Security warning:** `setup_code` is a single-use credential until the first
+> passkey is registered. Anyone who reads it during its validity window and
+> reaches the vault page first can claim the vault. Keep `docker logs` output
+> private until setup finishes, and never paste the raw `setup_code` line into
+> shared logs, chats, or issue trackers.
 
 Ports: `8080` proxy (machine), `8081` vault page (approver device, behind
 HTTPS), `8082` fetch (gate process only, keep it on an internal network). Set
@@ -50,10 +57,12 @@ Then, from your phone or laptop:
 2. Unlock the vault for a window you pick.
 3. Add a credential from the GitHub preset and paste your GitHub token. The page
    encrypts it before upload.
-4. Add the machine your agents work on and copy the setup line it
-   shows. Its token lasts at most `SCRO_PROXY_MAX_TOKEN_TTL` (default 30 days); renew
-   it from the Machines tab, before or after it expires, and the machine
-   changes nothing.
+4. Connect the machine your agents work on. By default, enroll it through the
+   token forwarder from an admin terminal (1-tap confirmation on the vault page,
+   no pre-minted setup line). Without the forwarder, add the machine under
+   **Machines** on the vault page and copy the setup line it shows. Its token
+   lasts at most `SCRO_PROXY_MAX_TOKEN_TTL` (default 30 days); renew it from the
+   Machines tab, before or after it expires, and the machine changes nothing.
 
 On the machine, with the scro CLI installed, first clear gh's own
 login with `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, so the placeholder
@@ -134,7 +143,7 @@ hash (`a34fd6f2` here, `GET /v1/status`'s `ca_hash`), which
 `~/.config/scro/env`, which
 only you can read since it holds the token, and changes no shell: load the
 file in the shell or for the agent that should use scro, as it prints;
-`scro run -- claude` starts one agent with it (C151). When
+`scro run -- claude` starts one agent with it. When
 `~/.config/scro/env` holds the token of another machine name, the lines go to
 `~/.config/scro/env.laptop` beside it instead, so neither replaces the
 other, and `scro run --agent laptop -- claude` starts an

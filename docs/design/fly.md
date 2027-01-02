@@ -126,7 +126,7 @@ asks for (§6.4), and covers `fly ssh console -C '…'`.
   `http.DefaultTransport`, which reads `HTTPS_PROXY` (verified). The
   WebSocket WireGuard dial sets `Proxy: http.ProxyFromEnvironment`.
 - flyctl is built with Go 1.27.3 (`go.mod`), which honors `SSL_CERT_FILE` on
-  macOS as on Linux (`proxy/STATUS.md`, read in Go's source, not tested). The
+  macOS as on Linux (`proxy/README.md`, read in Go's source, not tested). The
   setup lines set it. The e2e verifies both.
 - **What goes around the proxy:** UDP WireGuard; `depot-go`'s builder
   connection, a raw `net.Dial("tcp", addr)` (`machine/machine.go`, verified);

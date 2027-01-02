@@ -1,11 +1,9 @@
 # Vault relay contract
 
-**Status: contract for phase 4 step 2. Built: the proxy half (C19) and the gate half (C21).** The gate PM owns this
-file and the proxy PM signs off each change, as for `seam.md`, which links
-here. The designs are `gate/docs/design/vault-page-rendering.md` (gate side,
-its §7 holds the agreed answers) and `proxy/docs/design/ui-merge.md` (proxy
-side, §2 the relay, §3 the hand-offs, §4 the proxy's checks). Terms are in
-`../../GLOSSARY.md`.
+**Status: built on both the proxy process and the gate process.** The designs
+are `gate/docs/design/vault-page-rendering.md` (gate side, its §7 holds the
+agreed answers) and `proxy/docs/design/ui-merge.md` (proxy side, §2 the relay,
+§3 the hand-offs, §4 the proxy's checks). Terms are in `../../GLOSSARY.md`.
 
 This file fixes, for every gate ceremony the vault page runs through the
 relay, the JSON the vault page and the gate process exchange, the render
@@ -356,7 +354,7 @@ each waiting approval of any agent the version allows, with a count line past
 the 32 (C191), then an "Ends, because …" line for each yes the version ends (C246). The model's `summary` is the effective diff against `reviewBaseline`. Its
 `base` is `null` for the first version; otherwise the version in force: its
 number, its stored canonical change and its stored assertion, or `null` as
-the assertion when a gate passkey signed it before phase 4.
+the assertion when a gate passkey signed it before the unified passkey list.
 
 The page, before the tap:
 
@@ -554,8 +552,8 @@ names the body by `request.bodyHmac`, the body HMAC (`formats.md`, "Body
 HMAC"), where earlier version 3 intents carry `request.bodySha256`; the
 version stays 3, and the page refuses an intent without `request.bodyHmac`. Every new approval
 carries a version 3 intent. Stored version 1 and 2 intents still decode on
-the UI origin, and the vault page refuses them (`409 intent_version`). At the
-phase 4 deploy the gate expires every pending approval whose intent is not
+the UI origin, and the vault page refuses them (`409 intent_version`). Earlier
+deployments expired every pending approval whose intent is not
 version 3, so the agent's retry opens a version 3 one instead of joining it.
 
 ## 5. The render model, version 1
@@ -807,5 +805,5 @@ the vault page's tests read it in place.
   script holds a reference validator and renderer for this section, and stops
   when a valid case fails or an invalid case fails for another reason.
 - The gate's `vault/render-model.test.ts` fails when the file differs from
-  what the script writes. Both gate workflows list the file in their `paths`
-  (root `AGENTS.md`, "CI"), and proxy CI runs on every change under `proxy/`.
+  what the script writes. Both gate workflows list the file in their `paths`,
+  and proxy CI runs on every change under `proxy/`.

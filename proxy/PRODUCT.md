@@ -57,12 +57,12 @@ A proxy that attaches stored credentials only to requests that match that creden
 
 ## CLIs
 
-- `gh` is first. It uses a bearer token on `api.github.com`. Sequester deletes the keychain entry and the token in `hosts.yml`.
-- Bearer and query API keys are the same pattern: Anthropic, OpenAI, Google, OpenRouter, Hugging Face.
-- `wrangler` and its successor `cf` are next. Both use a bearer token on `api.cloudflare.com` from `CLOUDFLARE_API_TOKEN` (`docs/design/cloudflare.md`). Sequester deletes their OAuth files. The allowlist denies Worker secret reads.
-- AWS comes after the bearer path works. The long-lived key stays on the proxy. A short-lived scoped STS credential on the machine is an accepted leak until it expires, and only until the proxy re-signs requests itself.
-- `gcloud` comes after AWS. The Google root (the ADC refresh token or a service account key) moves to the proxy, which exchanges it for access tokens and keeps them. The machine holds only a placeholder, and the proxy answers the token endpoint itself (`docs/design/google-cloud.md`, C327).
-- `az` and the Azure SDKs go through scro. The vault holds a service principal's secret or certificate, and the proxy exchanges it for access tokens (`docs/design/azure-cli.md`, C-azure-service-principal).
+- `gh` uses a bearer token on `api.github.com`. Sequester deletes the keychain entry and the token in `hosts.yml`.
+- Bearer and query API keys follow the same pattern: Anthropic, OpenAI, Google, OpenRouter, Hugging Face.
+- `wrangler` and its successor `cf` use a bearer token on `api.cloudflare.com` from `CLOUDFLARE_API_TOKEN` (`docs/design/cloudflare.md`). Sequester deletes their OAuth files. The allowlist denies Worker secret reads.
+- AWS runs behind the `aws` gate. The long-lived key stays on the proxy, which signs each request with SigV4 itself.
+- `gcloud` runs behind the `gcp` gate. The Google root (the ADC refresh token or a service account key) lives in the proxy, which exchanges it for access tokens and keeps them in memory. The machine holds only a placeholder, and the proxy answers the token endpoint itself (`docs/design/google-cloud.md`).
+- `az` and the Azure SDKs go through scro. The vault holds a service principal's secret or certificate, and the proxy exchanges it for access tokens (`docs/design/azure-cli.md`).
 
 ## Vault
 
@@ -97,7 +97,7 @@ A proxy that attaches stored credentials only to requests that match that creden
 ## Out of scope
 
 - Browser cookies, and SSH key files that stay on a machine.
-- A sandbox runner, a conversation store, or any other part of OneCLI beyond the CONNECT proxy, the vault, and scro's policy and approval UI.
+- A sandbox runner, a conversation store, or anything beyond the CONNECT proxy, the vault, and scro's policy and approval UI.
 - A local MITM, a local service that holds or watches for credentials (outside a verified laptop deployment under a dedicated OS user with whole-agent confinement), or a local uploader other than `scro key import`, `scro key add`, `scro key add-batch` and `scro key replace`.
 - Using an OIDC login as the vault unlock.
 - Writing a vaulted key into another platform's secrets, such as a Worker secret or `fly secrets set`, for a deployed service. That service sends its requests through scro with its own machine token and placeholder, or holds an API key of its own (C568).

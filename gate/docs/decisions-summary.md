@@ -2,7 +2,7 @@
 
 Covers D1–D300 of `DECISIONS.md`. Each bullet is a decision in force now; an
 arrow lists the entries it went through, the last one current (`D61→D207`).
-Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
+Terms are in `../../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 
 ## Scope and topology
 
@@ -11,7 +11,7 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 - The gate process is the policy and approval layer; the proxy process vaults
   the token and attaches it. The gate process depends on the proxy process,
   not the reverse (D1).
-- spar-01 is adopted except where D30–D32 say otherwise (D17).
+- The initial security review recommendations are adopted except where D30–D32 say otherwise (D17).
 - The gate decides on the HTTP request (REST route, GraphQL mutation, git ref
   update), never on `gh` command lines (D2).
 - An unknown write is `ask`; a GraphQL document the gate cannot read is `deny`
@@ -251,9 +251,10 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   the proxy process's v2 (D180→D234). An `allow` carries `request_hash`, which
   the proxy process recomputes over the bytes it sends (D71). A deny of GraphQL or a push is the status-200
   shape `gh` and git print (D187).
-- The audit log stores each signed change with its signature, no hash chain
-  (D30); decision rows name each action and target, never a body or a header
-  value (D111, D269).
+- The audit log stores each signed change with its signature in SQLite with a
+  SHA-256 hash chain (`seq`, `prev_hash`, `entry_hash` in
+  `apps/web/src/server/audit.ts`); decision rows name each action and target,
+  never a body or a header value (D111, D269).
 
 ## Merge and frozen branches
 
@@ -333,9 +334,10 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   take a passkey (D61→D207).
 - Sign out everywhere ends every session and leaves every device's
   notifications (D240, C272).
-- Recovery: `scro-gate-admin recover` on the server console prints a recovery
-  code; `/recover` registers one new passkey with it, audited and notified
-  (D279).
+- Recovery: the earlier `scro-gate-admin recover` / `/recover` flow (D279) was
+  removed when the gate and proxy unified onto the proxy's passkey list;
+  losing every passkey means starting over (`../../proxy/docs/deploy.md`,
+  "Lost passkeys").
 - Onboarding: owners, a credential id per owner
   with a check, the residual risk, then the adopted defaults signed as
   version 1; four steps numbered once (D104, D258, D280, D282). The backup
@@ -472,5 +474,5 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 - `bun run e2e` drives the real `gh`, `git` and CLI through the proxy process's test
   build to a fake GitHub; not in CI (D166, D167, D168→D230, D231, D232).
 - Web tests wait for an authorize call by event, not by turns (D233).
-- Work integrates on `main` by fast-forward push, with no pull requests
-  (D306, replaces D35). The repo is private (D10). No Docker socket on the box; Go lives in `~/.local/go` (D11, D12).
+- Integration workflow uses pull requests against `main`
+  (superseding D10–D12, D35, D306).
