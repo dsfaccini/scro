@@ -370,6 +370,7 @@ export const buildBwrapArgs = async (input: BwrapArgsInput): Promise<ReadonlyArr
     "/dev",
     "--unshare-user",
     "--unshare-pid",
+    "--new-session",
     "--proc",
     "/proc",
     "--die-with-parent",

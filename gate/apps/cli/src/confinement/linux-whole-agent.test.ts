@@ -31,6 +31,7 @@ import {
   detectNetworkBoundary,
   evaluatePolicyHost,
   evaluatePolicyPath,
+  type ConfinementPolicy,
   WHOLE_AGENT_BRIDGE_MOUNT_DIR,
 } from "./policy"
 import { resolveBwrapBinary, runWholeAgentPreflight } from "./preflight"
@@ -575,6 +576,58 @@ describe("whole-agent Linux policy and bwrap args", () => {
     await expect(lstat(join(cleanRepo, ".vscode"))).rejects.toThrow()
     await expect(lstat(join(cleanRepo, ".claude"))).rejects.toThrow()
     await expect(lstat(join(cleanRepo, ".gemini"))).rejects.toThrow()
+
+    // Even if a synthetic policy includes absent workspace-persistence rules (exists: false),
+    // whole-agent bwrap skips them so clean host repos are never polluted with mountpoints.
+    const cleanPolicy = await buildConfinementPolicy({
+      home,
+      cwd: cleanRepo,
+      backend: "linux-bwrap",
+      profile: "whole-agent",
+    })
+    const realCleanRepo = await realpath(cleanRepo)
+    const syntheticPolicy: ConfinementPolicy = {
+      ...cleanPolicy,
+      filesystem: [
+        ...cleanPolicy.filesystem,
+        {
+          path: join(realCleanRepo, ".envrc"),
+          sourcePath: join(realCleanRepo, ".envrc"),
+          match: "literal",
+          read: "allow",
+          write: "deny",
+          category: "workspace-persistence",
+          reason: "synthetic absent file",
+          exists: false,
+          isDir: false,
+          parentInWorkspace: true,
+        },
+        {
+          path: join(realCleanRepo, ".vscode"),
+          sourcePath: join(realCleanRepo, ".vscode"),
+          match: "subpath",
+          read: "allow",
+          write: "deny",
+          category: "workspace-persistence",
+          reason: "synthetic absent dir",
+          exists: false,
+          isDir: true,
+          parentInWorkspace: true,
+        },
+      ],
+    }
+    const syntheticArgs = await buildBwrapArgs({
+      home,
+      cwd: cleanRepo,
+      command: ["/usr/bin/true"],
+      policy: syntheticPolicy,
+      profile: "whole-agent",
+      bridgeSocketDir: realBridgeDir,
+    })
+    expect(syntheticArgs).not.toContain(join(realCleanRepo, ".envrc"))
+    expect(syntheticArgs).not.toContain(join(realCleanRepo, ".vscode"))
+    await expect(lstat(join(cleanRepo, ".envrc"))).rejects.toThrow()
+    await expect(lstat(join(cleanRepo, ".vscode"))).rejects.toThrow()
 
     // Malicious workspace persistence symlinks pointing to host secrets never enter bwrap args
     const symRepo = join(home, "sym-repo")

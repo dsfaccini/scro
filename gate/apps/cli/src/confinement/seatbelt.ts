@@ -90,6 +90,22 @@ const collectProtectedWorkspaceAncestors = (policy: ConfinementPolicy): Readonly
   const workspaceRoots = policy.filesystem
     .filter((r) => r.category === "workspace")
     .map((r) => r.path)
+  // `darwin-seatbelt` command policies omit `category: "workspace"` rules
+  // (using `(allow default)`), so fall back to the resolved git roots.
+  if (workspaceRoots.length === 0) {
+    const { checkoutRoot, commonGitDir, gitDir } = policy.gitLayout
+    for (const candidate of [checkoutRoot, commonGitDir, gitDir]) {
+      if (
+        candidate !== undefined &&
+        candidate !== "/" &&
+        candidate !== policy.realHome &&
+        !isWithin(policy.realScroDir, candidate) &&
+        !workspaceRoots.some((root) => isWithin(candidate, root))
+      ) {
+        workspaceRoots.push(candidate)
+      }
+    }
+  }
   const ancestors = new Set<string>()
   for (const rule of policy.filesystem) {
     if (
@@ -107,6 +123,15 @@ const collectProtectedWorkspaceAncestors = (policy: ConfinementPolicy): Readonly
     }
   }
   return [...ancestors].sort()
+}
+
+// Prevent rename()/rmdir() of workspace ancestor directories containing protected
+// git-config, git-hooks, or workspace-persistence targets (e.g. .git or tools/hooks)
+// while keeping sibling files/subdirs such as .git/index and .git/objects writable.
+const appendProtectedWorkspaceAncestorDenies = (lines: Array<string>, policy: ConfinementPolicy): void => {
+  for (const dir of collectProtectedWorkspaceAncestors(policy)) {
+    lines.push(`(deny file-write-unlink (literal "${escapeSbplString(dir)}"))`)
+  }
 }
 
 /**
@@ -194,12 +219,7 @@ export const renderWholeAgentSeatbeltProfile = (policy: ConfinementPolicy): stri
     }
   }
 
-  // Prevent rename()/rmdir() of workspace ancestor directories containing protected
-  // git-config, git-hooks, or workspace-persistence targets (e.g. .git or tools/hooks)
-  // while keeping sibling files/subdirs such as .git/index and .git/objects writable.
-  for (const dir of collectProtectedWorkspaceAncestors(policy)) {
-    lines.push(`(deny file-write-unlink (literal "${escapeSbplString(dir)}"))`)
-  }
+  appendProtectedWorkspaceAncestorDenies(lines, policy)
 
   return `${lines.join("\n")}\n`
 }
@@ -237,6 +257,8 @@ export const renderSeatbeltProfile = (policy: ConfinementPolicy): string => {
       lines.push(`(deny file-write* (${rule.match} "${escaped}"))`)
     }
   }
+
+  appendProtectedWorkspaceAncestorDenies(lines, policy)
 
   return `${lines.join("\n")}\n`
 }

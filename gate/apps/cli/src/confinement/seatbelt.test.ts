@@ -1,14 +1,21 @@
+import { execFile } from "node:child_process"
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
+import { buildConfinementPolicy } from "./policy"
 import {
   assertSafeSbplPath,
   buildSeatbeltArgs,
   buildSeatbeltProfile,
   discoverOtherForwarderPorts,
   escapeSbplString,
+  renderSeatbeltProfile,
+  renderWholeAgentSeatbeltProfile,
 } from "./seatbelt"
+
+const execFileAsync = promisify(execFile)
 
 const tempDirs: Array<string> = []
 
@@ -93,8 +100,11 @@ describe("seatbelt SBPL generator", () => {
     expect(profile).toContain(`(deny file-write* (subpath "${join(realHome, "Library", "LaunchAgents")}"))`)
     expect(profile).toContain(`(deny file-write* (subpath "${realHooks}"))`)
     const realGitConfig = await realpath(join(repo, ".git"))
+    const realRepo = await realpath(repo)
     expect(profile).toContain(`(deny file-write* (literal "${join(realGitConfig, "config")}"))`)
     expect(profile).toContain(`(deny file-write* (literal "${join(realGitConfig, "config.worktree")}"))`)
+    expect(profile).toContain(`(deny file-write-unlink (literal "${realGitConfig}"))`)
+    expect(profile).not.toContain(`(deny file-write-unlink (literal "${realRepo}"))`)
 
     const args = buildSeatbeltArgs(profile, ["/usr/bin/true"])
     expect(args).toEqual(["-p", profile, "--", "/usr/bin/true"])
@@ -113,8 +123,82 @@ describe("seatbelt SBPL generator", () => {
       lease: { port: 49_100, pool_start: 49_100, pool_end: 49_100, management_port: 49_050 },
     })
     const realGitDir = await realpath(join(repo, ".git"))
+    const realRepo = await realpath(repo)
     expect(profile).toContain(`(deny file-write* (subpath "${join(realGitDir, "hooks")}"))`)
     expect(profile).toContain(`(deny file-write* (literal "${join(realGitDir, "config")}"))`)
+    expect(profile).toContain(`(deny file-write-unlink (literal "${realGitDir}"))`)
+    expect(profile).not.toContain(`(deny file-write-unlink (literal "${realRepo}"))`)
+  })
+
+  it("matches whole-agent file-write-unlink ancestor protection for .git, custom hooksPath, and linked worktrees", async () => {
+    const home = await makeTempDir("scro-sbpl-unlink-")
+    const scroDir = join(home, ".config", "scro")
+    await mkdir(scroDir, { recursive: true })
+    const repo = join(home, "repo")
+    const nestedHooks = join(repo, "tools", "sub", "hooks")
+    await mkdir(join(repo, ".git"), { recursive: true })
+    await mkdir(nestedHooks, { recursive: true })
+    await writeFile(join(repo, ".git", "config"), "[core]\n\thooksPath = tools/sub/hooks\n")
+
+    const realHome = await realpath(home)
+    const realRepo = await realpath(repo)
+    const realGitDir = await realpath(join(repo, ".git"))
+    const realTools = await realpath(join(repo, "tools"))
+    const realToolsSub = await realpath(join(repo, "tools", "sub"))
+    const sandboxTempDir = await makeTempDir("scro-sbpl-tmp-")
+    const realSandboxTemp = await realpath(sandboxTempDir)
+    const lease = { port: 49_100, pool_start: 49_100, pool_end: 49_100, management_port: 49_050 }
+
+    const cmdPolicy = await buildConfinementPolicy({
+      home: realHome,
+      cwd: realRepo,
+      backend: "darwin-seatbelt",
+      profile: "command",
+      lease,
+    })
+    const wholePolicy = await buildConfinementPolicy({
+      home: realHome,
+      cwd: realRepo,
+      backend: "darwin-seatbelt",
+      profile: "whole-agent",
+      lease,
+      sandboxTempDir: realSandboxTemp,
+    })
+    const extractUnlinks = (sbpl: string) =>
+      sbpl.split("\n").filter((line) => line.startsWith("(deny file-write-unlink "))
+
+    const cmdSbpl = renderSeatbeltProfile(cmdPolicy)
+    const wholeSbpl = renderWholeAgentSeatbeltProfile(wholePolicy)
+    expect(extractUnlinks(cmdSbpl)).toEqual([
+      `(deny file-write-unlink (literal "${realGitDir}"))`,
+      `(deny file-write-unlink (literal "${realTools}"))`,
+      `(deny file-write-unlink (literal "${realToolsSub}"))`,
+    ])
+    expect(extractUnlinks(cmdSbpl)).toEqual(extractUnlinks(wholeSbpl))
+
+    // Linked worktree: protects worktrees/ and worktrees/<name> without locking wtRepo itself.
+    const mainRepo = join(home, "wt-main")
+    const wtRepo = join(home, "wt-linked")
+    await mkdir(mainRepo, { recursive: true })
+    await execFileAsync("git", ["init", "-q", mainRepo])
+    await execFileAsync("git", ["-C", mainRepo, "config", "user.name", "Test"])
+    await execFileAsync("git", ["-C", mainRepo, "config", "user.email", "test@example.invalid"])
+    await writeFile(join(mainRepo, "a.txt"), "hello\n")
+    await execFileAsync("git", ["-C", mainRepo, "add", "a.txt"])
+    await execFileAsync("git", ["-C", mainRepo, "commit", "-qm", "init"])
+    await execFileAsync("git", ["-C", mainRepo, "worktree", "add", "-q", "-b", "wt", wtRepo])
+
+    const realWt = await realpath(wtRepo)
+    const realWorktrees = await realpath(join(mainRepo, ".git", "worktrees"))
+    const realWtGitDir = await realpath(join(mainRepo, ".git", "worktrees", "wt-linked"))
+    const wtSbpl = await buildSeatbeltProfile({
+      home: realHome,
+      cwd: realWt,
+      lease,
+    })
+    expect(wtSbpl).toContain(`(deny file-write-unlink (literal "${realWorktrees}"))`)
+    expect(wtSbpl).toContain(`(deny file-write-unlink (literal "${realWtGitDir}"))`)
+    expect(wtSbpl).not.toContain(`(deny file-write-unlink (literal "${realWt}"))`)
   })
 
   it("escapes quotes in canonicalized repo hook paths", async () => {
@@ -130,5 +214,7 @@ describe("seatbelt SBPL generator", () => {
       lease: { port: 49_100, pool_start: 49_100, pool_end: 49_100, management_port: 49_050 },
     })
     expect(profile).toContain('repo\\"name/.git/hooks')
+    expect(profile).toContain('(deny file-write-unlink (literal "')
+    expect(profile).toContain('repo\\"name/.git"))')
   })
 })

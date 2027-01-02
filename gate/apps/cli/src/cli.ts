@@ -2127,10 +2127,10 @@ const setupLaptopCommand = Command.make(
   Command.withExamples([
     {
       command:
-        "sudo scro setup laptop --user alice --bundle /usr/local/lib/scro-releases/v0.14.0 --gate-runtime /usr/local/bin/node --vault-origin https://vault.example.com:8443 --ui-origin https://gate.example.com:8444 --vault-tls-cert /usr/local/lib/scro-tls/vault.crt --vault-tls-key /usr/local/lib/scro-tls/vault.key --ui-tls-cert /usr/local/lib/scro-tls/ui.crt --ui-tls-key /usr/local/lib/scro-tls/ui.key",
+        "sudo scro setup laptop --user alice --bundle /usr/local/lib/scro-releases/v0.15.0 --gate-runtime /usr/local/bin/node --vault-origin https://vault.example.com:8443 --ui-origin https://gate.example.com:8444 --vault-tls-cert /usr/local/lib/scro-tls/vault.crt --vault-tls-key /usr/local/lib/scro-tls/vault.key --ui-tls-cert /usr/local/lib/scro-tls/ui.crt --ui-tls-key /usr/local/lib/scro-tls/ui.key",
       description: "Install laptop deployment services from a root-owned verified bundle and root-owned Node 24 runtime",
     },
-    { command: "sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.14.0", description: "Upgrade binaries while keeping the seam secret, runtime path, and data" },
+    { command: "sudo scro setup laptop --upgrade --bundle /usr/local/lib/scro-releases/v0.15.0", description: "Upgrade binaries while keeping the seam secret, runtime path, and data" },
     { command: "sudo scro setup laptop --remove", description: "Remove laptop services while keeping vault data (add --purge-data to delete it)" },
   ]),
 )
