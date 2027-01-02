@@ -1021,7 +1021,7 @@ export const buildConfinementPolicy = async (
       ...(parentInWorkspace === undefined ? {} : { parentInWorkspace }),
     })
   }
-  if (isWholeAgentDarwin && checkoutRoot !== "/" && checkoutRoot !== realHome) {
+  if (backend === "darwin-seatbelt" && checkoutRoot !== "/" && checkoutRoot !== realHome) {
     const dotGitPath = join(checkoutRoot, ".git")
     const dotGitStat = await lstat(dotGitPath).catch(() => undefined)
     if (dotGitStat?.isFile() === true) {
@@ -1036,17 +1036,40 @@ export const buildConfinementPolicy = async (
       )
     } else if (dotGitStat?.isSymbolicLink() === true) {
       const entry = await canonicalIfExists(dotGitPath, realpathFn)
-      if (entry === undefined) {
-        pushConfigRule(dotGitPath, dotGitPath, "deny", true, false, "dangling .git symlink is write-protected without exposing its target")
-        const dangling = await resolveDanglingSymlinkTarget(dotGitPath)
-        if (dangling !== undefined && inWorkspaceRoots(dangling) && !isWithin(realScroDir, dangling)) {
-          pushConfigRule(dangling, dotGitPath, "allow", false, false, "target of dangling .git symlink inside workspace is write-protected")
+      if (isWholeAgentDarwin) {
+        if (entry === undefined) {
+          pushConfigRule(dotGitPath, dotGitPath, "deny", true, false, "dangling .git symlink is write-protected without exposing its target")
+          const dangling = await resolveDanglingSymlinkTarget(dotGitPath)
+          if (dangling !== undefined && inWorkspaceRoots(dangling) && !isWithin(realScroDir, dangling)) {
+            pushConfigRule(dangling, dotGitPath, "allow", false, false, "target of dangling .git symlink inside workspace is write-protected")
+          }
+        } else if (!inWorkspaceRoots(entry.path) || isWithin(realScroDir, entry.path)) {
+          pushConfigRule(dotGitPath, dotGitPath, "deny", true, false, ".git symlink pointing outside workspace roots is denied without exposing its target")
+        } else {
+          pushConfigRule(dotGitPath, dotGitPath, "allow", true, false, ".git symlink is write-protected")
+          pushConfigRule(entry.path, dotGitPath, "allow", true, entry.isDir, "target of .git symlink is write-protected")
         }
-      } else if (!inWorkspaceRoots(entry.path) || isWithin(realScroDir, entry.path)) {
-        pushConfigRule(dotGitPath, dotGitPath, "deny", true, false, ".git symlink pointing outside workspace roots is denied without exposing its target")
       } else {
-        pushConfigRule(dotGitPath, dotGitPath, "allow", true, false, ".git symlink is write-protected")
-        pushConfigRule(entry.path, dotGitPath, "allow", true, entry.isDir, "target of .git symlink is write-protected")
+        pushConfigRule(dotGitPath, dotGitPath, "allow", true, false, ".git symlink is write-protected against gitdir redirection")
+        if (entry === undefined) {
+          const dangling = await resolveDanglingSymlinkTarget(dotGitPath)
+          if (
+            dangling !== undefined &&
+            dangling !== "/" &&
+            dangling !== realHome &&
+            !isWithin(realScroDir, dangling) &&
+            !isWithin(dangling, realScroDir)
+          ) {
+            pushConfigRule(dangling, dotGitPath, "allow", false, false, "target of dangling .git symlink is write-protected")
+          }
+        } else if (
+          entry.path !== "/" &&
+          entry.path !== realHome &&
+          !isWithin(realScroDir, entry.path) &&
+          !isWithin(entry.path, realScroDir)
+        ) {
+          pushConfigRule(entry.path, dotGitPath, "allow", true, entry.isDir, "target of .git symlink is write-protected")
+        }
       }
     }
   }

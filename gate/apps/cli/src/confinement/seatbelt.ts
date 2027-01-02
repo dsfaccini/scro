@@ -15,6 +15,7 @@ import { dirname } from "node:path"
 import {
   buildConfinementPolicy,
   type ConfinementPolicy,
+  type ConfinementPolicyCategory,
   type ConfinementProfile,
   DARWIN_TOKENS_DIR,
   discoverOtherForwarderPorts,
@@ -86,32 +87,55 @@ const collectSafeAncestorMetadataPaths = (policy: ConfinementPolicy): ReadonlyAr
   return [...ancestors].sort()
 }
 
+const COMMAND_MODE_PROTECTED_CATEGORIES: ReadonlySet<ConfinementPolicyCategory> = new Set([
+  "git-config",
+  "git-hooks",
+  "workspace-persistence",
+  "scro-secrets",
+  "tokens-store",
+  "persistence-dotfile",
+  "persistence-dir",
+])
+
+const WHOLE_AGENT_PROTECTED_CATEGORIES: ReadonlySet<ConfinementPolicyCategory> = new Set([
+  "git-config",
+  "git-hooks",
+  "workspace-persistence",
+])
+
 const collectProtectedWorkspaceAncestors = (policy: ConfinementPolicy): ReadonlyArray<string> => {
+  const ancestors = new Set<string>()
+  const addAncestorsToRoot = (start: string) => {
+    let cursor = dirname(start)
+    while (cursor !== "/") {
+      ancestors.add(cursor)
+      const parent = dirname(cursor)
+      if (parent === cursor) break
+      cursor = parent
+    }
+  }
+
+  // Under command mode's `(allow default)`, every parent directory above
+  // checkoutRoot is writable, so walk every write-denied target's ancestors all
+  // the way up to (excluding) `/` to prevent rename-swapping `repo`,
+  // linked-worktree `commonGitDir`, external `hooksPath` parents, `$HOME/.git`,
+  // or secret/persistence parents. `(literal "<dir>")` still allows creating,
+  // editing, and renaming entries inside `<dir>`.
+  if (policy.profile !== "whole-agent") {
+    for (const rule of policy.filesystem) {
+      if (rule.write !== "deny" || !COMMAND_MODE_PROTECTED_CATEGORIES.has(rule.category)) {
+        continue
+      }
+      addAncestorsToRoot(rule.path)
+    }
+    return [...ancestors].sort()
+  }
+
   const workspaceRoots = policy.filesystem
     .filter((r) => r.category === "workspace")
     .map((r) => r.path)
-  // `darwin-seatbelt` command policies omit `category: "workspace"` rules
-  // (using `(allow default)`), so fall back to the resolved git roots.
-  if (workspaceRoots.length === 0) {
-    const { checkoutRoot, commonGitDir, gitDir } = policy.gitLayout
-    for (const candidate of [checkoutRoot, commonGitDir, gitDir]) {
-      if (
-        candidate !== undefined &&
-        candidate !== "/" &&
-        candidate !== policy.realHome &&
-        !isWithin(policy.realScroDir, candidate) &&
-        !workspaceRoots.some((root) => isWithin(candidate, root))
-      ) {
-        workspaceRoots.push(candidate)
-      }
-    }
-  }
-  const ancestors = new Set<string>()
   for (const rule of policy.filesystem) {
-    if (
-      rule.write !== "deny" ||
-      (rule.category !== "git-config" && rule.category !== "git-hooks" && rule.category !== "workspace-persistence")
-    ) {
+    if (rule.write !== "deny" || !WHOLE_AGENT_PROTECTED_CATEGORIES.has(rule.category)) {
       continue
     }
     let cursor = dirname(rule.path)
@@ -122,12 +146,26 @@ const collectProtectedWorkspaceAncestors = (policy: ConfinementPolicy): Readonly
       cursor = parent
     }
   }
+  // Protect external linked-worktree git dirs (`commonGitDir` / `gitDir`)
+  // themselves so a whole-agent run cannot rename `commonGitDir` away.
+  for (const candidate of [policy.gitLayout.commonGitDir, policy.gitLayout.gitDir]) {
+    if (
+      candidate !== undefined &&
+      candidate !== "/" &&
+      candidate !== policy.realHome &&
+      candidate !== policy.gitLayout.checkoutRoot &&
+      !isWithin(policy.realScroDir, candidate) &&
+      !isWithin(candidate, policy.realScroDir)
+    ) {
+      ancestors.add(candidate)
+    }
+  }
   return [...ancestors].sort()
 }
 
-// Prevent rename()/rmdir() of workspace ancestor directories containing protected
-// git-config, git-hooks, or workspace-persistence targets (e.g. .git or tools/hooks)
-// while keeping sibling files/subdirs such as .git/index and .git/objects writable.
+// Prevent rename()/rmdir() of protected ancestor directories (and external
+// linked-worktree git dirs in whole-agent mode) while keeping sibling files
+// and subdirectories such as `.git/index` and `.git/objects` writable.
 const appendProtectedWorkspaceAncestorDenies = (lines: Array<string>, policy: ConfinementPolicy): void => {
   for (const dir of collectProtectedWorkspaceAncestors(policy)) {
     lines.push(`(deny file-write-unlink (literal "${escapeSbplString(dir)}"))`)
