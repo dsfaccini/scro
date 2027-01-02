@@ -65,8 +65,7 @@ use `scro token request` (alias `mint-request`), `scro run` and `scro doctor`:
 with the setup line at a hidden prompt), a second token's env file and
 `scro run --agent` need 0.7.0 or later. Hardware-bound 1-tap enrollment
 (`scro setup forwarder --enroll`) and local forwarder sessions (`scro session`,
-`scro run --session`) need the current CLI release with hardware machine
-identity support. `scro --version` prints yours.
+`scro run --session`) need `v0.12.0` or later. `scro --version` prints yours.
 
 ## 3. Install the agent skill
 
@@ -103,9 +102,14 @@ scro forwarder confinement set sandbox
 scro forwarder confinement status
 ```
 
-Use `scro run --confinement=sandbox -- COMMAND` or `scro run --confinement=none -- COMMAND`
-to override the saved preference (`~/.config/scro/confinement.json`, default
-`none`) for a single outer run. If `confinement.json` is malformed, run
+Use `scro run --confinement=sandbox -- COMMAND`,
+`scro run --confinement=whole-agent -- COMMAND`, or
+`scro run --confinement=none -- COMMAND` to override the saved preference
+(`~/.config/scro/confinement.json`, default `none`) for a single outer run.
+`--confinement=whole-agent` isolates the full harness process, its tools, hooks,
+and MCP servers (Linux `bwrap --unshare-net` with a read-only proxy bridge
+socket, or macOS deny-default `system.sb` Seatbelt; see
+[Laptop deployment](deploy/laptop.md)). If `confinement.json` is malformed, run
 `scro forwarder confinement set none` to reset it. Inside an active sandbox,
 nested `scro run` reuses the inherited session and refuses `--confinement=none`
 and scope-changing flags. On macOS, Seatbelt isolates each confined session
@@ -244,11 +248,20 @@ scro whoami                            # the machine name and the policy version
 Without the CLI, `(. ~/.config/scro/env && gh api user --jq .login)` checks
 the same.
 
-## 7. Give GitHub commands 100 seconds
+## 7. Give commands enough time for holds
 
-The gate holds a request that asks for up to 90 seconds while the person
-decides. A command killed sooner loses the answer. Give gh, git and GitHub API
-commands a timeout of at least 100 seconds:
+Each gate holds an asked request for a fixed maximum while the person decides.
+A command killed sooner loses the answer:
+
+| Gate | Hold | Suggested command timeout |
+|---|---|---|
+| AWS (`aws`) | 0 s (fails immediately with `ScroApprovalPending`) | Any; wait and retry |
+| Slack (`slack`) | 25 s | `>= 60 s` |
+| Cloudflare (`cloudflare`), Railway (`railway`), MCP (`mcp`), PostgreSQL (`pg`) | 50 s | `>= 60 s` (`>= 120 s` for Railway commands that can ask twice) |
+| SSH (`ssh`) | 88 s | `>= 100 s` |
+| GitHub (`github`), GCP (`gcp`), Azure (`azure`), Google Workspace (`googleworkspace`), Fly.io (`fly`), Hetzner Cloud (`hetzner`), Polar (`polar`), Session Syncer broker (`ssbroker`), LLM (`llm`), generic (`route`) | 90 s | `>= 100 s` (`>= 120 s` for Fly.io commands that can ask twice) |
+
+Set these timeouts in your harness:
 
 - Claude Code and opencode: their shell tools wait 2 minutes unless a call
   sets less.
@@ -651,7 +664,7 @@ with it.
 ## Named PostgreSQL (`pg.scro.agent`)
 
 With `SCRO_PROXY_PG_BROKER=on`, enroll with `scro pg target put --file <path>`
-(`#pg-target=`) and connect with `scro mcp wrap --url
+(`#pg-target=`) and connect with `scro mcp wrap --name <server> --url
 https://pg.scro.agent/mcp/<target_id>`, which spawns no child and ignores PG
 env vars. Stdio `scro mcp wrap --name S -- CMD` scrubs `PGPASSWORD`,
 `PGPASSFILE`, `PGSERVICEFILE`, `DATABASE_URL`, and `POSTGRES_URL` unless

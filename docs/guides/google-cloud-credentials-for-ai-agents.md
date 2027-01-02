@@ -13,6 +13,8 @@ token to the machine.
 - Cloud Storage JSON API: `storage.googleapis.com`
 - IAM: `iam.googleapis.com`
 - Resource Manager: `cloudresourcemanager.googleapis.com`
+- Cloud Speech-to-Text: `speech.googleapis.com`, `us-speech.googleapis.com`,
+  `eu-speech.googleapis.com`, and `{l}-speech.googleapis.com`
 
 Google's token endpoint (`oauth2.googleapis.com/token`) is answered by the
 proxy process itself with the credential's placeholder for 3599 seconds so

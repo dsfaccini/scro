@@ -1,10 +1,17 @@
 # Deploy scro
 
-scro runs as two processes and Caddy on one VM where no agent holds root or
-the admin account once the custody transfer has run: the scro VM. Agents log
-in there only as the agent user, if you add one (C127). Machines reach its proxy listener, and the approver device
-reaches its two pages: the UI origin and the vault page. The network model
-decides how they get there. Pick one, then follow its guide.
+Choose between a **dedicated server** (recommended — two processes and Caddy
+on a VM, tailnet, Fly.io, Google Cloud, or Railway where no agent holds root)
+and **single-machine laptop mode** ([`laptop.md`](laptop.md) — both processes
+under a dedicated OS user with whole-agent confinement on your own Linux or
+macOS machine).
+
+On a dedicated server, scro runs on one VM where no agent holds root or the
+admin account once the custody transfer has run: the scro VM. Agents log in
+there only as the agent user, if you add one. Machines reach its proxy
+listener, and the approver device reaches its two pages: the UI origin and the
+vault page. The network model decides how they get there. Pick one, then follow
+its guide.
 
 Host Caddy serves both pages through ingress Unix sockets. See the
 [host ingress guide](../../deploy/admission-fence/README.md) for backend
@@ -60,7 +67,7 @@ Other ways to run it:
   an agent factory.
   `unsupported.md` says why.
 
-## What every model needs
+## What every dedicated server model needs
 
 - A VM with 2 vCPU and 4 GB, from a provider whose console you alone can
   reach. Whoever has root on it can read the credentials while the vault is
@@ -97,8 +104,7 @@ the secret at startup, so restart both after changing it.
 ## Notifications to the native app
 
 Optional. The native app gets its notices through the push relay
-(`docs/design/push-relay.md`). C470 keeps this section off the published
-docs.
+(`docs/design/push-relay.md`). This section stays off the published docs.
 
 - The gate process sends them to scro's push relay, `https://push.scro.dev`,
   unless `SCRO_GATE_PUSH_RELAY_URL` names another one: an https URL with no
@@ -142,11 +148,11 @@ host or a person. `docs/design/telemetry.md` §2 lists every value it may hold.
 ## What install hardens
 
 - **Accounts and SSH:** only the admin user logs in, and the agent user if
-  you add one (C127), each with its keys only. No root login, and root's key
+  you add one, each with its keys only. No root login, and root's key
   list is empty. No forwarding of any kind. Only
   `~/.ssh/authorized_keys` is read, with no key command and no CA. Only the
   Ed25519 and ECDSA host keys load, and no RSA key logs in: `install`,
-  `set-admin-key` and `set-agent-key` refuse one (C409).
+  `set-admin-key` and `set-agent-key` refuse one.
 - **Firewall:** UFW defaults to deny and allows SSH, TCP 80/443 and UDP 443.
   Tailnet mode limits those rules to `tailscale0`. Docker publishes TCP
   8080. In tailnet mode, `host/tailnet-guard` blocks access to it from
@@ -253,8 +259,7 @@ late custody transfer".
 
 ### An agent user on the scro VM
 
-A deviation from "Either process on an unconfined agent machine or agent factory" (`unsupported.md`,
-C127): pipe the agents' Ed25519 or ECDSA public keys into
+A deviation from "Either process on an unconfined agent machine or agent factory" (`unsupported.md`): pipe the agents' Ed25519 or ECDSA public keys into
 `sudo scro-host set-agent-key NAME`, which creates the user and records it in
 `deploy/.env`, then run `sudo scro-host install`. Agents then log into the
 scro VM as a user without sudo. `install --agent-user NAME` names the same

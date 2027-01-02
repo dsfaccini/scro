@@ -71,7 +71,7 @@ sandbox and start a new session: you cannot set it up from inside.
 
 ## Each login
 
-- Give `ssh` a timeout of at least 100 seconds. scro holds a login for up to 90
+- Give `ssh` a timeout of at least 100 seconds. scro holds a login for up to 88
   seconds while the person decides. A killed client ends its approval, so the
   next login asks again.
 - Tell the person which server, user and command the login is for. The
@@ -105,7 +105,7 @@ denied (publickey)`. Run `scro ssh status` for the reason, then:
 | `did not present an SSH-2.0 banner` | The target port is not an SSH-2.0 server. Check the host and `--port`. |
 | `scro signs no login to the machine it runs on` | scro refuses its own VM. Hand the step to the person. |
 | `the person just allowed logins like this one` | Run the command again. |
-| `the approval came after this login timed out` | Run the command again and ask the person to approve within 90 seconds. |
+| `the approval came after this login timed out` | Run the command again and ask the person to approve within 88 seconds. |
 | `the vault is locked` | Do what the rest of the message says. |
 | `a lock or a block ended this login` | Tell the person. Try again once the vault is unlocked and the block is over. |
 | `SSH does not go through scro's tunnel` | A program sent SSH through `HTTPS_PROXY`. Run plain `ssh` after `scro setup ssh`. |

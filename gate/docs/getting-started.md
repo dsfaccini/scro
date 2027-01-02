@@ -1,7 +1,16 @@
 # Getting started
 
-scro lets an AI coding agent use GitHub without holding your GitHub token,
-and asks you on your phone before it does anything that matters.
+scro lets an AI coding agent use GitHub — and AWS, Azure, Google Cloud,
+Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Polar,
+Session Syncer's broker, MCP servers, named PostgreSQL, SSH, and API keys —
+without holding your credentials, and asks you on your phone before it does
+anything that matters.
+
+This guide walks through the **dedicated server** setup with GitHub as the
+first service. To run scro on your own Linux or macOS machine under a dedicated
+OS user and whole-agent confinement instead, follow
+[Laptop deployment](deploy/laptop.md). For another service after setup, start
+from `docs/guides/` or the agent skill (`scro skill`).
 
 ## What it protects
 
@@ -115,7 +124,7 @@ downloads take their own minutes.
    An MCP server gets the file when its command starts with `scro run --`,
    such as `scro run -- scro mcp`. `GIT_HTTP_PROXY_AUTHMETHOD=basic` is optional: it saves git a round
    trip, since by default git first asks the proxy process without credentials
-   and sends them after its `407` (proxy D128).
+   and sends them after its `407`.
 6. **Try it.** Create a repo label with `gh label create`: your phone asks.
    Approve it, then delete the label the same way (`docs/deploy/vm.md`,
    step 7). A push to a feature branch passes at once; a push to `main`
@@ -154,9 +163,11 @@ Approve from your phone or your own laptop, never from an agent factory, and
 approve only a passkey prompt you started. The approval page warns when it
 can tell you are on the agent's address; that is a hint, not a check. It
 cannot tell your laptop from an agent factory, so on your laptop it warns
-too. The setup code works once, before the vault has a passkey, so an agent that runs
-the install may read it out to you. Every tap runs on the vault
-page; the gate's pages never ask for a passkey.
+too. Read the one-time `setup_code` directly over SSH as an admin
+(`sudo scro-host setup-code`), never through an agent, and keep proxy logs
+secret until the vault has a passkey (see
+[How scro works](../../proxy/docs/how-it-works.md)). Every tap runs on the
+vault page; the gate's pages never ask for a passkey.
 
 To stop one machine, cloud job, session group, or cloud-job run, tap the block icon on its
 card on the vault page, then **Block for 1 h**. It takes no passkey tap of its
@@ -177,7 +188,7 @@ Four things run out on their own. None of them needs a new setup code.
 | What | How long | When it ends | Renewing |
 |---|---|---|---|
 | The vault's unlock window | You pick it at each unlock, 24 hours unless you pick another, at most 7 days (`SCRO_PROXY_MAX_WINDOW`, default `168h`) | The vault locks. Every agent request that needs the vault fails with "vault locked: its unlock window ended, and the person was told; run scro vault wait, which returns once it is unlocked, then send the same request again": `gh` prints it after the 503, `git` as `remote:` lines. | Sign in to the vault if prompted, then unlock with one passkey tap. Nothing changes on the machine. With the window the page starts at, that is once a day. Before the window ends, Extend gives it a new end with one tap of a passkey that unlocks, and agents' requests go on. |
-| A machine token | You pick it when you add the machine, at most 30 days (`SCRO_PROXY_MAX_TOKEN_TTL`, default 30 days) | The proxy process refuses that machine: a new connection gets 407 "machine token expired at 2026-11-26 12:25 UTC; ask the person to renew it on the vault page", and so does a request on a connection that is already open, as a 403. A wrong or unknown token keeps getting 407 "machine token missing, unknown or expired". Before that, an expiry alert reaches your devices: by default one a day before, for a token that lives 3 days or more, and none for a shorter one. Change them when you add the machine, or with **Edit alerts** under its pencil (one passkey tap). | With the vault unlocked, tap the renew icon on the machine's row on the vault page, pick a lifetime and confirm with your passkey (proxy D122). An expiry alert's link opens that renewal. The icon shows once the token has expired or has less than half the longest lifetime left, 15 days by default. The token keeps its id and secret, so nothing changes on the machine, and a token that already expired can still be renewed; one that was revoked cannot. Each renewal lasts at most 30 days. On a forwarded machine, if the loopback forwarder secret leaked, rotate it with no mint or passkey tap via `sudo scro setup forwarder --user NAME --new-secret`; to replace a key-bound token with a fresh key and token, run `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com --replace TOKEN_ID`. For a direct env-file token that may have leaked, use **New token like this** under the machine's pencil with **Revoke it with the same tap**, and paste its setup line at `scro setup env --connect` on the machine. |
+| A machine token | You pick it when you add the machine, at most 30 days (`SCRO_PROXY_MAX_TOKEN_TTL`, default 30 days) | The proxy process refuses that machine: a new connection gets 407 "machine token expired at 2026-11-26 12:25 UTC; ask the person to renew it on the vault page", and so does a request on a connection that is already open, as a 403. A wrong or unknown token keeps getting 407 "machine token missing, unknown or expired". Before that, an expiry alert reaches your devices: by default one a day before, for a token that lives 3 days or more, and none for a shorter one. Change them when you add the machine, or with **Edit alerts** under its pencil (one passkey tap). | With the vault unlocked, tap the renew icon on the machine's row on the vault page, pick a lifetime and confirm with your passkey. An expiry alert's link opens that renewal. The icon shows once the token has expired or has less than half the longest lifetime left, 15 days by default. The token keeps its id and secret, so nothing changes on the machine, and a token that already expired can still be renewed; one that was revoked cannot. Each renewal lasts at most 30 days. On a forwarded machine, if the loopback forwarder secret leaked, rotate it with no mint or passkey tap via `sudo scro setup forwarder --user NAME --new-secret`; to replace a key-bound token with a fresh key and token, run `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com --replace TOKEN_ID`. For a direct env-file token that may have leaked, use **New token like this** under the machine's pencil with **Revoke it with the same tap**, and paste its setup line at `scro setup env --connect` on the machine. |
 | Your gate session | 24 hours after your last request (`SCRO_GATE_SESSION_IDLE`, at most `168h`), 7 days after you signed in, or when its passkey is removed | Pages ask you to sign in. Notifications keep coming. | Sign in on the vault page: one tap, or two after a restart of the proxy process (below). |
 | This device's notifications | 30 days after you last used the gate's pages on it while signed in. Each visit renews them. | Notifications stop. A week before, the device gets a notice that says when. They also stop when you sign out on this device or stop them on it on the passkeys page, and a day after you remove the passkey that turned them on on the vault page, with only lock alerts in that day. Signing out everywhere leaves them. | Open the gate's pages on the device and sign in: one tap. Signing in turns them back on. |
 
@@ -210,7 +221,7 @@ page's address:
 The gate process sends lock alerts to every device with notifications on, and
 to the ntfy topic when `SCRO_GATE_NTFY_URL` is set: when the window has an
 hour left, when the vault locks and why, and when it cannot reach the proxy
-process (C117). A machine token's expiry alerts go to the same devices,
+process. A machine token's expiry alerts go to the same devices,
 and so does a notice when an agent proposes a policy change. The bell at the
 top of the gate app turns each kind on or off for the device you hold.
 
@@ -239,7 +250,7 @@ or removing one waits 24 h, and every device is told. Meanwhile any passkey
 can cancel it on the vault page, even while the vault is locked. If no one
 cancels, the passkey that started it taps Finish there once the wait ends.
 
-There is no recovery code: only your passkeys open the vault (proxy D124).
+There is no recovery code: only your passkeys open the vault.
 Lose every passkey that unlocks and you start over with a fresh setup and new
 GitHub tokens; starting over ends every grant and every pending or unused
 approved approval from the old vault (`proxy/docs/deploy.md`, "Lost passkeys", gives the steps). An
@@ -282,9 +293,8 @@ fine-grained token per owner.
   decides nothing. The proxy process then offers every token in the group
   for each request, and the gate picks the one whose owner owns the repos the
   request acts on. With one token, the gate reads GitHub with it, no id
-  typed anywhere. The gate needs a proxy process with credential groups
-  (proxy D106); it refuses the authorize calls of an older one, which then
-  denies every request.
+  typed anywhere. The gate needs a proxy process with credential groups;
+  it refuses the authorize calls of an older one, which then denies every request.
 - **Repository access:** only the repositories your agents work on.
 - **Permissions:** what your agents use, such as Contents, Pull requests and
   Issues, read and write. Metadata read is always on.
@@ -304,7 +314,7 @@ not serve `ghcr.io` yet. Keep a separate classic token
 (https://github.com/settings/tokens/new) with only `read:packages` outside
 scro, for `docker login`, and keep the
 vaulted token fine-grained. A classic token in the vault costs more: `repo`
-reaches every repository, and one token covers every owner (gate D154).
+reaches every repository, and one token covers every owner.
 
 ## Get credentials into the vault
 

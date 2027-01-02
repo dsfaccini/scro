@@ -56,7 +56,7 @@ Use `scro key names` if two vaulted tokens share `CLOUDFLARE_API_TOKEN`.
 | --- | --- | --- |
 | `9403` | Request denied by policy or proxy | Read the `scro:` message and do not retry unchanged. |
 | `9428` | Approval pending (50-second hold expired) | Run `scro approval wait <approval-id>` with the id in the message, then rerun the exact same command once approved. |
-| `9106` | `Authentication failed` with no `scro:` line | The request went around the proxy and sent the placeholder directly to Cloudflare. Rerun with `npx -y wrangler@4.169.0 <command>` (the version scro's e2e tests pin). |
+| `9106` | `Authentication failed` with no `scro:` line | The request went around the proxy and sent the placeholder directly to Cloudflare. Rerun with `npx -y wrangler@4.169.0 <command>` (a verified version that routes through `HTTPS_PROXY`). |
 
 Note that `wrangler kv key get` prints a refusal as `403: Forbidden` without
 scro's message. Run `scro approval list --pending` to see whether it opened an

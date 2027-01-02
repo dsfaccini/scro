@@ -32,11 +32,21 @@ an approval page, or add a rule on the policy page. A message that notifies a
 group, and a channel later shared with another company, still ask, unless the
 rule names them.
 
-## Client limits
+## Timeouts, refusals, and client limits
 
+- scro holds an asked Slack request for up to **25 seconds** while the person
+  decides (give Codex `timeout_ms >= 60000`). A refusal answers with HTTP
+  `200`, `ok: false`, and `error` set to `scro_denied` or
+  `scro_approval_pending`, with the reason in `response_metadata.messages`. On
+  `scro_approval_pending`, run `scro approval wait <approval-id>` and resend
+  the exact same request within 15 minutes.
+- Downloads from `files.slack.com` answer with HTTP `403` on refusal instead
+  of a `200` JSON body. Upload files with `files.getUploadURLExternal`, a
+  `POST` of the bytes to the returned URL, and `files.completeUploadExternal`
+  (which asks); SDK `files_upload_v2` / `filesUploadV2` helpers use this flow.
 - Python's standard library, which Slack's Python SDK uses, cannot reach a
   proxy whose address starts with `https://`. Such a machine needs the token
-  forwarder (`sudo scro setup forwarder`).
+  forwarder (`sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com`).
 - Node refuses a TLS proxy addressed by an IP address: give the proxy a host
   name.
 - Socket Mode does not work yet. Read messages with `conversations.history`.
