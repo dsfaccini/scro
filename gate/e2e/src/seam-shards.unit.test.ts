@@ -125,7 +125,10 @@ describe("workflow paths of the SSH code", () => {
   const both = ["gate/apps/web/src/server/proxy-ssh-targets.ts", "proxy/internal/admin/ssh.go", "proxy/internal/fetch/ssh_targets.go"]
   const needed: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
     ["seam-e2e.yml", [...both, "gate/apps/web/src/server/authorize/authorize-ssh.ts", "gate/apps/cli/src/forwarder/server.ts", "proxy/internal/proxy/ssh_broker.go"]],
-    ["formal-verification.yml", [...both, "proxy/docs/testdata/action_v1_ssh.json"]],
+    [
+      "formal-verification.yml",
+      [...both, "gate/apps/web/src/server/authorize/authorize-ssh.ts", "proxy/internal/proxy/ssh_broker.go", "proxy/docs/testdata/action_v1_ssh.json"],
+    ],
     ["gate-ci.yml", [".github/workflows/seam-e2e.yml", ".github/workflows/formal-verification.yml"]],
   ]
   it.each(needed)("%s runs on pull_request and push for each required file", (workflow, files) => {
