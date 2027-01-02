@@ -1191,7 +1191,11 @@ with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
         json.dump(trust_root, f)
 
     seq = [0]
-    def sign_sha_bundle(sha_filename, out_bundle, san_uri, issuer_v1="https://token.actions.githubusercontent.com", issuer_v2="https://token.actions.githubusercontent.com", untrusted=False, as_ca=False, not_before_off=-60, not_after_off=600, tamper_set=False):
+    def rfc6962_leaf(data):
+        return hashlib.sha256(b"\x00" + data).digest()
+    def rfc6962_children(left, right):
+        return hashlib.sha256(b"\x01" + left + right).digest()
+    def sign_sha_bundle(sha_filename, out_bundle, san_uri, issuer_v1="https://token.actions.githubusercontent.com", issuer_v2="https://token.actions.githubusercontent.com", untrusted=False, as_ca=False, not_before_off=-60, not_after_off=600, tamper_set=False, include_eku=True, ku_override=None, include_proof=False, global_log_index=None, shard_log_index=None):
         seq[0] += 1
         n = seq[0]
         ca_d = os.path.join(pki_dir, f"ca-{n}")
@@ -1200,14 +1204,16 @@ with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
         open(os.path.join(ca_d, "serial"), "w").write(f"{1000 + n:08x}\n")
         ca_cert = "bad-root.pem" if untrusted else "int.pem"
         ca_key = "bad-root.key" if untrusted else "int.key"
+        ku_val = ku_override if ku_override is not None else ("keyCertSign,cRLSign" if as_ca else "digitalSignature")
         exts = [
             f"basicConstraints=critical,{'CA:TRUE' if as_ca else 'CA:FALSE'}",
-            f"keyUsage=critical,{'keyCertSign,cRLSign' if as_ca else 'digitalSignature'}",
+            f"keyUsage=critical,{ku_val}",
             "subjectKeyIdentifier=hash",
             "authorityKeyIdentifier=keyid",
             f"subjectAltName=URI:{san_uri}",
-            "extendedKeyUsage=codeSigning",
         ]
+        if include_eku:
+            exts.append("extendedKeyUsage=codeSigning")
         if issuer_v1 is not None:
             exts.append(f"1.3.6.1.4.1.57264.1.1=DER:{issuer_v1.encode('utf-8').hex()}")
         if issuer_v2 is not None:
@@ -1235,25 +1241,45 @@ with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
                 },
             },
         }
-        body_b64 = base64.b64encode(json.dumps(body_obj).encode("utf-8")).decode("ascii")
-        set_payload = json.dumps({"body": body_b64, "integratedTime": now_sec, "logID": rekor_log_id_hex, "logIndex": n}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        body_bytes = json.dumps(body_obj).encode("utf-8")
+        body_b64 = base64.b64encode(body_bytes).decode("ascii")
+        log_idx = n if global_log_index is None else global_log_index
+        set_payload = json.dumps({"body": body_b64, "integratedTime": now_sec, "logID": rekor_log_id_hex, "logIndex": log_idx}, separators=(",", ":"), sort_keys=True).encode("utf-8")
         set_path = os.path.join(pki_dir, f"set-{n}.json")
         open(set_path, "wb").write(set_payload)
         set_sig = bytearray(run_ssl(["dgst", "-sha256", "-sign", "rekor.key", set_path], pki_dir))
         if tamper_set:
             set_sig[-1] ^= 0xff
+        tlog_entry = {
+            "logIndex": str(log_idx),
+            "logId": {"keyId": rekor_log_id_b64},
+            "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
+            "integratedTime": str(now_sec),
+            "canonicalizedBody": body_b64,
+            "inclusionPromise": {"signedEntryTimestamp": base64.b64encode(bytes(set_sig)).decode("ascii")},
+        }
+        if include_proof:
+            s_idx = log_idx if shard_log_index is None else shard_log_index
+            peer = hashlib.sha256(b"peer-leaf").digest()
+            leaf_h = rfc6962_leaf(body_bytes)
+            root_h = rfc6962_children(leaf_h, peer) if s_idx == 0 else rfc6962_children(peer, leaf_h)
+            cp_body = f"rekor.sigstore-test.dev - 1\n2\n{base64.b64encode(root_h).decode('ascii')}\n".encode("utf-8")
+            cp_path = os.path.join(pki_dir, f"cp-{n}.txt")
+            open(cp_path, "wb").write(cp_body)
+            cp_sig = run_ssl(["dgst", "-sha256", "-sign", "rekor.key", cp_path], pki_dir)
+            cp_sig_b64 = base64.b64encode(rekor_spki_der[:4] + cp_sig).decode("ascii")
+            tlog_entry["inclusionProof"] = {
+                "logIndex": str(s_idx),
+                "rootHash": base64.b64encode(root_h).decode("ascii"),
+                "treeSize": "2",
+                "hashes": [base64.b64encode(peer).decode("ascii")],
+                "checkpoint": {"envelope": cp_body.decode("utf-8") + f"\n\u2014 rekor.sigstore-test.dev {cp_sig_b64}\n"},
+            }
         bundle = {
             "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
             "verificationMaterial": {
                 "certificate": {"rawBytes": leaf_b64},
-                "tlogEntries": [{
-                    "logIndex": str(n),
-                    "logId": {"keyId": rekor_log_id_b64},
-                    "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
-                    "integratedTime": str(now_sec),
-                    "canonicalizedBody": body_b64,
-                    "inclusionPromise": {"signedEntryTimestamp": base64.b64encode(bytes(set_sig)).decode("ascii")},
-                }],
+                "tlogEntries": [tlog_entry],
             },
             "messageSignature": {
                 "messageDigest": {"algorithm": "SHA2_256", "digest": base64.b64encode(art_digest).decode("ascii")},
@@ -1265,6 +1291,7 @@ with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
 
     wf_prefix = "https://github.com/dsfaccini/scro/.github/workflows/images-release.yml@refs/tags/"
     sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json", wf_prefix + "v0.15.0")
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "good-sigstore-sharded.sigstore.json", wf_prefix + "v0.15.0", include_proof=True, global_log_index=500000001, shard_log_index=1)
     sign_sha_bundle("scro-deploy-v0.13.0.tar.gz.sha256", "scro-deploy-v0.13.0.tar.gz.sha256.sigstore.json", wf_prefix + "v0.13.0")
     sign_sha_bundle("scro-deploy-v0.12.0-mig.tar.gz.sha256", "scro-deploy-v0.12.0-mig.tar.gz.sha256.sigstore.json", wf_prefix + "v0.12.0")
     sign_sha_bundle("scro-deploy-v0.12.0-sv.tar.gz.sha256", "scro-deploy-v0.12.0-sv.tar.gz.sha256.sigstore.json", wf_prefix + "v0.12.0")
@@ -1277,6 +1304,8 @@ with tempfile.TemporaryDirectory(prefix="scro-host-pki-") as pki_dir:
     sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-ca-leaf.sigstore.json", wf_prefix + "v0.15.0", as_ca=True)
     sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-expired.sigstore.json", wf_prefix + "v0.15.0", not_before_off=-600, not_after_off=-60)
     sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-tampered-set.sigstore.json", wf_prefix + "v0.15.0", tamper_set=True)
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-missing-eku.sigstore.json", wf_prefix + "v0.15.0", include_eku=False)
+    sign_sha_bundle("scro-deploy-v0.15.0.tar.gz.sha256", "bad-sigstore-wrong-ku.sigstore.json", wf_prefix + "v0.15.0", ku_override="keyAgreement")
 
 # Bad archives.
 make_tar(standard_entries(extra=[("scro/gate/deploy/link", b"", 0o777, tarfile.SYMTYPE, "/etc/passwd")]),
@@ -1712,9 +1741,11 @@ EOF
   done
   echo "ok: self-upgrade rejects malformed and mismatched .sha256 files"
 
-  # 5b. Sigstore bundle cryptographic verification (valid + negative invariants).
+  # 5b. Sigstore bundle cryptographic verification (valid + sharded Rekor v1 + negative invariants).
   self_upgrade_verify_sigstore "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256" "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json" v0.15.0 ||
     fail "valid v0.15.0 Sigstore bundle was rejected"
+  self_upgrade_verify_sigstore "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256" "$fixture/fixtures/good-sigstore-sharded.sigstore.json" v0.15.0 ||
+    fail "valid sharded Rekor v1 Sigstore bundle was rejected"
   printf '0000000000000000000000000000000000000000000000000000000000000000  scro-deploy-v0.15.0.tar.gz\n' >"$fixture/tampered.sha256"
   if (self_upgrade_verify_sigstore "$fixture/tampered.sha256" "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256.sigstore.json" v0.15.0) >/dev/null 2>&1; then
     fail "accepted tampered .sha256 against valid Sigstore bundle"
@@ -1727,7 +1758,9 @@ EOF
     bad-sigstore-untrusted.sigstore.json \
     bad-sigstore-ca-leaf.sigstore.json \
     bad-sigstore-expired.sigstore.json \
-    bad-sigstore-tampered-set.sigstore.json; do
+    bad-sigstore-tampered-set.sigstore.json \
+    bad-sigstore-missing-eku.sigstore.json \
+    bad-sigstore-wrong-ku.sigstore.json; do
     if (self_upgrade_verify_sigstore "$fixture/fixtures/scro-deploy-v0.15.0.tar.gz.sha256" "$fixture/fixtures/$bad_bundle" v0.15.0) >/dev/null 2>&1; then
       fail "accepted invalid Sigstore bundle: $bad_bundle"
     fi

@@ -3214,30 +3214,41 @@ except Exception as exc:
 ' "$1"
 }
 
-# self_upgrade_verify_sigstore SHA_FILE BUNDLE_FILE TAG: cryptographically verifies a Sigstore bundle
+# self_upgrade_verify_sigstore SHA_FILE BUNDLE_FILE TAG [TMP_DIR]: cryptographically verifies a Sigstore bundle
 # (v0.1/v0.2/v0.3) over the raw .sha256 bytes against the pinned Sigstore Public Good trust root,
 # exact workflow ref identity, and GitHub Actions OIDC issuer. Uses `cosign verify-blob --offline=true`
-# if `cosign` is installed, otherwise a self-contained offline `openssl` + `python3` verifier.
+# when cosign >= v3 is installed (and no test trust-root override is active), otherwise a self-contained
+# offline `openssl` + `python3` verifier enforcing the same cryptographic invariants.
 # Fails closed if neither can cryptographically verify.
 self_upgrade_verify_sigstore() {
-  local sha_file=$1 bundle_file=$2 tag=$3
+  local sha_file=$1 bundle_file=$2 tag=$3 work_tmp=${4:-}
   local identity="${SELF_UPGRADE_SIGSTORE_WORKFLOW_PREFIX}${tag}"
   local issuer="$SELF_UPGRADE_SIGSTORE_OIDC_ISSUER"
   local use_cosign=0
-  if command -v cosign >/dev/null 2>&1; then
-    use_cosign=1
-  elif ! command -v openssl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-    die "cannot verify Sigstore bundle for $tag: neither cosign nor openssl+python3 is available"
+  if [[ -z $SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON ]] && command -v cosign >/dev/null 2>&1; then
+    local cosign_ver=""
+    cosign_ver=$(cosign version 2>/dev/null || true)
+    if [[ $cosign_ver =~ GitVersion:[[:space:]]*v([0-9]+)\. ]]; then
+      if (( 10#${BASH_REMATCH[1]} >= 3 )); then
+        use_cosign=1
+      fi
+    fi
+  fi
+  if [[ $use_cosign -eq 0 ]]; then
+    if ! command -v openssl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+      die "cannot verify Sigstore bundle for $tag: neither cosign v3+ nor openssl+python3 is available"
+    fi
   fi
   if [[ $use_cosign -eq 1 ]]; then
-    local tr_dir tr_file
-    tr_dir=$(mktemp -d) || die "could not create temp dir for Sigstore trust root"
-    chmod 700 "$tr_dir"
-    tr_file=$tr_dir/trusted_root.json
-    if [[ -n $SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON ]]; then
-      printf '%s\n' "$SELF_UPGRADE_SIGSTORE_TRUST_ROOT_JSON" >"$tr_file"
+    local tr_dir="" tr_file
+    if [[ -n $work_tmp && -d $work_tmp ]]; then
+      tr_file=$work_tmp/trusted_root.json
     else
-      cat >"$tr_file" <<'EOF'
+      tr_dir=$(mktemp -d) || die "could not create temp dir for Sigstore trust root"
+      chmod 700 "$tr_dir"
+      tr_file=$tr_dir/trusted_root.json
+    fi
+    cat >"$tr_file" <<'EOF'
 {
   "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
   "certificateAuthorities": [
@@ -3274,20 +3285,55 @@ self_upgrade_verify_sigstore() {
       },
       "logId": { "keyId": "zxGZFVvd0FEmjR8WrFwMdcAJ9vtaY/QXf44Y1wUeP6A=" }
     }
+  ],
+  "ctlogs": [
+    {
+      "baseUrl": "https://ctfe.sigstore.dev/test",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbfwR+RJudXscgRBRpKX1XFDy3PyudDxz/SfnRi1fT8ekpfBd2O1uoz7jr3Z8nKzxA69EUQ+eFCFI3zeubPWU7w==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": { "start": "2021-03-14T00:00:00Z", "end": "2022-10-31T23:59:59.999Z" }
+      },
+      "logId": { "keyId": "CGCS8ChS/2hF0dFrJ4ScRWcYrBY9wzjSbea8IgY2b3I=" }
+    },
+    {
+      "baseUrl": "https://ctfe.sigstore.dev/2022",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiPSlFi0CmFTfEjCUqF9HuCEcYXNKAaYalIJmBZ8yyezPjTqhxrKBpMnaocVtLJBI1eM3uXnQzQGAJdJ4gs9Fyw==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": { "start": "2022-10-20T00:00:00Z" }
+      },
+      "logId": { "keyId": "3T0wasbHETJjGR4cmWc3AqJKXrjePK3/h4pygC8p7o4=" }
+    }
+  ],
+  "timestampAuthorities": [
+    {
+      "subject": { "organization": "sigstore.dev", "commonName": "sigstore-tsa-selfsigned" },
+      "uri": "https://timestamp.sigstore.dev/api/v1/timestamp",
+      "certChain": {
+        "certificates": [
+          { "rawBytes": "MIICEDCCAZagAwIBAgIUOhNULwyQYe68wUMvy4qOiyojiwwwCgYIKoZIzj0EAwMwOTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Etc2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMC4xFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEVMBMGA1UEAxMMc2lnc3RvcmUtdHNhMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4ra2Z8hKNig2T9kFjCAToGG30jky+WQv3BzL+mKvh1SKNR/UwuwsfNCg4sryoYAd8E6isovVA3M4aoNdm9QDi50Z8nTEyvqgfDPtTIwXItfiW/AFf1V7uwkbkAoj0xxco2owaDAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFIn9eUOHz9BlRsMCRscsc1t9tOsDMB8GA1UdIwQYMBaAFJjsAe9/u1H/1JUeb4qImFMHic6/MBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMAoGCCqGSM49BAMDA2gAMGUCMDtpsV/6KaO0qyF/UMsX2aSUXKQFdoGTptQGc0ftq1csulHPGG6dsmyMNd3JB+G3EQIxAOajvBcjpJmKb4Nv+2Taoj8Uc5+b6ih6FXCCKraSqupe07zqswMcXJTe1cExvHvvlw==" },
+          { "rawBytes": "MIIB9zCCAXygAwIBAgIUV7f0GLDOoEzIh8LXSW80OJiUp14wCgYIKoZIzj0EAwMwOTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Etc2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMDkxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEgMB4GA1UEAxMXc2lnc3RvcmUtdHNhLXNlbGZzaWduZWQwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQUQNtfRT/ou3YATa6wB/kKTe70cfJwyRIBovMnt8RcJph/COE82uyS6FmppLLL1VBPGcPfpQPYJNXzWwi8icwhKQ6W/Qe2h3oebBb2FHpwNJDqo+TMaC/tdfkv/ElJB72jRTBDMA4GA1UdDwEB/wQEAwIBBjASBgNVHRMBAf8ECDAGAQH/AgEAMB0GA1UdDgQWBBSY7AHvf7tR/9SVHm+KiJhTB4nOvzAKBggqhkjOPQQDAwNpADBmAjEAwGEGrfGZR1cen1R8/DTVMI943LssZmJRtDp/i7SfGHmGRP6gRbuj9vOK3b67Z0QQAjEAuT2H673LQEaHTcyQSZrkp4mX7WwkmF+sVbkYY5mXN+RMH13KUEHHOqASaemYWK/E" }
+        ]
+      },
+      "validFor": { "start": "2025-07-04T00:00:00Z" }
+    }
   ]
 }
 EOF
-    fi
     chmod 600 "$tr_file"
     local rc=0
     cosign verify-blob \
       --offline=true \
+      --new-bundle-format=true \
       --trusted-root "$tr_file" \
       --bundle "$bundle_file" \
       --certificate-identity "$identity" \
       --certificate-oidc-issuer "$issuer" \
-      "$sha_file" >/dev/null || rc=$?
-    rm -rf "$tr_dir"
+      -- "$sha_file" >/dev/null || rc=$?
+    if [[ -n $tr_dir ]]; then rm -rf "$tr_dir"; else rm -f "$tr_file"; fi
     [[ $rc -eq 0 ]] || die "Sigstore bundle verification failed for $tag"
     return 0
   fi
@@ -3306,6 +3352,7 @@ B64_RE = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{
 INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
+OID_KU = "2.5.29.15"
 OID_BC = "2.5.29.19"
 OID_SAN = "2.5.29.17"
 OID_EKU = "2.5.29.37"
@@ -3434,11 +3481,24 @@ def decode_oid(buf, start, end):
         parts.append(val)
     return ".".join(str(p) for p in parts)
 
+def parse_der_bool_strict(buf, tag, cs, ce, label):
+    if tag != 0x01 or ce - cs != 1:
+        fail(f"malformed DER BOOLEAN in {label}")
+    val = buf[cs]
+    if val == 0x00:
+        return False
+    if val == 0xff:
+        return True
+    fail(f"non-canonical DER BOOLEAN in {label}")
+
 def parse_leaf_exts(der):
     is_ca = False
+    ku_dig_sig = None
+    ku_cert_sign = None
     san_uris = []
     eku_oids = None
     issuers = []
+    seen_oids = set()
     t, cs, ce = read_der(der, 0, len(der))
     if t != 0x30 or ce != len(der):
         fail("leaf cert is not a DER SEQUENCE")
@@ -3450,11 +3510,13 @@ def parse_leaf_exts(der):
     while pos < tce:
         ct, ccs, cce = read_der(der, pos, tce)
         if ct == 0xa3:
+            if cce != tce:
+                fail("leaf cert extensions wrapper is not the final TBSCertificate element")
             ext_wrap = (ccs, cce)
             break
         pos = cce
     if ext_wrap is None:
-        return is_ca, san_uris, eku_oids, issuers
+        return is_ca, ku_dig_sig, ku_cert_sign, san_uris, eku_oids, issuers
     st, scs, sce = read_der(der, ext_wrap[0], ext_wrap[1])
     if st != 0x30 or sce != ext_wrap[1]:
         fail("leaf cert extensions wrapper is malformed")
@@ -3467,8 +3529,12 @@ def parse_leaf_exts(der):
         if ot != 0x06:
             fail("leaf cert extension OID is malformed")
         oid = decode_oid(der, ocs, oce)
+        if oid in seen_oids:
+            fail(f"leaf cert contains duplicate extension OID {oid}")
+        seen_oids.add(oid)
         nt, ncs, nce = read_der(der, oce, ece)
         if nt == 0x01:
+            parse_der_bool_strict(der, nt, ncs, nce, f"extension {oid} critical flag")
             nt, ncs, nce = read_der(der, nce, ece)
         if nt != 0x04 or nce != ece:
             fail(f"leaf cert extension {oid} value is not OCTET STRING")
@@ -3479,8 +3545,19 @@ def parse_leaf_exts(der):
                 fail("basicConstraints malformed")
             if bcs < bce:
                 ft, fcs, fce = read_der(ev, bcs, bce)
-                if ft == 0x01 and fce - fcs == 1 and ev[fcs] != 0:
-                    is_ca = True
+                if ft == 0x01:
+                    is_ca = parse_der_bool_strict(ev, ft, fcs, fce, "basicConstraints.cA")
+        elif oid == OID_KU:
+            kt, kcs, kce = read_der(ev, 0, len(ev))
+            if kt != 0x03 or kce != len(ev) or kce - kcs < 2:
+                fail("keyUsage extension malformed")
+            unused = ev[kcs]
+            first_flags = ev[kcs + 1]
+            if unused > 7:
+                fail("keyUsage BIT STRING invalid")
+            bit_count = (kce - kcs - 1) * 8 - unused
+            ku_dig_sig = bit_count > 0 and (first_flags & 0x80) != 0
+            ku_cert_sign = bit_count > 5 and (first_flags & 0x04) != 0
         elif oid == OID_SAN:
             snt, sncs, snce = read_der(ev, 0, len(ev))
             if snt != 0x30 or snce != len(ev):
@@ -3489,7 +3566,10 @@ def parse_leaf_exts(der):
             while gp < snce:
                 gt, gcs, gce = read_der(ev, gp, snce)
                 if gt == 0x86:
-                    san_uris.append(ev[gcs:gce].decode("ascii"))
+                    try:
+                        san_uris.append(ev[gcs:gce].decode("ascii", errors="strict"))
+                    except UnicodeDecodeError:
+                        fail("SAN URI contains non-ASCII byte")
                 gp = gce
         elif oid == OID_EKU:
             kt, kcs, kce = read_der(ev, 0, len(ev))
@@ -3511,7 +3591,7 @@ def parse_leaf_exts(der):
                 fail("Fulcio issuer v2 extension is not DER UTF8String")
             issuers.append(ev[vcs:vce].decode("utf-8", errors="strict"))
         ep = ece
-    return is_ca, san_uris, eku_oids, issuers
+    return is_ca, ku_dig_sig, ku_cert_sign, san_uris, eku_oids, issuers
 
 def rfc6962_leaf(data):
     return hashlib.sha256(b"\x00" + data).digest()
@@ -3654,9 +3734,10 @@ with tempfile.TemporaryDirectory(prefix="scro-sigstore-") as td:
     pk = subprocess.run(["openssl", "x509", "-in", leaf_path, "-pubkey", "-noout"], capture_output=True)
     if pk.returncode != 0:
         fail("invalid leaf X.509 certificate")
-    leaf_key_details = "PKIX_ED25519" if b"ED25519" in subprocess.run(
-        ["openssl", "x509", "-in", leaf_path, "-text", "-noout"], capture_output=True
-    ).stdout else "PKIX_ECDSA_P256_SHA_256"
+    pk_text = subprocess.run(["openssl", "pkey", "-pubin", "-text", "-noout"], input=pk.stdout, capture_output=True)
+    if pk_text.returncode != 0:
+        fail("could not inspect leaf public key")
+    leaf_key_details = "PKIX_ED25519" if b"ED25519 Public-Key:" in pk_text.stdout else "PKIX_ECDSA_P256_SHA_256"
     if not openssl_verify_sig(pk.stdout, artifact, sig_bytes, leaf_key_details, td, "art"):
         fail("artifact signature verification failed")
 
@@ -3748,14 +3829,16 @@ with tempfile.TemporaryDirectory(prefix="scro-sigstore-") as td:
                     raise ValueError("malformed inclusionProof")
                 p_idx = parse_non_neg_int(inc_proof.get("logIndex"), "inclusionProof.logIndex")
                 t_size = parse_non_neg_int(inc_proof.get("treeSize"), "inclusionProof.treeSize")
-                if p_idx != log_index:
-                    raise ValueError("inclusionProof.logIndex mismatch")
+                # Rekor v1 is sharded across Trillian trees: tlogEntries[].logIndex is the global virtual
+                # index covered by the SET, while inclusionProof.logIndex is the shard-local index (< treeSize <= logIndex).
+                if p_idx > log_index or p_idx >= t_size:
+                    raise ValueError("inclusionProof.logIndex out of bounds for shard treeSize and global logIndex")
                 root_hash = decode_b64_strict(inc_proof.get("rootHash"), "inclusionProof.rootHash")
                 hashes_raw = inc_proof.get("hashes")
                 if not isinstance(hashes_raw, list):
                     raise ValueError("malformed inclusionProof.hashes")
                 proof_hashes = [decode_b64_strict(x, "inclusionProof.hashes[]") for x in hashes_raw]
-                if not verify_merkle(body_bytes, log_index, t_size, root_hash, proof_hashes):
+                if not verify_merkle(body_bytes, p_idx, t_size, root_hash, proof_hashes):
                     raise ValueError("Rekor Merkle inclusionProof failed")
                 cp_env = inc_proof.get("checkpoint", {}).get("envelope")
                 if not isinstance(cp_env, str) or not verify_checkpoint(cp_env, t_size, root_hash, rekor_pub_pem, rekor_kd, td):
@@ -3769,12 +3852,14 @@ with tempfile.TemporaryDirectory(prefix="scro-sigstore-") as td:
     if verified_integrated_time is None:
         fail(last_err)
 
-    # Verify leaf extensions: not CA, EKU codeSigning if present, exact single SAN URI, Fulcio OIDC issuer(s).
-    is_ca, san_uris, eku_oids, issuers = parse_leaf_exts(leaf_der)
+    # Verify leaf extensions: not CA, KeyUsage digitalSignature, required EKU codeSigning, exact single SAN URI, Fulcio OIDC issuer(s).
+    is_ca, ku_dig_sig, _ku_cert_sign, san_uris, eku_oids, issuers = parse_leaf_exts(leaf_der)
     if is_ca:
         fail("Fulcio leaf certificate must not have BasicConstraints CA=true")
-    if eku_oids is not None and OID_EKU_CODE_SIGNING not in eku_oids:
-        fail("Fulcio leaf certificate EKU does not include Code Signing")
+    if ku_dig_sig is not True:
+        fail("Fulcio leaf certificate KeyUsage must include digitalSignature")
+    if eku_oids is None or OID_EKU_CODE_SIGNING not in eku_oids:
+        fail("Fulcio leaf certificate EKU must include Code Signing")
     if len(san_uris) != 1 or san_uris[0] != expected_identity:
         fail(f"certificate identity mismatch (expected {expected_identity}, got {san_uris})")
     if not issuers:
@@ -5000,7 +5085,7 @@ cmd_self_upgrade() (
     die "could not download checksum file for $tag"
   self_upgrade_fetch "$bundle_url" "$bundle_file" 131072 30 github.com "$bundle_hosts" ||
     die "could not download Sigstore bundle for $tag"
-  self_upgrade_verify_sigstore "$sha_file" "$bundle_file" "$tag" || exit 1
+  self_upgrade_verify_sigstore "$sha_file" "$bundle_file" "$tag" "$tmp" || exit 1
   expected_sha=$(self_upgrade_read_sha256 "$sha_file" "$tag") || exit 1
 
   if [[ $mode == apply ]] && self_upgrade_receipt_valid "$new" "$tag" "$expected_sha"; then

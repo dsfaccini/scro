@@ -25,6 +25,7 @@ export interface TestSigstorePki {
     readonly notBeforeOffsetSec?: number
     readonly notAfterOffsetSec?: number
     readonly includeCodeSigningEku?: boolean
+    readonly keyUsageOverride?: string
     readonly useUntrustedChain?: boolean
     readonly multipleSanUris?: ReadonlyArray<string>
     readonly asCa?: boolean
@@ -38,9 +39,11 @@ export interface TestSigstorePki {
     readonly mediaType?: string
     readonly integratedTimeSec?: number
     readonly logIndex?: number
+    readonly proofLogIndex?: number
     readonly leafNotBeforeOffsetSec?: number
     readonly leafNotAfterOffsetSec?: number
     readonly includeCodeSigningEku?: boolean
+    readonly keyUsageOverride?: string
     readonly useUntrustedChain?: boolean
     readonly multipleSanUris?: ReadonlyArray<string>
     readonly asCa?: boolean
@@ -211,9 +214,10 @@ export const createTestSigstorePki = (baseTimeSec = Math.floor(Date.now() / 1000
     writeFileSync(join(dbDir, "serial"), `${(1000 + seq).toString(16).padStart(8, "0")}\n`)
 
     const sanList = opts.multipleSanUris ?? [opts.sanUri]
+    const ku = opts.keyUsageOverride ?? (opts.asCa ? "keyCertSign,cRLSign" : "digitalSignature")
     const extLines: Array<string> = [
       `basicConstraints = critical,${opts.asCa ? "CA:TRUE" : "CA:FALSE"}`,
-      `keyUsage = critical,${opts.asCa ? "keyCertSign,cRLSign" : "digitalSignature"}`,
+      `keyUsage = critical,${ku}`,
       "subjectKeyIdentifier = hash",
       "authorityKeyIdentifier = keyid",
       `subjectAltName = ${sanList.map((u) => `URI:${u}`).join(",")}`,
@@ -298,6 +302,7 @@ export const createTestSigstorePki = (baseTimeSec = Math.floor(Date.now() / 1000
       ...(opts.leafNotBeforeOffsetSec === undefined ? {} : { notBeforeOffsetSec: opts.leafNotBeforeOffsetSec }),
       ...(opts.leafNotAfterOffsetSec === undefined ? {} : { notAfterOffsetSec: opts.leafNotAfterOffsetSec }),
       ...(opts.includeCodeSigningEku === undefined ? {} : { includeCodeSigningEku: opts.includeCodeSigningEku }),
+      ...(opts.keyUsageOverride === undefined ? {} : { keyUsageOverride: opts.keyUsageOverride }),
       ...(opts.useUntrustedChain === undefined ? {} : { useUntrustedChain: opts.useUntrustedChain }),
       ...(opts.multipleSanUris === undefined ? {} : { multipleSanUris: opts.multipleSanUris }),
       ...(opts.asCa === undefined ? {} : { asCa: opts.asCa }),
@@ -351,16 +356,18 @@ export const createTestSigstorePki = (baseTimeSec = Math.floor(Date.now() / 1000
       tlogEntry["inclusionPromise"] = { signedEntryTimestamp: setSig.toString("base64") }
     }
     if (opts.includeInclusionProof) {
-      // Build a 2-leaf Merkle tree where our entry is at index 0 or 1.
+      // Build a 2-leaf Merkle tree where our entry sits at shard-local proofLogIndex (default: logIndex).
+      // Supports sharded Rekor v1 tests where global logIndex >= treeSize > proofLogIndex.
+      const shardIdx = opts.proofLogIndex ?? logIndex
       const peer = createHash("sha256").update("peer-leaf").digest()
       const leafHash = rfc6962Leaf(bodyBytes)
-      const rootHash = logIndex === 0 ? rfc6962Children(leafHash, peer) : rfc6962Children(peer, leafHash)
+      const rootHash = shardIdx === 0 ? rfc6962Children(leafHash, peer) : rfc6962Children(peer, leafHash)
       const checkpointBody = `rekor.sigstore-test.dev - 1\n2\n${rootHash.toString("base64")}\n`
       const cpSig = sign("sha256", Buffer.from(checkpointBody, "utf8"), rekorPriv)
       const hint = createPublicKey(rekorPriv).export({ type: "spki", format: "der" }).subarray(0, 4)
       const cpSigB64 = Buffer.concat([hint, cpSig]).toString("base64")
       tlogEntry["inclusionProof"] = {
-        logIndex: String(logIndex),
+        logIndex: String(shardIdx),
         rootHash: rootHash.toString("base64"),
         treeSize: "2",
         hashes: [peer.toString("base64")],

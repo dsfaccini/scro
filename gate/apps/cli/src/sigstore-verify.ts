@@ -32,12 +32,15 @@ const BUNDLE_MEDIA_TYPES: ReadonlySet<string> = new Set([
   "application/vnd.dev.sigstore.bundle.v0.3+json",
 ])
 
+const OID_KEY_USAGE = "2.5.29.15"
+const OID_BASIC_CONSTRAINTS = "2.5.29.19"
 const OID_SAN = "2.5.29.17"
 const OID_EKU = "2.5.29.37"
 const OID_EKU_CODE_SIGNING = "1.3.6.1.5.5.7.3.3"
 const OID_FULCIO_ISSUER_V1 = "1.3.6.1.4.1.57264.1.1"
 const OID_FULCIO_ISSUER_V2 = "1.3.6.1.4.1.57264.1.8"
 const MAX_CHAIN_DEPTH = 4
+const ALLOWED_EC_CURVES: ReadonlySet<string> = new Set(["prime256v1", "secp384r1"])
 
 export interface SigstoreTrustedCA {
   readonly uri: string
@@ -264,38 +267,84 @@ const decodeDerOid = (buf: Uint8Array, start: number, end: number): string => {
 }
 
 interface ParsedCertExtensions {
+  readonly isCa: boolean
+  readonly pathLenConstraint?: number
+  readonly keyUsageDigitalSignature?: boolean
+  readonly keyUsageKeyCertSign?: boolean
   readonly sanUris: ReadonlyArray<string>
   readonly ekuOids?: ReadonlyArray<string>
   readonly fulcioIssuersV1: ReadonlyArray<string>
   readonly fulcioIssuersV2: ReadonlyArray<string>
 }
 
+const parseDerBooleanStrict = (buf: Uint8Array, node: DerNode, label: string): boolean => {
+  if (node.tag !== 0x01 || node.contentEnd - node.contentStart !== 1) {
+    throw new SigstoreVerifyError(`malformed DER BOOLEAN in ${label}`)
+  }
+  const value = buf[node.contentStart]
+  if (value === 0x00) return false
+  if (value === 0xff) return true
+  throw new SigstoreVerifyError(`non-canonical DER BOOLEAN in ${label}`)
+}
+
+const parseDerNonNegIntStrict = (buf: Uint8Array, node: DerNode, label: string): number => {
+  if (node.tag !== 0x02 || node.contentEnd <= node.contentStart) {
+    throw new SigstoreVerifyError(`malformed DER INTEGER in ${label}`)
+  }
+  const first = buf[node.contentStart]
+  if (first === undefined || (first & 0x80) !== 0) {
+    throw new SigstoreVerifyError(`negative DER INTEGER in ${label}`)
+  }
+  if (node.contentEnd - node.contentStart > 1) {
+    const second = buf[node.contentStart + 1]
+    if (first === 0x00 && second !== undefined && (second & 0x80) === 0) {
+      throw new SigstoreVerifyError(`non-minimal DER INTEGER in ${label}`)
+    }
+  }
+  let val = 0
+  for (let i = node.contentStart; i < node.contentEnd; i++) {
+    const b = buf[i]
+    if (b === undefined) throw new SigstoreVerifyError(`truncated DER INTEGER in ${label}`)
+    val = val * 256 + b
+    if (!Number.isSafeInteger(val)) throw new SigstoreVerifyError(`overflow DER INTEGER in ${label}`)
+  }
+  return val
+}
+
 const parseCertificateExtensions = (der: Uint8Array): ParsedCertExtensions => {
+  let isCa = false
+  let pathLenConstraint: number | undefined
+  let keyUsageDigitalSignature: boolean | undefined
+  let keyUsageKeyCertSign: boolean | undefined
   const sanUris: Array<string> = []
   let ekuOids: Array<string> | undefined
   const fulcioIssuersV1: Array<string> = []
   const fulcioIssuersV2: Array<string> = []
+  const seenOids = new Set<string>()
 
   const certSeq = readDerNode(der, 0, der.byteLength)
   if (certSeq.tag !== 0x30 || certSeq.end !== der.byteLength) {
-    throw new SigstoreVerifyError("leaf certificate is not a valid DER SEQUENCE")
+    throw new SigstoreVerifyError("certificate is not a valid DER SEQUENCE")
   }
   const tbs = readDerNode(der, certSeq.contentStart, certSeq.contentEnd)
-  if (tbs.tag !== 0x30) throw new SigstoreVerifyError("leaf certificate TBSCertificate is not a SEQUENCE")
+  if (tbs.tag !== 0x30) throw new SigstoreVerifyError("certificate TBSCertificate is not a SEQUENCE")
 
-  // Walk TBSCertificate children to find optional extensions [3] EXPLICIT.
+  // Walk TBSCertificate children to find optional extensions [3] EXPLICIT (must be final element).
   let pos = tbs.contentStart
   let extWrapper: DerNode | undefined
   while (pos < tbs.contentEnd) {
     const child = readDerNode(der, pos, tbs.contentEnd)
     if (child.tag === 0xa3) {
+      if (child.end !== tbs.contentEnd) {
+        throw new SigstoreVerifyError("certificate extensions wrapper is not the final TBSCertificate element")
+      }
       extWrapper = child
       break
     }
     pos = child.end
   }
   if (extWrapper === undefined) {
-    return { sanUris, fulcioIssuersV1, fulcioIssuersV2 }
+    return { isCa, sanUris, fulcioIssuersV1, fulcioIssuersV2 }
   }
   const extSeq = readDerNode(der, extWrapper.contentStart, extWrapper.contentEnd)
   if (extSeq.tag !== 0x30 || extSeq.end !== extWrapper.contentEnd) {
@@ -309,12 +358,17 @@ const parseCertificateExtensions = (der: Uint8Array): ParsedCertExtensions => {
     const oidNode = readDerNode(der, ext.contentStart, ext.contentEnd)
     if (oidNode.tag !== 0x06) throw new SigstoreVerifyError("certificate extension OID is malformed")
     const oid = decodeDerOid(der, oidNode.contentStart, oidNode.contentEnd)
+    if (seenOids.has(oid)) {
+      throw new SigstoreVerifyError(`certificate contains duplicate extension OID ${oid}`)
+    }
+    seenOids.add(oid)
 
     let vPos = oidNode.end
     const nextNode = readDerNode(der, vPos, ext.contentEnd)
     let valueNode = nextNode
     if (nextNode.tag === 0x01) {
-      // Optional critical BOOLEAN
+      // Optional critical BOOLEAN (strict DER: 0x00 or 0xff).
+      parseDerBooleanStrict(der, nextNode, `extension ${oid} critical flag`)
       vPos = nextNode.end
       valueNode = readDerNode(der, vPos, ext.contentEnd)
     }
@@ -323,7 +377,41 @@ const parseCertificateExtensions = (der: Uint8Array): ParsedCertExtensions => {
     }
     const extVal = der.subarray(valueNode.contentStart, valueNode.contentEnd)
 
-    if (oid === OID_SAN) {
+    if (oid === OID_BASIC_CONSTRAINTS) {
+      const bcSeq = readDerNode(extVal, 0, extVal.byteLength)
+      if (bcSeq.tag !== 0x30 || bcSeq.end !== extVal.byteLength) {
+        throw new SigstoreVerifyError("certificate basicConstraints extension is malformed")
+      }
+      let bPos = bcSeq.contentStart
+      if (bPos < bcSeq.contentEnd) {
+        const first = readDerNode(extVal, bPos, bcSeq.contentEnd)
+        if (first.tag === 0x01) {
+          isCa = parseDerBooleanStrict(extVal, first, "basicConstraints.cA")
+          bPos = first.end
+        }
+      }
+      if (bPos < bcSeq.contentEnd) {
+        const pathLenNode = readDerNode(extVal, bPos, bcSeq.contentEnd)
+        pathLenConstraint = parseDerNonNegIntStrict(extVal, pathLenNode, "basicConstraints.pathLenConstraint")
+        bPos = pathLenNode.end
+      }
+      if (bPos !== bcSeq.contentEnd) {
+        throw new SigstoreVerifyError("certificate basicConstraints contains trailing fields")
+      }
+    } else if (oid === OID_KEY_USAGE) {
+      const kuNode = readDerNode(extVal, 0, extVal.byteLength)
+      if (kuNode.tag !== 0x03 || kuNode.end !== extVal.byteLength || kuNode.contentEnd - kuNode.contentStart < 2) {
+        throw new SigstoreVerifyError("certificate keyUsage extension is malformed")
+      }
+      const unusedBits = extVal[kuNode.contentStart]
+      const firstFlags = extVal[kuNode.contentStart + 1]
+      if (unusedBits === undefined || unusedBits > 7 || firstFlags === undefined) {
+        throw new SigstoreVerifyError("certificate keyUsage BIT STRING is invalid")
+      }
+      const bitCount = (kuNode.contentEnd - kuNode.contentStart - 1) * 8 - unusedBits
+      keyUsageDigitalSignature = bitCount > 0 && (firstFlags & 0x80) !== 0
+      keyUsageKeyCertSign = bitCount > 5 && (firstFlags & 0x04) !== 0
+    } else if (oid === OID_SAN) {
       const sanSeq = readDerNode(extVal, 0, extVal.byteLength)
       if (sanSeq.tag !== 0x30 || sanSeq.end !== extVal.byteLength) {
         throw new SigstoreVerifyError("certificate SAN extension is malformed")
@@ -333,7 +421,14 @@ const parseCertificateExtensions = (der: Uint8Array): ParsedCertExtensions => {
         const gn = readDerNode(extVal, gPos, sanSeq.contentEnd)
         // GeneralName [6] IMPLICIT IA5String is uniformResourceIdentifier (tag 0x86).
         if (gn.tag === 0x86) {
-          sanUris.push(Buffer.from(extVal.subarray(gn.contentStart, gn.contentEnd)).toString("ascii"))
+          const uriBytes = extVal.subarray(gn.contentStart, gn.contentEnd)
+          for (let bi = 0; bi < uriBytes.byteLength; bi++) {
+            const b = uriBytes[bi]
+            if (b === undefined || b >= 0x80) {
+              throw new SigstoreVerifyError("certificate SAN URI contains non-ASCII byte")
+            }
+          }
+          sanUris.push(Buffer.from(uriBytes).toString("utf8"))
         }
         gPos = gn.end
       }
@@ -364,6 +459,10 @@ const parseCertificateExtensions = (der: Uint8Array): ParsedCertExtensions => {
   }
 
   return {
+    isCa,
+    ...(pathLenConstraint === undefined ? {} : { pathLenConstraint }),
+    ...(keyUsageDigitalSignature === undefined ? {} : { keyUsageDigitalSignature }),
+    ...(keyUsageKeyCertSign === undefined ? {} : { keyUsageKeyCertSign }),
     sanUris,
     ...(ekuOids === undefined ? {} : { ekuOids }),
     fulcioIssuersV1,
@@ -401,9 +500,9 @@ const verifyCertificateChain = (
   }
 
   // Collect candidate CA certificates from pinned trust root and bundle intermediates.
+  // Chains terminate strictly at pinned root certificates (the last entry of each CA chain).
   const pinnedCerts: Array<X509Certificate> = []
-  const pinnedFingerprints = new Set<string>()
-  const pinnedRoots: Array<X509Certificate> = []
+  const pinnedRootFingerprints = new Set<string>()
   for (const ca of trustedRoot.certificateAuthorities) {
     if (ca.validFromMs !== undefined && integratedTimeMs < ca.validFromMs) continue
     if (ca.validToMs !== undefined && integratedTimeMs > ca.validToMs) continue
@@ -411,39 +510,44 @@ const verifyCertificateChain = (
     if (chain.length === 0) continue
     for (const c of chain) {
       pinnedCerts.push(c)
-      pinnedFingerprints.add(c.fingerprint256)
     }
     const root = chain[chain.length - 1]
-    if (root !== undefined) pinnedRoots.push(root)
+    if (root !== undefined) pinnedRootFingerprints.add(root.fingerprint256)
   }
-  if (pinnedRoots.length === 0) {
+  if (pinnedRootFingerprints.size === 0) {
     throw new SigstoreVerifyError("no pinned Fulcio root CA is valid for the Rekor integratedTime")
   }
 
   const allCandidates: Array<X509Certificate> = [...pinnedCerts, ...bundleIntermediates]
   const seen = new Set<string>([leaf.fingerprint256])
 
-  const walkToPinnedRoot = (current: X509Certificate, depth: number): boolean => {
+  const walkToPinnedRoot = (current: X509Certificate, depth: number, pathLenUsed: number): boolean => {
     if (depth > MAX_CHAIN_DEPTH) return false
     for (const issuer of allCandidates) {
       if (!issuer.ca) continue
       if (issuer.subject !== current.issuer) continue
+      if (!current.checkIssued(issuer)) continue
       if (!isCertValidAt(issuer, integratedTimeMs)) continue
+      const issuerExts = parseCertificateExtensions(issuer.raw)
+      if (!issuerExts.isCa) continue
+      if (issuerExts.keyUsageKeyCertSign === false) continue
+      if (issuerExts.keyUsageKeyCertSign === undefined) continue
+      if (issuerExts.pathLenConstraint !== undefined && pathLenUsed > issuerExts.pathLenConstraint) continue
       if (!current.verify(issuer.publicKey)) continue
-      // Accept as soon as we verify under a pinned root CA that is self-signed.
-      const isSelfSigned = issuer.subject === issuer.issuer && issuer.verify(issuer.publicKey)
-      if (pinnedFingerprints.has(issuer.fingerprint256) && isSelfSigned) {
-        return true
+      if (pinnedRootFingerprints.has(issuer.fingerprint256)) {
+        const isSelfSigned = issuer.subject === issuer.issuer && issuer.verify(issuer.publicKey)
+        if (isSelfSigned) return true
       }
       if (seen.has(issuer.fingerprint256)) continue
       seen.add(issuer.fingerprint256)
-      if (walkToPinnedRoot(issuer, depth + 1)) return true
+      const nextPathLenUsed = issuer.subject === issuer.issuer ? pathLenUsed : pathLenUsed + 1
+      if (walkToPinnedRoot(issuer, depth + 1, nextPathLenUsed)) return true
       seen.delete(issuer.fingerprint256)
     }
     return false
   }
 
-  if (!walkToPinnedRoot(leaf, 0)) {
+  if (!walkToPinnedRoot(leaf, 0, 0)) {
     throw new SigstoreVerifyError("Fulcio leaf certificate does not chain to a pinned trusted Fulcio root CA")
   }
 }
@@ -678,8 +782,10 @@ const verifyTlogEntry = (
     }
     const proofLogIndex = parseStrictNonNegInt(inclusionProof["logIndex"], "tlog.inclusionProof.logIndex")
     const treeSize = parseStrictNonNegInt(inclusionProof["treeSize"], "tlog.inclusionProof.treeSize")
-    if (proofLogIndex !== logIndex) {
-      throw new SigstoreVerifyError("tlog inclusionProof.logIndex does not match entry logIndex")
+    // Rekor v1 is sharded across Trillian trees: tlogEntries[].logIndex is the global virtual
+    // index covered by the SET, while inclusionProof.logIndex is the shard-local index (< treeSize <= logIndex).
+    if (proofLogIndex > logIndex || proofLogIndex >= treeSize) {
+      throw new SigstoreVerifyError("tlog inclusionProof.logIndex is out of bounds for shard treeSize and global logIndex")
     }
     const rootHash = decodeBase64Strict(inclusionProof["rootHash"], "tlog.inclusionProof.rootHash")
     const hashesRaw = inclusionProof["hashes"]
@@ -687,7 +793,7 @@ const verifyTlogEntry = (
       throw new SigstoreVerifyError("tlog inclusionProof.hashes must be an array")
     }
     const hashes = hashesRaw.map((h, i) => decodeBase64Strict(h, `tlog.inclusionProof.hashes[${i}]`))
-    if (!verifyMerkleInclusionProof(canonicalizedBodyBytes, logIndex, treeSize, rootHash, hashes)) {
+    if (!verifyMerkleInclusionProof(canonicalizedBodyBytes, proofLogIndex, treeSize, rootHash, hashes)) {
       throw new SigstoreVerifyError("Rekor Merkle inclusionProof verification failed")
     }
     const checkpoint = inclusionProof["checkpoint"]
@@ -767,7 +873,11 @@ export const verifySigstoreBundle = (input: VerifySigstoreBundleInput): Verified
         throw new SigstoreVerifyError(`Sigstore bundle intermediate certificate[${i}] is malformed`)
       }
       const der = decodeBase64Strict(c["rawBytes"], `verificationMaterial.x509CertificateChain.certificates[${i}].rawBytes`)
-      bundleIntermediates.push(new X509Certificate(der))
+      try {
+        bundleIntermediates.push(new X509Certificate(der))
+      } catch {
+        throw new SigstoreVerifyError(`Sigstore bundle intermediate certificate[${i}] is not a valid X.509 certificate`)
+      }
     }
   } else {
     throw new SigstoreVerifyError("Sigstore bundle is missing certificate material")
@@ -778,6 +888,16 @@ export const verifySigstoreBundle = (input: VerifySigstoreBundleInput): Verified
     leafCert = new X509Certificate(leafCertDer)
   } catch {
     throw new SigstoreVerifyError("Sigstore bundle leaf certificate is not a valid X.509 certificate")
+  }
+
+  // Allowlist ECDSA P-256/P-384 and Ed25519 leaf keys only.
+  const leafKeyType = leafCert.publicKey.asymmetricKeyType
+  const leafCurve = leafCert.publicKey.asymmetricKeyDetails?.namedCurve
+  const isAllowedLeafKey =
+    leafKeyType === "ed25519" ||
+    (leafKeyType === "ec" && leafCurve !== undefined && ALLOWED_EC_CURVES.has(leafCurve))
+  if (!isAllowedLeafKey) {
+    throw new SigstoreVerifyError(`unsupported Fulcio leaf key algorithm (${leafKeyType ?? "unknown"}${leafCurve === undefined ? "" : `/${leafCurve}`})`)
   }
 
   // Extract message signature and verify optional messageDigest.
@@ -829,10 +949,16 @@ export const verifySigstoreBundle = (input: VerifySigstoreBundleInput): Verified
   // Verify Fulcio certificate chain and validity at the SET-signed Rekor integratedTime.
   verifyCertificateChain(leafCert, bundleIntermediates, trustedRoot, verifiedTlog.integratedTimeSec * 1000)
 
-  // Verify leaf certificate EKU, SAN URI identity, and Fulcio OIDC issuer extension(s).
+  // Verify leaf certificate extensions: not CA, KeyUsage digitalSignature, required EKU Code Signing, exact single SAN URI, and Fulcio OIDC issuer extension(s).
   const exts = parseCertificateExtensions(leafCertDer)
-  if (exts.ekuOids !== undefined && !exts.ekuOids.includes(OID_EKU_CODE_SIGNING)) {
-    throw new SigstoreVerifyError("Fulcio leaf certificate Extended Key Usage does not include Code Signing")
+  if (exts.isCa) {
+    throw new SigstoreVerifyError("Fulcio leaf certificate must not have BasicConstraints CA=true")
+  }
+  if (exts.keyUsageDigitalSignature !== true) {
+    throw new SigstoreVerifyError("Fulcio leaf certificate KeyUsage must include digitalSignature")
+  }
+  if (exts.ekuOids === undefined || !exts.ekuOids.includes(OID_EKU_CODE_SIGNING)) {
+    throw new SigstoreVerifyError("Fulcio leaf certificate Extended Key Usage must include Code Signing")
   }
   if (exts.sanUris.length !== 1 || exts.sanUris[0] !== input.expectedIdentity) {
     throw new SigstoreVerifyError(

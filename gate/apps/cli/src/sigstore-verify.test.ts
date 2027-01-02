@@ -39,6 +39,23 @@ describe("verifySigstoreBundle", () => {
     assert.strictEqual(res.issuer, SIGSTORE_GITHUB_OIDC_ISSUER)
     assert.strictEqual(res.logIndex, 1)
 
+    // Sharded Rekor v1: global virtual logIndex > treeSize while inclusionProof.logIndex < treeSize.
+    const sharded = pki.signBundle({
+      artifact: ARTIFACT,
+      sanUri: IDENTITY,
+      includeInclusionProof: true,
+      logIndex: 500_000_001,
+      proofLogIndex: 1,
+    })
+    const shardedRes = verifySigstoreBundle({
+      artifact: ARTIFACT,
+      bundleBytes: sharded.bundleBytes,
+      expectedIdentity: IDENTITY,
+      expectedIssuer: SIGSTORE_GITHUB_OIDC_ISSUER,
+      trustedRoot: pki.trustedRoot,
+    })
+    assert.strictEqual(shardedRes.logIndex, 500_000_001)
+
     for (const mediaType of [
       "application/vnd.dev.sigstore.bundle+json;version=0.1",
       "application/vnd.dev.sigstore.bundle+json;version=0.2",
@@ -202,6 +219,32 @@ describe("verifySigstoreBundle", () => {
           trustedRoot: pki.trustedRoot,
         }),
       /BasicConstraints CA=true/,
+    )
+
+    const missingEku = pki.signBundle({ artifact: ARTIFACT, sanUri: IDENTITY, includeCodeSigningEku: false })
+    expectThrows(
+      () =>
+        verifySigstoreBundle({
+          artifact: ARTIFACT,
+          bundleBytes: missingEku.bundleBytes,
+          expectedIdentity: IDENTITY,
+          expectedIssuer: SIGSTORE_GITHUB_OIDC_ISSUER,
+          trustedRoot: pki.trustedRoot,
+        }),
+      /Extended Key Usage must include Code Signing/,
+    )
+
+    const wrongKu = pki.signBundle({ artifact: ARTIFACT, sanUri: IDENTITY, keyUsageOverride: "keyAgreement" })
+    expectThrows(
+      () =>
+        verifySigstoreBundle({
+          artifact: ARTIFACT,
+          bundleBytes: wrongKu.bundleBytes,
+          expectedIdentity: IDENTITY,
+          expectedIssuer: SIGSTORE_GITHUB_OIDC_ISSUER,
+          trustedRoot: pki.trustedRoot,
+        }),
+      /KeyUsage must include digitalSignature/,
     )
 
     const multiSan = pki.signBundle({
